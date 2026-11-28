@@ -64,7 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Pillow
-        run: python3 -m pip install --quiet Pillow
+        run: python3 -m pip install --quiet Pillow numpy
       - name: Tests
         run: python3 -m unittest tools/home-art/test_harvest.py
       - name: Test manual label import
