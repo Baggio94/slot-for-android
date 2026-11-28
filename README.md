@@ -71,8 +71,6 @@ The [slot. for Android Wiki](https://github.com/Baggio94/slot-for-android/wiki) 
 
 **Features:** [RomM](https://github.com/Baggio94/slot-for-android/wiki/RomM) · [slot. Folder](https://github.com/Baggio94/slot-for-android/wiki/slot.-Folder) · [RetroAchievements](https://github.com/Baggio94/slot-for-android/wiki/RetroAchievements) · [Multiplayer](https://github.com/Baggio94/slot-for-android/wiki/Multiplayer)
 
-**Systems:** [PokéDaisy](https://github.com/Baggio94/slot-for-android/wiki/PokeDaisy) · [PICO-8](https://github.com/Baggio94/slot-for-android/wiki/PICO-8)
-
 **Handhelds:** [KONKR Pocket Advance](https://github.com/Baggio94/slot-for-android/wiki/KONKR-Pocket-Advance) · [Retroid Pocket Classic](https://github.com/Baggio94/slot-for-android/wiki/Retroid-Pocket-Classic) · [RG Rotate](https://github.com/Baggio94/slot-for-android/wiki/RG-Rotate)
 
 ## Credits & License
