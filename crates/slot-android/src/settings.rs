@@ -305,6 +305,14 @@ pub enum Bezel {
     WsAuto, Ws, WsColor,
     Lynx, LynxGold,
     PokemonMini,
+    // 3.2: Watomsk's Neo Geo, Master System (the Master System's default,
+    // slot.'s own staying a choice), PC Engine and TurboGrafx-16. PCE AUTO:
+    // TurboGrafx-16 for an American game, PC Engine otherwise.
+    NeoGeo, WatomskMasterSystem,
+    PceAuto, PcEngine, TurboGrafx,
+    // 3.2: PICO-8's own (Siham 2026-11-28): the PICO Pocket pack's look
+    // (AnotherGlossy's), slot.'s colour logo, PICO-8's palette on black.
+    Pico8Pocket, Pico8Colour, Pico8Palette,
 }
 impl Bezel {
     /// GB and GBC also keep the slot. bezel; every system's own Watomsk
@@ -318,12 +326,17 @@ impl Bezel {
         Bezel::SnesGrayLogo, Bezel::SnesGrayLogoAlt];
     pub const MD: [Bezel; 4] = [Bezel::None, Bezel::GenesisClassic, Bezel::Genesis,
         Bezel::MegaDrive];
-    pub const SMS: [Bezel; 2] = [Bezel::None, Bezel::MasterSystem];
+    pub const SMS: [Bezel; 3] = [Bezel::None, Bezel::WatomskMasterSystem, Bezel::MasterSystem];
     pub const GG: [Bezel; 2] = [Bezel::None, Bezel::GameGear];
     pub const NGP: [Bezel; 4] = [Bezel::None, Bezel::NgpAuto, Bezel::Ngp, Bezel::NgpColor];
     pub const WS: [Bezel; 4] = [Bezel::None, Bezel::WsAuto, Bezel::Ws, Bezel::WsColor];
     pub const LYNX: [Bezel; 3] = [Bezel::None, Bezel::Lynx, Bezel::LynxGold];
     pub const POKEMINI: [Bezel; 2] = [Bezel::None, Bezel::PokemonMini];
+    /// PICO-8's three, Pocket first (its default).
+    pub const PICO8: [Bezel; 4] = [Bezel::None, Bezel::Pico8Pocket, Bezel::Pico8Colour,
+        Bezel::Pico8Palette];
+    pub const NEOGEO: [Bezel; 2] = [Bezel::None, Bezel::NeoGeo];
+    pub const PCE: [Bezel; 4] = [Bezel::None, Bezel::PceAuto, Bezel::PcEngine, Bezel::TurboGrafx];
     pub fn list(platform: slot_store::Platform) -> &'static [Bezel] {
         use slot_store::Platform;
         match platform {
@@ -339,6 +352,9 @@ impl Bezel {
             Platform::Ws => &Self::WS,
             Platform::Lynx => &Self::LYNX,
             Platform::Pokemini => &Self::POKEMINI,
+            Platform::Pico8 => &Self::PICO8,
+            Platform::NeoGeo => &Self::NEOGEO,
+            Platform::Pce => &Self::PCE,
         }
     }
     pub fn step_in(self,list:&[Bezel],right:bool)->Self {
@@ -353,7 +369,8 @@ impl Bezel {
             Bezel::None | Bezel::Default => return None,
             Bezel::MasterSystem | Bezel::GameGear | Bezel::NgpAuto | Bezel::Ngp
             | Bezel::NgpColor | Bezel::WsAuto | Bezel::Ws | Bezel::WsColor
-            | Bezel::Lynx | Bezel::LynxGold | Bezel::PokemonMini => return None,
+            | Bezel::Lynx | Bezel::LynxGold | Bezel::PokemonMini
+            | Bezel::Pico8Pocket | Bezel::Pico8Colour | Bezel::Pico8Palette => return None,
             Bezel::Gb => D::Gb, Bezel::Pocket => D::Pocket, Bezel::Color => D::Color,
             Bezel::GbaClassic => D::GbaClassic, Bezel::Gba => D::Gba,
             Bezel::GbaSp => D::GbaSp, Bezel::GbaAlt => D::GbaAlt,
@@ -362,6 +379,11 @@ impl Bezel {
             Bezel::SnesGrayLogo => D::SnesGrayLogo, Bezel::SnesGrayLogoAlt => D::SnesGrayLogoAlt,
             Bezel::GenesisClassic => D::GenesisClassic, Bezel::Genesis => D::Genesis,
             Bezel::MegaDrive => D::MegaDrive,
+            Bezel::NeoGeo => D::NeoGeo,
+            Bezel::WatomskMasterSystem => D::MasterSystem,
+            // AUTO is resolved for the game played (runtime game_bezel).
+            Bezel::PceAuto | Bezel::PcEngine => D::PcEngine,
+            Bezel::TurboGrafx => D::TurboGrafx,
         })
     }
     /// Which of slot.'s own 3.0 overlays; `colour`: the game is a Neo Geo
@@ -380,6 +402,9 @@ impl Bezel {
             Bezel::Lynx => D::Lynx,
             Bezel::LynxGold => D::LynxGold,
             Bezel::PokemonMini => D::PokemonMini,
+            Bezel::Pico8Pocket => D::Pico8Pocket,
+            Bezel::Pico8Colour => D::Pico8Colour,
+            Bezel::Pico8Palette => D::Pico8Palette,
             _ => return None,
         })
     }
@@ -389,12 +414,15 @@ fn bezel_nes_default() -> Bezel { Bezel::Nes }
 fn bezel_snes_default() -> Bezel { Bezel::Snes }
 fn bezel_md_default() -> Bezel { Bezel::GenesisClassic }
 // The 3.0 systems start with their overlay, where it has room.
-fn bezel_sms_default() -> Bezel { Bezel::MasterSystem }
+fn bezel_sms_default() -> Bezel { Bezel::WatomskMasterSystem }
 fn bezel_gg_default() -> Bezel { Bezel::GameGear }
 fn bezel_ngp_default() -> Bezel { Bezel::NgpAuto }
 fn bezel_ws_default() -> Bezel { Bezel::WsAuto }
 fn bezel_lynx_default() -> Bezel { Bezel::Lynx }
 fn bezel_pokemini_default() -> Bezel { Bezel::PokemonMini }
+fn bezel_neogeo_default() -> Bezel { Bezel::NeoGeo }
+fn bezel_pce_default() -> Bezel { Bezel::PceAuto }
+fn bezel_pico8_default() -> Bezel { Bezel::Pico8Pocket }
 
 pub const REWIND_SPEEDS: [u8; 4] = [1, 2, 3, 5];
 
@@ -421,6 +449,8 @@ fn cycle_rewind_setting(enabled: &mut bool, speed: &mut u8, right: bool) {
 const GB_PALETTE_GBC_GREEN: u8 = 13;
 /// Index of "TWB64 028 Game.com Ver.", the Game Boy default since 1.3.5.
 const GB_PALETTE_TWB64_GAME_COM: u8 = 48;
+/// A PokeDaisy game's LCD Effect unless changed in game (apply_pokedaisy_defaults).
+pub const POKEDAISY_LCD_EFFECT: LcdEffect = LcdEffect::Transparency;
 
 /// Original Slot 1.8.1 (#123): 0 means Fast Forward Off.
 /// Fast Forward MAX: as fast as the handheld goes (Siham 2026-11-11).
@@ -505,6 +535,8 @@ impl Shader {
         match platform {
             Gg | Ngp | Ws | Lynx => &Self::LCD,
             Pokemini => &Self::POKEMINI,
+            // PICO-8 takes the handhelds' LCD shaders, Off first (Siham 2026-11-27).
+            Pico8 => &Self::LCD,
             _ => &Self::HOME,
         }
     }
@@ -573,7 +605,11 @@ struct DeviceSettings {
     #[serde(default="bezel_ws_default")] bezel_ws: Bezel,
     #[serde(default="bezel_lynx_default")] bezel_lynx: Bezel,
     #[serde(default="bezel_pokemini_default")] bezel_pokemini: Bezel,
+    #[serde(default="bezel_neogeo_default")] bezel_neogeo: Bezel,
+    #[serde(default="bezel_pce_default")] bezel_pce: Bezel,
+    #[serde(default="bezel_pico8_default")] bezel_pico8: Bezel,
     #[serde(default)] own_bezels_room: bool,
+    #[serde(default)] bezels_3_2: bool,
     home_bezel_three_two: bool,
     responsive_loop: bool, run_ahead_frames: u8,
     rotate_game_cover: u8, rotate_shelf_cover: u8, rotate_dim: u8, rotate_sleep: u8,
@@ -588,7 +624,8 @@ impl DeviceSettings {
             bezel_nes: s.bezel_nes, bezel_snes: s.bezel_snes, bezel_md: s.bezel_md,
             bezel_sms: s.bezel_sms, bezel_gg: s.bezel_gg, bezel_ngp: s.bezel_ngp,
             bezel_ws: s.bezel_ws, bezel_lynx: s.bezel_lynx, bezel_pokemini: s.bezel_pokemini,
-            own_bezels_room: s.own_bezels_room,
+            bezel_neogeo: s.bezel_neogeo, bezel_pce: s.bezel_pce, bezel_pico8: s.bezel_pico8,
+            own_bezels_room: s.own_bezels_room, bezels_3_2: s.bezels_3_2,
             home_bezel_three_two: s.home_bezel_three_two,
             responsive_loop: s.responsive_loop, run_ahead_frames: s.run_ahead_frames,
             rotate_game_cover: s.rotate_game_cover, rotate_shelf_cover: s.rotate_shelf_cover,
@@ -668,6 +705,14 @@ pub struct Settings {
     pub shader_lynx: Shader,
     #[serde(default = "shader_off")]
     pub shader_pokemini: Shader,
+    #[serde(default = "shader_off")]
+    pub shader_pico8: Shader,
+    /// The Neo Geo as the Mega Drive, the PC Engine as the Super Nintendo:
+    /// zfast-crt (3.2.0).
+    #[serde(default = "shader_sms_default")]
+    pub shader_neogeo: Shader,
+    #[serde(default = "shader_sms_default")]
+    pub shader_pce: Shader,
     // Retain legacy field for old RC1 Settings.json and old desktop Link code;
     // the three platform fields below are authoritative after migration.
     pub colour_correction_gba: bool,
@@ -692,6 +737,12 @@ pub struct Settings {
     pub bezel_lynx: Bezel,
     #[serde(default="bezel_pokemini_default")]
     pub bezel_pokemini: Bezel,
+    #[serde(default="bezel_neogeo_default")]
+    pub bezel_neogeo: Bezel,
+    #[serde(default="bezel_pce_default")]
+    pub bezel_pce: Bezel,
+    #[serde(default="bezel_pico8_default")]
+    pub bezel_pico8: Bezel,
     pub gb_palettes: bool, pub gb_palette: u8, pub rewind: bool,
     // Number of historical rewind snapshots restored per 100 ms of game time.
     // Prior Android builds captured 10/s and replayed 10/s (1x). Original
@@ -770,6 +821,10 @@ pub struct Settings {
     /// sideways (Scroll, the default) or down as a grid.
     #[serde(default)]
     pub shelves_grid: bool,
+    /// Interface > Shelves OFF (3.2.0-neogeo-pce2): B on the shelf no
+    /// longer opens the shelves page.
+    #[serde(default)]
+    pub shelves_off: bool,
     /// Interface > 3.0 Test Shelf (3.0.0-cartes1): the 3.0 systems' carts
     /// on a shelf of their own, to put in and take out without a game.
     #[serde(default)]
@@ -811,6 +866,27 @@ pub struct Settings {
     pub ws_language: u8,
     #[serde(default)]
     pub pokemini_no_shake: bool,
+    /// Settings > Systems > Neo Geo > BIOS: Auto (AES with aes.zip, else
+    /// MVS), AES, MVS or Universe BIOS (Siham 2026-11-27).
+    #[serde(default)]
+    pub neogeo_bios: u8,
+    /// Settings > Systems > Neo Geo > Region: Europe (English, as before),
+    /// USA or Japan (Siham 2026-11-27).
+    #[serde(default)]
+    pub neogeo_region: u8,
+    /// Settings > Systems > PC Engine > Pad: the 6-button Avenue Pad 6
+    /// (III, IV, V, VI on Y, X, L1, R1) instead of the console's 2 buttons.
+    #[serde(default)]
+    pub pce_six_buttons: bool,
+    /// Vignette and Curvature of the home consoles' picture, one per
+    /// CRT_PLATFORMS system, over every shader (Siham 2026-11-27): a code
+    /// (crt_level) for one line from -10 to +10, 0 off, 1-10 GDV's at
+    /// -1..-10 (as saved before 3.2), 11-20 crt-royale's at +1..+10
+    /// (Siham 2026-11-28).
+    #[serde(default)]
+    pub crt_vignette: [u8; 6],
+    #[serde(default)]
+    pub crt_curvature: [u8; 6],
     /// Optional analogue audio colouring per system. Defaults match Libretro.
     #[serde(default)]
     pub nes_audio_filter: bool,
@@ -846,6 +922,11 @@ pub struct Settings {
     /// were started without it (Siham 2026-11-21).
     #[serde(default)]
     pub own_bezels_room: bool,
+    /// Set once Watomsk's Master System overlay replaced slot.'s own as the
+    /// default and the Neo Geo, PC Engine and Master System overlays with
+    /// thin bars on this screen were started OFF (Siham 2026-11-27, 3.2).
+    #[serde(default)]
+    pub bezels_3_2: bool,
     /// Frame Blending of each system (Systems > [system] > Frame Blending).
     #[serde(default)]
     pub blending_gba: Blending,
@@ -873,6 +954,12 @@ pub struct Settings {
     pub blending_lynx: Blending,
     #[serde(default)]
     pub blending_pokemini: Blending,
+    #[serde(default)]
+    pub blending_pico8: Blending,
+    #[serde(default)]
+    pub blending_neogeo: Blending,
+    #[serde(default)]
+    pub blending_pce: Blending,
     /// LCD Effect of each supported handheld (Systems > [system] > LCD Effect).
     #[serde(default)]
     pub lcd_effect_gba: LcdEffect,
@@ -930,13 +1017,15 @@ impl Default for Settings {
             shader_md: Shader::ZfastCrt,
             shader_sms: Shader::ZfastCrt, shader_gg: Shader::Lcd3x,
             shader_ngp: Shader::Lcd3x, shader_ws: Shader::Lcd3x,
-            shader_lynx: Shader::Lcd3x, shader_pokemini: Shader::Off,
+            shader_lynx: Shader::Lcd3x, shader_pokemini: Shader::Off, shader_pico8: Shader::Off,
+            shader_neogeo: Shader::ZfastCrt, shader_pce: Shader::ZfastCrt,
             colour_correction_gba: false, colour_correction_gb: false,
             colour_correction_gbc: false,
             bezel_gba: Bezel::None, bezel_gbc: Bezel::Default, bezel_gb: Bezel::Default,
             bezel_nes: Bezel::Nes, bezel_snes: Bezel::Snes, bezel_md: Bezel::GenesisClassic,
-            bezel_sms: Bezel::MasterSystem, bezel_gg: Bezel::GameGear, bezel_ngp: Bezel::NgpAuto,
+            bezel_sms: Bezel::WatomskMasterSystem, bezel_gg: Bezel::GameGear, bezel_ngp: Bezel::NgpAuto,
             bezel_ws: Bezel::WsAuto, bezel_lynx: Bezel::Lynx, bezel_pokemini: Bezel::PokemonMini,
+            bezel_neogeo: Bezel::NeoGeo, bezel_pce: Bezel::PceAuto, bezel_pico8: Bezel::Pico8Pocket,
             gb_palettes: false, gb_palette: 1, rewind: true,
             rewind_speed: 2,
             turbo: true, eject_save: true,
@@ -954,21 +1043,24 @@ impl Default for Settings {
             wallpaper_look: WallpaperLook::default(),
             wallpaper_shelf_looks: Default::default(),
             wallpaper_tint: WallpaperTint::Off, appearance: Appearance::Dark,
-            show_recents: false, show_titles: false, shelves_grid: false, test_shelf: false, touchscreen: true, home_bezel_three_two: false,
+            show_recents: false, show_titles: false, shelves_grid: false, shelves_off: false, test_shelf: false, touchscreen: true, home_bezel_three_two: false,
             pokemini_lcd_filter: 0,
             no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
             ws_palette: 0, pokemini_palette: 0, pokemini_lcd_mode: 0,
             hide_left_bar_sms: false, hide_left_bar_nes: false, fm_off_sms: false, ws_language: 0,
-            pokemini_no_shake: false,
+            pokemini_no_shake: false, neogeo_bios: 0, neogeo_region: 0, pce_six_buttons: false,
+            crt_vignette: [0; 6], crt_curvature: [0; 6],
             nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false,
             gb_palette_twb64: false, gb_overlays_watomsk: false,
             simpletex_gba_colour: false, lcd_3_0: false, lcd3x_3_0: false, side_bars_3_0: false,
-            own_bezels_room: false,
+            own_bezels_room: false, bezels_3_2: false,
             blending_gba: Blending::Off, blending_gbc: Blending::Off, blending_gb: Blending::Off,
             blending_nes: Blending::Off, blending_snes: Blending::Off, blending_md: Blending::Off,
             blending_sms: Blending::Off, blending_gg: Blending::Off,
             blending_ngp: Blending::Off, blending_ws: Blending::Mix,
             blending_lynx: Blending::Off, blending_pokemini: Blending::Off,
+            blending_pico8: Blending::Off,
+            blending_neogeo: Blending::Off, blending_pce: Blending::Off,
             lcd_effect_gba: LcdEffect::Off, lcd_effect_gbc: LcdEffect::Off, lcd_effect_gb: LcdEffect::Off,
             lcd_effect_gg: LcdEffect::Off, lcd_effect_ngp: LcdEffect::Off,
             lcd_effect_ws: LcdEffect::Off, lcd_effect_lynx: LcdEffect::Off,
@@ -1093,11 +1185,11 @@ impl Settings {
                 if !Shader::DMG.contains(&s.shader_gb) { s.shader_gb = Shader::Off; }
                 if !Shader::GBC.contains(&s.shader_gbc) { s.shader_gbc = Shader::Off; }
                 for shader in [&mut s.shader_nes, &mut s.shader_snes, &mut s.shader_md,
-                    &mut s.shader_sms] {
+                    &mut s.shader_sms, &mut s.shader_neogeo, &mut s.shader_pce] {
                     if !Shader::HOME.contains(shader) { *shader = Shader::ZfastCrt; }
                 }
                 use slot_store::Platform as P;
-                for platform in [P::Gg, P::Ngp, P::Ws, P::Lynx, P::Pokemini] {
+                for platform in [P::Gg, P::Ngp, P::Ws, P::Lynx, P::Pokemini, P::Pico8] {
                     if !Shader::list_3_0(platform).contains(&s.shader_for(platform)) {
                         s.set_shader_for(platform, Shader::Off);
                     }
@@ -1316,6 +1408,9 @@ impl Settings {
             slot_store::Platform::Ws=>self.shader_ws,
             slot_store::Platform::Lynx=>self.shader_lynx,
             slot_store::Platform::Pokemini=>self.shader_pokemini,
+            slot_store::Platform::Pico8=>self.shader_pico8,
+            slot_store::Platform::NeoGeo=>self.shader_neogeo,
+            slot_store::Platform::Pce=>self.shader_pce,
         }
     }
     pub fn set_shader_for(&mut self,platform:slot_store::Platform,shader:Shader) {
@@ -1332,11 +1427,38 @@ impl Settings {
             slot_store::Platform::Ws=>self.shader_ws=shader,
             slot_store::Platform::Lynx=>self.shader_lynx=shader,
             slot_store::Platform::Pokemini=>self.shader_pokemini=shader,
+            slot_store::Platform::Pico8=>self.shader_pico8=shader,
+            slot_store::Platform::NeoGeo=>self.shader_neogeo=shader,
+            slot_store::Platform::Pce=>self.shader_pce=shader,
         }
     }
     /// The Shader row's key of a home console (47 NES, 48 SNES, 49 MD,
     /// 110 Master System, 111 Game Gear, 115 Neo Geo Pocket, 116 WonderSwan,
     /// 120 Lynx, 121 Pokemon mini).
+    /// A home console's Vignette (`curve` false) or Curvature row key.
+    pub fn crt_key(platform: slot_store::Platform, curve: bool) -> Option<usize> {
+        let at = CRT_PLATFORMS.iter().position(|p| *p == platform)?;
+        Some(if curve { CURVATURE_NES_KEY } else { VIGNETTE_NES_KEY } + at)
+    }
+    pub fn crt_platform(key: usize) -> Option<(slot_store::Platform, bool)> {
+        match key {
+            VIGNETTE_NES_KEY..=CURVATURE_PCE_KEY => {
+                let at = key - VIGNETTE_NES_KEY;
+                Some((CRT_PLATFORMS[at % 6], at >= 6))
+            }
+            _ => None,
+        }
+    }
+    /// Vignette or Curvature's saved code (crt_level reads it).
+    pub fn crt_look(&self, platform: slot_store::Platform, curve: bool) -> u8 {
+        let Some(at) = CRT_PLATFORMS.iter().position(|p| *p == platform) else { return 0 };
+        (if curve { self.crt_curvature[at] } else { self.crt_vignette[at] }).min(20)
+    }
+    pub fn set_crt_look(&mut self, platform: slot_store::Platform, curve: bool, value: u8) {
+        let Some(at) = CRT_PLATFORMS.iter().position(|p| *p == platform) else { return };
+        let value = value.min(20);
+        if curve { self.crt_curvature[at] = value } else { self.crt_vignette[at] = value }
+    }
     pub fn home_shader_key(platform:slot_store::Platform)->Option<usize> {
         match platform {
             slot_store::Platform::Nes=>Some(47),
@@ -1348,7 +1470,31 @@ impl Settings {
             slot_store::Platform::Ws=>Some(SHADER_WS_KEY),
             slot_store::Platform::Lynx=>Some(SHADER_LYNX_KEY),
             slot_store::Platform::Pokemini=>Some(SHADER_POKEMINI_KEY),
+            slot_store::Platform::Pico8=>Some(SHADER_PICO8_KEY),
+            slot_store::Platform::NeoGeo=>Some(SHADER_NEOGEO_KEY),
+            slot_store::Platform::Pce=>Some(SHADER_PCE_KEY),
             _=>None,
+        }
+    }
+    /// What a game played on PokeDaisy starts from (Siham 2026-11-27,
+    /// from her KPA's pages): Simpletex on the Game Boy and Game Boy Color,
+    /// LCD3x on the GBA, Pixel Transparency, no Frame Blending nor Color
+    /// Correction, the Game Boy's palette on. What the game is given in its
+    /// own pause menu stays its own; Settings > Systems is the other cores'.
+    pub fn apply_pokedaisy_defaults(&mut self, platform: slot_store::Platform) {
+        use slot_store::Platform::*;
+        match platform {
+            Gb => { self.shader_gb = Shader::Simpletex; self.gb_palettes = true; }
+            Gbc => self.shader_gbc = Shader::Simpletex,
+            Gba => self.shader_gba = Shader::Lcd3x,
+            _ => return,
+        }
+        self.set_lcd_effect_for(platform, POKEDAISY_LCD_EFFECT);
+        self.set_colour_for(platform, false);
+        match platform {
+            Gb => self.blending_gb = Blending::Off,
+            Gbc => self.blending_gbc = Blending::Off,
+            _ => self.blending_gba = Blending::Off,
         }
     }
     pub fn colour_for(&self,platform:slot_store::Platform)->bool {
@@ -1367,7 +1513,9 @@ impl Settings {
         match platform { Gba => 60, Gbc => 61, Gb => 62, Nes => 63, Snes => 64, Md => 65,
             Sms => BLENDING_SMS_KEY, Gg => BLENDING_GG_KEY,
             Ngp => BLENDING_NGP_KEY, Ws => BLENDING_WS_KEY,
-            Lynx => BLENDING_LYNX_KEY, Pokemini => BLENDING_POKEMINI_KEY }
+            Lynx => BLENDING_LYNX_KEY, Pokemini => BLENDING_POKEMINI_KEY,
+            Pico8 => BLENDING_PICO8_KEY,
+            NeoGeo => BLENDING_NEOGEO_KEY, Pce => BLENDING_PCE_KEY }
     }
 
     /// The system a Frame Blending key belongs to.
@@ -1383,6 +1531,8 @@ impl Settings {
             Sms => &mut self.blending_sms, Gg => &mut self.blending_gg,
             Ngp => &mut self.blending_ngp, Ws => &mut self.blending_ws,
             Lynx => &mut self.blending_lynx, Pokemini => &mut self.blending_pokemini,
+            Pico8 => &mut self.blending_pico8,
+            NeoGeo => &mut self.blending_neogeo, Pce => &mut self.blending_pce,
         }
     }
 
@@ -1443,6 +1593,8 @@ impl Settings {
             Sms => self.blending_sms, Gg => self.blending_gg,
             Ngp => self.blending_ngp, Ws => self.blending_ws,
             Lynx => self.blending_lynx, Pokemini => self.blending_pokemini,
+            Pico8 => self.blending_pico8,
+            NeoGeo => self.blending_neogeo, Pce => self.blending_pce,
         }
     }
 
@@ -1484,6 +1636,9 @@ impl Settings {
             slot_store::Platform::Ws=>self.bezel_ws,
             slot_store::Platform::Lynx=>self.bezel_lynx,
             slot_store::Platform::Pokemini=>self.bezel_pokemini,
+            slot_store::Platform::Pico8=>self.bezel_pico8,
+            slot_store::Platform::NeoGeo=>self.bezel_neogeo,
+            slot_store::Platform::Pce=>self.bezel_pce,
         }
     }
     pub fn set_bezel_for(&mut self,platform:slot_store::Platform,value:Bezel) {
@@ -1500,6 +1655,9 @@ impl Settings {
             slot_store::Platform::Ws=>self.bezel_ws=value,
             slot_store::Platform::Lynx=>self.bezel_lynx=value,
             slot_store::Platform::Pokemini=>self.bezel_pokemini=value,
+            slot_store::Platform::Pico8=>self.bezel_pico8=value,
+            slot_store::Platform::NeoGeo=>self.bezel_neogeo=value,
+            slot_store::Platform::Pce=>self.bezel_pce=value,
         }
     }
     /// The Bezel row's settings key for each system.
@@ -1512,6 +1670,9 @@ impl Settings {
             slot_store::Platform::Ngp=>BEZEL_NGP_KEY, slot_store::Platform::Ws=>BEZEL_WS_KEY,
             slot_store::Platform::Lynx=>BEZEL_LYNX_KEY,
             slot_store::Platform::Pokemini=>BEZEL_POKEMINI_KEY,
+            slot_store::Platform::Pico8=>BEZEL_PICO8_KEY,
+            slot_store::Platform::NeoGeo=>BEZEL_NEOGEO_KEY,
+            slot_store::Platform::Pce=>BEZEL_PCE_KEY,
         }
     }
     /// Once per handheld: a 3.0 system whose overlay would only have thin
@@ -1526,6 +1687,22 @@ impl Settings {
             }
         }
         self.own_bezels_room = true;
+    }
+    /// Once per handheld (3.2): the Master System takes Watomsk's overlay
+    /// in place of slot.'s own, and the Neo Geo, PC Engine and Master
+    /// System overlays whose bars are thin on this screen start OFF.
+    pub fn bezels_3_2_by_room(&mut self, panel: (u32, u32)) {
+        if self.bezels_3_2 { return; }
+        use slot_store::Platform as P;
+        if self.bezel_sms == Bezel::MasterSystem { self.bezel_sms = Bezel::WatomskMasterSystem; }
+        for platform in [P::NeoGeo, P::Pce, P::Sms] {
+            let bezel = self.bezel_for(platform);
+            if bezel != Bezel::None
+                && crate::video_mode::home_room(bezel, platform, panel) < crate::video_mode::OWN_ROOM_ON {
+                self.set_bezel_for(platform, Bezel::None);
+            }
+        }
+        self.bezels_3_2 = true;
     }
     /// The system a Bezel row's key belongs to.
     pub fn bezel_platform(key:usize)->Option<slot_store::Platform> {
@@ -1552,7 +1729,8 @@ impl Settings {
                 !self.colour_correction_gb),
             21 => self.shader_gbc=self.shader_gbc.step(&Shader::GBC,right),
             60..=65 | BLENDING_SMS_KEY | BLENDING_GG_KEY | BLENDING_NGP_KEY | BLENDING_WS_KEY
-            | BLENDING_LYNX_KEY | BLENDING_POKEMINI_KEY => {
+            | BLENDING_LYNX_KEY | BLENDING_POKEMINI_KEY | BLENDING_PICO8_KEY
+            | BLENDING_NEOGEO_KEY | BLENDING_PCE_KEY => {
                 let Some(platform) = Self::blending_platform(key) else { return false };
                 let blending = self.blending_mut(platform);
                 *blending = blending.step(right);
@@ -1594,7 +1772,7 @@ impl Settings {
             WS_AUDIO_FILTER_KEY => self.ws_audio_filter = !self.ws_audio_filter,
             WS_LANGUAGE_KEY => self.ws_language = step_index(self.ws_language, 2, right),
             POKEMINI_SHAKE_KEY => self.pokemini_no_shake = !self.pokemini_no_shake,
-            BEZEL_SMS_KEY..=BEZEL_POKEMINI_KEY => {
+            BEZEL_SMS_KEY..=BEZEL_POKEMINI_KEY | BEZEL_NEOGEO_KEY | BEZEL_PCE_KEY | BEZEL_PICO8_KEY => {
                 let Some(platform) = Self::bezel_platform(key) else { return false };
                 self.step_bezel(platform,right);
             }
@@ -1607,6 +1785,17 @@ impl Settings {
             SHADER_WS_KEY => self.shader_ws=self.shader_ws.step(&Shader::LCD,right),
             SHADER_LYNX_KEY => self.shader_lynx=self.shader_lynx.step(&Shader::LCD,right),
             SHADER_POKEMINI_KEY => self.shader_pokemini=self.shader_pokemini.step(&Shader::POKEMINI,right),
+            SHADER_PICO8_KEY => self.shader_pico8=self.shader_pico8.step(&Shader::LCD,right),
+            SHADER_NEOGEO_KEY => self.shader_neogeo=self.shader_neogeo.step(&Shader::HOME,right),
+            SHADER_PCE_KEY => self.shader_pce=self.shader_pce.step(&Shader::HOME,right),
+            NEOGEO_BIOS_KEY => self.neogeo_bios = step_index(self.neogeo_bios, 4, right),
+            NEOGEO_REGION_KEY => self.neogeo_region = step_index(self.neogeo_region, 3, right),
+            PCE_PAD_KEY => self.pce_six_buttons = !self.pce_six_buttons,
+            VIGNETTE_NES_KEY..=CURVATURE_PCE_KEY => {
+                let Some((platform, curve)) = Self::crt_platform(key) else { return false };
+                let next = step_crt_level(crt_level(self.crt_look(platform, curve)), right);
+                self.set_crt_look(platform, curve, crt_code(next));
+            }
             3 => step_palette(&mut self.gb_palettes, &mut self.gb_palette, right),
             4 => {
                 let at = SPEEDS.iter().position(|x| *x == self.ff_speed).unwrap_or(0);
@@ -1711,6 +1900,36 @@ pub const LCD_EFFECT_GG_KEY: usize = 145;
 pub const LCD_EFFECT_NGP_KEY: usize = 146;
 pub const LCD_EFFECT_WS_KEY: usize = 147;
 pub const LCD_EFFECT_LYNX_KEY: usize = 148;
+/// PICO-8's Shader and Frame Blending rows; its Bezel key never shows (no
+/// overlay), but every system has one.
+pub const SHADER_PICO8_KEY: usize = 149;
+pub const BLENDING_PICO8_KEY: usize = 150;
+pub const BEZEL_PICO8_KEY: usize = 151;
+/// Settings > Systems > PICO-8 > Default Core: fake-08 or your own PICO-8.
+pub const CORE_PICO8_KEY: usize = 152;
+/// The Neo Geo and the PC Engine (3.2.0): the PC Engine's Default Core
+/// (the Neo Geo's file decides), Shader, Frame Blending, Bezel (no overlay
+/// yet, but every system has one), and the Neo Geo's BIOS.
+pub const CORE_PCE_KEY: usize = 153;
+pub const SHADER_NEOGEO_KEY: usize = 154;
+pub const SHADER_PCE_KEY: usize = 155;
+pub const BLENDING_NEOGEO_KEY: usize = 156;
+pub const BLENDING_PCE_KEY: usize = 157;
+pub const BEZEL_NEOGEO_KEY: usize = 158;
+pub const BEZEL_PCE_KEY: usize = 159;
+pub const NEOGEO_BIOS_KEY: usize = 162;
+/// The Neo Geo's Region and the PC Engine's Pad (3.2.0).
+pub const NEOGEO_REGION_KEY: usize = 163;
+pub const PCE_PAD_KEY: usize = 164;
+/// Vignette of NES, SNES, Mega Drive, Master System, Neo Geo, PC Engine
+/// (CRT_PLATFORMS order), then their Curvature.
+pub const VIGNETTE_NES_KEY: usize = 165;
+pub const CURVATURE_NES_KEY: usize = 171;
+pub const CURVATURE_PCE_KEY: usize = 176;
+/// The home consoles whose picture takes Vignette and Curvature.
+pub const CRT_PLATFORMS: [slot_store::Platform; 6] = [slot_store::Platform::Nes,
+    slot_store::Platform::Snes, slot_store::Platform::Md, slot_store::Platform::Sms,
+    slot_store::Platform::NeoGeo, slot_store::Platform::Pce];
 
 /// Beetle Cygne's palettes for black-and-white WonderSwan games: its own
 /// grey first, then the three consoles' screens.
@@ -1743,13 +1962,17 @@ pub struct CoreExtras {
     pub nes_audio_filter: bool,
     pub md_fm_nuked: bool,
     pub ws_audio_filter: bool,
+    pub neogeo_bios: u8,
+    pub neogeo_region: u8,
+    pub pce_six_buttons: bool,
 }
 pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(CoreExtras {
     no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
     ws_palette: 0, pokemini_filter: 0, pokemini_palette: 0, pokemini_lcd_mode: 0,
     hide_left_bar_sms: false, fm_off_sms: false, ws_language: 0, pokemini_no_shake: false,
     hide_left_bar_nes: false,
-    nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false });
+    nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false, neogeo_bios: 0,
+    neogeo_region: 0, pce_six_buttons: false });
 
 impl CoreExtras {
     pub fn of(s: &Settings) -> Self {
@@ -1761,7 +1984,8 @@ impl CoreExtras {
             hide_left_bar_nes: s.hide_left_bar_nes,
             nes_audio_filter: s.nes_audio_filter,
             md_fm_nuked: s.md_fm_nuked,
-            ws_audio_filter: s.ws_audio_filter }
+            ws_audio_filter: s.ws_audio_filter, neogeo_bios: s.neogeo_bios,
+            neogeo_region: s.neogeo_region, pce_six_buttons: s.pce_six_buttons }
     }
     pub fn store(s: &Settings) {
         POKEMINI_LCD_FILTER.store(s.pokemini_lcd_filter, std::sync::atomic::Ordering::Release);
@@ -1819,8 +2043,37 @@ impl CoreExtras {
                 ("pokemini_lcdmode", pick(&POKEMINI_LCD_MODES, self.pokemini_lcd_mode)),
                 ("pokemini_screen_shake_lv", if self.pokemini_no_shake { "0" } else { "3" }),
             ],
+            // The Neo Geo's Region: FinalBurn Neo's is its BIOS (game.rs).
+            (Platform::NeoGeo, Core::Geolith) =>
+                vec![("geolith_region", pick(&["eu", "us", "jp"], self.neogeo_region))],
+            (Platform::Pce, Core::BeetlePceFast) => {
+                let pad = if self.pce_six_buttons { "6 Buttons" } else { "2 Buttons" };
+                vec![("pce_fast_default_joypad_type_p1", pad), ("pce_fast_default_joypad_type_p2", pad)]
+            }
+            (Platform::Pce, Core::BeetlePce) => {
+                let pad = if self.pce_six_buttons { "6 Buttons" } else { "2 Buttons" };
+                vec![("pce_default_joypad_type_p1", pad), ("pce_default_joypad_type_p2", pad)]
+            }
             _ => Vec::new(),
         }
+    }
+}
+
+/// FinalBurn Neo's Neo-Geo mode for a BIOS choice (0 Auto, 1 AES, 2 MVS,
+/// 3 Universe BIOS) and Region (0 Europe, 1 USA, 2 Japan). FinalBurn Neo
+/// has no American AES BIOS: the AES in English is its Europe/Asia one.
+/// Auto without aes.zip keeps the set's own BIOS switch in Europe, as
+/// before, else the MVS of that region.
+pub fn fbneo_neogeo_mode(bios: u8, region: u8, aes: bool) -> &'static str {
+    let aes_mode = if region == 2 { "AES_JAP" } else { "AES_EUR" };
+    let mvs_mode = match region { 1 => "MVS_USA", 2 => "MVS_JAP", _ => "MVS_EUR" };
+    match bios {
+        0 if aes => aes_mode,
+        0 if region == 0 => "DIPSWITCH",
+        0 => mvs_mode,
+        1 => aes_mode,
+        2 => mvs_mode,
+        _ => "UNIBIOS",
     }
 }
 
@@ -1832,6 +2085,37 @@ pub fn pokemini_lcd_filter_option(choice: u8) -> &'static str {
 /// RG Rotate closed: seconds before it dims, then before it sleeps (0 never).
 pub const ROTATE_DIM_S: [u16; 4] = [5, 10, 15, 30];
 pub const ROTATE_SLEEP_S: [u16; 5] = [30, 60, 120, 300, 0];
+
+/// A Vignette or Curvature code's place on its line: 0 off, -1..-10
+/// GDV Mini Ultra's (codes 1-10, as saved before 3.2), +1..+10
+/// crt-royale's (codes 11-20).
+pub fn crt_level(code: u8) -> i8 {
+    match code.min(20) {
+        0 => 0,
+        c @ 1..=10 => -(c as i8),
+        c => c as i8 - 10,
+    }
+}
+
+pub fn crt_code(level: i8) -> u8 {
+    match level.clamp(-10, 10) {
+        0 => 0,
+        l if l < 0 => (-l) as u8,
+        l => l as u8 + 10,
+    }
+}
+
+/// One step along the line, round: -10 .. OFF .. +10, Vignette and
+/// Curvature alike (Curvature's crt-royale side, 3.2.0).
+fn step_crt_level(level: i8, right: bool) -> i8 {
+    let level = level.clamp(-10, 10);
+    match (right, level) {
+        (true, 10) => -10,
+        (false, -10) => 10,
+        (true, l) => l + 1,
+        (false, l) => l - 1,
+    }
+}
 
 /// The next of `count` choices, round.
 fn step_index(value: u8, count: u8, right: bool) -> u8 {
@@ -1929,6 +2213,80 @@ mod device_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neo_geo_region_pce_pad_vignette_and_curvature() {
+        use slot_store::{Core, Platform as P};
+        let mut s = Settings::default();
+        assert_eq!((s.neogeo_region, s.pce_six_buttons), (0, false));
+        assert!(s.change(NEOGEO_REGION_KEY, true) && s.neogeo_region == 1);
+        assert!(s.change(NEOGEO_REGION_KEY, true) && s.change(NEOGEO_REGION_KEY, true) && s.neogeo_region == 0);
+        assert!(s.change(PCE_PAD_KEY, true) && s.pce_six_buttons);
+        let extras = CoreExtras::of(&s);
+        assert_eq!(extras.options(P::Pce, Core::BeetlePceFast)[0], ("pce_fast_default_joypad_type_p1", "6 Buttons"));
+        assert_eq!(extras.options(P::Pce, Core::BeetlePce)[1], ("pce_default_joypad_type_p2", "6 Buttons"));
+        assert_eq!(extras.options(P::NeoGeo, Core::Geolith), vec![("geolith_region", "eu")]);
+        // FinalBurn Neo: its Region is its BIOS.
+        assert_eq!(fbneo_neogeo_mode(0, 0, false), "DIPSWITCH");
+        assert_eq!(fbneo_neogeo_mode(0, 1, false), "MVS_USA");
+        assert_eq!(fbneo_neogeo_mode(0, 2, true), "AES_JAP");
+        assert_eq!(fbneo_neogeo_mode(1, 1, true), "AES_EUR");
+        assert_eq!(fbneo_neogeo_mode(2, 2, true), "MVS_JAP");
+        assert_eq!(fbneo_neogeo_mode(3, 1, true), "UNIBIOS");
+        // Vignette and Curvature: one line each, -10 (GDV / crt-pi) .. OFF ..
+        // +10 (crt-royale), round. Per system.
+        for platform in CRT_PLATFORMS {
+            for curve in [false, true] {
+                let key = Settings::crt_key(platform, curve).unwrap();
+                let level = |s: &Settings| crt_level(s.crt_look(platform, curve));
+                assert_eq!(Settings::crt_platform(key), Some((platform, curve)));
+                assert_eq!(level(&s), 0);
+                assert!(s.change(key, false) && level(&s) == -1);
+                assert_eq!(s.crt_look(platform, curve), 1, "GDV keeps its pre-3.2 code");
+                assert!(s.change(key, true) && level(&s) == 0);
+                assert!(s.change(key, true) && level(&s) == 1);
+                assert_eq!(s.crt_look(platform, curve), 11);
+                for _ in 0..9 { s.change(key, true); }
+                assert_eq!(level(&s), 10);
+                assert!(s.change(key, true) && level(&s) == -10);
+                assert!(s.change(key, false) && level(&s) == 10);
+                s.set_crt_look(platform, curve, 0);
+            }
+        }
+        for code in 0..=20 { assert_eq!(crt_code(crt_level(code)), code); }
+        assert_eq!(Settings::crt_key(P::Gba, false), None);
+        s.set_crt_look(P::Snes, true, 3);
+        assert_eq!((s.crt_look(P::Snes, true), s.crt_look(P::Nes, true), s.crt_look(P::Snes, false)), (3, 0, 0));
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.crt_curvature, s.crt_curvature);
+    }
+
+    #[test]
+    fn watomsk_master_system_by_default_and_thin_3_2_overlays_start_off() {
+        use slot_store::Platform as P;
+        let fresh = Settings::default();
+        assert_eq!((fresh.bezel_sms, fresh.bezel_neogeo, fresh.bezel_pce),
+            (Bezel::WatomskMasterSystem, Bezel::NeoGeo, Bezel::PceAuto));
+        // An older handheld: slot.'s own SMS overlay moves to Watomsk's.
+        let mut wide = Settings { bezel_sms: Bezel::MasterSystem, ..Settings::default() };
+        wide.bezels_3_2_by_room((1920, 1080));
+        assert_eq!((wide.bezel_sms, wide.bezel_neogeo, wide.bezel_pce),
+            (Bezel::WatomskMasterSystem, Bezel::NeoGeo, Bezel::PceAuto));
+        // On 3:2 the bars are thin: offered, but OFF at start, once.
+        let mut kpa = Settings::default();
+        kpa.bezels_3_2_by_room((960, 640));
+        for p in [P::Sms, P::NeoGeo, P::Pce] { assert_eq!(kpa.bezel_for(p), Bezel::None, "{p:?}"); }
+        kpa.set_bezel_for(P::NeoGeo, Bezel::NeoGeo);
+        kpa.bezels_3_2_by_room((960, 640));
+        assert_eq!(kpa.bezel_for(P::NeoGeo), Bezel::NeoGeo, "her choice stays");
+        // The RG Rotate: under the picture.
+        let mut square = Settings::default();
+        square.bezels_3_2_by_room((720, 720));
+        assert_eq!((square.bezel_neogeo, square.bezel_pce), (Bezel::NeoGeo, Bezel::PceAuto));
+        // Every Watomsk variant is a choice.
+        assert_eq!(Bezel::list(P::Pce), &[Bezel::None, Bezel::PceAuto, Bezel::PcEngine, Bezel::TurboGrafx]);
+        assert_eq!(Bezel::list(P::Sms), &[Bezel::None, Bezel::WatomskMasterSystem, Bezel::MasterSystem]);
+    }
 
     #[test]
     fn clock_formats_midnight_noon_and_day_boundaries() {
@@ -2873,6 +3231,29 @@ mod tests {
         assert_eq!(s.shader_gba, Shader::Off);
         assert_eq!(s.gb_palette, 1);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pokedaisy_games_start_from_sihams_values() {
+        use slot_store::Platform::*;
+        let mut s = Settings::first_install_defaults();
+        s.shader_gb = Shader::Lcd3x;
+        s.blending_gbc = Blending::Mix;
+        s.colour_correction_gba = true;
+        s.lcd_effect_gba = LcdEffect::Sunlight;
+        for platform in [Gb, Gbc, Gba] { s.apply_pokedaisy_defaults(platform); }
+        assert_eq!((s.shader_gb, s.shader_gbc, s.shader_gba), (Shader::Simpletex, Shader::Simpletex, Shader::Lcd3x));
+        for platform in [Gb, Gbc, Gba] {
+            assert_eq!(s.lcd_effect_for(platform), LcdEffect::Transparency);
+            assert_eq!(s.blending_for(platform), Blending::Off);
+            assert!(!s.colour_for(platform));
+        }
+        assert!(s.gb_palettes);
+        assert_eq!(s.gb_palette, GB_PALETTE_TWB64_GAME_COM);
+        // Another system is left as it is.
+        let before = s.shader_nes;
+        s.apply_pokedaisy_defaults(Nes);
+        assert_eq!(s.shader_nes, before);
     }
 
     #[test]

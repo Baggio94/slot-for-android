@@ -29,7 +29,15 @@ internal object SlotArtSet {
     private const val MAX_INDEX = 16 * 1024 * 1024
     private const val MAX_FILE = 6 * 1024 * 1024
     private val filePath = Regex("files/[0-9a-f]{2}/[0-9a-f]{40}\\.(png|webp|jpg)")
-    private val platforms = Systems.PLATFORMS.flatMap { Systems.artKeys(it) }.toSet()
+    /** The hack labels' indexes (HackLabels), read like a platform's. */
+    private const val HACKS = "HACKS"
+    private const val HACK_NAMES = "HACKS.names"
+    private const val HACK_PLATFORMS = "HACKS.platforms"
+    private val hackIndexes = listOf(HACKS, HACK_NAMES, HACK_PLATFORMS)
+    // Every shelf with a label base: PICO-8's labels are its carts' own
+    // pictures, so the art set has no PICO8 index to ask for.
+    private val platforms = Systems.PLATFORMS.filter { it != Systems.PICO8 }
+        .flatMap { Systems.artKeys(it) }.toSet() + hackIndexes
 
     class Entry(val type: String, val region: String, val file: String) {
         val url: String get() = BASE + file
@@ -53,7 +61,8 @@ internal object SlotArtSet {
     @Synchronized
     fun entries(context: Context, platform: String, crc: String): List<Entry>? {
         val list = Systems.artKeys(platform).firstNotNullOfOrNull { key ->
-            index(context, key)?.optJSONArray(crc.uppercase())
+            // The Neo Geo's are keyed by set name, in lower case.
+            index(context, key)?.let { it.optJSONArray(crc.uppercase()) ?: it.optJSONArray(crc.lowercase()) }
         } ?: return null
         return (0 until list.length()).mapNotNull { i ->
             val e = list.optJSONArray(i) ?: return@mapNotNull null
@@ -61,6 +70,43 @@ internal object SlotArtSet {
             if (e.length() < 3 || !filePath.matches(file)) null
             else Entry(e.optString(0), e.optString(1), file)
         }
+    }
+
+    /** The label of the ROM hack a Game Boy family file names (HackLabels),
+     *  with the hack's key, or null. */
+    @Synchronized
+    fun hackLabel(context: Context, platform: String, fileName: String): Pair<String, Entry>? {
+        if (platform !in setOf(Systems.GB, Systems.GBC, Systems.GBA) || fileName.isBlank()) return null
+        val names = index(context, HACK_NAMES) ?: return null
+        val systems = index(context, HACK_PLATFORMS) ?: return null
+        val titles = HashMap<String, String>()
+        for (key in names.keys()) {
+            if (HackLabels.fits(platform, systems.optString(key))) titles[key] = names.optString(key)
+        }
+        val key = HackLabels.keyOf(fileName, titles) ?: return null
+        val list = index(context, HACKS)?.optJSONArray(key) ?: return null
+        val e = list.optJSONArray(0) ?: return null
+        val file = e.optString(2)
+        if (e.length() < 3 || !filePath.matches(file)) return null
+        return key to Entry(e.optString(0), e.optString(1), file)
+    }
+
+    /** A Neo Geo set's own name, else the set it is a clone of as FinalBurn
+     *  Neo names clones (the parent's name and a letter or two: mslugh is
+     *  mslug's), as the set knows it: the longest such name it lists. */
+    @Synchronized
+    fun neoGeoSet(context: Context, stem: String): String? {
+        val name = stem.lowercase(java.util.Locale.ROOT)
+        if (entries(context, Systems.NEOGEO, name) != null) return name
+        return parentSet(name) { entries(context, Systems.NEOGEO, it) != null }
+    }
+
+    internal fun parentSet(name: String, known: (String) -> Boolean): String? {
+        for (end in name.length - 1 downTo maxOf(3, name.length - 3)) {
+            val parent = name.substring(0, end)
+            if (known(parent)) return parent
+        }
+        return null
     }
 
     /** Whether the set's index for a platform could be read (fresh or
@@ -92,14 +138,17 @@ internal object SlotArtSet {
             }
             return shouldContinue()
         }
-        if (!batch(relevant.flatMap { Systems.artKeys(it) }.distinct()) { index(context, it, 0L) }) return false
+        val keys = relevant.flatMap { Systems.artKeys(it) } +
+            if (relevant.any { it in setOf(Systems.GB, Systems.GBC, Systems.GBA) }) hackIndexes else emptyList()
+        if (!batch(keys.distinct()) { index(context, it, 0L) }) return false
         return batch(relevant.toList()) { writeNames(context, it, 0L) }
     }
 
     @Synchronized
     fun hasFreshIndexes(context: Context, shelves: List<String>): Boolean {
         val now = System.currentTimeMillis()
-        return shelves.none { failedNames.containsKey(it) } && shelves.flatMap { Systems.artKeys(it) }.distinct().all { key ->
+        return shelves.none { failedNames.containsKey(it) } && shelves.flatMap { Systems.artKeys(it) }
+                .filter { it in platforms }.distinct().all { key ->
             !failedIndexes.containsKey(key) && loaded[key]?.let { now - it.at in 0 until INDEX_FRESH_MS } == true
         }
     }

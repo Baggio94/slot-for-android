@@ -4,7 +4,8 @@
 //! on, slow down and settle on a cart with the D-pad's own spring. A tap on
 //! the cart in the middle inserts it, as A does, and so does pulling it
 //! down; a tap on a cart beside it brings that one to the middle. Touch only works on the carousel itself:
-//! never in a game, a menu, or with the RG Rotate closed.
+//! never in a menu or with the RG Rotate closed, and in a game only on
+//! PokeDaisy, which reads it as its own app's touchscreen.
 //!
 //! Pushing the middle cart up opens its core picker, where a tap on a core
 //! chooses it and a tap anywhere else closes it; holding a finger still on a
@@ -98,6 +99,12 @@ pub(super) fn speed_of(samples: &VecDeque<(i64, f32)>, now: i64) -> f32 {
     if dt <= 0.0 { 0.0 } else { (last_x - first.1) / dt }
 }
 
+/// 0 to 1 across the picture as libretro's pointer reads it: -0x7fff to
+/// 0x7fff, the edge past it.
+pub(super) fn pointer_axis(at: f32) -> i16 {
+    ((at * 2.0 - 1.0).clamp(-1.0, 1.0) * 32767.0).round() as i16
+}
+
 /// A cart's (x, y, w, h) lifted by `lift` (0 to 1) of a long press.
 fn lifted_by([x, y, w, h]: [f32; 4], lift: f32) -> [f32; 4] {
     let grow = 1.0 + LIFT_GROW * lift;
@@ -130,6 +137,10 @@ impl Engine {
     /// time.
     pub(super) fn touch(&mut self, action: u8, x: f32, y: f32, ms: i64) {
         let (x, y) = (x * out_w() as f32, y * OUT_H as f32);
+        if self.game.is_some() {
+            self.game_touch(action, x, y);
+            return;
+        }
         if matches!(self.overlay, ShelfOverlay::Shelves { .. }) {
             if self.settings.touchscreen { self.shelves_touch(action, x, y, ms); }
             return;
@@ -279,6 +290,28 @@ impl Engine {
             && self.picker_auto_seat.is_none()
     }
 
+    /// In a game: PokeDaisy reads the finger on its picture (its HUD, its
+    /// companion's tabs and buttons), as the touchscreen of its own app.
+    /// Nothing else in a game takes touch; a menu over it lets go.
+    fn game_touch(&mut self, action: u8, x: f32, y: f32) {
+        let playing = self.settings.touchscreen && self.pokedaisy_running()
+            && matches!(self.overlay, ShelfOverlay::None)
+            && !self.lid_covered && self.lid_t <= 0.0;
+        let Some(session) = self.game.as_mut() else { return };
+        if session.core_kind() != Core::PokeDaisy { return; }
+        if !playing {
+            session.set_pointer(0, 0, false);
+            return;
+        }
+        // Where the picture is drawn (pokedaisy_fit: EXPAND and ZOOM as large
+        // as they fit, ORIGINAL at slot.'s screen size).
+        let [left, top, w, h] = self.gpu.game_rect()
+            .unwrap_or([0.0, 0.0, out_w() as f32, OUT_H as f32]);
+        if w <= 0.0 || h <= 0.0 { return; }
+        let (px, py) = (pointer_axis((x - left) / w), pointer_axis((y - top) / h));
+        session.set_pointer(px, py, matches!(action, DOWN | MOVE));
+    }
+
     /// A tap on the open core picker: on one of the board's two halves, that
     /// core (kept once its chip has hopped there; the one already in place
     /// closes it); anywhere else, closes it as B.
@@ -293,20 +326,26 @@ impl Engine {
         // The core whose chip is nearer the finger (beta41: the board's
         // halves sent a tap on the GBA's left chip to the right one), for
         // every board, from where its chips are drawn.
+        // A Pokemon game's board has PokeDaisy's chip too: three places.
         let zoom = layout.zoom(board);
-        let centre = |i: usize| {
-            let (cx, cy) = layout.at(board, layout.chip_u[i], layout.chip_v);
-            (cx + layout.chip.0 * zoom / 2.0, cy + layout.chip.1 * zoom / 2.0)
+        let places: Vec<((f32, f32), (f32, f32))> = match self.picker_three {
+            Some(three) => three.chip.iter().map(|at| (*at, three.size)).collect(),
+            None => (0..2).map(|i| ((layout.chip_u[i], layout.chip_v), layout.chip)).collect(),
         };
-        let distance = |(cx, cy): (f32, f32)| (x - cx).hypot(y - cy);
-        let left = distance(centre(0)) <= distance(centre(1));
-        let core = if left { picker.left() } else { picker.right() };
+        let distance = |((u, v), (w, h)): ((f32, f32), (f32, f32))| {
+            let (cx, cy) = layout.at(board, u, v);
+            (x - (cx + w * zoom / 2.0)).hypot(y - (cy + h * zoom / 2.0))
+        };
+        let nearest = (0..places.len())
+            .min_by(|a, b| distance(places[*a]).total_cmp(&distance(places[*b])))
+            .unwrap_or(0);
+        let core = picker.cores().get(nearest).copied().unwrap_or(picker.left());
         let Some(picker) = self.picker.as_mut() else { return };
         if !on_board || core == picker.seat() {
             picker.press(Press::Back, now);
             return;
         }
-        picker.press(if left { Press::Left } else { Press::Right }, now);
+        picker.press(Press::To(nearest), now);
         self.picker_auto_seat = Some(now + crate::core_picker::HOP_MS + SEAT_PAUSE_MS);
     }
 
@@ -340,6 +379,14 @@ mod tests {
 
     fn samples(points: &[(i64, f32)]) -> VecDeque<(i64, f32)> {
         points.iter().copied().collect()
+    }
+
+    #[test]
+    fn the_pointer_spans_the_picture() {
+        assert_eq!(pointer_axis(0.0), -32767);
+        assert_eq!(pointer_axis(0.5), 0);
+        assert_eq!(pointer_axis(1.0), 32767);
+        assert_eq!(pointer_axis(1.4), 32767);
     }
 
     #[test]

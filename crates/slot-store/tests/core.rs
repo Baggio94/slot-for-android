@@ -277,3 +277,51 @@ fn each_home_console_board_holds_its_two_cores() {
     }
     assert_eq!(Core::parse("genesis_plus_gx"), Some(Core::GenesisPlusGx));
 }
+
+#[test]
+fn pokedaisy_is_a_carts_pick_never_a_systems_default() {
+    let d = root_with(Some("Emerald = pokedaisy\nCrystal = pokedaisy\nMario = pokedaisy\n"));
+    std::fs::write(d.path().join("Config/default_core.ini"), "gba = pokedaisy\ngb = gambatte\n").unwrap();
+    assert_eq!(slot_store::default_core(d.path(), Platform::Gba), Core::Mgba);
+    assert_eq!(core_for_platform(d.path(), "Emerald", Platform::Gba), Core::PokeDaisy);
+    assert_eq!(core_for_platform(d.path(), "Crystal", Platform::Gbc), Core::PokeDaisy);
+    assert_eq!(core_for_platform(d.path(), "Mario", Platform::Snes), Core::Snes9x);
+    assert_eq!(core_for_platform(d.path(), "Tetris", Platform::Gb), Core::Gambatte);
+    assert_eq!(Core::PokeDaisy.socket(), 2);
+    assert_eq!(Core::parse("pokedaisy"), Some(Core::PokeDaisy));
+    assert!([Platform::Gb, Platform::Gbc, Platform::Gba].iter().all(|p| Core::PokeDaisy.runs(*p)));
+    assert!(!Core::PokeDaisy.runs(Platform::Nes));
+}
+
+#[test]
+fn pico8_has_fake08_then_the_players_own_pico8() {
+    use slot_store::{Core, Platform};
+    assert_eq!(Core::default_for(Platform::Pico8), Core::Fake08);
+    assert_eq!(Core::alternate_for(Platform::Pico8), Core::Pico8);
+    assert!(Core::Fake08.runs(Platform::Pico8) && !Core::Fake08.runs(Platform::Md));
+    assert_eq!(Core::parse("fake08"), Some(Core::Fake08));
+    assert_eq!(Core::parse("pico8"), Some(Core::Pico8));
+    assert_eq!(Core::Pico8.socket(), 1);
+}
+
+#[test]
+fn the_neo_geo_file_and_the_supergrafx_impose_their_core() {
+    use slot_store::{Core, Platform};
+    assert_eq!(Core::default_for(Platform::NeoGeo), Core::FbNeo);
+    assert_eq!(Core::alternate_for(Platform::NeoGeo), Core::Geolith);
+    assert_eq!(Core::imposed_by(Platform::NeoGeo, "ZIP"), Some(Core::FbNeo));
+    assert_eq!(Core::imposed_by(Platform::NeoGeo, "neo"), Some(Core::Geolith));
+    assert_eq!(Core::default_for(Platform::Pce), Core::BeetlePceFast);
+    assert_eq!(Core::alternate_for(Platform::Pce), Core::BeetlePce);
+    assert_eq!(Core::imposed_by(Platform::Pce, "sgx"), Some(Core::BeetlePce));
+    assert_eq!(Core::imposed_by(Platform::Pce, "pce"), None);
+    assert_eq!(Core::imposed_by(Platform::Md, "zip"), None);
+    // RetroArch's save folders.
+    assert_eq!(Core::FbNeo.text(), "FinalBurn Neo");
+    assert_eq!(Core::Geolith.text(), "Geolith");
+    assert_eq!(Core::BeetlePceFast.text(), "Beetle PCE Fast");
+    assert_eq!(Core::BeetlePce.text(), "Beetle PCE");
+    for core in [Core::FbNeo, Core::Geolith, Core::BeetlePceFast, Core::BeetlePce] {
+        assert_eq!(Core::parse(core.as_str()), Some(core));
+    }
+}

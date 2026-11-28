@@ -39,6 +39,9 @@ internal object Romm {
     private const val MAX_JSON = 32 * 1024 * 1024
     /** An in-game save: a few hundred KB at most (GBA 128 KB, N64 none). */
     private const val MAX_SAVE = 4 * 1024 * 1024
+    /** A BIOS from the server: a full neogeo.zip (every Universe BIOS) is
+     *  more than a save's 4 MB; BiosLibrary takes up to 16 MB. */
+    private const val MAX_FIRMWARE = 16 * 1024 * 1024
     private const val PAGE = 500
     /** Asked first; a viewer account only holds the read ones. */
     // collections.read: the account's favourites, for the page's filter.
@@ -71,6 +74,9 @@ internal object Romm {
         // One shelf, two consoles: a Color game goes to the Color's folder.
         "neo-geo-pocket-color", "ngpc" -> listOf("ngpc", "ngp")
         "wonderswan-color" -> listOf("wonderswancolor", "wonderswan")
+        // A SuperGrafx game goes to its own folder, where the scan knows it
+        // as one (Beetle PCE), whatever its file's extension.
+        "supergrafx" -> listOf("supergrafx")
         else -> (Systems.row(platform) ?: Systems.row(Systems.MD))!!.folders
     }
 
@@ -767,7 +773,7 @@ internal object Romm {
                 val name = file.lowercase(Locale.ROOT)
                 if (name !in left || name !in consoleNames) continue
                 val reply = authorizedRaw(context, "/api/firmware/$id/content/" +
-                    URLEncoder.encode(file, "UTF-8").replace("+", "%20"))
+                    URLEncoder.encode(file, "UTF-8").replace("+", "%20"), MAX_FIRMWARE)
                 if (reply.code != 200) continue
                 if (BiosLibrary.addIfMissing(context, name, reply.body)) {
                     added += name
@@ -779,7 +785,7 @@ internal object Romm {
     }
 
     /** As `authorized`, for a file rather than JSON. */
-    private fun authorizedRaw(context: Context, path: String): Reply {
+    private fun authorizedRaw(context: Context, path: String, limit: Int = MAX_SAVE): Reply {
         val account = account(context) ?: throw SignedOut()
         fun get(auth: String): Reply {
             val connection = open(account.server + path, "GET", auth)
@@ -787,7 +793,7 @@ internal object Romm {
             try {
                 val code = connection.responseCode
                 val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-                return Reply(code, read(stream, MAX_SAVE))
+                return Reply(code, read(stream, limit))
             } finally {
                 connection.disconnect()
             }

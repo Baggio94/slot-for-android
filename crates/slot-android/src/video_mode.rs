@@ -179,7 +179,7 @@ pub fn write_system_mode(root: &Path, platform: Platform, mode: VideoMode) -> st
 pub fn screen_fits(platform: Platform, panel: (u32, u32)) -> bool {
     // The handhelds' LCDs: the picture's own shape.
     let shape = if platform.handheld() || matches!(platform,
-        Platform::Gg | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini) {
+        Platform::Gg | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini | Platform::Pico8) {
         let (w, h) = platform.picture();
         w as f32 / h as f32
     } else {
@@ -217,8 +217,11 @@ pub fn home_same_picture(platform: Platform, aspect: f32, frame: (u32, u32), squ
     (a.0 - b.0).abs() < 0.5 && (a.1 - b.1).abs() < 0.5
 }
 
+/// The consoles a television showed: the Neo Geo as the Mega Drive, the
+/// PC Engine as the Super Nintendo (3.2.0).
 pub fn home_console(platform: Platform) -> bool {
-    matches!(platform, Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms)
+    matches!(platform, Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms
+        | Platform::NeoGeo | Platform::Pce)
 }
 
 /// Representative gameplay geometry for the system settings, before a core
@@ -264,7 +267,11 @@ pub fn default_mode(platform: Platform, panel: (u32, u32)) -> VideoMode {
 pub fn game_default_mode(platform: Platform, panel: (u32, u32), square: bool,
     frame: (u32, u32)) -> VideoMode
 {
-    if !home_console(platform) { return VideoMode::Aspect; }
+    // PICO-8's 128x128 starts at Integer: every pixel the same size.
+    if platform == Platform::Pico8 { return VideoMode::Actual; }
+    // Neo Geo games start at Original Ratio, the screen's full height
+    // (Siham 2026-11-28).
+    if !home_console(platform) || platform == Platform::NeoGeo { return VideoMode::Aspect; }
     let mut frame = if frame.0 == 0 || frame.1 == 0 {
         default_frame(platform, square)
     } else { frame };
@@ -294,7 +301,7 @@ fn narrow(panel: (u32, u32)) -> bool {
 /// is overscale (the next whole multiple up, a few pixels cut at the
 /// edges), then Original Ratio and Stretch (Siham, 2026-11-03).
 pub fn square_pixels(platform: Platform, panel: (u32, u32)) -> bool {
-    matches!(platform, Platform::Nes | Platform::Snes) && narrow(panel)
+    matches!(platform, Platform::Nes | Platform::Snes | Platform::Pce) && narrow(panel)
 }
 
 /// A frame 256 pixels wide (248 with the Master System's left bar hidden):
@@ -349,7 +356,11 @@ pub fn home_aspect(platform: Platform, core: f32, frame: (u32, u32), square: boo
         // columns left keep their width, the picture narrows.
         Platform::Nes | Platform::Sms if !square && (240..256).contains(&frame.0) =>
             4.0 / 3.0 * frame.0 as f32 / 256.0,
-        Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms if !square => 4.0 / 3.0,
+        // The Neo Geo games FinalBurn Neo shows 304 wide: 320's 4:3, its
+        // 8 columns each side cut (Geolith is given all 320).
+        Platform::NeoGeo if (288..320).contains(&frame.0) => 4.0 / 3.0 * frame.0 as f32 / 320.0,
+        Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms
+        | Platform::NeoGeo | Platform::Pce if !square => 4.0 / 3.0,
         Platform::Md | Platform::Sms => square_shape(platform, frame),
         // The Game Gear's LCD: its 160x144 pixels are square.
         Platform::Gg => 10.0 / 9.0,
@@ -366,7 +377,8 @@ pub fn home_aspect(platform: Platform, core: f32, frame: (u32, u32), square: boo
 /// WonderSwan game at 5x on the Retroid Pocket Classic, 4 lines cut).
 pub fn crop_limit(platform: Platform) -> f32 {
     match platform {
-        Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms => 8.0,
+        Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms
+        | Platform::NeoGeo | Platform::Pce => 8.0,
         _ => 4.0,
     }
 }
@@ -378,6 +390,8 @@ pub fn logical_frame(platform: Platform, frame: (u32, u32)) -> (u32, u32) {
         Platform::Pokemini => platform.picture(),
         Platform::Snes => (if frame.0 >= 400 { frame.0 / 2 } else { frame.0 },
             if frame.1 >= 400 { frame.1 / 2 } else { frame.1 }),
+        // The PC Engine's 512-wide modes: two samples a dot.
+        Platform::Pce => (if frame.0 >= 400 { frame.0 / 2 } else { frame.0 }, frame.1),
         _ => frame,
     }
 }
@@ -403,6 +417,35 @@ pub fn home_fit(platform: Platform, mode: VideoMode, aspect: f32, frame: (u32, u
     match mode {
         VideoMode::Actual => slot_gfx::Fit::SmartInteger(aspect, logical_frame(platform, frame), crop_limit(platform)),
         VideoMode::Aspect => slot_gfx::Fit::Aspect(aspect),
+        VideoMode::Stretch => slot_gfx::Fit::Stretch,
+    }
+}
+
+/// PokeDaisy's canvas: the game at a whole scale with the map rebuilt out
+/// to the panel's edges (EXPAND) and its companion drawn over it, already
+/// at the panel's shape. Shown as large as it fits, at its own shape.
+pub fn companion_fit(frame: (u32, u32)) -> slot_gfx::Fit {
+    let (w, h) = (frame.0.max(1) as f32, frame.1.max(1) as f32);
+    slot_gfx::Fit::Aspect(w / h)
+}
+
+/// PokeDaisy's canvas on the screen for a view. ORIGINAL's picture (the
+/// game's own frame, or the GBA's doubled for its quick menu) at slot.'s
+/// screen size, as mGBA's: Integer, Original Ratio or Stretch. EXPAND, ZOOM
+/// and the companion as large as they fit (companion_fit).
+pub fn pokedaisy_fit(view: crate::pokedaisy_view::View, platform: Platform, mode: VideoMode,
+    frame: (u32, u32)) -> slot_gfx::Fit {
+    let (gw, gh) = crate::pokedaisy_view::game_frame(platform);
+    let own = frame.0 >= gw && frame.0 % gw == 0 && frame.1 % gh == 0 && frame.0 / gw == frame.1 / gh;
+    // Before the game can EXPAND (its boot, intro and title screens) the core
+    // hands over the game's own frame: shown as ORIGINAL shows it.
+    let whole = view == crate::pokedaisy_view::View::Original || frame == (gw, gh);
+    if !whole || !own {
+        return companion_fit(frame);
+    }
+    match mode {
+        VideoMode::Actual => slot_gfx::Fit::Integer(0.0),
+        VideoMode::Aspect => slot_gfx::Fit::Aspect(0.0),
         VideoMode::Stretch => slot_gfx::Fit::Stretch,
     }
 }
@@ -456,9 +499,13 @@ pub enum WatomskFit {
     Own(Place, [f32; 4]),
 }
 
-/// Under 4% of the panel on each side (or under it) a frame would only
-/// cover the picture's edge: no overlay there.
+/// Under 4% of the panel on each side a frame would only cover the
+/// picture's edge: no overlay there.
 const ROOM: f32 = 0.04;
+/// A band under the picture moved to the top needs 8% of the screen's
+/// height, as the 3.0 systems' own (Siham 2026-11-27: every system, every
+/// screen).
+const BAND_ROOM: f32 = slot_ui::own_overlay::MIN_BAR;
 
 fn panel_aspect(panel: (u32, u32)) -> f32 {
     panel.0.max(1) as f32 / panel.1.max(1) as f32
@@ -515,6 +562,7 @@ fn own_aspects(platform: Platform) -> &'static [f32] {
         Platform::Ws => &[224.0 / 144.0, 144.0 / 224.0],
         Platform::Lynx => &[160.0 / 102.0],
         Platform::Pokemini => &[96.0 / 64.0],
+        Platform::Pico8 => &[1.0],
         _ => &[],
     }
 }
@@ -561,10 +609,15 @@ pub fn watomsk_fit(bezel: Bezel, platform: Platform, mode: VideoMode, panel: (u3
         .then(|| WatomskFit::Side(watomsk::nearest_shape(design, panel), window));
     let band = |mut pic: [f32; 4]| {
         pic[1] = 0.0;
-        (ph - pic[3] >= ROOM * ph).then_some(WatomskFit::Band(pic))
+        (watomsk::has_band(design) && ph - pic[3] >= BAND_ROOM * ph).then_some(WatomskFit::Band(pic))
     };
     match platform {
-        Platform::Gb | Platform::Gbc => side(picture_rect(platform, VideoMode::Aspect, panel)),
+        // Beside the picture; on a screen narrower than it, at the bottom
+        // under the picture moved to the top (the RG Rotate).
+        Platform::Gb | Platform::Gbc => {
+            let full = picture_rect(platform, VideoMode::Aspect, panel);
+            if full[3] >= ph - 0.5 { side(full) } else { band(picture_rect(platform, mode, panel)) }
+        }
         Platform::Gba => {
             if screen_fits(platform, panel) { return None; }
             if a > 1.5 && mode == VideoMode::Aspect {
@@ -573,7 +626,9 @@ pub fn watomsk_fit(bezel: Bezel, platform: Platform, mode: VideoMode, panel: (u3
                 band(picture_rect(platform, mode, panel))
             }
         }
-        Platform::Nes | Platform::Snes | Platform::Md => {
+        // Watomsk's Master System (slot.'s own is above).
+        Platform::Nes | Platform::Snes | Platform::Md | Platform::NeoGeo | Platform::Pce
+        | Platform::Sms => {
             if a > 4.0 / 3.0 * 1.01 {
                 // Around the picture of the mode played: in Integer, the
                 // overscaled picture's own (no frame over the game), or none
@@ -582,31 +637,63 @@ pub fn watomsk_fit(bezel: Bezel, platform: Platform, mode: VideoMode, panel: (u3
                     4.0 / 3.0, home.1, panel, false, crop_limit(platform));
                 if pic[1] < -0.5 || pic[3] > ph + 0.5 { return None; }
                 side(pic)
-            } else if a < 4.0 / 3.0 * 0.99 && watomsk::has_band(design)
-                && (home.0 - 4.0 / 3.0).abs() < 0.01 {
-                // Not over a 256x224 game's 8:7 picture, which fills the screen.
+            } else if a < home.0 * 0.99 {
+                // Under the picture of its own shape (an 8:7 one too) when
+                // it leaves a band of 8% of the height.
                 band(home_rect(mode, home.0, home.1, panel, true, crop_limit(platform)))
             } else {
                 None
             }
         }
         // Their own overlays, above.
-        Platform::Sms | Platform::Gg | Platform::Ngp | Platform::Ws
-        | Platform::Lynx | Platform::Pokemini => None,
+        Platform::Gg | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini => None,
+        // PICO-8's own overlays, above.
+        Platform::Pico8 => None,
     }
+}
+
+/// The room `bezel` has on `panel` at Original Ratio, as a share of the
+/// screen's height: its side bar or its band; 0 where it has none. Under
+/// OWN_ROOM_ON it starts OFF (bezels_3_2_by_room).
+pub fn home_room(bezel: Bezel, platform: Platform, panel: (u32, u32)) -> f32 {
+    let ph = panel.1.max(1) as f32;
+    let home = (4.0 / 3.0, platform.picture());
+    match watomsk_fit(bezel, platform, VideoMode::Aspect, panel, home) {
+        Some(WatomskFit::Side(_, window)) => window[0] / ph,
+        Some(WatomskFit::Band(pic)) => (ph - pic[3]) / ph,
+        Some(WatomskFit::Own(..)) => own_room(platform, panel),
+        None => 0.0,
+    }
+}
+
+/// An American release by its name: (USA), (U), (USA, Europe)...
+pub fn american_name(stem: &str) -> bool {
+    let s = stem.to_ascii_lowercase();
+    s.contains("(usa") || s.contains("(u)") || s.contains(", usa") || s.contains("turbografx")
 }
 
 /// Whether a system's Bezel row means anything on this panel.
 pub fn bezel_offered(platform: Platform, panel: (u32, u32)) -> bool {
     let a = panel_aspect(panel);
     match platform {
-        Platform::Gb | Platform::Gbc =>
-            picture_rect(platform, VideoMode::Aspect, panel)[0] >= ROOM * panel.0 as f32,
-        Platform::Gba | Platform::Md => !screen_fits(platform, panel),
-        Platform::Nes | Platform::Snes => a > 4.0 / 3.0 * 1.01,
-        Platform::Sms | Platform::Gg | Platform::Ngp | Platform::Ws
+        Platform::Gb | Platform::Gbc => {
+            let pic = picture_rect(platform, VideoMode::Aspect, panel);
+            pic[0] >= ROOM * panel.0 as f32 || panel.1 as f32 - pic[3] >= BAND_ROOM * panel.1 as f32
+        }
+        Platform::Gba => !screen_fits(platform, panel),
+        // Beside a 4:3 picture, or under it on a narrower screen.
+        Platform::Nes | Platform::Snes | Platform::Md | Platform::NeoGeo | Platform::Pce => {
+            a > 4.0 / 3.0 * 1.01 || 1.0 - a / (4.0 / 3.0) >= BAND_ROOM
+        }
+        // Watomsk's beside or under, or slot.'s own.
+        Platform::Sms => a > 4.0 / 3.0 * 1.01 || 1.0 - a / (4.0 / 3.0) >= BAND_ROOM
+            || own_place(4.0 / 3.0, platform.picture(), VideoMode::Aspect, panel, crop_limit(platform)).is_some(),
+        Platform::Gg | Platform::Ngp | Platform::Ws
         | Platform::Lynx | Platform::Pokemini => own_aspects(platform).iter().any(|&aspect|
             own_place(aspect, platform.picture(), VideoMode::Aspect, panel, crop_limit(platform)).is_some()),
+        // PICO-8 always plays in Integer: bars of 8% beside that picture.
+        Platform::Pico8 => own_place(1.0, platform.picture(), VideoMode::Actual, panel,
+            crop_limit(platform)).is_some(),
     }
 }
 
@@ -658,6 +745,13 @@ pub fn source_rect(platform: Platform, mode: VideoMode) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn neo_geo_starts_at_original_ratio() {
+        for panel in [(960, 640), (1920, 1080), (720, 720)] {
+            assert_eq!(game_default_mode(Platform::NeoGeo, panel, false, (304, 224)), VideoMode::Aspect, "{panel:?}");
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -698,11 +792,11 @@ mod tests {
         use VideoMode::*;
         let nes = (4.0 / 3.0, (256, 240));
         let gb = |b, p, m, panel| watomsk_fit(b, p, m, panel, nes);
-        // GB/GBC: beside the picture on 3:2, 4:3, 16:9; not on squares.
+        // GB/GBC: beside the picture on 3:2, 4:3, 16:9; under it on squares.
         assert!(matches!(gb(Bezel::Gb, Platform::Gb, Aspect, (960, 640)), Some(Side(Shape::ThreeTwo, _))));
         assert!(matches!(gb(Bezel::Pocket, Platform::Gb, Actual, (1024, 768)), Some(Side(Shape::FourThree, _))));
         assert!(matches!(gb(Bezel::Color, Platform::Gbc, Aspect, (1920, 1080)), Some(Side(Shape::SixteenNine, _))));
-        assert_eq!(gb(Bezel::Gb, Platform::Gb, Aspect, (720, 720)), None);
+        assert_eq!(gb(Bezel::Gb, Platform::Gb, Aspect, (720, 720)), Some(Band([0.0, 0.0, 720.0, 648.0])));
         assert_eq!(gb(Bezel::Gb, Platform::Gb, Aspect, (1240, 1080)), None);
         assert_eq!(gb(Bezel::Gb, Platform::Gb, Stretch, (960, 640)), None);
         assert_eq!(gb(Bezel::Color, Platform::Gb, Aspect, (960, 640)), None, "not a GB frame");
@@ -716,20 +810,54 @@ mod tests {
         assert_eq!(gb(gba, Platform::Gba, Aspect, (1024, 768)), Some(Band([0.0, 0.0, 1024.0, 682.6667])));
         assert_eq!(gb(gba, Platform::Gba, Actual, (1240, 1080)), Some(Band([20.0, 0.0, 1200.0, 800.0])));
         assert_eq!(gb(gba, Platform::Gba, Actual, (720, 720)), Some(Band([0.0, 0.0, 720.0, 480.0])));
-        // NES/SNES: beside on 3:2 and 16:9, nothing on 4:3 or squares.
+        // NES/SNES: beside on 3:2 and 16:9, nothing on 4:3, under the
+        // picture on narrower screens (Siham 2026-11-27: every system).
         assert!(matches!(gb(Bezel::Nes, Platform::Nes, Aspect, (960, 640)),
             Some(Side(Shape::ThreeTwo, [x, 0.0, _, 640.0])) if (x - 53.33).abs() < 0.1));
         assert!(matches!(gb(Bezel::SnesAlt, Platform::Snes, Actual, (1920, 1080)), Some(Side(Shape::SixteenNine, _))));
         assert_eq!(gb(Bezel::Nes, Platform::Nes, Aspect, (1024, 768)), None);
-        assert_eq!(gb(Bezel::Snes, Platform::Snes, Aspect, (1240, 1080)), None);
+        assert_eq!(gb(Bezel::Snes, Platform::Snes, Aspect, (1240, 1080)), Some(Band([0.0, 0.0, 1240.0, 930.0])));
+        assert_eq!(gb(Bezel::Nes, Platform::Nes, Aspect, (720, 720)), Some(Band([0.0, 0.0, 720.0, 540.0])));
         // Mega Drive: and at the bottom of squares.
         let md = (4.0 / 3.0, (320, 224));
         assert_eq!(watomsk_fit(Bezel::GenesisClassic, Platform::Md, Aspect, (720, 720), md),
             Some(Band([0.0, 0.0, 720.0, 540.0])));
         assert_eq!(watomsk_fit(Bezel::MegaDrive, Platform::Md, Aspect, (1024, 768), md), None);
-        assert!(bezel_offered(Platform::Md, (720, 720)) && !bezel_offered(Platform::Snes, (720, 720)));
+        assert!(bezel_offered(Platform::Md, (720, 720)) && bezel_offered(Platform::Snes, (720, 720)));
+        assert!(!bezel_offered(Platform::Snes, (1024, 768)) && !bezel_offered(Platform::NeoGeo, (1024, 768)));
         assert!(!bezel_offered(Platform::Gba, (960, 640)) && bezel_offered(Platform::Nes, (960, 640)));
         assert!(!bezel_offered(Platform::Gb, (1240, 1080)));
+    }
+
+    #[test]
+    fn neo_geo_pc_engine_and_master_system_take_watomsk_overlays() {
+        use WatomskFit::*;
+        use VideoMode::*;
+        let home = (4.0 / 3.0, (320, 224));
+        for (bezel, platform) in [(Bezel::NeoGeo, Platform::NeoGeo), (Bezel::PceAuto, Platform::Pce),
+            (Bezel::PcEngine, Platform::Pce), (Bezel::TurboGrafx, Platform::Pce),
+            (Bezel::WatomskMasterSystem, Platform::Sms)]
+        {
+            assert!(matches!(watomsk_fit(bezel, platform, Aspect, (960, 640), home),
+                Some(Side(Shape::ThreeTwo, _))), "{bezel:?}");
+            assert!(matches!(watomsk_fit(bezel, platform, Aspect, (1920, 1080), home),
+                Some(Side(Shape::SixteenNine, _))), "{bezel:?}");
+            assert_eq!(watomsk_fit(bezel, platform, Aspect, (720, 720), home),
+                Some(Band([0.0, 0.0, 720.0, 540.0])), "{bezel:?}");
+            assert_eq!(watomsk_fit(bezel, platform, Aspect, (1024, 768), home), None);
+            assert_eq!(watomsk_fit(bezel, platform, Stretch, (960, 640), home), None);
+            // Thin on 3:2 (8.3% of the height): offered, but OFF at start.
+            assert!(home_room(bezel, platform, (960, 640)) < OWN_ROOM_ON);
+            assert!(home_room(bezel, platform, (1920, 1080)) >= OWN_ROOM_ON);
+            assert!(home_room(bezel, platform, (720, 720)) >= OWN_ROOM_ON);
+        }
+        // Not each other's: a PC Engine frame is not a Neo Geo one.
+        assert_eq!(watomsk_fit(Bezel::NeoGeo, Platform::Pce, Aspect, (960, 640), home), None);
+        // slot.'s own Master System overlay stays a choice.
+        assert!(matches!(watomsk_fit(Bezel::MasterSystem, Platform::Sms, Aspect, (1920, 1080), home),
+            Some(Own(..))));
+        assert!(american_name("Bonk's Adventure (USA)") && american_name("Neutopia (U)")
+            && !american_name("PC Genjin (Japan)"));
     }
 
     #[test]
@@ -797,9 +925,11 @@ mod tests {
             ((1080, 1080), [A, A, A, A]),
         ] {
             assert_eq!(systems.map(|p| default_mode(p, panel)), expected, "{panel:?}");
+            // PICO-8 starts at Integer everywhere.
             for p in Platform::ALL {
                 if !home_console(p) {
-                    assert_eq!(default_mode(p, panel), A, "{p:?} {panel:?}");
+                    assert_eq!(default_mode(p, panel), if p == Platform::Pico8 { I } else { A },
+                        "{p:?} {panel:?}");
                 }
             }
         }
@@ -1093,6 +1223,27 @@ mod tests {
         assert_eq!(Bezel::WsAuto.own(true), Some(Design::WonderSwanColor));
         assert_eq!(Bezel::WsColor.own(false), Some(Design::WonderSwanColor));
         assert_eq!(watomsk_fit(Bezel::None, Platform::Ngp, VideoMode::Aspect, kpa, home), None);
+    }
+
+    #[test]
+    fn pico8_overlays_go_beside_its_integer_picture() {
+        use slot_ui::own_overlay::Design;
+        let home = (1.0, (128, 128));
+        assert_eq!(crate::settings::Settings::default().bezel_for(Platform::Pico8), Bezel::Pico8Pocket);
+        assert_eq!(Bezel::list(Platform::Pico8),
+            &[Bezel::None, Bezel::Pico8Pocket, Bezel::Pico8Colour, Bezel::Pico8Palette]);
+        assert_eq!(Bezel::Pico8Palette.own(false), Some(Design::Pico8Palette));
+        // The KONKR: 5x, 160 px bars.
+        assert_eq!(watomsk_fit(Bezel::Pico8Pocket, Platform::Pico8, VideoMode::Actual, (960, 640), home),
+            Some(WatomskFit::Own(Place::Side, [160.0, 0.0, 640.0, 640.0])));
+        // 1080 lines: 9x, 4 lines cropped top and bottom.
+        assert_eq!(watomsk_fit(Bezel::Pico8Colour, Platform::Pico8, VideoMode::Actual, (1620, 1080), home),
+            Some(WatomskFit::Own(Place::Side, [234.0, -36.0, 1152.0, 1152.0])));
+        assert!(bezel_offered(Platform::Pico8, (1920, 1080)) && bezel_offered(Platform::Pico8, (1280, 768)));
+        // No room on the Retroid Pocket Classic nor on a square screen.
+        assert!(!bezel_offered(Platform::Pico8, (1240, 1080)) && !bezel_offered(Platform::Pico8, (720, 720)));
+        assert_eq!(watomsk_fit(Bezel::Pico8Pocket, Platform::Pico8, VideoMode::Actual, (720, 720), home), None);
+        assert_eq!(watomsk_fit(Bezel::Pico8Pocket, Platform::Pico8, VideoMode::Stretch, (960, 640), home), None);
     }
 
     #[test]

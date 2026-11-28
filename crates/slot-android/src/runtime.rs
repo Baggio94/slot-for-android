@@ -171,10 +171,12 @@ static PANEL_SIZE: AtomicU64 = AtomicU64::new(0);
 /// Paused Screen row choosing the game's size: GBA off the 3:2 KONKR, and
 /// the home consoles everywhere (Integer / Original Ratio / Stretch).
 const SCREEN_SIZE_KEY: usize = 40;
-use crate::settings::{CORE_SMS_KEY, CORE_GG_KEY, CORE_NGP_KEY, CORE_LYNX_KEY,
+use crate::settings::{CORE_SMS_KEY, CORE_GG_KEY, CORE_NGP_KEY, CORE_LYNX_KEY, CORE_PICO8_KEY,
     SHADER_SMS_KEY, SHADER_GG_KEY, SHADER_NGP_KEY, SHADER_WS_KEY, SHADER_LYNX_KEY,
     SHADER_POKEMINI_KEY, BEZEL_SMS_KEY, BEZEL_GG_KEY, BEZEL_NGP_KEY, BEZEL_WS_KEY,
-    BEZEL_LYNX_KEY, BEZEL_POKEMINI_KEY, POKEMINI_FILTER_KEY};
+    BEZEL_LYNX_KEY, BEZEL_POKEMINI_KEY, POKEMINI_FILTER_KEY, SHADER_PICO8_KEY,
+    CORE_PCE_KEY, SHADER_NEOGEO_KEY, SHADER_PCE_KEY, BEZEL_NEOGEO_KEY, BEZEL_PCE_KEY,
+    BEZEL_PICO8_KEY};
 /// "INTEGER", "ORIGINAL RATIO", "STRETCH" in the setting value faces.
 const SCREEN_SIZE_VALUE: usize = 67;
 
@@ -271,6 +273,12 @@ fn cyclic_distance(a: usize, b: usize, len: usize) -> usize {
     d.min(len - d)
 }
 const CART_IDLE_PREFETCH_CAP: usize = 155;
+/// Carts asked for ahead of the screen while the shelf moves.
+const CART_LOOK_AHEAD: i32 = 6;
+/// The shelf at rest this long: its carts go into the disk cache.
+const DISK_FILL_AFTER: Duration = Duration::from_secs(3);
+/// Carts a disk fill covers (the disk cache keeps 3000 faces).
+const DISK_FILL_CAP: usize = 2500;
 const CART_IDLE_GRACE: Duration = Duration::from_millis(400);
 const CART_GPU_UPLOAD_BUDGET: Duration = Duration::from_millis(2);
 
@@ -452,11 +460,11 @@ fn set_message(message: String) {
 /// puts the step that failed before the reason (Siham 2026-11-16).
 fn game_error_text(message: &str) -> &'static str {
     if message.starts_with("rom:") {
-        "Couldn't read this game file. Refresh the library, or choose your ROM folder again."
+        "Can't read this game. Refresh Library."
     } else if message.starts_with("saves:") {
-        "Couldn't read your save folder. Choose it again in Library."
+        "Save folder unreadable. Choose it again."
     } else {
-        "Couldn't open this game. Check the ROM and core."
+        "Couldn't open this game. Check the ROM."
     }
 }
 
@@ -617,7 +625,7 @@ enum ShelfOverlay {
     Romm,
 }
 
-const MENU_TEXT: [&str; 178] = [
+const MENU_TEXT: [&str; 189] = [
     "MENU",                             // 0
     "Library",                          // 1
     "Cart Studio",                      // 2
@@ -801,16 +809,28 @@ const MENU_TEXT: [&str; 178] = [
     "Hide Side Bars",                     // 175, NES: left and right (Siham 2026-11-23)
     "Audio Filter",                       // 176, NES + WonderSwan optional analogue audio
     "Shelves",                            // 177, Interface: Scroll or Grid (3.0.1-beta12)
+    "Companion",                          // 178, Game Menu: PokeDaisy's companion (X)
+    "Quick Menu",                         // 179, Game Menu: PokeDaisy's quick menu (L3)
+    "PICO-8",                             // 180, Systems
+    "Intro",                              // 181, Screen: PokeDaisy's start-up screens
+    "Neo Geo",                            // 182, Systems (3.2)
+    "PC Engine",                          // 183
+    "BIOS",                               // 184, Neo Geo: AES, MVS or Universe BIOS
+    "Region",                             // 185, Neo Geo: Europe, USA or Japan
+    "Pad",                                // 186, PC Engine: 2 or 6 buttons
+    "Vignette",                           // 187, home consoles: darker edges
+    "Curvature",                          // 188, home consoles: a curved tube
 ];
 
 /// Settings > Systems, top to bottom.
-const SYSTEM_ORDER: [Platform; 12] = [
+const SYSTEM_ORDER: [Platform; 15] = [
     Platform::Gba, Platform::Gbc, Platform::Gb,
     Platform::Nes, Platform::Snes, Platform::Md,
     Platform::Sms, Platform::Gg, Platform::Ngp, Platform::Ws,
-    Platform::Lynx, Platform::Pokemini,
+    Platform::Lynx, Platform::Pokemini, Platform::Pico8,
+    Platform::NeoGeo, Platform::Pce,
 ];
-const SYSTEM_TITLES: [usize; 12] = [91, 92, 93, 121, 122, 123, 157, 158, 159, 160, 161, 162];
+const SYSTEM_TITLES: [usize; 15] = [91, 92, 93, 121, 122, 123, 157, 158, 159, 160, 161, 162, 180, 182, 183];
 // Special racks follow the supported platforms, not hard-coded GB-era indices.
 const RECENTS_RACK: usize = Platform::ALL.len();
 const FAVORITES_RACK: usize = RECENTS_RACK + 1;
@@ -824,8 +844,10 @@ fn test_carts() -> Vec<slot_store::Cart> {
     Vec::new()
 }
 
+/// SETTING_VALUE_NAMES' "OFF".
+const OFF_VALUE: usize = 5;
 /// Every Settings value face, by index: setting_face gives these indices.
-const SETTING_VALUE_NAMES: [&str; 192] = ["2×", "3×", "4×", "6×", "ON", "OFF",
+const SETTING_VALUE_NAMES: [&str; 238] = ["2×", "3×", "4×", "6×", "ON", "OFF",
                               "LCD3x", "Grid", "Dot", "Simpletex",
                               "STANDARD", "RESPONSIVE", "1 FRAME", "2 FRAMES",
                               "DISPLAY SYNC", "TURBO A/B", "A/B",
@@ -889,6 +911,29 @@ const SETTING_VALUE_NAMES: [&str; 192] = ["2×", "3×", "4×", "6×", "ON", "OFF
                                "RF", "Soft", "MAME", "Nuked", "Analog",
                                // 169-170 (SHELVES_LAYOUT_VALUES): Interface > Shelves.
                                "SCROLL", "GRID",
+                               // 171-177 (POKEDAISY_VIEW_VALUES): PokeDaisy's Screen Size,
+                               // ZOOM's first step, EXPAND, ORIGINAL, then ZOOM's steps 2 to 5.
+                               "ZOOM 1", "EXPAND", "ORIGINAL", "ZOOM 2", "ZOOM 3", "ZOOM 4", "ZOOM 5",
+                               // 178-179 (PICO8_CORE_VALUES): PICO-8's two cores.
+                               "fake-08", "PICO-8",
+                               // 180-183 (NEOGEO_PCE_CORE_VALUES): the Neo Geo's and PC
+                               // Engine's cores; 184-187 (NEOGEO_BIOS_VALUES): the Neo
+                               // Geo's BIOS (AUTO is 66), a choice whose file is missing.
+                               "FinalBurn Neo", "Geolith", "Beetle PCE Fast", "Beetle PCE",
+                               "AES", "MVS", "UNIVERSE BIOS", "NO aes.zip",
+                               // WATOMSK_3_2_VALUES: Watomsk's Neo Geo,
+                               // PC Engine and TurboGrafx-16 overlays.
+                               "NEO GEO", "PC ENGINE", "TURBOGRAFX-16",
+                               // SPECIFIC_3_2_VALUES: the Neo Geo's Region, the PC
+                               // Engine's Pad.
+                               "EUROPE", "USA", "JAPAN", "2 BUTTONS", "6 BUTTONS",
+                               // CRT_LINE_VALUES: Vignette and Curvature's line,
+                               // GDV's -10 .. -1, crt-royale's +1 .. +10 (OFF is 5).
+                               "-10", "-9", "-8", "-7", "-6", "-5", "-4", "-3", "-2", "-1",
+                               "+1", "+2", "+3", "+4", "+5", "+6", "+7", "+8", "+9", "+10",
+                               // PICO8_BEZEL_VALUES: PICO-8's Palette overlay
+                               // (Pocket and Color are the Game Boy's names).
+                               "PALETTE",
                                // RG Rotate (ROTATE_VALUES on): keep these 21 last.
                                "INSERTED CART", "FULL CART", "LAST FRAME",
                                "DRIFTING SHELF", "LAST PLAYED", "RANDOM CART", "BLACK",
@@ -904,6 +949,51 @@ const EXTRA_VALUES: usize = 150;
 const AUDIO_OPTION_VALUES: usize = EXTRA_VALUES + 14;
 /// Interface > Shelves' Scroll and Grid in SETTING_VALUE_NAMES.
 const SHELVES_LAYOUT_VALUES: usize = AUDIO_OPTION_VALUES + 5;
+/// PokeDaisy's views (ZOOM 1, EXPAND, ORIGINAL, ZOOM 2 to 5) in SETTING_VALUE_NAMES.
+const POKEDAISY_VIEW_VALUES: usize = SHELVES_LAYOUT_VALUES + 2;
+/// PICO-8's cores' names, after PokeDaisy's seven views.
+const PICO8_CORE_VALUES: usize = POKEDAISY_VIEW_VALUES + 7;
+/// The Neo Geo's and PC Engine's cores, after PICO-8's two.
+const NEOGEO_PCE_CORE_VALUES: usize = PICO8_CORE_VALUES + 2;
+/// The Neo Geo's BIOS: AES, MVS, Universe BIOS, then "NO aes.zip".
+const NEOGEO_BIOS_VALUES: usize = NEOGEO_PCE_CORE_VALUES + 4;
+/// Watomsk's Neo Geo, PC Engine and TurboGrafx-16 overlays' names.
+const WATOMSK_3_2_VALUES: usize = NEOGEO_BIOS_VALUES + 4;
+/// The Neo Geo's Region and the PC Engine's Pad in SETTING_VALUE_NAMES.
+const SPECIFIC_3_2_VALUES: usize = WATOMSK_3_2_VALUES + 3;
+/// Vignette and Curvature's -10 .. -1, +1 .. +10.
+const CRT_LINE_VALUES: usize = SPECIFIC_3_2_VALUES + 5;
+/// PICO-8's Palette overlay, after the CRT line's twenty.
+const PICO8_BEZEL_VALUES: usize = CRT_LINE_VALUES + 20;
+
+fn crt_line_value(code: u8) -> usize {
+    match crate::settings::crt_level(code) {
+        0 => 5,
+        l if l < 0 => CRT_LINE_VALUES + (l + 10) as usize,
+        l => CRT_LINE_VALUES + 9 + l as usize,
+    }
+}
+
+/// A PokeDaisy view's value face.
+/// A game's screen settings, read before its screen goes on.
+struct ScreenReady {
+    mode: VideoMode,
+    source: &'static str,
+    frame: (u32, u32),
+    square: bool,
+    view: crate::pokedaisy_view::View,
+    intro: bool,
+}
+
+fn pokedaisy_view_value(view: crate::pokedaisy_view::View) -> usize {
+    use crate::pokedaisy_view::View;
+    POKEDAISY_VIEW_VALUES + match view {
+        View::Zoom(step) if step >= 2 => 3 + usize::from(step.min(5)) - 2,
+        View::Zoom(_) => 0,
+        View::Expand => 1,
+        View::Original => 2,
+    }
+}
 /// The first RG Rotate value in SETTING_VALUE_NAMES.
 const ROTATE_VALUES: usize = SETTING_VALUE_NAMES.len() - 21;
 /// Library's values (2.5): where the slot. folder is, and RomM's sync
@@ -1041,6 +1131,31 @@ fn interface_rows() -> (&'static [usize], &'static [usize]) {
     else { (&INTERFACE_ROWS, &INTERFACE_KEYS) }
 }
 
+/// Whether the Neo Geo BIOS `name` (aes.zip, neogeo.zip) is among the BIOS
+/// files Android staged from the ROM and BIOS folders.
+fn neogeo_bios_present(name: &str) -> bool {
+    PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        .is_some_and(|(root, _)| root.join("BIOS").join(name).is_file())
+}
+
+/// An AES BIOS for the Neo Geo: aes.zip, or neogeo.zip holding the AES's
+/// own (FinalBurn Neo's does), read once per change of the file.
+fn neogeo_aes_present(japan: bool) -> bool {
+    static SEEN: std::sync::Mutex<Option<(std::time::SystemTime, u64, bool, bool)>> = std::sync::Mutex::new(None);
+    if neogeo_bios_present("aes.zip") { return true; }
+    let Some(zip) = PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        .map(|(root, _)| root.join("BIOS").join("neogeo.zip")) else { return false };
+    let Ok(meta) = std::fs::metadata(&zip) else { return false };
+    let stamp = (meta.modified().unwrap_or(std::time::UNIX_EPOCH), meta.len());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, len, jp, has)) = *seen {
+        if (at, len, jp) == (stamp.0, stamp.1, japan) { return has; }
+    }
+    let has = std::fs::read(&zip).is_ok_and(|bytes| crate::game::holds_aes_bios(&bytes, japan));
+    *seen = Some((stamp.0, stamp.1, japan, has));
+    has
+}
+
 /// The value face (an index in SETTING_VALUE_NAMES) a Settings key shows,
 /// None for an action-only row. Every key a menu lists must have one: the
 /// test every_settings_row_shows_its_value checks all menus on all screens.
@@ -1117,6 +1232,7 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         },
         19 => if settings.show_recents {4}else{5},
         20 => if settings.show_titles {4}else{5},
+        SHELVES_LAYOUT_KEY if settings.shelves_off => OFF_VALUE,
         SHELVES_LAYOUT_KEY => SHELVES_LAYOUT_VALUES + usize::from(settings.shelves_grid),
         TEST_SHELF_KEY => if settings.test_shelf {4}else{5},
         21 => shader(scoped.shader_gbc),
@@ -1128,7 +1244,17 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         crate::settings::SHADER_WS_KEY => shader(scoped.shader_ws),
         crate::settings::SHADER_LYNX_KEY => shader(scoped.shader_lynx),
         crate::settings::SHADER_POKEMINI_KEY => shader(scoped.shader_pokemini),
+        crate::settings::SHADER_PICO8_KEY => shader(scoped.shader_pico8),
         crate::settings::SHADER_GG_KEY => shader(scoped.shader_gg),
+        crate::settings::SHADER_NEOGEO_KEY => shader(scoped.shader_neogeo),
+        crate::settings::SHADER_PCE_KEY => shader(scoped.shader_pce),
+        // Auto, AES, MVS, Universe BIOS; AES without aes.zip says so (the
+        // game then starts on the MVS BIOS).
+        crate::settings::NEOGEO_BIOS_KEY => match scoped.neogeo_bios.min(3) {
+            0 => 66,
+            1 if !neogeo_aes_present(scoped.neogeo_region == 2) => NEOGEO_BIOS_VALUES + 3,
+            n => NEOGEO_BIOS_VALUES + usize::from(n) - 1,
+        },
         22 => if scoped.shader_gba.includes_gba_color() { 42 }
             else if scoped.colour_correction_gba {4}else{5},
         23 => if scoped.colour_correction_gbc {4}else{5},
@@ -1137,8 +1263,16 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         44 => bezel_value(scoped.bezel_nes),
         45 => bezel_value(scoped.bezel_snes),
         46 => bezel_value(scoped.bezel_md),
-        crate::settings::BEZEL_SMS_KEY..=crate::settings::BEZEL_POKEMINI_KEY =>
+        crate::settings::BEZEL_SMS_KEY..=crate::settings::BEZEL_POKEMINI_KEY
+        | crate::settings::BEZEL_NEOGEO_KEY | crate::settings::BEZEL_PCE_KEY
+        | crate::settings::BEZEL_PICO8_KEY =>
             bezel_value(scoped.bezel_for(Settings::bezel_platform(key)?)),
+        crate::settings::NEOGEO_REGION_KEY => SPECIFIC_3_2_VALUES + usize::from(scoped.neogeo_region.min(2)),
+        crate::settings::PCE_PAD_KEY => SPECIFIC_3_2_VALUES + 3 + usize::from(scoped.pce_six_buttons),
+        crate::settings::VIGNETTE_NES_KEY..=crate::settings::CURVATURE_PCE_KEY => {
+            let (platform, curve) = Settings::crt_platform(key)?;
+            crt_line_value(scoped.crt_look(platform, curve))
+        }
         crate::settings::POKEMINI_FILTER_KEY => match scoped.pokemini_lcd_filter {
             1 => 149, 2 => 17, _ => 105,
         },
@@ -1174,14 +1308,17 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         28 => if settings.time_format==crate::settings::TimeFormat::TwelveHour
             {35}else{36},
         29..=31 | 41..=43 | crate::settings::CORE_SMS_KEY | crate::settings::CORE_GG_KEY
-        | crate::settings::CORE_NGP_KEY | crate::settings::CORE_LYNX_KEY =>
+        | crate::settings::CORE_NGP_KEY | crate::settings::CORE_LYNX_KEY
+        | crate::settings::CORE_PICO8_KEY | crate::settings::CORE_PCE_KEY =>
             core_value(Engine::core_key_platform(key)
             .map_or(Core::Mgba, |platform| cores[platform as usize])),
         // Frame Blending, LCD Effect and Dither Blending: the game's own in
         // game, the system's default in Settings > Systems.
         60..=65 | crate::settings::BLENDING_SMS_KEY | crate::settings::BLENDING_GG_KEY
         | crate::settings::BLENDING_NGP_KEY | crate::settings::BLENDING_WS_KEY
-        | crate::settings::BLENDING_LYNX_KEY | crate::settings::BLENDING_POKEMINI_KEY => {
+        | crate::settings::BLENDING_LYNX_KEY | crate::settings::BLENDING_POKEMINI_KEY
+        | crate::settings::BLENDING_PICO8_KEY | crate::settings::BLENDING_NEOGEO_KEY
+        | crate::settings::BLENDING_PCE_KEY => {
             match scoped.blending_for(Settings::blending_platform(key)?) {
                 crate::settings::Blending::Off => 5,
                 crate::settings::Blending::Mix => 96,
@@ -1265,6 +1402,10 @@ fn library_carts(library: Option<&[RomEntry]>, root: Option<&std::path::Path>)
                 cart.battery = saved.contains(std::ffi::OsStr::new(&format!("{}.srm", cart.stem)));
             }
         }
+        // Splore, first on the PICO-8 shelf while PICO-8 is in the BIOS folder.
+        if let Some(splore) = library.and_then(|_| crate::pico8::splore_cart(root)) {
+            systems[Platform::Pico8 as usize].insert(0, splore);
+        }
     }
     let video = systems.pop().unwrap_or_default();
     (systems, video)
@@ -1311,6 +1452,9 @@ fn core_value(core: Core) -> usize {
         Core::Mgba => 50, Core::Gpsp => 51, Core::Gambatte => 52,
         Core::Gearsystem => 135, Core::Neopop => 136, Core::Race => 137,
         Core::Handy => 138, Core::BeetleLynx => 139,
+        Core::Fake08 => PICO8_CORE_VALUES, Core::Pico8 => PICO8_CORE_VALUES + 1,
+        Core::FbNeo => NEOGEO_PCE_CORE_VALUES, Core::Geolith => NEOGEO_PCE_CORE_VALUES + 1,
+        Core::BeetlePceFast => NEOGEO_PCE_CORE_VALUES + 2, Core::BeetlePce => NEOGEO_PCE_CORE_VALUES + 3,
         other => 70 + other.index() - Core::Fceumm.index(),
     }
 }
@@ -1320,6 +1464,9 @@ const SUN_KEY: usize = 100;
 /// Pause Emulation's Sensitivity row (tilt and gyro games), drawn with the
 /// number values 1 to 10.
 const MOTION_KEY: usize = 102;
+/// Pause Screen's Intro row (PokeDaisy in EXPAND or ZOOM): the start-up
+/// screens in ORIGINAL or EXPAND, kept per game.
+const POKEDAISY_INTRO_KEY: usize = 161;
 /// The longest a core picker waits for a clear cart's lid before opening.
 const PICKER_LID_WAIT_MS: u64 = 600;
 /// Interface > Wallpaper > Shelf's value: GENERAL or a shelf name.
@@ -1364,11 +1511,18 @@ fn bezel_value(bezel: crate::settings::Bezel) -> usize {
         GenesisClassic => 87, Genesis => 88, MegaDrive => 89,
         // slot.'s own 3.0 overlays: OWN_BEZEL_VALUES on, AUTO is 66.
         NgpAuto | WsAuto => 66,
-        MasterSystem => OWN_BEZEL_VALUES, GameGear => OWN_BEZEL_VALUES + 1,
+        MasterSystem => 46, GameGear => OWN_BEZEL_VALUES + 1,
         Ngp => OWN_BEZEL_VALUES + 2, NgpColor => OWN_BEZEL_VALUES + 3,
         Ws => OWN_BEZEL_VALUES + 4, WsColor => OWN_BEZEL_VALUES + 5,
         Lynx => OWN_BEZEL_VALUES + 6, LynxGold => OWN_BEZEL_VALUES + 7,
         PokemonMini => OWN_BEZEL_VALUES + 8,
+        // 3.2: Watomsk's Master System takes the name, slot.'s own is SLOT.
+        WatomskMasterSystem => OWN_BEZEL_VALUES,
+        PceAuto => 66,
+        NeoGeo => WATOMSK_3_2_VALUES, PcEngine => WATOMSK_3_2_VALUES + 1,
+        TurboGrafx => WATOMSK_3_2_VALUES + 2,
+        // PICO-8's: POCKET, COLOR, PALETTE.
+        Pico8Pocket => 48, Pico8Colour => 49, Pico8Palette => PICO8_BEZEL_VALUES,
     }
 }
 
@@ -1383,11 +1537,12 @@ fn settings_rows() -> &'static [usize] {
 }
 
 /// Settings > Interface: Theme, Wallpaper (its page), Recents, Game Titles,
-/// Shelves (Scroll or Grid), Status Bar (its page).
+/// Shelves (Scroll, Grid or Off), Status Bar (its page).
 /// 3.0 Test Shelf (156) left it in 3.0.0-lynxmini1: no test cart is left.
 const INTERFACE_PAGE_ROWS: [usize; 6] = [85, 83, 86, 87, 177, 58];
 const INTERFACE_PAGE_KEYS: [usize; 6] = [18, usize::MAX, 19, 20, SHELVES_LAYOUT_KEY, usize::MAX];
 /// Interface > Shelves' value.
+/// (161 is PokeDaisy's Intro, 162 the Neo Geo BIOS, settings::NEOGEO_BIOS_KEY.)
 const SHELVES_LAYOUT_KEY: usize = 160;
 /// Interface > 3.0 Test Shelf's value (3.0.0-cartes1).
 const TEST_SHELF_KEY: usize = 107;
@@ -1637,6 +1792,23 @@ struct Engine {
     game_emulation: Option<EmulationProfile>,
     emulation_core_labels: [(slot_gfx::TexId, u32, u32); Core::ALL.len()],
     video_mode: VideoMode,
+    /// PokeDaisy's view of the game played (SELECT + Up / Down).
+    pokedaisy_view: crate::pokedaisy_view::View,
+    /// INTRO for the game played: its start-up screens in EXPAND.
+    pokedaisy_intro: bool,
+    /// The coming game's screen, read while its cart is seated (3.2 perf):
+    /// its screen size, where that came from and the frame it was chosen
+    /// for, PokeDaisy's view and Intro. Taken when its screen goes on.
+    screen_ready: Option<ScreenReady>,
+    /// The whole-library disk fill (3.2 perf): the next system shelf and
+    /// cart to draw into the disk cache, how many carts the pass covers
+    /// (a new count starts it again) and how many it has sent.
+    disk_fill: (usize, usize, usize, usize),
+    /// PokeDaisy's HUD, drawn by slot. over the picture.
+    pokedaisy_hud: pokedaisy_hud::PokedaisyHud,
+    /// PokeDaisy's companion or quick menu is over the game: no shader, LCD
+    /// Effect or Frame Blending on it.
+    pokedaisy_menu: bool,
     wallpaper_texture: Option<slot_gfx::TexId>,
     wallpaper_personal: bool,
     /// How light the wallpaper is behind the status bar's top line.
@@ -1782,6 +1954,15 @@ struct Engine {
     // R1 WAN, L1 LAN, Y Share, UP Digit, arrows Move, A Join.
     link_inet_hints: [[(slot_gfx::TexId, u32); 6]; 2],
     board_texture: Option<slot_gfx::TexId>,
+    /// A Pokemon game's board: PokeDaisy's chip beside the two (3.1.1).
+    picker_three: Option<slot_ui::ThreeChips>,
+    /// The three-chip pak board's shorter chips: PokeDaisy, mGBA, Gambatte
+    /// and blank, made the first time one opens.
+    pak_three_textures: Option<[slot_gfx::TexId; 4]>,
+    /// The opened home cart's chips at its own mould's footprints (its two
+    /// cores' and the blank one in a hop): each mould's are not one size.
+    picker_mould_chips: Option<[slot_gfx::TexId; 3]>,
+    picker_mould_cores: Option<[Core; 2]>,
     /// The front that lifts off a cart that leaves its contacts on the board
     /// (the Lynx), and whether the open picker's cart has one.
     picker_lid: (Option<slot_gfx::TexId>, bool),
@@ -1794,7 +1975,7 @@ struct Engine {
     pak_chip_textures: [slot_gfx::TexId; Core::ALL.len()],
     pak_chip_blank: slot_gfx::TexId,
     /// The NES, Super Nintendo and Mega Drive chips with no core name.
-    home_chip_blanks: [slot_gfx::TexId; 9],
+    home_chip_blanks: [slot_gfx::TexId; 10],
     chip_shadow: slot_gfx::TexId,
     core_legend_faces: [(slot_gfx::TexId, u32); 3],
     /// The same, their words in Light's dark ink: over a light shelf
@@ -1985,6 +2166,7 @@ impl Engine {
             .as_ref().map(|(root, _)| Settings::load_for_device(root, device))
             .unwrap_or_else(|| Settings::first_install_defaults_for_device(device));
         settings.own_bezels_by_room(size);
+        settings.bezels_3_2_by_room(size);
         crate::settings::CoreExtras::store(&settings);
         // General's wallpaper too (a blur takes a moment): Default's mosaic
         // follows the shelf on screen, not known yet, and is made once the
@@ -2327,7 +2509,7 @@ impl Engine {
         let pak_chip_textures = Core::ALL.map(|core| gpu.create_face(&pak_chip_face(Some(core))));
         let pak_chip_blank = gpu.create_face(&pak_chip_face(None));
         let home_chip_blanks = [Platform::Nes, Platform::Snes, Platform::Md, Platform::Sms, Platform::Gg,
-            Platform::Ngp, Platform::Ws, Platform::Lynx, Platform::Pokemini]
+            Platform::Ngp, Platform::Ws, Platform::Lynx, Platform::Pokemini, Platform::Pico8]
             .map(|p| gpu.create_face(&slot_ui::home_chip_face(p, None)));
         let shadow = chip_shadow_face();
         let chip_shadow = gpu.create_face(&shadow);
@@ -2524,6 +2706,12 @@ impl Engine {
             game_emulation: None,
             emulation_core_labels,
             video_mode: VideoMode::Actual,
+            pokedaisy_view: crate::pokedaisy_view::View::Expand,
+            pokedaisy_intro: true,
+            screen_ready: None,
+            disk_fill: (0, 0, 0, 0),
+            pokedaisy_hud: Default::default(),
+            pokedaisy_menu: false,
             wallpaper_texture,
             wallpaper_personal,
             wallpaper_top_luma,
@@ -2615,6 +2803,10 @@ impl Engine {
             link_failed_hints,
             link_inet_hints,
             board_texture: None,
+            picker_three: None,
+            pak_three_textures: None,
+            picker_mould_chips: None,
+            picker_mould_cores: None,
             picker_lid: (None, false),
             picker: None,
             picker_auto_seat: None,
@@ -3107,7 +3299,7 @@ impl Engine {
         if self.game.as_ref().is_some_and(GameSession::requires_relaunch) {
             self.mode_last_tap = None;
             self.overlay = ShelfOverlay::GameMenu { row: 0 };
-            set_message("Press A to eject, then reinsert to play solo.".into());
+            set_message("Press A, then reinsert to play solo.".into());
         } else if self.game.is_some() {
             let is_double=self.mode_last_tap.take()
                 .is_some_and(|t|t.elapsed().as_millis()<360);
@@ -3268,7 +3460,7 @@ impl Engine {
                 // Game Boy colours are the palette's: nothing to correct.
                 if platform==Platform::Gb {return;}
                 if self.game_settings().shader_for(platform).includes_gba_color() {
-                    set_message("This shader already includes color correction.".into());
+                    set_message("This shader already corrects color.".into());
                     return;
                 }
                 if self.game.is_some() {
@@ -3536,7 +3728,7 @@ impl Engine {
         let storage = PATHS.lock().unwrap_or_else(|e| e.into_inner())
             .clone().map(|(storage, _)| storage);
         let Some(relay) = crate::link_internet::relay_address(storage.as_deref()) else {
-            set_message("WAN Multiplayer isn't set up in this build.".into());
+            set_message("WAN Multiplayer not in this build.".into());
             return;
         };
         if let Err(error) = self.ensure_gpsp_link_serial() {
@@ -3601,7 +3793,7 @@ impl Engine {
     fn enter_multiplayer_menu(&mut self) {
         if self.game.is_none() { return; }
         if self.game.as_ref().is_some_and(GameSession::requires_relaunch) {
-            set_message("Eject and reinsert the cartridge to link again.".into());
+            set_message("Reinsert the cartridge to link again.".into());
             return;
         }
         if self.link_identity.is_none() {
@@ -3641,7 +3833,7 @@ impl Engine {
                 link_kind::preferred_mode(&identity.code, &identity.title,
                     identity.clean_header));
             if !link_kind::gpsp_runtime_mode_supported(&identity.code, self.link_mode) {
-                set_message("gpSP can't link this game. Try mGBA on both.".into());
+                set_message("gpSP can't link it. Use mGBA on both.".into());
                 return;
             }
         }
@@ -4325,6 +4517,11 @@ impl Engine {
                 self.shelves_grid.reset();
                 self.menu_held = None;
                 self.buttons = 0;
+                // Nor of SELECT, the Hotkey Button or a controller's keys
+                // (#138): a release lost while away left them held.
+                self.select_physical = false;
+                self.screen_hotkey_held = false;
+                self.pad_held = Default::default();
                 // Android won't tell the releases of keys held while away.
                 self.buttons2 = 0;
                 self.unseen2 = 0;
@@ -4462,7 +4659,7 @@ impl Engine {
                         // explicit Exit to discard and reload from last disk
                         // checkpoint. This branch has NO SAVE_SYNC event.
                         if !session.confirm_rollback_discard() {
-                            set_message("Paused to protect your save. Eject again to quit.".into());
+                            set_message("Save protected. Eject again to quit.".into());
                             self.overlay = ShelfOverlay::GameMenu { row: 0 };
                             self.game_accum = 0.0;
                             return;
@@ -4473,13 +4670,13 @@ impl Engine {
                     }
                     Some(session) => match {
                         let save_at = Instant::now();
-                        let saved = session.save_for_eject(with_state);
+                        let saved = session.save_for_eject_in_background(with_state);
                         eject_save_took = Some(save_at.elapsed());
                         saved
                     } {
                         Ok(saved) => {
                             if session.take_kept_flash_save() {
-                                set_message("In-game save kept: this state has none yet.".into());
+                                set_message("Save kept: this state has none.".into());
                             }
                             saved
                         }
@@ -4498,7 +4695,7 @@ impl Engine {
                 self.cancel_link_discovery();
                 self.link_identity = None;
                 self.reset_time_controls();
-                self.pending_game = None;
+                self.pending_game = None; self.screen_ready = None;
                 // Preserve the final video texture for the original 160ms CRT
                 // power-off before the mechanical 450ms cartridge ejection.
                 if self.game.is_some() {
@@ -4515,13 +4712,30 @@ impl Engine {
                     // A durable checkpoint was verified BEFORE taking/drop-
                     // ping the session. Never report a false success from a
                     // battery error masked by an unrelated RTC/state write.
-                    if eject_saved && !session.is_link_sandbox() {
-                        if let Some(uri) = self.requested_uri.as_deref() {
-                            let core = session.core_kind().as_str();
-                            let event = serde_json::json!({"uri": uri, "core": core}).to_string();
+                    let event = (eject_saved && !session.is_link_sandbox()).then(|| {
+                        self.requested_uri.as_deref().map(|uri| serde_json::json!(
+                            {"uri": uri, "core": session.core_kind().as_str()}).to_string())
+                    }).flatten();
+                    // Unloaded first: a core that writes its own save as the
+                    // game closes (fake-08's cartdata) has written it when the
+                    // save is copied on.
+                    let mut session = session;
+                    let parts = session.take_save_parts();
+                    let drop_at = Instant::now();
+                    drop(session);
+                    crate::frame_watch::eject_detail(format!("{parts}{}core closed {}ms",
+                        if parts.is_empty() { "" } else { ", " }, drop_at.elapsed().as_millis()));
+                    // Once the state is on disk (a big one is written off
+                    // this thread: the eject doesn't wait for it).
+                    crate::game::after_state_writes(move |written| match written {
+                        Ok(()) => if let Some(event) = event {
                             SAVE_SYNC.lock().unwrap_or_else(|e| e.into_inner()).push_back(event);
+                        },
+                        Err(error) => {
+                            crate::game::log_launch_timing(&format!("Save & Eject's state not written: {error}"));
+                            set_message("Couldn't save the game's state.".into());
                         }
-                    }
+                    });
                 }
                 PLAYING.store(false, Ordering::Release);
                 SAMPLE_RATE.store(0, Ordering::Release);
@@ -4634,6 +4848,13 @@ impl Engine {
                 }
                 // Changed hotkeys have their own dispatcher; untouched ones
                 // run through slot.'s original gestures below.
+                // A key let go is let go (#138): changed hotkeys take their
+                // releases below, which must not leave SELECT, or the
+                // Hotkey Button on the Screen page, held for the session.
+                if !pressed {
+                    if code == 109 { self.select_physical = false; }
+                    if code == self.controls.hotkeys.hotkey_button() { self.screen_hotkey_held = false; }
+                }
                 if self.game.is_some() && !self.controls.hotkeys.is_default()
                     && self.custom_hotkey(code, pressed) { return; }
                 if code == 109 { self.select_physical = pressed; }
@@ -4857,10 +5078,8 @@ impl Engine {
                             }
                             // Back where Save States was opened from.
                             97=>self.overlay=if self.states_from_menu {
-                                let linked=self.game.as_ref().is_some_and(GameSession::linked);
-                                let relaunch=self.game.as_ref().is_some_and(GameSession::requires_relaunch);
                                 ShelfOverlay::GameMenu {
-                                    row: pause_rows(linked, relaunch, self.multiplayer_offered()).iter()
+                                    row: self.game_menu_rows().iter()
                                         .position(|item| *item==PauseRow::States).unwrap_or(0),
                                 }
                             } else { ShelfOverlay::None },
@@ -4880,9 +5099,9 @@ impl Engine {
                         if let ShelfOverlay::GameMenu { row } = self.overlay {
                             match code {
                                 19 | 20 | 102 | 103 => self.overlay = ShelfOverlay::GameMenu {
-                                    row: move_menu_row(row, code, pause_rows(linked, relaunch, self.multiplayer_offered()).len(), self.menu_repeat_dispatch),
+                                    row: move_menu_row(row, code, self.game_menu_rows().len(), self.menu_repeat_dispatch),
                                 },
-                                96 => match pause_rows(linked, relaunch, self.multiplayer_offered()).get(row).copied() {
+                                96 => match self.game_menu_rows().get(row).copied() {
                                     Some(PauseRow::SaveEject) => self.handle(Input::Exit),
                                     Some(PauseRow::Resume) => self.overlay = ShelfOverlay::None,
                                     Some(PauseRow::States) if !linked && !relaunch => {
@@ -4955,9 +5174,7 @@ impl Engine {
                                     };
                                 },
                                 97 => self.overlay = ShelfOverlay::GameMenu {
-                                    row: pause_rows(self.game.as_ref().is_some_and(GameSession::linked),
-                                        self.game.as_ref().is_some_and(GameSession::requires_relaunch),
-                                        self.multiplayer_offered())
+                                    row: self.game_menu_rows()
                                         .iter().position(|item| *item==PauseRow::Settings).unwrap_or(0),
                                 },
                                 _ => {}
@@ -4982,7 +5199,9 @@ impl Engine {
                                     // (Siham 2026-11-22): seen in the pause.
                                     if matches!(key, 0..=3 | 21..=24 | 66..=69)
                                         || Self::previewed_extra(key) {
-                                        self.redraw_paused_game();
+                                        // A Game Boy palette shows only once
+                                        // the game draws again (key 3).
+                                        self.redraw_paused_game(key == 3);
                                     }
                                 },
                                 // Back: the slot slides down, then Settings.
@@ -4991,9 +5210,11 @@ impl Engine {
                             },
                             ShelfOverlay::PauseGameplaySettings { row } => match code {
                                 19 | 20 | 102 | 103 => self.overlay = ShelfOverlay::PauseGameplaySettings {
-                                    row: move_menu_row(row,code,GAMEPLAY_KEYS.len(), self.menu_repeat_dispatch),
+                                    row: move_menu_row(row,code,self.pause_gameplay().1.len(), self.menu_repeat_dispatch),
                                 },
-                                21 | 22 => self.change_game_screen_or_gameplay(GAMEPLAY_KEYS[row],code==22),
+                                21 | 22 => if let Some(&key) = self.pause_gameplay().1.get(row) {
+                                    self.change_game_screen_or_gameplay(key,code==22)
+                                },
                                 97 => self.overlay = ShelfOverlay::PauseSettings { row: 1 },
                                 _ => {}
                             },
@@ -5001,10 +5222,12 @@ impl Engine {
                                 19 | 20 | 102 | 103 => self.overlay = ShelfOverlay::PauseEmulationSettings {
                                     row: move_menu_row(row, code, self.pause_emulation_rows().len(), self.menu_repeat_dispatch),
                                 },
-                                21 | 22 if row == 3 && self.game.as_ref().is_some_and(GameSession::motion) =>
-                                    self.change_game_motion(code == 22),
-                                21 | 22 if row == 3 => self.change_game_sun(code == 22),
-                                21 | 22 => self.change_game_emulation(row + 10, code == 22),
+                                21 | 22 => match self.pause_emulation().1.get(row).copied() {
+                                    Some(MOTION_KEY) => self.change_game_motion(code == 22),
+                                    Some(SUN_KEY) => self.change_game_sun(code == 22),
+                                    Some(key) => self.change_game_emulation(key, code == 22),
+                                    None => {}
+                                },
                                 97 => self.overlay = ShelfOverlay::PauseSettings { row: 2 },
                                 _ => {}
                             },
@@ -5046,6 +5269,12 @@ impl Engine {
                     // local time travel or accelerated single-player frames.
                     if self.game.as_ref().is_some_and(GameSession::linked)
                         && (code == 104 || code == 105) { return; }
+                    // L3 opens PokeDaisy's quick menu, as in its own app.
+                    if code == 106 && self.pokedaisy_running() {
+                        if pressed { self.buttons |= ButtonMask::L3; }
+                        else { self.buttons &= !ButtonMask::L3; }
+                        return;
+                    }
                     // Stick clicks (L3 / R3) set Boktai's sun, as in mGBA.
                     if code == 106 || code == 107 {
                         if pressed && self.game.as_ref().is_some_and(GameSession::solar) {
@@ -5072,7 +5301,11 @@ impl Engine {
                     // make them buttons (then they reach the game below).
                     // C / Z (six-button pads) take the same shortcuts.
                     let cz_key = code == 98 || code == 101;
-                    if self.buttons & ButtonMask::SELECT == 0 && (code == 102 || code == 103 || cz_key) {
+                    // PokeDaisy: L1 / R1 are its companion's tabs (and the
+                    // GBA's shoulders); its views are SELECT + Up / Down.
+                    let pokedaisy_shoulder = !cz_key && self.pokedaisy_running();
+                    if self.buttons & ButtonMask::SELECT == 0 && !pokedaisy_shoulder
+                        && (code == 102 || code == 103 || cz_key) {
                         use crate::controls::ShoulderRole as Role;
                         let platform = self.current_cart_platform();
                         let session = self.game.as_ref();
@@ -5375,10 +5608,23 @@ impl Engine {
                             },
                             ShelfOverlay::Core => {
                                 let now = self.born.elapsed().as_millis() as u64;
+                                // A pak board's PokeDaisy chip sits over mGBA's.
+                                let column = self.picker_three.is_some_and(|t| t.socket.is_none());
                                 if let Some(picker) = self.picker.as_mut() {
                                     match code {
-                                        21 => { picker.press(Press::Left, now); }
-                                        22 => { picker.press(Press::Right, now); }
+                                        21 | 22 => {
+                                            let press = if code == 21 { Press::Left } else { Press::Right };
+                                            // A chip that stays on its one core: say why.
+                                            let to = if code == 21 { picker.left() } else { picker.right() };
+                                            if picker.press(press, now) == crate::core_picker::Outcome::Refused
+                                                && !picker.allows(to) {
+                                                if let Some(only) = picker.only_core() {
+                                                    set_message(crate::core_picker::refusal_message(only));
+                                                }
+                                            }
+                                        }
+                                        19 if column => { picker.press(Press::To(0), now); }
+                                        20 if column => { picker.press(Press::To(1), now); }
                                         96 => self.seat_core_picker(),
                                         97 | 109 => { picker.press(Press::Back, now); }
                                         _ => {}
@@ -5452,25 +5698,37 @@ impl Engine {
                             // core to start yet (3.0.0-cartes1).
                             self.inserted = true;
                             self.prepared_rom = None;
-                            self.pending_game = None;
+                            self.pending_game = None; self.screen_ready = None;
                             self.insert_started = Some(Instant::now());
                             self.a_down_at = self.insert_started;
                             self.fresh_launch = false;
-                            set_message("No core for this system yet: 3.0 test cart.".into());
+                            set_message("No core yet for this test cart.".into());
                             return;
+                        }
+                        // Splore without PICO-8 in the BIOS folder (taken out since): say so.
+                        96 if !self.inserted && self.shelves[self.active].carts
+                            .get(self.shelves[self.active].index)
+                            .is_some_and(|cart| core_selection::is_splore(&cart.rom.to_string_lossy()))
+                            && !PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                                .is_some_and(|(storage, _)| crate::pico8::installed(storage)) => {
+                            set_message(crate::pico8::MISSING.to_string());
                         }
                         96 if !self.inserted && !self.shelves[self.active].carts.is_empty() => {
                             self.load_selected_emulation();
                             self.inserted = true;
+                            // A launch owns the CPU: the disk fill waits.
+                            self.cart_render.stop_filling();
                             let selected = &self.shelves[self.active].carts[self.shelves[self.active].index];
                             let uri = selected.rom.to_string_lossy();
                                         self.prepared_rom = None;
-                            self.pending_game = None;
+                            self.pending_game = None; self.screen_ready = None;
                             self.insert_started = Some(Instant::now());
                             crate::frame_watch::insert_started();
                             self.a_down_at = self.insert_started;
                             self.fresh_launch = false;
-                            if uri.starts_with("content://") {
+                            // ROM files, and Splore (no file: Android hands the
+                            // core a stand-in, MainActivity.loadGameFromSaf).
+                            if uri.starts_with("content://") || core_selection::is_splore(&uri) {
                                 let uri = uri.into_owned();
                                 let platform = selected.platform;
                                 *LAUNCH_CORE.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -5483,7 +5741,7 @@ impl Engine {
                             }
                             return;
                         }
-                        97 if !self.inserted && self.progress <= 0.0
+                        97 if !self.inserted && self.progress <= 0.0 && !self.settings.shelves_off
                             && self.triggers.hold.is_none() && self.triggers.ejecting.is_none()
                             && !self.lid_covered && self.lid_t <= 0.0 => {
                             self.open_shelves();
@@ -5499,7 +5757,7 @@ impl Engine {
                             self.fresh_launch = false;
                             self.awaiting_game = false;
                             self.prepared_rom = None;
-                            self.pending_game = None;
+                            self.pending_game = None; self.screen_ready = None;
                             self.requested_uri = None;
                                         *REQUEST.lock().unwrap_or_else(|e| e.into_inner()) = None;
                             return;
@@ -5558,7 +5816,19 @@ impl Engine {
             self.refusal = Some(slot_ui::Refusal::started(self.born.elapsed().as_millis() as u64));
             return;
         }
-        let face = board_face(selected);
+        // PokeDaisy's chip on the board of a Pokemon game it plays, when
+        // this slot. carries its core.
+        let uri = selected.rom.to_string_lossy().into_owned();
+        let carried = PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+            .is_some_and(|(_, library)| library.join(format!("lib{}_libretro.so", Core::PokeDaisy.as_str())).is_file());
+        let three = (carried && core_selection::pokedaisy_plays(&uri, selected.platform))
+            .then(|| slot_ui::three_chips(selected)).flatten();
+        let face = if three.is_some() { slot_ui::board_face_three(selected) } else { board_face(selected) };
+        if three.as_ref().is_some_and(|t| t.socket.is_none()) && self.pak_three_textures.is_none() {
+            let gpu = &mut self.gpu;
+            self.pak_three_textures = Some([Some(Core::PokeDaisy), Some(Core::Mgba), Some(Core::Gambatte), None]
+                .map(|core| gpu.create_face(&slot_ui::three_pak_chip_face(core))));
+        }
         if let Some(texture) = self.board_texture {
             self.gpu.update_face(texture, &face);
         } else {
@@ -5579,10 +5849,41 @@ impl Engine {
             .map(|(storage, _)| core_selection::selected_for(
                 storage, &selected.rom.to_string_lossy(), selected.platform))
             .unwrap_or_else(|| Core::default_for(selected.platform));
+        // The file's own core, whatever the saved choice (Siham 2026-11-27).
+        let current_core = core_selection::imposed(&uri, selected.platform).unwrap_or(current_core);
         let [primary, alternate] = slot_ui::board_cores(selected);
         // A 3.0 test cart keeps no core: its first chip is seated.
         let current_core = if slot_ui::is_test_cart(selected) { primary } else { current_core };
-        let mut picker = CorePicker::open_between(current_core, primary, alternate, now);
+        let mut picker = match three {
+            Some(three) => CorePicker::open_three(current_core, three.cores, now),
+            None => CorePicker::open_between(current_core, primary, alternate, now),
+        };
+        if core_selection::is_splore(&selected.rom.to_string_lossy()) {
+            picker = picker.only(Core::Pico8);
+        }
+        // A Neo Geo .zip or .neo, a SuperGrafx game: the file's core only,
+        // the other chip greyed, no swap (Siham 2026-11-27).
+        if let Some(core) = core_selection::imposed(&uri, selected.platform) {
+            picker = picker.only(core);
+        }
+        self.picker_three = three;
+        // The chips drawn to this mould's footprints, not stretched from
+        // the system's standard mould's (Siham 2026-11-28).
+        self.picker_mould_cores = None;
+        if let (slot_ui::Body::Home(mould), None) = (slot_ui::body_of(selected), three) {
+            let faces = [Some(primary), Some(alternate), None]
+                .map(|core| slot_ui::home_mould_chip_face(mould, core));
+            match self.picker_mould_chips {
+                Some(textures) => for (texture, face) in textures.into_iter().zip(&faces) {
+                    self.gpu.update_face(texture, face);
+                },
+                None => {
+                    let gpu = &mut self.gpu;
+                    self.picker_mould_chips = Some([0, 1, 2].map(|i| gpu.create_face(&faces[i])));
+                }
+            }
+            self.picker_mould_cores = Some([primary, alternate]);
+        }
         // A clear cart's lid waits for its plastic without
         // the board (start_waiting_picker), or the shelf
         // face would lift with the board drawn on it.
@@ -5608,6 +5909,8 @@ impl Engine {
             let core_file = library.join(format!("lib{}_libretro.so", core.as_str()));
             if !core_file.is_file() {
                 set_message(format!("{} isn't installed.", core.text()));
+            } else if core == Core::Pico8 && !crate::pico8::installed(&storage) {
+                set_message(crate::pico8::MISSING.to_string());
             } else {
                 match core_selection::choose(&storage, &uri, platform, core) {
                     Ok(()) => {
@@ -5696,12 +5999,16 @@ impl Engine {
             && self.last_cart_navigation.elapsed()>=CART_IDLE_GRACE
             && !self.shelves[self.active].is_scrolling()
             && matches!(self.overlay,ShelfOverlay::None);
-        let limit=if quiet {2} else {1};
+        // Two faces a frame, moving or not, within the 2 ms budget (3.2
+        // perf: one while the shelf moved).
+        let limit=2;
         let upload_started=Instant::now();
+        let mut uploads=0u32;
         for _ in 0..limit {
             if upload_started.elapsed()>=CART_GPU_UPLOAD_BUDGET {break}
             let Some(((shelf_id,index),face,layers))=self.cart_render.ready() else {break};
             crate::frame_watch::did(crate::frame_watch::WORK_LABEL);
+            uploads+=1;
             // Library > RomM's carts live on its page, not on a shelf.
             if shelf_id==romm::ROMM_RACK { self.romm_face(index,&face); continue; }
             let Some(shelf)=self.shelves.get(shelf_id) else {continue};
@@ -5749,6 +6056,15 @@ impl Engine {
         }
         let shelf_id = self.active;
         let selected = self.shelves[shelf_id].index;
+        let blank = if matches!(self.overlay, ShelfOverlay::None) && !self.inserted {
+            self.shelves[shelf_id].on_screen().into_iter()
+                .filter(|index| self.shelves[shelf_id].face(*index).is_none()).count() as u32
+        } else { 0 };
+        crate::frame_watch::labels_frame(uploads, blank);
+        if quiet && self.last_cart_navigation.elapsed() >= DISK_FILL_AFTER
+            && self.cart_render.is_idle() && self.game.is_none() {
+            self.fill_disk_cache();
+        }
         // Priorities are recomputed every frame, so a rapid D-pad or L1/R1
         // turn promotes new visible carts ahead of stale background requests.
         // Order: selected, active +/-1, next/previous system, the rest.
@@ -5769,6 +6085,13 @@ impl Engine {
             }
         }
         for index in self.shelves[shelf_id].on_screen() {
+            if !priority.contains(&(shelf_id,index)) {
+                priority.push((shelf_id,index));
+            }
+        }
+        // While the shelf moves, the carts about to come on screen, the
+        // way it goes (3.2 perf): their faces are ready when they arrive.
+        for index in self.shelves[shelf_id].coming(CART_LOOK_AHEAD) {
             if !priority.contains(&(shelf_id,index)) {
                 priority.push((shelf_id,index));
             }
@@ -5813,11 +6136,14 @@ impl Engine {
         if quiet {
             // Fill the 160-entry LRU while idle, not while the D-pad is
             // moving. Active system first; other systems around their focus.
+            // A set says what is listed already (3.2 perf: the list was
+            // searched for each of up to 155 carts, every frame).
+            let mut listed: std::collections::HashSet<(usize,usize)> = priority.iter().copied().collect();
             for (sid,shelf) in self.shelves.iter().enumerate() {
                 let radius=if sid==shelf_id {80} else {16};
                 for index in shelf.around(radius) {
                     if priority.len()>=CART_IDLE_PREFETCH_CAP {break}
-                    if !priority.contains(&(sid,index)) {priority.push((sid,index));}
+                    if listed.insert((sid,index)) {priority.push((sid,index));}
                 }
                 if priority.len()>=CART_IDLE_PREFETCH_CAP {break}
             }
@@ -5840,17 +6166,15 @@ impl Engine {
             self.cart_render.prioritize(&priority);
         }
         // Touch the LRU least important first, so the selected cart and its
-        // neighbours end up the most recently used.
-        for (sid, index) in priority.iter().rev().copied() {
-            if self.shelves.get(sid).is_some_and(|shelf| shelf.face(index).is_some()) {
-                if let Some(pos) = self.texture_cache.iter()
-                    .position(|(s, i, _)| *s == sid && *i == index)
-                {
-                    if let Some(entry) = self.texture_cache.remove(pos) {
-                        self.texture_cache.push_back(entry);
-                    }
-                }
-            }
+        // neighbours end up the most recently used: the faces wanted go to
+        // the back in that order, the others keep theirs in front (one
+        // stable sort, 3.2 perf, instead of a search per wanted cart).
+        let rank: std::collections::HashMap<(usize,usize),usize> = priority.iter().copied().enumerate()
+            .filter(|(_, (sid, index))| self.shelves.get(*sid).is_some_and(|shelf| shelf.face(*index).is_some()))
+            .map(|(rank, key)| (key, rank)).rev().collect();
+        if !rank.is_empty() {
+            self.texture_cache.make_contiguous().sort_by_key(|(sid, index, _)|
+                rank.get(&(*sid, *index)).map_or((0, 0), |rank| (1, usize::MAX - rank)));
         }
         for (sid, index) in priority {
             // Clear-cart composite is expensive: delay its three material
@@ -5871,6 +6195,29 @@ impl Engine {
         }
     }
 
+    /// While the shelf rests, every system's carts drawn into the disk
+    /// cache once, two at a time behind any face wanted (3.2 perf): later
+    /// each one comes back from the disk instead of being drawn again from
+    /// its label. One pass per library; a library of another size starts
+    /// a new one. At most DISK_FILL_CAP carts.
+    fn fill_disk_cache(&mut self) {
+        let systems = Platform::ALL.len().min(self.shelves.len());
+        let total: usize = self.shelves[..systems].iter().map(|shelf| shelf.carts.len()).sum();
+        if total != self.disk_fill.2 { self.disk_fill = (0, 0, total, 0); }
+        while self.disk_fill.3 < total.min(DISK_FILL_CAP) {
+            let (sid, index, _, _) = self.disk_fill;
+            if sid >= systems { self.disk_fill.3 = total; break; }
+            let Some(cart) = self.shelves[sid].carts.get(index) else {
+                self.disk_fill.0 += 1;
+                self.disk_fill.1 = 0;
+                continue;
+            };
+            if !self.cart_render.fill_disk((sid, index), cart) { break; }
+            self.disk_fill.1 += 1;
+            self.disk_fill.3 += 1;
+        }
+    }
+
     fn ensure_ra_service(&mut self) {
         if self.ra_signing_out || self.ra_service.is_some() { return; }
         let root = PATHS.lock().unwrap_or_else(|e| e.into_inner())
@@ -5879,6 +6226,8 @@ impl Engine {
             // Explicit opt-in from the Android account login. Never start RA
             // until an actual private config exists.
             if root.join("Config/retroachievements.toml").is_file() {
+                // Unlocks and their sending, in the player's exported logs.
+                slot_achievements::journal_to(|line| crate::journal('I', line));
                 self.ra_service = Some(slot_achievements::Service::start(root));
             }
         }
@@ -5901,6 +6250,8 @@ impl Engine {
                 core = Core::Mgba;
             }
             let core_file = library.join(format!("lib{}_libretro.so", core.as_str()));
+            // The core sees a cached copy, never the cart's name.
+            crate::pico8::set_splore(core == Core::Pico8 && core_selection::is_splore(uri));
             // First game still wakes RA if the asynchronous SAF scan has not run.
             // Perform this mutable operation BEFORE borrowing rom_stem.
             // GBA, GB and GBC use the verified per-console memory maps.
@@ -5908,7 +6259,13 @@ impl Engine {
             let rom_stem = self.shelves[self.active].carts
                 .get(self.shelves[self.active].index)
                 .map_or("", |cart| cart.stem.as_str());
-            let effective_settings = self.game_settings();
+            // The game isn't running yet: PokeDaisy's own defaults (cart_globals
+            // gives them once it is) for the palette and colours it starts with.
+            let mut effective_settings = self.cart_globals();
+            if core == Core::PokeDaisy { effective_settings.apply_pokedaisy_defaults(platform); }
+            if let Some(profile) = self.game_emulation {
+                profile.apply_visual_and_gameplay(&mut effective_settings, platform);
+            }
             // The 3.0 options this game starts with: its own, else its system's.
             crate::settings::CoreExtras::store(&effective_settings);
             let started = Instant::now();
@@ -5952,6 +6309,7 @@ impl Engine {
                             else { format!("{cheats_on} cheats on") });
                     }
                     self.pending_game = Some(session);
+                    self.screen_ready = None;
                     let recents_started = Instant::now();
                     self.record_recent();
                     crate::game::log_launch_timing(&format!(
@@ -6014,10 +6372,32 @@ impl Engine {
     /// The global Settings the selected cart starts from: a GBA Video
     /// cart's own Screen in place of the GBA one.
     fn cart_globals(&self) -> crate::settings::Settings {
-        if self.playing_video() { self.settings.as_gba_video() } else { self.settings.clone() }
+        if self.playing_video() { return self.settings.as_gba_video(); }
+        let mut globals = self.settings.clone();
+        if self.pokedaisy_running() { globals.apply_pokedaisy_defaults(self.current_cart_platform()); }
+        globals
     }
     /// Whether the running game's system has Multiplayer at all.
-    fn multiplayer_offered(&self) -> bool { multiplayer_offered(self.current_cart_platform()) }
+    fn multiplayer_offered(&self) -> bool {
+        multiplayer_offered(self.current_cart_platform()) && !self.pokedaisy_running()
+            && self.game.as_ref().map_or(true, |game| core_has_multiplayer(game.core_kind()))
+    }
+
+    /// The Game Menu's rows for the game played.
+    fn game_menu_rows(&self) -> &'static [PauseRow] {
+        let linked = self.game.as_ref().is_some_and(GameSession::linked);
+        let relaunch = self.game.as_ref().is_some_and(GameSession::requires_relaunch);
+        pause_rows_with(linked, relaunch, self.multiplayer_offered(),
+            cheats_offered(self.current_cart_platform()))
+    }
+
+    /// The cart played is an American release: (USA) or (U) in its name,
+    /// or a TurboGrafx-16 folder.
+    fn american_cart(&self) -> bool {
+        self.shelves[self.active].carts.get(self.shelves[self.active].index)
+            .is_some_and(|cart| video_mode::american_name(&cart.stem)
+                || cart.rom.to_string_lossy().to_ascii_lowercase().contains("tg16"))
+    }
 
     fn current_cart_platform(&self) -> Platform {
         self.shelves[self.active].carts
@@ -6038,8 +6418,71 @@ impl Engine {
         }
     }
 
+    /// The screen [session]'s game starts with: its screen size, chosen
+    /// once from the core's first geometry (later frame changes update the
+    /// fit, not the size), PokeDaisy's view and Intro. Reads the game's
+    /// files.
+    fn screen_settings(&self, session: &GameSession) -> ScreenReady {
+        let name = self.shelves[self.active].carts
+            .get(self.shelves[self.active].index)
+            .map_or("", |cart| cart.stem.as_str());
+        let platform = self.current_cart_platform();
+        let square = video_mode::square_game(platform, panel_size(), session.square_listed());
+        let frame = video_mode::launch_frame(platform, session.frame_size(), square, session.fps < 55.0);
+        let paths = PATHS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let root = paths.as_ref().map(|(root, _)| root.as_path());
+        let mode = match root {
+            None => video_mode::game_default_mode(platform, panel_size(), square, frame)
+                .at_launch(platform, panel_size()),
+            Some(root) => video_mode::video_mode_for(root, name, platform, panel_size(), square, frame),
+        };
+        let source = root.map_or("auto", |root| video_mode::video_mode_source(root, name, platform));
+        let view = root.map_or_else(Default::default, |root| crate::pokedaisy_view::view_for(root, name));
+        let intro = root.is_none_or(|root| crate::pokedaisy_view::intro_expands(root, name));
+        ScreenReady { mode, source, frame, square, view, intro }
+    }
+
+    /// While the cart is seated (3.2 perf): the coming game's screen
+    /// settings are read, and its shader compiled and its pictures (paper,
+    /// dot matrix) loaded, so its screen goes on without that work. Nothing
+    /// is applied: the screen still goes on as before (apply_video_geometry).
+    fn ready_coming_screen(&mut self) {
+        if self.screen_ready.is_some() { return; }
+        let Some(session) = self.pending_game.as_ref() else { return };
+        let started = Instant::now();
+        let ready = self.screen_settings(session);
+        let pokedaisy = session.core_kind() == Core::PokeDaisy;
+        let effect = self.game_effect_for(ready.mode, pokedaisy);
+        let lcd = if pokedaisy { crate::settings::POKEDAISY_LCD_EFFECT }
+            else { self.game_lcd_effect(self.current_cart_platform()) };
+        self.screen_ready = Some(ready);
+        use slot_gfx::ScreenEffect as E;
+        if matches!(effect, E::Simpletex | E::SimpletexGba) && !self.gpu.has_paper() {
+            if let Some((size, rgba)) = shader_texture(PAPER_PNG) { self.gpu.set_paper(size, &rgba); }
+        }
+        if matches!(effect, E::DotMatrix | E::DotMatrixColour) && !self.gpu.has_dot_background() {
+            if let Some((size, rgba)) = shader_texture(DOT_MATRIX_PNG) { self.gpu.set_dot_background(size, &rgba); }
+        }
+        self.gpu.prepare_screen_effect(effect, lcd.gpu());
+        crate::game::log_launch_timing(&format!(
+            "Coming screen ready while seated: {}ms ({effect:?})", started.elapsed().as_millis()));
+    }
+
     fn apply_video_geometry(&mut self) {
         let platform = self.current_cart_platform();
+        if let Some(frame) = self.game.as_ref()
+            .filter(|session| session.core_kind() == Core::PokeDaisy)
+            .map(GameSession::frame_size) {
+            // PokeDaisy draws its own canvas at the panel's shape (EXPAND,
+            // the companion): the whole screen, no bezel.
+            self.gpu.set_picture(slot_gfx::WHOLE_TEXTURE);
+            self.gpu.set_game_source_rect(slot_gfx::WHOLE_TEXTURE);
+            self.gpu.set_game_fit(video_mode::pokedaisy_fit(self.pokedaisy_view, platform,
+                self.video_mode, frame));
+            self.gpu.set_game_top(false);
+            self.apply_game_look();
+            return;
+        }
         if !platform.handheld() {
             let aspect = self.game.as_ref().map_or(4.0 / 3.0, GameSession::display_aspect);
             self.gpu.set_picture(slot_gfx::WHOLE_TEXTURE);
@@ -6112,14 +6555,16 @@ impl Engine {
     fn game_blending(&self, platform: Platform) -> crate::settings::Blending {
         if self.playing_video() { return crate::settings::Blending::Off; }
         self.game_emulation.and_then(|p| p.blending_override)
-            .unwrap_or_else(|| self.settings.blending_for(platform))
+            .unwrap_or_else(|| if self.pokedaisy_running() { crate::settings::Blending::Off }
+                else { self.settings.blending_for(platform) })
     }
     fn game_lcd_effect(&self, platform: Platform) -> crate::settings::LcdEffect {
         if Settings::lcd_effect_key(platform).is_none() || self.playing_video() {
             return crate::settings::LcdEffect::Off;
         }
         self.game_emulation.and_then(|p| p.lcd_effect_override)
-            .unwrap_or_else(|| self.settings.lcd_effect_for(platform))
+            .unwrap_or_else(|| if self.pokedaisy_running() { crate::settings::POKEDAISY_LCD_EFFECT }
+                else { self.settings.lcd_effect_for(platform) })
     }
     fn game_dither(&self) -> bool {
         self.game_emulation.and_then(|p| p.dither_override)
@@ -6153,8 +6598,19 @@ impl Engine {
         } else { slot_gfx::Upscaler::Off };
         self.gpu.set_upscaler(upscaler);
         self.gpu.set_screen_effect(effect);
-        let lcd = self.game_lcd_effect(self.current_cart_platform());
+        let lcd = if self.pokedaisy_menu && self.pokedaisy_running() {
+            crate::settings::LcdEffect::Off
+        } else { self.game_lcd_effect(self.current_cart_platform()) };
         self.gpu.set_lcd_effect(lcd.gpu());
+        // A home console's Vignette and Curvature, over every shader.
+        let crt = if self.playing_video() || self.pokedaisy_running() { (0, 0) } else {
+            let (view, platform) = (self.game_settings(), self.current_cart_platform());
+            (view.crt_look(platform, false), view.crt_look(platform, true))
+        };
+        // The line's level: Vignette below 0 GDV Mini Ultra's, Curvature
+        // crt-pi's barrel; above 0 crt-royale's (+5 its own look).
+        let (vignette, curvature) = (crate::settings::crt_level(crt.0), crate::settings::crt_level(crt.1));
+        self.gpu.set_crt(f32::from(vignette) / 10.0, f32::from(curvature) / 10.0);
         let sunlight = lcd == crate::settings::LcdEffect::Sunlight && self.game.is_some();
         if sunlight != self.tilt_on {
             self.tilt_on = sunlight;
@@ -6164,14 +6620,30 @@ impl Engine {
         }
     }
     fn game_effect(&self) -> slot_gfx::ScreenEffect {
+        self.game_effect_for(self.video_mode, self.pokedaisy_running())
+    }
+
+    /// The game's shader in [mode], PokeDaisy's or another core's.
+    fn game_effect_for(&self, mode: VideoMode, pokedaisy: bool) -> slot_gfx::ScreenEffect {
+        // PokeDaisy's companion and quick menu: its own drawing, no shader.
+        // Its canvas is a whole multiple of the screen on most panels, not
+        // all: Sharp Bilinear keeps every pixel the same size (the same
+        // picture where the multiple is whole).
+        if pokedaisy {
+            let effect = video_mode::screen_effect(self.game_shader(),
+                self.current_cart_platform(), mode);
+            return if self.pokedaisy_menu || effect == slot_gfx::ScreenEffect::None {
+                slot_gfx::ScreenEffect::SharpBilinear
+            } else { effect };
+        }
         let effect = video_mode::screen_effect(self.game_shader(),
-            self.current_cart_platform(), self.video_mode);
+            self.current_cart_platform(), mode);
         // Off the KONKR Original Ratio is rarely a whole multiple of the
         // picture: keep every pixel the same size, as on the KONKR.
         let platform = self.current_cart_platform();
-        let uneven = fitted_canvas() && self.video_mode != VideoMode::Stretch
+        let uneven = fitted_canvas() && mode != VideoMode::Stretch
             && !video_mode::whole_scale(platform,
-                video_mode::picture_rect(platform, self.video_mode, panel_size()));
+                video_mode::picture_rect(platform, mode, panel_size()));
         // An upscaled GBA Video picture is already smooth.
         let upscaled = self.playing_video()
             && self.game_settings().upscaler_gbav != crate::settings::Upscaler::Off;
@@ -6185,6 +6657,10 @@ impl Engine {
     /// One screen size up (Integer -> Original Ratio -> Stretch) or down,
     /// with its banner. GBA on the KONKR has a single size.
     fn step_screen_size(&mut self, bigger: bool) {
+        if self.pokedaisy_running() {
+            self.step_pokedaisy_view(bigger);
+            return;
+        }
         let same = self.game_integer_is_ratio();
         let mode = if bigger { self.video_mode.bigger_when(same) }
             else { self.video_mode.smaller_when(same) };
@@ -6193,6 +6669,66 @@ impl Engine {
         if self.video_mode != mode { return; }
         self.hud.toast(self.video_mode_toast(), self.born.elapsed().as_millis() as u64);
         self.tell_hidden_bezel();
+    }
+
+    /// The game played runs on PokeDaisy.
+    fn pokedaisy_running(&self) -> bool {
+        self.game.as_ref().is_some_and(|session| session.core_kind() == Core::PokeDaisy)
+    }
+
+    /// ZOOM, EXPAND, ORIGINAL in place of the screen sizes: PokeDaisy lays
+    /// out its own canvas. Kept for this game.
+    fn step_pokedaisy_view(&mut self, up: bool) {
+        use crate::pokedaisy_view::View;
+        let steps = self.pokedaisy_zoom_steps();
+        let shown = self.pokedaisy_view.within(steps);
+        let view = shown.step(up, steps);
+        if view == shown { return; }
+        if let Some(game) = self.game.as_mut() { game.set_pokedaisy_view(view); }
+        self.keep_pokedaisy_view(view);
+        self.hud.toast(match view {
+            View::Zoom(step) => Toast::ScreenZoom(step),
+            View::Expand => Toast::ScreenExpand,
+            View::Original => Toast::ScreenOriginal,
+        }, self.born.elapsed().as_millis() as u64);
+        // A held game (the Screen page) shows it at once.
+        if !matches!(self.overlay, ShelfOverlay::None) { self.redraw_paused_game(false); }
+    }
+
+    /// The view this game shows from now on, kept for it (from SELECT +
+    /// Up / Down, the Screen page or PokeDaisy's companion).
+    fn keep_pokedaisy_view(&mut self, view: crate::pokedaisy_view::View) {
+        self.pokedaisy_view = view;
+        let name = self.shelves[self.active].carts
+            .get(self.shelves[self.active].index)
+            .map_or("", |cart| cart.stem.as_str());
+        if let Some((root, _)) = PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            if let Err(err) = crate::pokedaisy_view::write_view(root, name, view) {
+                set_error_message("Couldn't save the screen size.", &err);
+            }
+        }
+    }
+
+    /// INTRO: ORIGINAL or EXPAND for this game's start-up screens, kept for
+    /// it. The core takes it at its next frame.
+    fn toggle_pokedaisy_intro(&mut self) {
+        let expand = !self.pokedaisy_intro;
+        self.pokedaisy_intro = expand;
+        if let Some(game) = self.game.as_mut() { game.set_pokedaisy_intro(expand); }
+        let name = self.shelves[self.active].carts
+            .get(self.shelves[self.active].index)
+            .map_or("", |cart| cart.stem.as_str());
+        if let Some((root, _)) = PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            if let Err(err) = crate::pokedaisy_view::write_intro(root, name, expand) {
+                set_error_message("Couldn't save the intro setting.", &err);
+            }
+        }
+    }
+
+    /// ZOOM's steps for the game played on this panel, as PokeDaisy has them.
+    fn pokedaisy_zoom_steps(&self) -> u8 {
+        crate::pokedaisy_view::zoom_steps(panel_size(),
+            crate::pokedaisy_view::game_frame(self.current_cart_platform()))
     }
 
     fn video_mode_toast(&self) -> Toast {
@@ -6231,6 +6767,10 @@ impl Engine {
     fn game_bezel(&mut self) -> Option<(slot_gfx::TexId, [f32; 4])> {
         use crate::settings::Bezel;
         use video_mode::WatomskFit;
+        // PokeDaisy fills the screen itself: no bezel, no overlay.
+        if self.game.as_ref().is_some_and(|session| session.core_kind() == Core::PokeDaisy) {
+            return None;
+        }
         let platform=self.current_cart_platform();
         // AUTO: the Neo Geo Pocket Color or WonderSwan Color logo for a
         // Color game, the plain one otherwise.
@@ -6238,6 +6778,8 @@ impl Engine {
         let bezel=match self.game_settings().bezel_for(platform) {
             Bezel::NgpAuto=>if colour {Bezel::NgpColor} else {Bezel::Ngp},
             Bezel::WsAuto=>if colour {Bezel::WsColor} else {Bezel::Ws},
+            // PC Engine AUTO: TurboGrafx-16 for an American HuCard.
+            Bezel::PceAuto=>if self.american_cart() {Bezel::TurboGrafx} else {Bezel::PcEngine},
             bezel=>bezel,
         };
         let panel=panel_size();
@@ -6345,6 +6887,17 @@ impl Engine {
             (Platform::Sms|Platform::Gg|Platform::Ngp,true)=>&[124,90],
             (Platform::Ws|Platform::Lynx,false)=>&[120,124],
             (Platform::Ws|Platform::Lynx,true)=>&[120,124,90],
+            // PICO-8: Shader, and Bezel where its overlays have room.
+            (Platform::Pico8,false) if fits=>&[124],
+            (Platform::Pico8,true) if fits=>&[124,90],
+            (Platform::Pico8,false)=>&[120,124],
+            (Platform::Pico8,true)=>&[120,124,90],
+            // Neo Geo as the Mega Drive, PC Engine as the SNES (Siham
+            // 2026-11-27): Screen Size unless the panel fits, then Shader.
+            (Platform::NeoGeo|Platform::Pce,false) if fits=>&[124],
+            (Platform::NeoGeo|Platform::Pce,true) if fits=>&[124,90],
+            (Platform::NeoGeo|Platform::Pce,false)=>&[120,124],
+            (Platform::NeoGeo|Platform::Pce,true)=>&[120,124,90],
         }
     }
     fn screen_keys(platform: Platform)-> &'static [usize] {
@@ -6388,6 +6941,18 @@ impl Engine {
             (Platform::Lynx,true)=>&[SCREEN_SIZE_KEY,SHADER_LYNX_KEY,BEZEL_LYNX_KEY],
             (Platform::Pokemini,false)=>&[SCREEN_SIZE_KEY],
             (Platform::Pokemini,true)=>&[SCREEN_SIZE_KEY,BEZEL_POKEMINI_KEY],
+            (Platform::Pico8,false) if fits=>&[SHADER_PICO8_KEY],
+            (Platform::Pico8,true) if fits=>&[SHADER_PICO8_KEY,BEZEL_PICO8_KEY],
+            (Platform::Pico8,false)=>&[SCREEN_SIZE_KEY,SHADER_PICO8_KEY],
+            (Platform::Pico8,true)=>&[SCREEN_SIZE_KEY,SHADER_PICO8_KEY,BEZEL_PICO8_KEY],
+            (Platform::NeoGeo,false) if fits=>&[SHADER_NEOGEO_KEY],
+            (Platform::NeoGeo,true) if fits=>&[SHADER_NEOGEO_KEY,BEZEL_NEOGEO_KEY],
+            (Platform::Pce,false) if fits=>&[SHADER_PCE_KEY],
+            (Platform::Pce,true) if fits=>&[SHADER_PCE_KEY,BEZEL_PCE_KEY],
+            (Platform::NeoGeo,false)=>&[SCREEN_SIZE_KEY,SHADER_NEOGEO_KEY],
+            (Platform::NeoGeo,true)=>&[SCREEN_SIZE_KEY,SHADER_NEOGEO_KEY,BEZEL_NEOGEO_KEY],
+            (Platform::Pce,false)=>&[SCREEN_SIZE_KEY,SHADER_PCE_KEY],
+            (Platform::Pce,true)=>&[SCREEN_SIZE_KEY,SHADER_PCE_KEY,BEZEL_PCE_KEY],
         }
     }
     // Settings > Systems opens with the system's default core, then its
@@ -6400,6 +6965,11 @@ impl Engine {
     fn look_rows(platform: Platform) -> (Vec<usize>, Vec<usize>) {
         let mut rows = Vec::new();
         let mut keys = Vec::new();
+        // Vignette and Curvature, moved under Shader (crt_after_shader).
+        if let (Some(vignette), Some(curve)) = (Settings::crt_key(platform, false), Settings::crt_key(platform, true)) {
+            rows.extend([187, 188]);
+            keys.extend([vignette, curve]);
+        }
         if let Some(key) = Settings::look_key(platform) {
             rows.push(if platform == Platform::Md { 132 } else { 131 });
             keys.push(key);
@@ -6433,6 +7003,12 @@ impl Engine {
                 Platform::Nes => { rows.push(176); keys.push(NES_AUDIO_FILTER_KEY); }
                 Platform::Md => { rows.push(169); keys.push(MD_FM_SOUND_KEY); }
                 Platform::Ngp => { rows.push(165); keys.push(NGP_LANGUAGE_KEY); }
+                // Read when the game starts (Siham 2026-11-27).
+                Platform::NeoGeo => {
+                    rows.push(184); keys.push(crate::settings::NEOGEO_BIOS_KEY);
+                    rows.push(185); keys.push(crate::settings::NEOGEO_REGION_KEY);
+                }
+                Platform::Pce => { rows.push(186); keys.push(crate::settings::PCE_PAD_KEY); }
                 Platform::Ws => {
                     rows.push(165); keys.push(WS_LANGUAGE_KEY);
                     rows.push(176); keys.push(WS_AUDIO_FILTER_KEY);
@@ -6461,6 +7037,7 @@ impl Engine {
         // games (Siham 2026-11-22).
         Self::palette_after_shader(&mut rows, &mut keys);
         Self::lcd_after_shader(platform, &mut rows, &mut keys);
+        Self::crt_after_shader(platform, &mut rows, &mut keys);
         Self::blending_before_shake(&mut rows, &mut keys);
         rows.push(125);
         keys.push(usize::MAX);
@@ -6482,6 +7059,14 @@ impl Engine {
         for (row, &label) in own.iter().enumerate() {
             if let Some(key) = self.pause_screen_key(row) { rows.push(label); keys.push(key); }
         }
+        // PokeDaisy's Intro, under Screen Size, while that is EXPAND or a
+        // ZOOM step (ORIGINAL has no wide canvas to choose for).
+        if self.pokedaisy_running() && self.pokedaisy_view.within(self.pokedaisy_zoom_steps())
+            != crate::pokedaisy_view::View::Original {
+            if let Some(at) = keys.iter().position(|&k| k == SCREEN_SIZE_KEY) {
+                rows.insert(at + 1, 181); keys.insert(at + 1, POKEDAISY_INTRO_KEY);
+            }
+        }
         // A GBA Video cart has no LCD Effect and no Frame Blending.
         if !self.playing_video() {
             let platform = self.current_cart_platform();
@@ -6500,6 +7085,7 @@ impl Engine {
             }
             Self::palette_after_shader(&mut rows, &mut keys);
             Self::lcd_after_shader(platform, &mut rows, &mut keys);
+            Self::crt_after_shader(platform, &mut rows, &mut keys);
             Self::blending_before_shake(&mut rows, &mut keys);
         }
         (rows, keys)
@@ -6534,6 +7120,21 @@ impl Engine {
     /// The new LCD handhelds put LCD Effect directly after Shader, before
     /// the optional bezel and (on WonderSwan) the palette. Keep the original
     /// Game Boy and Mega Drive layouts unchanged.
+    /// A home console's Vignette and Curvature straight under its Shader
+    /// (Siham 2026-11-27).
+    fn crt_after_shader(platform: Platform, rows: &mut Vec<usize>, keys: &mut Vec<usize>) {
+        let Some(shader) = Settings::home_shader_key(platform) else { return };
+        for curve in [false, true] {
+            let Some(key) = Settings::crt_key(platform, curve) else { return };
+            let Some(from) = keys.iter().position(|&k| k == key) else { continue };
+            let (row, key) = (rows.remove(from), keys.remove(from));
+            let Some(at) = keys.iter().position(|&k| k == shader) else {
+                rows.insert(from, row); keys.insert(from, key); continue
+            };
+            let to = at + 1 + usize::from(curve);
+            rows.insert(to.min(rows.len()), row); keys.insert(to.min(keys.len()), key);
+        }
+    }
     fn lcd_after_shader(platform: Platform, rows: &mut Vec<usize>, keys: &mut Vec<usize>) {
         let shader = match platform {
             Platform::Gg => SHADER_GG_KEY, Platform::Ngp => SHADER_NGP_KEY,
@@ -6577,6 +7178,21 @@ impl Engine {
             (Platform::Pokemini,true,_)=>&[],
             (Platform::Pokemini,false,false)=>&[120],
             (Platform::Pokemini,false,true)=>&[120,90],
+            // Its two cores, its shader and its overlays.
+            (Platform::Pico8,true,false)=>&[118,124],
+            (Platform::Pico8,true,true)=>&[118,124,90],
+            (Platform::Pico8,false,false)=>&[118,120,124],
+            (Platform::Pico8,false,true)=>&[118,120,124,90],
+            // The Neo Geo's core is the file's (FinalBurn Neo a .zip,
+            // Geolith a .neo): no Default Core row (Siham 2026-11-27).
+            (Platform::NeoGeo,true,false)=>&[124],
+            (Platform::NeoGeo,true,true)=>&[124,90],
+            (Platform::NeoGeo,false,false)=>&[120,124],
+            (Platform::NeoGeo,false,true)=>&[120,124,90],
+            (Platform::Pce,true,false)=>&[118,124],
+            (Platform::Pce,true,true)=>&[118,124,90],
+            (Platform::Pce,false,false)=>&[118,120,124],
+            (Platform::Pce,false,true)=>&[118,120,124,90],
         }
     }
     fn system_keys(platform: Platform)-> &'static [usize] {
@@ -6622,6 +7238,18 @@ impl Engine {
             (Platform::Pokemini,true,_)=>&[],
             (Platform::Pokemini,false,false)=>&[SCREEN_SIZE_KEY],
             (Platform::Pokemini,false,true)=>&[SCREEN_SIZE_KEY,BEZEL_POKEMINI_KEY],
+            (Platform::Pico8,true,false)=>&[CORE_PICO8_KEY,SHADER_PICO8_KEY],
+            (Platform::Pico8,true,true)=>&[CORE_PICO8_KEY,SHADER_PICO8_KEY,BEZEL_PICO8_KEY],
+            (Platform::Pico8,false,false)=>&[CORE_PICO8_KEY,SCREEN_SIZE_KEY,SHADER_PICO8_KEY],
+            (Platform::Pico8,false,true)=>&[CORE_PICO8_KEY,SCREEN_SIZE_KEY,SHADER_PICO8_KEY,BEZEL_PICO8_KEY],
+            (Platform::NeoGeo,true,false)=>&[SHADER_NEOGEO_KEY],
+            (Platform::NeoGeo,true,true)=>&[SHADER_NEOGEO_KEY,BEZEL_NEOGEO_KEY],
+            (Platform::NeoGeo,false,false)=>&[SCREEN_SIZE_KEY,SHADER_NEOGEO_KEY],
+            (Platform::NeoGeo,false,true)=>&[SCREEN_SIZE_KEY,SHADER_NEOGEO_KEY,BEZEL_NEOGEO_KEY],
+            (Platform::Pce,true,false)=>&[CORE_PCE_KEY,SHADER_PCE_KEY],
+            (Platform::Pce,true,true)=>&[CORE_PCE_KEY,SHADER_PCE_KEY,BEZEL_PCE_KEY],
+            (Platform::Pce,false,false)=>&[CORE_PCE_KEY,SCREEN_SIZE_KEY,SHADER_PCE_KEY],
+            (Platform::Pce,false,true)=>&[CORE_PCE_KEY,SCREEN_SIZE_KEY,SHADER_PCE_KEY,BEZEL_PCE_KEY],
         }
     }
     fn core_key_platform(key:usize)->Option<Platform> {
@@ -6632,6 +7260,8 @@ impl Engine {
             crate::settings::CORE_GG_KEY=>Some(Platform::Gg),
             crate::settings::CORE_NGP_KEY=>Some(Platform::Ngp),
             crate::settings::CORE_LYNX_KEY=>Some(Platform::Lynx),
+            crate::settings::CORE_PICO8_KEY=>Some(Platform::Pico8),
+            crate::settings::CORE_PCE_KEY=>Some(Platform::Pce),
             _=>None,
         }
     }
@@ -6667,6 +7297,10 @@ impl Engine {
             set_message(format!("{} isn't installed.", core.text()));
             return;
         }
+        if core == Core::Pico8 && !crate::pico8::installed(&storage) {
+            set_message(crate::pico8::MISSING.to_string());
+            return;
+        }
         match core_selection::set_default(&storage,platform,core) {
             Ok(()) => self.default_cores[at]=core,
             Err(err) => set_error_message("Couldn't save the default core.", &err),
@@ -6683,6 +7317,16 @@ impl Engine {
     }
 
     fn pause_screen_rows(&self) -> &'static [usize] {
+        // PokeDaisy: its views in Screen Size, first; no bezel (it fills
+        // the screen).
+        if self.pokedaisy_running() {
+            return match self.current_cart_platform() {
+                Platform::Gba => &[120,34,29],
+                Platform::Gbc => &[120,88,29],
+                _ if self.game.as_ref().is_some_and(GameSession::can_change_gb_palette) => &[120,89,36],
+                _ => &[120,89],
+            };
+        }
         // GB/GBC resize with L1/R1; GBA's shoulders belong to the game.
         let bezel=video_mode::bezel_offered(self.current_cart_platform(),panel_size());
         // GBA Video: Shader, Upscaler, Color Correction (Siham 2026-11-10).
@@ -6703,6 +7347,15 @@ impl Engine {
         }
     }
     fn pause_screen_key(&self,row:usize)->Option<usize> {
+        if self.pokedaisy_running() {
+            let keys: &[usize] = match self.current_cart_platform() {
+                Platform::Gba => &[SCREEN_SIZE_KEY,0,22],
+                Platform::Gbc => &[SCREEN_SIZE_KEY,21,23],
+                _ if self.game.as_ref().is_some_and(GameSession::can_change_gb_palette) => &[SCREEN_SIZE_KEY,1,3],
+                _ => &[SCREEN_SIZE_KEY,1],
+            };
+            return keys.get(row).copied();
+        }
         if self.playing_video() {
             let rows=self.pause_screen_rows();
             return rows.get(row).map(|label| match label {
@@ -6719,14 +7372,17 @@ impl Engine {
             Self::screen_keys(self.current_cart_platform()).get(row).copied()
         }
     }
-    fn pause_emulation_rows(&self) -> &'static [usize] {
-        if self.game.as_ref().is_some_and(GameSession::solar) {
-            &[51,52,55,119]
-        } else if self.game.as_ref().is_some_and(GameSession::motion) {
-            &[51,52,55,137]
-        } else {
-            &[51,52,55]
-        }
+    /// The paused game's Emulation page, its rows and their Settings keys
+    /// (pause_emulation_page).
+    fn pause_emulation(&self) -> (Vec<usize>, Vec<usize>) {
+        let game = self.game.as_ref();
+        pause_emulation_page(game.map(GameSession::core_kind), self.current_cart_platform(),
+            game.is_some_and(GameSession::solar), game.is_some_and(GameSession::motion))
+    }
+    fn pause_emulation_rows(&self) -> Vec<usize> { self.pause_emulation().0 }
+    /// The paused game's Gameplay page, rows and keys (pause_gameplay_page).
+    fn pause_gameplay(&self) -> (Vec<usize>, Vec<usize>) {
+        pause_gameplay_page(self.game.as_ref().map(GameSession::core_kind), self.current_cart_platform())
     }
     fn pause_settings_rows(&self) -> &'static [usize] {
         if self.game.as_ref().is_some_and(GameSession::linked) {
@@ -6803,7 +7459,22 @@ impl Engine {
     /// The in-game Screen page previews a look option the core draws itself
     /// at once: the paused game redrawn, the game not moved (Siham
     /// 2026-11-06).
-    fn redraw_paused_game(&mut self) {
+    /// PokeDaisy: drawn again without running (its view, its colours), or,
+    /// with `runs`, a few frames run and undone as for mGBA (a Game Boy
+    /// palette, which the game applies as it draws).
+    fn redraw_paused_game(&mut self, runs: bool) {
+        if self.pokedaisy_running() && !runs {
+            let platform = self.current_cart_platform();
+            let (view, mode) = (self.pokedaisy_view, self.video_mode);
+            let Some(session) = self.game.as_mut() else { return };
+            if !session.redraw_held() { return; }
+            let size = session.frame_size();
+            self.gpu.upload_game_sized(session.frame(), size);
+            self.gpu.set_game_fit(video_mode::pokedaisy_fit(view, platform, mode, size));
+            if let Some(hud) = session.take_pokedaisy_hud() { self.pokedaisy_hud.update(&mut self.gpu, hud); }
+            if let Some(view) = session.take_pokedaisy_view() { self.keep_pokedaisy_view(view); }
+            return;
+        }
         let platform = self.current_cart_platform();
         let blending = self.game_blending(platform);
         let dither = platform == Platform::Md && self.game_dither();
@@ -6826,6 +7497,14 @@ impl Engine {
     }
 
     fn change_game_screen_or_gameplay(&mut self, key: usize, right: bool) {
+        if key == POKEDAISY_INTRO_KEY {
+            if self.pokedaisy_running() { self.toggle_pokedaisy_intro(); }
+            return;
+        }
+        if key == SCREEN_SIZE_KEY && self.pokedaisy_running() {
+            self.step_pokedaisy_view(right);
+            return;
+        }
         if key == SCREEN_SIZE_KEY {
             let same = self.game_integer_is_ratio();
             let mode = if right { self.video_mode.bigger_when(same) }
@@ -6842,7 +7521,7 @@ impl Engine {
         if key == 2 && self.game_settings().shader_for(platform).includes_gba_color() {
             // These two RetroArch presets bake GBA Color into the shader.
             // Never silently toggle an option that cannot affect the picture.
-            set_message("This shader already includes color correction.".into());
+            set_message("This shader already corrects color.".into());
             return;
         }
         let linked=self.game.as_ref().is_some_and(GameSession::linked);
@@ -6850,7 +7529,10 @@ impl Engine {
         // Shader and color-correction are display-only and safe while linked;
         // never change input, save states, emulation speed or rewind in Link.
         if relaunch || (linked && !matches!(key,0|1|2|21|22|23|24|25|26|27|44|45|46|47|48|49|60..=70
-            |crate::settings::SHADER_SMS_KEY..=crate::settings::BEZEL_POKEMINI_KEY)
+            |crate::settings::SHADER_SMS_KEY..=crate::settings::BEZEL_POKEMINI_KEY
+            |crate::settings::SHADER_NEOGEO_KEY..=crate::settings::BEZEL_PCE_KEY
+            |crate::settings::BEZEL_PICO8_KEY
+            |crate::settings::VIGNETTE_NES_KEY..=crate::settings::CURVATURE_PCE_KEY)
             && Settings::lcd_effect_platform(key) != Some(platform)) {
             set_message("Not available during Multiplayer.".into());
             return;
@@ -6893,7 +7575,9 @@ impl Engine {
         if Settings::lcd_effect_platform(key).is_some() || matches!(key,0|1|3|21|47|48|49|70) || matches!(key,
             crate::settings::SHADER_SMS_KEY|crate::settings::SHADER_GG_KEY
             |crate::settings::SHADER_NGP_KEY|crate::settings::SHADER_WS_KEY
-            |crate::settings::SHADER_LYNX_KEY|crate::settings::SHADER_POKEMINI_KEY) {
+            |crate::settings::SHADER_LYNX_KEY|crate::settings::SHADER_POKEMINI_KEY
+            |crate::settings::SHADER_PICO8_KEY|SHADER_NEOGEO_KEY|SHADER_PCE_KEY)
+            || Settings::crt_platform(key).is_some() {
             self.apply_game_look();
         }
         // A shader change can switch to/from a preset with its own GBA Color.
@@ -6926,12 +7610,12 @@ impl Engine {
         }
         if key == 12 && self.game.as_ref().is_some_and(|game|
             game.sma4_runahead_blocked()) {
-            set_message("Run-Ahead off to protect this game's saves.".into());
+            set_message("Run-Ahead off to protect saves.".into());
             return;
         }
         if key == 12 && self.game.as_ref().is_some_and(|game|
             game.mgba_flash_runahead_blocked()) {
-            set_message("Run-Ahead off with mGBA to protect saves.".into());
+            set_message("mGBA: Run-Ahead off to protect saves.".into());
             return;
         }
         if key == 12 && self.game.as_ref().is_some_and(|game|
@@ -7470,7 +8154,14 @@ impl Engine {
                 self.persist_settings();
             }
             177 => {
-                self.settings.shelves_grid=!self.settings.shelves_grid;
+                // SCROLL -> GRID -> OFF -> SCROLL.
+                let (grid, off) = match (self.settings.shelves_off, self.settings.shelves_grid) {
+                    (true, _) => (false, false),
+                    (false, false) => (true, false),
+                    (false, true) => (true, true),
+                };
+                self.settings.shelves_grid = grid && !off;
+                self.settings.shelves_off = off;
                 self.persist_settings();
             }
             87 => {
@@ -8030,7 +8721,7 @@ impl Engine {
             return;
         }
         if matches!(key,2|22) && self.settings.shader_gba.includes_gba_color() {
-            set_message("This shader already includes color correction.".into());
+            set_message("This shader already corrects color.".into());
             return;
         }
         if !self.settings.change(key, right) { return; }
@@ -8063,6 +8754,15 @@ impl Engine {
 
     /// The value face a Settings key shows, None for an action-only row.
     fn setting_value(&self, key: usize) -> Option<usize> {
+        if key == SCREEN_SIZE_KEY && self.pokedaisy_running()
+            && matches!(self.overlay, ShelfOverlay::PauseScreenSettings { .. }) {
+            return Some(pokedaisy_view_value(self.pokedaisy_view.within(self.pokedaisy_zoom_steps())));
+        }
+        if key == POKEDAISY_INTRO_KEY {
+            return Some(pokedaisy_view_value(if self.pokedaisy_intro {
+                crate::pokedaisy_view::View::Expand
+            } else { crate::pokedaisy_view::View::Original }));
+        }
         let profile = if matches!(self.overlay, ShelfOverlay::PauseEmulationSettings { .. }) {
             self.current_emulation()
         } else { EmulationProfile::from_settings(&self.settings) };
@@ -8261,6 +8961,15 @@ impl Engine {
     /// A settings page: its rows, then their values, fitted together.
     fn draw_settings_menu(&self, heading: usize, items: &[usize], row: usize,
                           keys: &[usize], out: &mut Vec<Draw>) {
+        // One value per row, never more: a value left over from a row
+        // taken away pushed every value off its row (3.2.0-beta9).
+        if keys.len() != items.len() {
+            static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                crate::log_warn(&format!("settings page {heading}: {} rows, {} values", items.len(), keys.len()));
+            }
+        }
+        let keys = &keys[..keys.len().min(items.len())];
         let scales = self.fit_scales(items, keys);
         self.draw_menu_rows(heading, items, row, &scales, out);
         self.draw_values(heading, items, row, keys, &scales, out);
@@ -8343,10 +9052,11 @@ impl Engine {
     fn draw_values(&self, heading: usize, items: &[usize], row: usize, keys: &[usize],
                    scales: &[(f32, f32)], out: &mut Vec<Draw>) {
         // Six rows at most on screen; a longer page scrolls (as Controls).
-        let top = self.menu_rows_top(keys.len().min(self.visible_rows()));
+        // Placed by the rows: a value always sits on its own row.
+        let top = self.menu_rows_top(items.len().min(self.visible_rows()));
         let caret = self.setting_carets[0].1 as f32 + 8.0;
         for (index, key) in keys.iter().copied().enumerate() {
-            let Some((dy, shows)) = self.menu_row_place(index, keys.len()) else { continue };
+            let Some((dy, shows)) = self.menu_row_place(index, items.len()) else { continue };
             let Some((tex, width, height)) = self.value_face(key) else { continue };
             let (label_scale, scale) = scales.get(index).copied().unwrap_or((0.79, 0.79));
             let right = out_w() as f32 - 34.0;
@@ -8456,7 +9166,8 @@ impl Engine {
             | WS_PALETTE_KEY
             | POKEMINI_PALETTE_KEY | POKEMINI_FILTER_KEY | POKEMINI_LCD_MODE_KEY)
             || (SHADER_SMS_KEY..=SHADER_GG_KEY).contains(&key)
-            || matches!(key, SHADER_NGP_KEY | SHADER_WS_KEY | SHADER_LYNX_KEY | SHADER_POKEMINI_KEY)
+            || matches!(key, SHADER_NGP_KEY | SHADER_WS_KEY | SHADER_LYNX_KEY | SHADER_POKEMINI_KEY | SHADER_PICO8_KEY
+                | SHADER_NEOGEO_KEY | SHADER_PCE_KEY)
     }
     fn screen_page_sizes(&self) -> bool {
         !video_mode::screen_fits(self.current_cart_platform(), panel_size())
@@ -8902,15 +9613,9 @@ impl Engine {
                 self.draw_settings_menu(50, &[51, 52, 55], row, &[10, 11, 12], out);
             }
             ShelfOverlay::PauseEmulationSettings { row } => {
-                // One value per visible row: an extra action sentinel
-                // displaced ALL value glyphs by half a row and
-                // desynchronised them from their carets.
-                let keys: &[usize] = if self.pause_emulation_rows().len() < 4 {
-                    &[10, 11, 12]
-                } else if self.game.as_ref().is_some_and(GameSession::motion) {
-                    &[10, 11, 12, MOTION_KEY]
-                } else { &[10, 11, 12, SUN_KEY] };
-                self.draw_settings_menu(50, self.pause_emulation_rows(), row, keys, out);
+                // One value per visible row, from the same list as the rows.
+                let (rows, keys) = self.pause_emulation();
+                self.draw_settings_menu(50, &rows, row, &keys, out);
                 // Identify the selected core without changing Slot's menu
                 // layout or existing keycap typography.
                 let (tex, w, h) = self.emulation_core_labels[self.selected_emulation_core().index()];
@@ -9021,9 +9726,8 @@ impl Engine {
             // Waiting out a second slot. tap: the paused game, no menu yet.
             ShelfOverlay::GameMenu { .. } if self.menu_reveal_at.is_some_and(|at| Instant::now() < at) => {}
             ShelfOverlay::GameMenu { row } => {
-                let linked = self.game.as_ref().is_some_and(GameSession::linked);
                 let relaunch = self.game.as_ref().is_some_and(GameSession::requires_relaunch);
-                let indices: Vec<usize> = pause_rows(linked, relaunch, self.multiplayer_offered()).iter()
+                let indices: Vec<usize> = self.game_menu_rows().iter()
                     .map(|item| pause_row_text(*item, relaunch)).collect();
                 self.draw_original_style_menu(19, &indices, row, out);
             }
@@ -9037,7 +9741,8 @@ impl Engine {
                 self.draw_settings_menu(32, &items, row, &keys, out);
             }
             ShelfOverlay::PauseGameplaySettings { row } => {
-                self.draw_settings_menu(33, &GAMEPLAY_ROWS, row, &GAMEPLAY_KEYS, out);
+                let (rows, keys) = self.pause_gameplay();
+                self.draw_settings_menu(33, &rows, row, &keys, out);
             }
             ShelfOverlay::Multiplayer => self.draw_multiplayer(out),
             ShelfOverlay::CartStudio => self.draw_cart_studio(out),
@@ -9078,10 +9783,18 @@ impl Engine {
                 tex, alpha: 1.0,
             });
         }
-        for (i, core) in [picker.left(), picker.right()].into_iter().enumerate() {
-            if !layout.sockets { break; }
+        // Where the sockets sit: the two of the board, or a Pokemon game's
+        // three (PokeDaisy's where the title chip was).
+        let sockets: Vec<(Core, f32, f32)> = match self.picker_three {
+            Some(three) => three.socket.map_or_else(Vec::new, |at| three.cores.into_iter()
+                .zip(at).map(|(core, (u, v))| (core, u, v)).collect()),
+            None if layout.sockets => [picker.left(), picker.right()].into_iter().enumerate()
+                .map(|(i, core)| (core, layout.socket_u[i], layout.socket_v)).collect(),
+            None => Vec::new(),
+        };
+        for (core, su, sv) in sockets {
             let tex = self.socket_textures[core.index()];
-            let (x, y) = layout.at(board, layout.socket_u[i], layout.socket_v);
+            let (x, y) = layout.at(board, su, sv);
             out.push(Draw::Tex {
                 x: x.round(), y: y.round(),
                 w: SOCKET_W as f32 * zoom, h: SOCKET_H as f32 * zoom,
@@ -9090,10 +9803,17 @@ impl Engine {
         }
 
         let chip = picker.chip(now);
-        let u = layout.chip_u[0] + (layout.chip_u[1] - layout.chip_u[0]) * chip.across;
+        let (u, chip_v, shadow_at, chip_size) = match self.picker_three {
+            Some(three) => {
+                let ((u0, v0), (u1, v1)) = (three.chip[chip.from.min(2)], three.chip[chip.to.min(2)]);
+                (u0 + (u1 - u0) * chip.along, v0 + (v1 - v0) * chip.along, three.shadow_at, three.size)
+            }
+            None => (layout.chip_u[0] + (layout.chip_u[1] - layout.chip_u[0]) * chip.across,
+                layout.chip_v, layout.shadow_at, layout.chip),
+        };
         if chip.lift > 0.0 {
             let (cx, cy) = layout.at(board,
-                u + layout.shadow_at.0, layout.chip_v + layout.shadow_at.1);
+                u + shadow_at.0, chip_v + shadow_at.1);
             let (w, h) = (layout.shadow.0 * zoom, layout.shadow.1 * zoom);
             out.push(Draw::Tex {
                 x: cx - w / 2.0, y: cy - h / 2.0, w, h,
@@ -9113,15 +9833,25 @@ impl Engine {
                 Platform::Ws => self.home_chip_blanks[6],
                 Platform::Lynx => self.home_chip_blanks[7],
                 Platform::Pokemini => self.home_chip_blanks[8],
+                Platform::Pico8 => self.home_chip_blanks[9],
                 _ => self.pak_chip_blank,
             };
             (&self.pak_chip_textures, blank)
         };
-        let tex = chip.seated.map(|core| chips[core.index()]).unwrap_or(blank);
-        let (x, y) = layout.at(board, u, layout.chip_v - layout.hop * chip.lift);
+        let mut tex = chip.seated.map(|core| chips[core.index()]).unwrap_or(blank);
+        if let (Some(cores), Some(mould)) = (self.picker_mould_cores, self.picker_mould_chips) {
+            tex = chip.seated.and_then(|core| cores.iter().position(|c| *c == core))
+                .map_or(mould[2], |at| mould[at]);
+        }
+        // The three-chip pak board's shorter chips.
+        if let (Some(three), Some(short)) = (self.picker_three.filter(|t| t.socket.is_none()), self.pak_three_textures) {
+            tex = chip.seated.and_then(|core| three.cores.iter().position(|c| *c == core))
+                .map_or(short[3], |at| short[at]);
+        }
+        let (x, y) = layout.at(board, u, chip_v - layout.hop * chip.lift);
         let body = grown(slot_ui::Placed {
             x: x + chip.shake, y,
-            w: layout.chip.0 * zoom, h: layout.chip.1 * zoom,
+            w: chip_size.0 * zoom, h: chip_size.1 * zoom,
         }, TURN_PAD as f32 * zoom);
         out.push(Draw::Turned {
             x: body.x.round(), y: body.y.round(),
@@ -9162,7 +9892,10 @@ impl Engine {
         let legends = if self.shelf_ink().is_some() { self.core_legend_dark } else { self.core_legend_faces };
         let widths = legends.map(|(_, w)| w.saturating_sub(HINT_EDGE));
         let positions = crate::core_legend::positions(widths);
-        for ((tex, w), (x, scale)) in legends.into_iter().zip(positions) {
+        // A chip that can't move (a Neo Geo file's core, Splore): no Swap.
+        let fixed = self.picker.is_some_and(|picker| picker.fixed());
+        for (at, ((tex, w), (x, scale))) in legends.into_iter().zip(positions).enumerate() {
+            if fixed && at == 1 { continue; }
             let height = HINT_H as f32 * scale;
             out.push(Draw::Tex {
                 x: x.round(),
@@ -9229,7 +9962,7 @@ impl Engine {
         let Some(game)=self.game.as_ref() else {return;};
         let entries=game.history();
         if entries.is_empty() {
-            set_message("No save states yet. Press SELECT + R1 to save.".into());
+            set_message("No states yet. SELECT + R1 saves one.".into());
             return;
         }
         let mut polaroids=Polaroids::new(entries);
@@ -9535,14 +10268,11 @@ impl Engine {
             ShelfOverlay::Menu { row } => (1u8, row, 6usize),
             ShelfOverlay::Library { row } => (2u8, row, LIBRARY_ROWS.len()),
             ShelfOverlay::SavesStates { row } => (33u8, row, SAVES_ROWS.len()),
-            ShelfOverlay::GameMenu { row } => (3u8, row, pause_rows(
-                self.game.as_ref().is_some_and(GameSession::linked),
-                self.game.as_ref().is_some_and(GameSession::requires_relaunch),
-                self.multiplayer_offered()).len()),
+            ShelfOverlay::GameMenu { row } => (3u8, row, self.game_menu_rows().len()),
             ShelfOverlay::PauseSettings { row } => (13u8, row, self.pause_settings_rows().len()),
             ShelfOverlay::PauseScreenSettings { row } =>
                 (14u8, row, self.pause_screen_page_rows().len()),
-            ShelfOverlay::PauseGameplaySettings { row } => (15u8, row, GAMEPLAY_KEYS.len()),
+            ShelfOverlay::PauseGameplaySettings { row } => (15u8, row, self.pause_gameplay().1.len()),
             ShelfOverlay::Multiplayer => (11u8, 0, 0usize),
             ShelfOverlay::Settings { row } => (4u8, row, settings_rows().len()),
             ShelfOverlay::ControlsSettings { .. } | ShelfOverlay::ControlsPort { .. }
@@ -9647,10 +10377,13 @@ impl Engine {
             // Read wall time, not accumulated clipped frame dt: a slow core
             // load must be hidden INSIDE the hold, not added after it.
             let inserted_for = self.insert_started.map_or(0.0, |t| t.elapsed().as_secs_f32());
+            let mut core_opened_now = false;
             if inserted_for >= SEATED_AT && self.a_down_at.is_none()
                 && self.pending_game.is_none()
             {
                 if let Some(local) = self.prepared_rom.take() {
+                    core_opened_now = true;
+                    crate::frame_watch::core_started();
                     let core_at = Instant::now();
                     self.prepare_game_core(&local);
                     crate::frame_watch::did(crate::frame_watch::WORK_CORE);
@@ -9659,6 +10392,11 @@ impl Engine {
             }
             // Re-read wall time after core.load() and save-state import.
             let inserted_for = self.insert_started.map_or(0.0, |t| t.elapsed().as_secs_f32());
+            if inserted_for < INSERT_S && self.pending_game.is_some() && !core_opened_now {
+                // The frame after the core opened, the cart still seated:
+                // the coming screen is made ready (3.2 perf).
+                self.ready_coming_screen();
+            }
             if inserted_for >= INSERT_S {
                 if let Some(session) = self.pending_game.take() {
                     crate::game::log_launch_timing(&format!(
@@ -9683,29 +10421,35 @@ impl Engine {
                     // preparation; avoid synchronous IO/rebuilding the
                     // carousel in the first game-frame callback.
                     self.game_accum = 0.0;
-                    self.apply_game_look();
+                    let look_at = Instant::now();
+                    // The game's look is applied once, below, with its own
+                    // screen size (apply_video_geometry): no look applied
+                    // first with the last game's size (3.2 perf).
                     // The exact Slot upstream geometry: GB/GBC 160x144
                     // is centred within the 240x160 libretro canvas.
-                    let name = self.shelves[self.active].carts
-                        .get(self.shelves[self.active].index)
-                        .map_or("", |cart| cart.stem.as_str());
                     let platform = self.current_cart_platform();
-                    let square = self.game_square();
-                    // Resolve the automatic mode once from the core's initial
-                    // geometry. Later frame changes update fit, not the mode.
-                    let frame = self.game.as_ref().map_or(platform.picture(), |session|
-                        video_mode::launch_frame(platform, session.frame_size(), square, session.fps < 55.0));
-                    self.video_mode = PATHS.lock().unwrap_or_else(|e| e.into_inner())
-                        .as_ref().map_or_else(
-                            || video_mode::game_default_mode(platform, panel_size(), square, frame)
-                                .at_launch(platform, panel_size()),
-                            |(root, _)| video_mode::video_mode_for(root, name, platform, panel_size(), square, frame));
-                    let source = PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-                        .map_or("auto", |(root, _)| video_mode::video_mode_source(root, name, platform));
+                    // Read while the cart was seated, else now.
+                    let ready = match self.screen_ready.take() {
+                        Some(ready) => ready,
+                        None => {
+                            let session = self.game.as_ref().expect("game just set");
+                            self.screen_settings(session)
+                        }
+                    };
+                    let ScreenReady { mode, source, frame, square, view, intro } = ready;
+                    self.video_mode = mode;
                     let reported = self.game.as_ref().map_or((0, 0), GameSession::frame_size);
                     crate::log_info(&format!("Screen size {:?} ({source}) for {platform:?}: core {}x{}, chosen for {}x{}, square {square}, panel {}x{}",
                         self.video_mode, reported.0, reported.1, frame.0, frame.1, panel_size().0, panel_size().1));
+                    self.pokedaisy_view = view;
+                    self.pokedaisy_intro = intro;
+                    self.pokedaisy_menu = false;
+                    self.pokedaisy_hud.clear();
+                    let settings_ms = look_at.elapsed().as_millis();
                     self.apply_video_geometry();
+                    crate::game::log_launch_timing(&format!(
+                        "Screen on work: screen settings {settings_ms}ms, shader and look {}ms",
+                        look_at.elapsed().as_millis() - settings_ms));
                     self.screen_power = 0.0;
                     self.exiting_screen = false;
                     self.gpu.set_screen_power(0.0);
@@ -9763,6 +10507,9 @@ impl Engine {
             let mut commands = vec![Draw::Game];
             if let Some((tex,[x,y,w,h])) = bezel {
                 commands.push(Draw::Tex { x,y,w,h,tex,alpha:1.0 });
+            }
+            if let Some(session) = self.game.as_ref().filter(|s| s.core_kind() == Core::PokeDaisy) {
+                self.pokedaisy_hud.draw(self.gpu.game_rect(), session.frame_size(), &mut commands);
             }
             self.draw_overlay(&mut commands);
             // The original Slot app draws the HUD AFTER draw_game_menu()
@@ -9830,10 +10577,16 @@ impl Engine {
         // Read before the session's borrow: the low battery sign (#87).
         let mut low_battery = Vec::new();
         self.push_low_battery(&mut low_battery);
+        // PokeDaisy's view and menu as this frame leaves them.
+        let mut pd_view_seen = None;
+        let mut pd_menu_now = self.pokedaisy_menu;
         if let Some(session) = self.game.as_mut() {
             // Resume only after the remote has also left its pause menu;
             // LinkPlay::frame holds either core while peer_paused is true.
             session.set_link_paused(false);
+            session.set_throttle(if self.rewind_held { slot_retro::Throttle::Rewinding }
+                else if self.ff_held || self.ff_latched { slot_retro::Throttle::FastForward }
+                else { slot_retro::Throttle::Normal });
             // In-game HUD replaces the shelf chrome; never let the upper
             // Android indicators remain visible on the first game frame.
             SHELF_INDICATOR_FLAGS.store(0, Ordering::Release);
@@ -10078,7 +10831,7 @@ impl Engine {
                 PLAYING.store(false, Ordering::Release);
                 AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 self.overlay = ShelfOverlay::GameMenu { row: 0 };
-                set_message("Paused to protect your save. Eject twice to quit.".into());
+                set_message("Save protected. Eject twice to quit.".into());
             }
             match stepped {
                 0 => self.perf_step0 = self.perf_step0.saturating_add(1),
@@ -10108,9 +10861,18 @@ impl Engine {
                     self.gpu.upload_game_sized(picture, size);
                     let square = video_mode::square_game(cart_platform, panel_size(),
                         session.square_listed());
-                    self.gpu.set_game_fit(video_mode::home_fit(cart_platform, self.video_mode,
-                        session.display_aspect(), session.frame_size(), square));
+                    self.gpu.set_game_fit(if session.core_kind() == Core::PokeDaisy {
+                        video_mode::pokedaisy_fit(self.pokedaisy_view, cart_platform, self.video_mode, size)
+                    } else {
+                        video_mode::home_fit(cart_platform, self.video_mode,
+                            session.display_aspect(), session.frame_size(), square)
+                    });
                 }
+                if let Some(hud) = session.take_pokedaisy_hud() {
+                    self.pokedaisy_hud.update(&mut self.gpu, hud);
+                }
+                pd_view_seen = session.take_pokedaisy_view();
+                pd_menu_now = session.pokedaisy_menu();
                 frame_phases.gpu_upload_us = upload_started.elapsed().as_micros() as u64;
                 let peak = session.take_rumble_peak();
                 if live.rumble && !self.rewind_held && GAME_UNPAUSED.load(Ordering::Acquire) {
@@ -10152,6 +10914,9 @@ impl Engine {
             if let Some((tex,[x,y,w,h]))=bezel {
                 commands.push(Draw::Tex { x,y,w,h,tex,alpha:1.0 });
             }
+            if session.core_kind() == Core::PokeDaisy {
+                self.pokedaisy_hud.draw(self.gpu.game_rect(), session.frame_size(), &mut commands);
+            }
             commands.extend_from_slice(&footer_draws);
             commands.append(&mut low_battery);
             self.hud.draw(self.born.elapsed().as_millis() as u64, &mut commands);
@@ -10181,12 +10946,30 @@ impl Engine {
                 if let Some(summary) = window.add(frame_phases) {
                     // Exactly one log entry per ~5s; never stringify each draw.
                     crate::game::log_launch_timing(&summary.report());
+                    // What the core last showed and where this thread ran:
+                    // a black screen that is the core's own, or a slow core
+                    // left on a little CPU (Geolith, 3.2.0).
+                    let (w, h) = session.frame_size();
+                    crate::game::log_launch_timing(&format!(
+                        "Game picture: {} ({w}x{h}, {}), on CPU {}",
+                        crate::frame_phases::picture_light(session.frame()),
+                        session.core_kind().text(), crate::frame_phases::current_cpu()));
                 }
             });
             a12_draw_sample(session.linked() && session.core_kind() == Core::Mgba,
                 stepped, a12_native_started.elapsed().as_micros() as u64,
                 MGBA_CABLE_RECOVERY.load(Ordering::Acquire));
+            let shut_down = session.shut_down();
+            if let Some(view) = pd_view_seen { self.keep_pokedaisy_view(view); }
+            if pd_menu_now != self.pokedaisy_menu {
+                self.pokedaisy_menu = pd_menu_now;
+                self.apply_game_look();
+            }
             if let Some(fault) = peer_fault { self.peer_link_stopped(fault); }
+            if shut_down {
+                crate::game::log_launch_timing("The game shut itself down: ejecting");
+                self.handle(Input::Exit);
+            }
             return;
         }
 
@@ -10227,6 +11010,8 @@ impl Engine {
             self.shelves[self.active].carts
                 .get(self.shelves[self.active].index)
                 .map(|cart|cart.rom.to_string_lossy().into_owned())
+                // only ROM files are copied ahead (Splore is none)
+                .filter(|uri|uri.starts_with("content://"))
         } else { None };
         let mut last = WARM_ROM_URI.lock().unwrap_or_else(|e|e.into_inner());
         if *last != candidate { *last = candidate; }
@@ -10747,14 +11532,72 @@ const SOLO_ONLY_PAUSE_ROWS: &[PauseRow] = &[
     PauseRow::Resume, PauseRow::States, PauseRow::Cheats,
     PauseRow::Settings, PauseRow::SaveEject,
 ];
+/// Neither Multiplayer nor Cheats: the Neo Geo Pocket, the Lynx, the
+/// Pokemon mini and PICO-8, whose cores apply no cheats (3.2.0-beta11).
+const PLAIN_PAUSE_ROWS: &[PauseRow] = &[
+    PauseRow::Resume, PauseRow::States, PauseRow::Settings, PauseRow::SaveEject,
+];
+const SOLO_NO_CHEATS_PAUSE_ROWS: &[PauseRow] = &[
+    PauseRow::Resume, PauseRow::States, PauseRow::Multiplayer,
+    PauseRow::Settings, PauseRow::SaveEject,
+];
 fn multiplayer_offered(platform: Platform) -> bool {
-    !matches!(platform, Platform::Gg | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini)
+    !matches!(platform, Platform::Gg | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini
+        | Platform::Pico8)
+}
+/// A core that plays Multiplayer: the home consoles' netplay cores and the
+/// handhelds' Link cores. Not bsnes nor Gearsystem (3.2.0-beta11 audit).
+fn core_has_multiplayer(core: Core) -> bool {
+    core.netplay() || matches!(core, Core::Mgba | Core::Gpsp | Core::Gambatte)
+}
+/// Whether the paused game offers Cheats: not where its cores apply none
+/// (NeoPop, RACE, Handy, Beetle Lynx, PokeMini, fake-08, PICO-8: their
+/// retro_cheat_set does nothing), nor the Neo Geo and the PC Engine, which
+/// have no cheat pack yet.
+fn cheats_offered(platform: Platform) -> bool {
+    !matches!(platform, Platform::Ngp | Platform::Lynx | Platform::Pokemini | Platform::Pico8
+        | Platform::NeoGeo | Platform::Pce)
+}
+/// A system one of whose cores makes the handheld rumble (mGBA, gpSP,
+/// Gambatte, PokeDaisy, PokeMini ask for rumble; the others never do).
+fn rumble_offered(platform: Platform) -> bool {
+    matches!(platform, Platform::Gb | Platform::Gbc | Platform::Gba | Platform::Pokemini)
+}
+/// A core that never runs ahead: bsnes (its first frame after a load),
+/// PokeDaisy (its map past the edges), PICO-8's two (their states' size).
+fn core_runs_ahead(core: Core) -> bool {
+    !matches!(core, Core::Bsnes | Core::PokeDaisy | Core::Pico8 | Core::Fake08)
+}
+/// The paused game's Emulation page: rows and the Settings key of each,
+/// one for one (3.2.0-beta9 drew Run-Ahead's value under two rows).
+fn pause_emulation_page(core: Option<Core>, platform: Platform, solar: bool, motion: bool)
+    -> (Vec<usize>, Vec<usize>) {
+    let mut page = vec![(51, 10), (52, 11)];
+    let ahead = core.map_or(true, core_runs_ahead) && platform != Platform::Pico8;
+    if ahead { page.push((55, 12)); }
+    if solar { page.push((119, SUN_KEY)); } else if motion { page.push((137, MOTION_KEY)); }
+    page.into_iter().unzip()
+}
+/// The paused game's Gameplay page: no Rumble where no core rumbles, no
+/// Rewind on the player's own PICO-8 (its 33 MB state).
+fn pause_gameplay_page(core: Option<Core>, platform: Platform) -> (Vec<usize>, Vec<usize>) {
+    GAMEPLAY_ROWS.into_iter().zip(GAMEPLAY_KEYS)
+        .filter(|&(label, _)| label != 30 || rumble_offered(platform))
+        .filter(|&(label, _)| label != 37 || core != Some(Core::Pico8))
+        .unzip()
 }
 fn pause_rows(linked: bool, requires_relaunch: bool, offered: bool) -> &'static [PauseRow] {
+    pause_rows_with(linked, requires_relaunch, offered, true)
+}
+/// The pause menu's rows, with Multiplayer (`offered`) and Cheats
+/// (`cheats`) only where the game's core plays them.
+fn pause_rows_with(linked: bool, requires_relaunch: bool, offered: bool, cheats: bool) -> &'static [PauseRow] {
     if requires_relaunch { RELAUNCH_PAUSE_ROWS }
     else if linked { LINK_PAUSE_ROWS }
-    else if offered { SOLO_PAUSE_ROWS }
-    else { SOLO_ONLY_PAUSE_ROWS }
+    else if offered && cheats { SOLO_PAUSE_ROWS }
+    else if offered { SOLO_NO_CHEATS_PAUSE_ROWS }
+    else if cheats { SOLO_ONLY_PAUSE_ROWS }
+    else { PLAIN_PAUSE_ROWS }
 }
 fn pause_row_text(row: PauseRow, requires_relaunch: bool) -> usize {
     match row {
@@ -11165,6 +12008,8 @@ fn picker_span(shelf: &Shelf, progress: f32) -> [f32; 2] {
 
 #[cfg(test)]
 mod ui_feedback_tests;
+#[cfg(test)]
+mod settings_pages_tests;
 
 #[cfg(test)]
 mod link_hardware_tests;
@@ -11178,6 +12023,7 @@ mod cart_library;
 mod romm;
 mod carousel_delete;
 mod touch;
+mod pokedaisy_hud;
 mod shelves_grid;
 use carousel_delete::VIDEO_RACK;
 #[cfg(all(test, target_os = "linux"))]
@@ -11411,6 +12257,41 @@ mod settings_value_tests {
     }
 
     #[test]
+    fn interface_shelves_reads_scroll_grid_or_off() {
+        let mut s = Settings::default();
+        let name = |s: &Settings| SETTING_VALUE_NAMES[face(s, SHELVES_LAYOUT_KEY, Platform::Gba, VideoMode::Aspect).unwrap()];
+        assert_eq!(name(&s), "SCROLL");
+        s.shelves_grid = true;
+        assert_eq!(name(&s), "GRID");
+        s.shelves_grid = false;
+        s.shelves_off = true;
+        assert_eq!(name(&s), "OFF");
+        let old: Settings = serde_json::from_str(r#"{"shelves_grid":true}"#).unwrap();
+        assert!(old.shelves_grid && !old.shelves_off);
+    }
+
+    #[test]
+    fn home_consoles_show_vignette_and_curvature_under_their_shader() {
+        for platform in crate::settings::CRT_PLATFORMS {
+            let (rows, keys) = Engine::system_page(platform);
+            let shader = keys.iter().position(|&k| Some(k) == Settings::home_shader_key(platform)).unwrap();
+            assert_eq!(&rows[shader + 1..shader + 3], &[187, 188], "{platform:?}: {rows:?}");
+            assert_eq!(keys[shader + 1], Settings::crt_key(platform, false).unwrap());
+            assert_eq!(keys[shader + 2], Settings::crt_key(platform, true).unwrap());
+        }
+        let (rows, _) = Engine::system_page(Platform::Gba);
+        assert!(!rows.contains(&187) && !rows.contains(&188));
+        let (rows, keys) = Engine::system_page(Platform::NeoGeo);
+        assert!(rows.contains(&185) && keys.contains(&crate::settings::NEOGEO_REGION_KEY));
+        let (rows, keys) = Engine::system_page(Platform::Pce);
+        assert!(rows.contains(&186) && keys.contains(&crate::settings::PCE_PAD_KEY));
+        let s = Settings::default();
+        assert_eq!(SETTING_VALUE_NAMES[face(&s, crate::settings::NEOGEO_REGION_KEY, Platform::NeoGeo, VideoMode::Aspect).unwrap()], "EUROPE");
+        assert_eq!(SETTING_VALUE_NAMES[face(&s, crate::settings::PCE_PAD_KEY, Platform::Pce, VideoMode::Aspect).unwrap()], "2 BUTTONS");
+        assert_eq!(SETTING_VALUE_NAMES[face(&s, crate::settings::VIGNETTE_NES_KEY, Platform::Nes, VideoMode::Aspect).unwrap()], "OFF");
+    }
+
+    #[test]
     fn every_settings_row_shows_its_value() {
         for (menu, key, platform) in menu_keys() {
             let mut settings = Settings::default();
@@ -11438,6 +12319,9 @@ mod settings_value_tests {
     fn every_core_and_bezel_has_a_name() {
         for core in Core::ALL {
             assert!(core_value(core) < SETTING_VALUE_NAMES.len(), "{core:?}");
+            if matches!(core, Core::Fake08 | Core::Pico8) {
+                assert_eq!(SETTING_VALUE_NAMES[core_value(core)], core.text(), "{core:?}");
+            }
         }
         use crate::settings::Bezel;
         for bezel in Bezel::GB.into_iter().chain(Bezel::GBC).chain(Bezel::GBA)

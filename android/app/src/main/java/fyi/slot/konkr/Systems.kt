@@ -22,6 +22,28 @@ internal object Systems {
     const val WS = "WS"
     const val LYNX = "LYNX"
     const val POKEMINI = "POKEMINI"
+    const val PICO8 = "PICO8"
+    const val NEOGEO = "NEOGEO"
+    const val PCE = "PCE"
+
+    /** A Neo Geo game is a whole .zip set (FinalBurn Neo reads it by its
+     *  name): "zip" is its cartridge extension, the scan's rom_ext. */
+    const val NEOGEO_SET = "zip"
+    /** Neo Geo BIOS sets: read by both cores from the BIOS folder, never a
+     *  cart on the shelf. */
+    val NEOGEO_BIOS_SETS = setOf("neogeo", "aes", "neocdz", "neocd")
+    fun isNeoGeoBios(filename: String): Boolean =
+        filename.substringBeforeLast('.').lowercase(Locale.ROOT) in NEOGEO_BIOS_SETS &&
+            filename.substringAfterLast('.', "").lowercase(Locale.ROOT) == "zip"
+
+    /** Splore, PICO-8's cart browser: slot.'s own cart on the PICO-8 shelf
+     *  (core_selection::SPLORE_URI), not a file in the ROM folder. */
+    const val SPLORE_URI = "slot://pico8/Splore.p8"
+    /** What the core is handed for Splore; it boots with -splore instead. */
+    const val SPLORE_CART = "pico-8 cartridge // http://www.pico-8.com\nversion 41\n__lua__\n-- splore\n"
+
+    /** The systems whose Pokemon games PokeDaisy plays (Core::pokedaisy_system). */
+    private val POKEDAISY_SYSTEMS = setOf(GB, GBC, GBA)
 
     /** One system slot. plays: a row of slot_store::SYSTEMS, field for field
      *  and in the same order (the native tests read these rows and compare,
@@ -59,6 +81,12 @@ internal object Systems {
         // The Lynx (Beetle Lynx needs lynxboot.img) and the Pokemon mini (PokeMini only).
         SystemRow(LYNX, listOf("lnx", "lyx"), listOf("atarilynx", "lynx"), listOf("lynx", "atari-lynx", "atarilynx"), 13, 28, listOf("handy", "mednafen_lynx"), home = true),
         SystemRow(POKEMINI, listOf("min"), listOf("pokemini"), listOf("pokemon-mini", "pokemini"), 24, 211, listOf("pokemini", "pokemini"), home = true),
+        // PICO-8: .p8 text carts and .p8.png pictures of carts (fake-08 only; no RetroAchievements: 0).
+        SystemRow(PICO8, listOf("p8", "png"), listOf("pico8", "pico-8"), listOf("pico-8", "pico", "pico8"), 0, 234, listOf("fake08", "pico8"), home = true),
+        // Neo Geo: a .zip set is FinalBurn Neo's, a .neo file Geolith's (RetroAchievements: Arcade 27).
+        SystemRow(NEOGEO, listOf("zip", "neo"), listOf("neogeo"), listOf("neogeoaes", "neogeomvs", "neo-geo", "neogeo"), 27, 142, listOf("fbneo", "geolith"), home = true),
+        // PC Engine, TurboGrafx-16 and SuperGrafx on one shelf; a .sgx always on Beetle PCE.
+        SystemRow(PCE, listOf("pce", "sgx"), listOf("pcengine", "tg16", "supergrafx"), listOf("turbografx16--1", "pc-engine", "pcengine", "tg16", "supergrafx"), 8, 31, listOf("mednafen_pce_fast", "mednafen_pce"), home = true),
     )
 
     /** Every shelf key, in the native side's order. */
@@ -75,8 +103,9 @@ internal object Systems {
 
     fun row(platform: String?): SystemRow? = TABLE.firstOrNull { it.platform == platform }
 
-    /** Every cartridge extension, without the .zip container. */
-    val ROM_EXTENSIONS: Set<String> = TABLE.flatMap { it.extensions }.toSet()
+    /** Every cartridge extension, without the .zip container: a Neo Geo
+     *  set's "zip" (NEOGEO_SET) is told apart by RomSource.neoGeoSet. */
+    val ROM_EXTENSIONS: Set<String> = TABLE.flatMap { it.extensions }.toSet() - NEOGEO_SET
 
     val HOME_PLATFORMS: Set<String> = TABLE.filter { it.home }.map { it.platform }.toSet()
 
@@ -96,7 +125,8 @@ internal object Systems {
         lower(slug).let { s -> TABLE.firstOrNull { s in it.romm }?.platform }
 
     /** RetroAchievements' console id of a shelf. */
-    fun retroAchievementsId(platform: String?): Int? = row(platform)?.retroAchievements
+    /** RetroAchievements' console id, null for a system it has none for (PICO-8). */
+    fun retroAchievementsId(platform: String?): Int? = row(platform)?.retroAchievements?.takeIf { it > 0 }
 
     /** ScreenScraper's system id of a shelf. */
     fun screenScraperId(platform: String?): Int? = row(platform)?.screenScraper
@@ -119,9 +149,29 @@ internal object Systems {
         "handy" to "Handy",
         "mednafen_lynx" to "Beetle Lynx",
         "pokemini" to "PokeMini",
+        // The third chip of the Pokemon games' GB, GBC and GBA boards.
+        "pokedaisy" to "PokeDaisy",
+        "fake08" to "fake-08",
+        // PICO-8's second chip: the player's own PICO-8 (cores/pico8real).
+        "pico8" to "PICO-8",
+        // The Neo Geo's (FinalBurn Neo: RetroArch's full core's folder) and the PC Engine's.
+        "fbneo" to "FinalBurn Neo",
+        "geolith" to "Geolith",
+        "mednafen_pce_fast" to "Beetle PCE Fast",
+        "mednafen_pce" to "Beetle PCE",
     )
 
     val CORE_FOLDERS: Set<String> = FOLDERS.values.toSet()
+
+    /** The folder an in-game save is kept in: its core's, except
+     *  PokeDaisy's, which is mGBA's own file (PokeDaisy is mGBA 0.10.5). */
+    fun saveFolder(folder: String, shareCoreSaves: Boolean = true): String = when (folder) {
+        "PokeDaisy" -> "mGBA"
+        // The player's own PICO-8 plays fake-08's save of the game with Share
+        // Core Saves, else its own (pico8::SaveBridge).
+        "PICO-8" -> if (shareCoreSaves) "fake-08" else folder
+        else -> folder
+    }
 
     /** The in-game save's extension a core writes, as in RetroArch: Handy
      *  keeps the Lynx EEPROM in .eeprom, PokeMini the Pokemon mini's in .eep,
@@ -131,10 +181,30 @@ internal object Systems {
         "PokeMini" -> "eep"
         "Beetle NeoPop" -> "flash"
         "RACE" -> "ngf"
+        // PICO-8's cartdata, the game's own copy (cores/fake08/zz-slot-game-saves.patch).
+        "fake-08", "PICO-8" -> "p8d.txt"
+        // The Neo Geo: FinalBurn Neo's NVRAM (its memory card, .memcard,
+        // beside it), Geolith's memory card (its MVS NVRAM, .nv, beside it).
+        "FinalBurn Neo" -> "fs"
+        "Geolith" -> "mcr"
         else -> "srm"
     }
 
-    private val SAVE_SUFFIXES = listOf(".srm", ".eeprom", ".eep", ".flash", ".ngf")
+    /** The other files a core keeps beside its in-game save, synced with
+     *  it: FinalBurn Neo's memory card, Geolith's MVS NVRAM and cartridge
+     *  RAM (RetroArch's names, the core's own). */
+    fun saveCompanions(folder: String): List<String> = when (folder) {
+        "FinalBurn Neo" -> listOf("memcard")
+        "Geolith" -> listOf("nv", "srm")
+        else -> emptyList()
+    }
+
+    /** The folder below the core's own where RetroArch finds a core's save:
+     *  FinalBurn Neo writes <saves>/fbneo/<set>.fs and .memcard. */
+    fun saveSubfolder(folder: String): String? = if (folder == "FinalBurn Neo") "fbneo" else null
+
+    private val SAVE_SUFFIXES = listOf(".srm", ".eeprom", ".eep", ".flash", ".ngf", ".p8d.txt",
+        ".fs", ".memcard", ".mcr", ".nv")
 
     /** An in-game save's file name, whatever core wrote it. */
     fun isSaveName(name: String): Boolean =
@@ -155,14 +225,57 @@ internal object Systems {
     /** The folder of the core that runs this cart: the one the native side
      *  picked when it runs this extension's system, else the system default. */
     fun coreFolder(key: String, ext: String): String {
-        val cores = coresFor(platformFor(ext))
+        val platform = platformFor(ext)
+        val cores = coresFor(platform)
         require(cores.isNotEmpty()) { "Unsupported ROM type" }
-        val chosen = key.lowercase(Locale.ROOT).takeIf { it in cores } ?: cores.first()
+        // PokeDaisy: the native side only picks it for a Pokemon game.
+        val pokeDaisy = if (platform in POKEDAISY_SYSTEMS) listOf("pokedaisy") else emptyList()
+        // The file decides (Core::imposed_by): a Neo Geo set FinalBurn Neo,
+        // a .neo Geolith, a SuperGrafx game Beetle PCE.
+        imposedCore(ext)?.let { return FOLDERS.getValue(it) }
+        val chosen = key.lowercase(Locale.ROOT).takeIf { it in cores || it in pokeDaisy } ?: cores.first()
         return FOLDERS.getValue(chosen)
+    }
+
+    /** The core a cartridge extension imposes, as Core::imposed_by. */
+    fun imposedCore(ext: String): String? = when (lower(ext)) {
+        NEOGEO_SET -> "fbneo"
+        "neo" -> "geolith"
+        "sgx" -> "mednafen_pce"
+        else -> null
     }
 
     /** A save flush names its core by key; unknown keys keep the old mGBA fallback. */
     fun folderForKey(key: String): String = FOLDERS[key.lowercase(Locale.ROOT)] ?: "mGBA"
+
+    /** A cart's file name: a PNG only as NAME.p8.png (a PICO-8 cart), never
+     *  cover art or a screenshot. */
+    fun acceptsName(filename: String): Boolean {
+        val name = lower(filename)
+        return name.substringAfterLast('.', "") != "png" || name.endsWith(".p8.png")
+    }
+
+    /** The smallest file that can be a cartridge: a .p8 text cart can be a
+     *  one-line program (its "pico-8 cartridge" header and a few bytes). */
+    fun minRomBytes(ext: String): Int =
+        if (platformFor(ext) == PICO8) 16 else RomSource.MIN_ROM_BYTES
+
+    /** The shelf title of a cart file: its name without the extension, and
+     *  without .p8 for a PICO-8 .p8.png. */
+    fun titleOf(filename: String): String {
+        val bare = filename.substringBeforeLast('.')
+        return if (lower(filename).endsWith(".p8.png")) bare.dropLast(3) else bare
+    }
+
+    /** A PNG signature, then IHDR at PICO-8's 160x205 cart picture. */
+    fun isPico8Png(header: ByteArray): Boolean {
+        val signature = byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(),
+            0x0d, 0x0a, 0x1a, 0x0a)
+        if (header.size < 24 || !header.copyOfRange(0, 8).contentEquals(signature)) return false
+        if (String(header, 12, 4, Charsets.US_ASCII) != "IHDR") return false
+        fun int(at: Int) = (0 until 4).fold(0) { v, i -> (v shl 8) or (header[at + i].toInt() and 0xff) }
+        return int(16) == 160 && int(20) == 205
+    }
 
     /** How many leading bytes the scanner needs to identify a cartridge. */
     fun headerBytes(ext: String): Int = when (platformFor(ext)) {
@@ -172,8 +285,10 @@ internal object Systems {
         else -> RomSource.MIN_ROM_BYTES
     }
 
-    /** A .bin only counts as a Mega Drive cart with "SEGA" in its header. */
+    /** A .bin only counts as a Mega Drive cart with "SEGA" in its header,
+     *  a .png as a PICO-8 cart only at a cart picture's 160x205. */
     fun acceptsHeader(ext: String, header: ByteArray): Boolean {
+        if (lower(ext) == "png") return isPico8Png(header)
         if (lower(ext) != "bin") return true
         if (header.size < 0x110) return false
         val text = String(header, 0x100, 0x10, Charsets.ISO_8859_1)

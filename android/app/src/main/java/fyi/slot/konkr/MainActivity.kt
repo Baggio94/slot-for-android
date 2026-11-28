@@ -165,9 +165,11 @@ class MainActivity : Activity() {
     external fun nativeSetShelfStatus(code: Int)
     external fun nativeSetScanProgress(done: Int, total: Int)
     external fun nativeSetLibrary(json: String): Int
+    external fun nativeTouchLibrary(): Boolean
     external fun nativeConfigure(dataDir: String, libraryDir: String,
         isRetroidPocketClassic: Boolean)
     external fun nativePollLaunchUri(): String?
+    external fun nativeLaunchWaiting(): Boolean
     external fun nativeGameReady(uri: String, path: String)
     external fun nativeGameError(uri: String, message: String)
     external fun nativeExitGame()
@@ -237,6 +239,9 @@ class MainActivity : Activity() {
     external fun nativeSensorsWanted(): Int
     external fun nativeSensorEvent(sensor: Int, x: Float, y: Float, z: Float, timestampNs: Long)
     external fun nativeCoreForUri(uri: String): String
+    /** A Neo Geo cart's .neo, when its game is also a .zip set, else "". */
+    external fun nativeTwinUri(uri: String): String
+    external fun nativePlayOnPico8(filename: String)
     external fun nativePollSaveFlush(): String?
     external fun nativeSetShareSaves(enabled: Boolean)
     external fun nativeSetNextResumeMode(mode: Int)
@@ -254,6 +259,9 @@ class MainActivity : Activity() {
     private var pendingCartLabelUri: String? = null
     private lateinit var cartSounds: CartSounds
     private val scanner = Executors.newSingleThreadExecutor()
+    /** Saves Splore's favourites in the ROM folder; see Pico8Favourites. */
+    private val pico8Worker = Executors.newSingleThreadExecutor()
+    private var pico8Favourites: android.os.FileObserver? = null
     /** Folder scans asked and not finished. */
     private val scansRunning = AtomicInteger()
     /** RomM's downloads that came during a folder scan: added once it ends,
@@ -288,6 +296,40 @@ class MainActivity : Activity() {
     }
     private val raSmartRunning = AtomicBoolean(false)
     private val gameLoader = Executors.newSingleThreadExecutor()
+    /** The copies of a game's saves to the RetroArch folders, after its
+     *  save (3.2 perf): one at a time, in order, on their own worker. A
+     *  launch waits only for its own game's (exportsPending), not for
+     *  another game's as when they shared gameLoader. A folder transfer
+     *  waits for all of them. */
+    private val saveExports = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "slot-save-exports")
+    }
+    /** Exports queued or running, by game (its save's name, lower case). */
+    private val exportsPending = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val exportsLock = Object()
+
+    private fun exportKey(target: RetroArchStorage.Target) = target.stem.lowercase(java.util.Locale.ROOT)
+
+    private fun exportQueued(key: String) = synchronized(exportsLock) {
+        exportsPending.merge(key, 1, Int::plus)
+    }
+
+    private fun exportDone(key: String) = synchronized(exportsLock) {
+        exportsPending.computeIfPresent(key) { _, n -> if (n <= 1) null else n - 1 }
+        exportsLock.notifyAll()
+    }
+
+    /** Waits until [key]'s exports (or every game's, with null) are done:
+     *  its save is in the folders before the launch reads them. */
+    private fun awaitExports(key: String?): Long {
+        val started = SystemClock.elapsedRealtime()
+        synchronized(exportsLock) {
+            while (if (key == null) exportsPending.isNotEmpty() else exportsPending.containsKey(key)) {
+                exportsLock.wait(1_000L)
+            }
+        }
+        return SystemClock.elapsedRealtime() - started
+    }
     /** RomM's saves go up here, not on gameLoader: the next cart's insertion
      *  never waits on the server (beta37). */
     private val rommSync = Executors.newSingleThreadExecutor { task ->
@@ -558,7 +600,7 @@ class MainActivity : Activity() {
             } else {
                 // Read-only folder (chosen before 2.3) or the file is gone:
                 // the shelf is read again, the cart comes back if it's there.
-                SlotToast.makeText(this, "Couldn't delete this game. Choose your ROM folder again.",
+                SlotToast.makeText(this, "Can't delete. Choose ROM folder again.",
                     Toast.LENGTH_LONG).show()
                 refreshLibraryAfterDownloads()
             }
@@ -678,7 +720,7 @@ class MainActivity : Activity() {
             !packageManager.canRequestPackageInstalls()) {
             try {
                 updateAfterPermission = true
-                SlotToast.makeText(this, "Allow slot. to install updates, then come back.",
+                SlotToast.makeText(this, "Allow slot. to install updates.",
                     Toast.LENGTH_LONG).show()
                 // About stays behind Android's page (it closed on the way
                 // there and the player came back to the shelf, 2.4.1).
@@ -701,7 +743,7 @@ class MainActivity : Activity() {
                 } catch (error: Exception) {
                     SlotLog.w(TAG, "User-confirmed installer not available", error)
                     SlotToast.makeText(this@MainActivity,
-                        "Allow updates from slot. in Android settings.",
+                        "Allow slot. updates in Android settings.",
                         Toast.LENGTH_LONG).show()
                 }
             }
@@ -1045,7 +1087,7 @@ class MainActivity : Activity() {
             startActivity(Intent.createChooser(send, "Send the room code"))
         } catch (error: Exception) {
             SlotLog.w(TAG, "No app can share the room code", error)
-            SlotToast.makeText(this, "Code copied. Paste it in a message to your friend.",
+            SlotToast.makeText(this, "Code copied. Send it to your friend.",
                 Toast.LENGTH_LONG).show()
         }
     }
@@ -1207,14 +1249,7 @@ class MainActivity : Activity() {
                 stopAudio()
             }
             keepScreenOn(playing && nativeGameUnpaused())
-            drainPendingSaveFlush()
-            val request = nativePollLaunchUri()
-            if (request != null) {
-                raLaunchPending = true
-                raLaunchRequestedAt = SystemClock.elapsedRealtime()
-                raPendingGameNotice = null
-                loadGameFromSaf(request)
-            }
+            pollLaunch()
             romm.poll()
             deleteRequestedGames()
             SlotUi.updateMenuPalette(nativeMenuPalette(), nativeMenuDarkInk())
@@ -1267,7 +1302,7 @@ class MainActivity : Activity() {
                 70 -> slotFolder.choose()
                 71 -> {
                     if (!RommSaves.toggle(this@MainActivity)) {
-                        SlotToast.makeText(this@MainActivity, "Connect to RomM first, in Library > RomM Server.",
+                        SlotToast.makeText(this@MainActivity, "Connect to RomM first, in Library.",
                             Toast.LENGTH_SHORT).show()
                     }
                     nativeSetRommSync(RommSaves.state(this@MainActivity))
@@ -1402,12 +1437,33 @@ class MainActivity : Activity() {
             if (!isDestroyed && resumed) uiHandler.postDelayed(this, 100L)
         }
     }
-    // Runs on the main thread, queueing real storage I/O on gameLoader.
+    /** The cart's launch request, taken on the main thread: at the 100 ms
+     *  pulse, and at once when the GL thread sees one waiting after its
+     *  frame (3.2 perf, launchSoon). Saves to copy go first, as before. */
+    private fun pollLaunch() {
+        drainPendingSaveFlush()
+        val request = nativePollLaunchUri()
+        if (request != null) {
+            raLaunchPending = true
+            raLaunchRequestedAt = SystemClock.elapsedRealtime()
+            raPendingGameNotice = null
+            loadGameFromSaf(request)
+        }
+    }
+
+    private val launchSoonPosted = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val launchSoon = Runnable {
+        launchSoonPosted.set(false)
+        if (!isDestroyed && resumed) pollLaunch()
+    }
+
+    // Runs on the main thread, queueing real storage I/O on saveExports.
     // Called at the 100ms foreground pulse AND after the final suspend save,
     // so stopping the UI timer cannot strand an export until next resume.
     private fun drainPendingSaveFlush() {
         // Flush requests before accepting a new ROM launch to preserve
-        // save-before-load ordering on the single storage worker.
+        // save-before-load ordering: the launch waits for its own game's
+        // exports registered here (awaitExports).
         var completed = nativePollSaveFlush()
         while (completed != null) {
             try {
@@ -1416,7 +1472,12 @@ class MainActivity : Activity() {
                 val core = Systems.folderForKey(payload.getString("core"))
                 val target = activeTargets[uri]
                 if (target != null && target.core == core) {
-                    gameLoader.execute {
+                    val exportQueuedAt = SystemClock.elapsedRealtime()
+                    val key = exportKey(target)
+                    exportQueued(key)
+                    try { saveExports.execute {
+                        try {
+                        val exportAt = SystemClock.elapsedRealtime()
                         val stamp = payload.optString("manual_stamp", "")
                         val deleted = payload.optString("deleted_stamp", "")
                         val failures = if (stamp.isNotEmpty()) {
@@ -1445,26 +1506,34 @@ class MainActivity : Activity() {
                                 }
                             }
                         }
-                        if (failures.isNotEmpty()) {
-                            runOnUiThread {
-                                if (!isDestroyed) {
-                                    SlotLog.w(TAG, "Save export warnings: " + failures.joinToString(" | "))
-                                    val onlyMirrors = failures.all {
-                                        it.startsWith("Shared GBA save sync deferred")
-                                    }
-                                    val notice = if (onlyMirrors)
-                                        "Game saved. The copy for the other core will be made later."
-                                    else exportNotice(failures)
-                                    SlotToast.makeText(this@MainActivity, notice, Toast.LENGTH_LONG).show()
-                                }
-                            }
-                        }
+                        SlotLog.i(TAG, "Save export: ${SystemClock.elapsedRealtime() - exportAt}ms for " +
+                            "${target.core}/${target.stem} (waited ${exportAt - exportQueuedAt}ms to start)")
+                        handleExportFailures(failures)
+                        } finally { exportDone(key) }
+                    } } catch (error: java.util.concurrent.RejectedExecutionException) {
+                        exportDone(key)
                     }
                 }
             } catch (error: Exception) {
                 SlotLog.e(TAG, "Invalid save sync notification", error)
             }
             completed = nativePollSaveFlush()
+        }
+    }
+
+    private fun handleExportFailures(failures: List<String>) {
+        if (failures.isEmpty()) return
+        runOnUiThread {
+            if (!isDestroyed) {
+                SlotLog.w(TAG, "Save export warnings: " + failures.joinToString(" | "))
+                val onlyMirrors = failures.all {
+                    it.startsWith("Shared GBA save sync deferred")
+                }
+                val notice = if (onlyMirrors)
+                    "Game saved. The copy for the other core will be made later."
+                else exportNotice(failures)
+                SlotToast.makeText(this@MainActivity, notice, Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -1589,6 +1658,10 @@ class MainActivity : Activity() {
                 uiVsyncCallbacks.set(0L); uiVsyncOver25ms.set(0L); uiVsyncOver40ms.set(0L)
             }
             override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+                // This GL thread asks for more CPU while a cart goes in
+                // (Android 13+, LaunchBoost); a new one starts over.
+                LaunchBoost.reset()
+                LaunchBoost.join(this@MainActivity)
                 // The GL thread runs the core: give it Android's render-thread
                 // priority so background work never delays a frame.
                 try {
@@ -1633,11 +1706,17 @@ class MainActivity : Activity() {
                     nativeDrawFrame(if (raSwapLoopApplied) System.nanoTime()
                         else if (displaySyncApplied) latestVsyncFrameNs else 0L)
                     a12NativeUs = (SystemClock.elapsedRealtimeNanos() - beginNativeNs) / 1000L
+                    if (nativeIsPlaying()) LaunchBoost.frame(a12NativeUs * 1000L)
                     // Notify the existing AudioTrack worker that libretro
                     // may have produced samples. Never block GL on audio.
                     if (audioRunning.get() && nativeIsPlaying() &&
                         audioFrameSignal.availablePermits() == 0
                     ) audioFrameSignal.release()
+                    // A cart just went in: Android takes its launch now, not
+                    // at the next 100 ms pulse (3.2 perf).
+                    if (nativeLaunchWaiting() && launchSoonPosted.compareAndSet(false, true)) {
+                        uiHandler.post(launchSoon)
+                    }
                     // Drain on the render thread for frame-accurate insert/eject clicks.
                     var kind = nativePollCartSfx()
                     while (kind != 0) {
@@ -1774,7 +1853,7 @@ class MainActivity : Activity() {
         if (!cleanSignOut) {
             uiHandler.postDelayed({
                 SlotToast.makeText(this,
-                    "Last RA sign-out unfinished. Unlocks safe.",
+                    "RA sign-out unfinished. Unlocks safe.",
                     Toast.LENGTH_LONG).show()
             }, 800L)
         }
@@ -1810,6 +1889,26 @@ class MainActivity : Activity() {
         } else {
             // The native first-run keycap appears on an empty shelf.
             nativeSetShelfStatus(shelfNone)
+        }
+        pico8Favourites = Pico8Favourites.watch(this) { syncPico8Favourites() }
+        syncPico8Favourites()
+    }
+
+    /** Splore's favourites not yet in the ROM folder are saved there, then
+     *  put on the shelf without a folder scan (as RomM's downloads are). */
+    private fun syncPico8Favourites() {
+        val saved = getSharedPreferences(PREFS, MODE_PRIVATE).getString(ROM_ROOT, null) ?: return
+        val root = Uri.parse(saved)
+        if (contentResolver.persistedUriPermissions.none { it.uri == root && it.isWritePermission }) return
+        pico8Worker.execute {
+            val files = try {
+                // Splore's carts play on the player's own PICO-8.
+                Pico8Favourites.sync(this, root) { name -> nativePlayOnPico8(name) }
+            } catch (error: Exception) {
+                SlotLog.w(TAG, "PICO-8 favourites not saved", error)
+                emptyList()
+            }
+            if (files.isNotEmpty()) runOnUiThread { if (!isDestroyed) addDownloadedGames(files) }
         }
     }
 
@@ -2097,9 +2196,11 @@ class MainActivity : Activity() {
 
     /** Touch on the carousel (runtime/touch.rs): one finger, its position
      *  from 0 to 1 across the view. The native side ignores it anywhere but
-     *  on the carousel. A second finger cancels. */
+     *  on the carousel and in a PokeDaisy game (its touchscreen). A second
+     *  finger cancels. */
     private fun sendTouch(event: MotionEvent) {
-        if (!::view.isInitialized || nativeIsPlaying()) return
+        if (!::view.isInitialized) return
+        val playing = nativeIsPlaying()
         val w = view.surfaceView.width.toFloat()
         val h = view.surfaceView.height.toFloat()
         if (w <= 0f || h <= 0f) return
@@ -2119,7 +2220,7 @@ class MainActivity : Activity() {
             }
         }
         nativeTouch(action, event.getX(0) / w, event.getY(0) / h, event.eventTime)
-        wakeCarouselRender()
+        if (!playing) wakeCarouselRender()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -2337,7 +2438,7 @@ class MainActivity : Activity() {
     private fun settleDeletedOutside(target: RetroArchStorage.Target): Boolean {
         val retroArch = RetroArchStorage.goneFromRetroArch(this, target)
         val inFolder = SaveDeletes.forGame(slotFolder.gonePaths(), target.core, target.stem,
-            target.romIdentity, target.isGba && target.shareGbaSaves)
+            target.romIdentity, target.isGba && target.shareGbaSaves, target.saveCore)
         val kinds = retroArch + inFolder.values
         if (kinds.isEmpty()) return true
         val where = buildSet {
@@ -2598,11 +2699,14 @@ class MainActivity : Activity() {
         val queuedAt = SystemClock.elapsedRealtime()
         // Its warm copy, when one is under way, goes on for this launch.
         RomWarmCache.launching.set(rawUri)
+        LaunchBoost.loadUp()
         gameLoader.execute {
+            LaunchBoost.join(this@MainActivity)
+            LaunchBoost.loadUp()
             val launchStart = SystemClock.elapsedRealtime()
             val queueWait = launchStart - queuedAt
             if (queueWait > 20) {
-                SlotLog.i(TAG, "Slot launch queue delay: ${queueWait}ms (waiting for preceding save exports)")
+                SlotLog.i(TAG, "Slot launch queue delay: ${queueWait}ms (waiting for the game loader)")
             }
             // Which step failed, for the message on screen (runtime.rs).
             var step = "rom"
@@ -2610,29 +2714,76 @@ class MainActivity : Activity() {
                 // Document-provider IDs may contain the complete tree path:
                 // keep only the terminal basename before using it for a
                 // RetroArch save target, never a provider path or colon prefix.
-                val name = uri.lastPathSegment.orEmpty().substringAfterLast('/')
+                // A Neo Geo game found both as a set (.zip) and as a .neo is
+                // one cart, its .zip's (Siham 2026-11-28): on Geolith the
+                // .neo is read, everything else stays the cart's.
+                val twin = if (rawUri != Systems.SPLORE_URI && nativeCoreForUri(rawUri) == "geolith")
+                    nativeTwinUri(rawUri).takeIf { it.isNotEmpty() }?.let { text ->
+                        try { Uri.parse(text) } catch (_: Exception) { null }
+                    } else null
+                val source = twin ?: uri
+                val name = source.lastPathSegment.orEmpty().substringAfterLast('/')
                 // SAF ZIPs contain an actual cartridge, not a libretro ZIP
                 // input. Inspect the embedded extension before selecting a
                 // core, a save target or a private cache extension.
-                val ext = if (RomSource.isContainer(name)) {
-                    contentResolver.openInputStream(uri)?.use { input ->
-                        RomSource.inspect(input, name).extension
-                    } ?: error("Cannot inspect cartridge ZIP")
+                val splore = rawUri == Systems.SPLORE_URI
+                // A Neo Geo set is the whole ZIP: on its shelf FinalBurn Neo
+                // plays it (the native side imposes it), else its first chip
+                // names it.
+                val neoGeoSet = !splore && RomSource.isContainer(name) &&
+                    nativeCoreForUri(rawUri) == "fbneo"
+                val inspectAt = SystemClock.elapsedRealtime()
+                // A ZIP whose cartridge is already in the ROM cache isn't
+                // opened again to learn its type (3.2 perf): its type was
+                // noted beside the cache the first time.
+                val romDir = File(cacheDir, "rom-cache")
+                val zipNote = File(romDir, GameKeys.digest(rawUri) + ".type")
+                val noted = if (!splore && !neoGeoSet && RomSource.isContainer(name)) try {
+                    zipNote.takeIf { it.isFile }?.readText()?.trim()?.takeIf {
+                        it in Systems.ROM_EXTENSIONS &&
+                            File(romDir, GameKeys.digest(rawUri) + ".$it").let { cached ->
+                                cached.isFile && cached.length() >= Systems.minRomBytes(it)
+                            }
+                    }
+                } catch (_: java.io.IOException) { null } else null
+                val ext = if (splore) "p8" else if (neoGeoSet) Systems.NEOGEO_SET
+                else if (noted != null) noted else if (RomSource.isContainer(name)) {
+                    try {
+                        contentResolver.openInputStream(source)?.use { input ->
+                            RomSource.inspect(input, name).extension
+                        }?.also { found ->
+                            try { romDir.mkdirs(); zipNote.writeText(found) } catch (_: java.io.IOException) { }
+                        } ?: error("Cannot inspect cartridge ZIP")
+                    } catch (_: RomSource.NeoGeoSet) { Systems.NEOGEO_SET }
                 } else name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
-                require(ext in Systems.ROM_EXTENSIONS) { "Unsupported ROM type" }
+                require(ext in Systems.ROM_EXTENSIONS || ext == Systems.NEOGEO_SET) { "Unsupported ROM type" }
                 // Saves, states and the cache by the game's portable name
                 // (slot. 2.5), its files from 2.4 carried over first.
                 val digest = GameKeys.digest(rawUri)
-                GameKeys.carryGameFiles(File(filesDir, "Saves"), GameKeys.legacyDigest(rawUri), digest)
+                val carryAt = SystemClock.elapsedRealtime()
+                // The 2.4 names carried over once per game (3.2 perf): the
+                // Saves folder isn't listed at every launch any more.
+                val carried = File(noBackupFilesDir, "carried/$digest")
+                if (!carried.isFile &&
+                    GameKeys.carryGameFiles(File(filesDir, "Saves"), GameKeys.legacyDigest(rawUri), digest)) {
+                    try { carried.parentFile?.mkdirs(); carried.createNewFile() } catch (_: java.io.IOException) { }
+                }
+                val copyAt = SystemClock.elapsedRealtime()
                 val dir = File(cacheDir, "rom-cache").apply { mkdirs() }
                 val target = File(dir, "$digest.$ext")
                 // Always open via Android SAF; no assumptions about physical filesystem paths.
                 // A warm copy of this ROM under way is waited for, not made twice.
-                if (!target.isFile || target.length() < 0x150) RomWarmCache.awaitCopy(rawUri, target)
-                if (!target.isFile || target.length() < 0x150) {
+                // Splore is no file: PICO-8 opens it with -splore, and the
+                // cart it is given only names it.
+                if (splore && !target.isFile) target.writeText(Systems.SPLORE_CART)
+                if (twin == null && (!target.isFile || target.length() < Systems.minRomBytes(ext))) RomWarmCache.awaitCopy(rawUri, target)
+                if (!target.isFile || target.length() < Systems.minRomBytes(ext)) {
                     val temp = File(dir, "$digest.tmp")
                     try {
-                        contentResolver.openInputStream(uri)?.use { input ->
+                        if (ext == Systems.NEOGEO_SET) contentResolver.openInputStream(source)?.use { input ->
+                            RomSource.copyNeoGeoSet(input, temp)
+                        } ?: error("Cannot read this ROM")
+                        else contentResolver.openInputStream(source)?.use { input ->
                             RomSource.useRom(input, name) { raw, embeddedExt ->
                                 require(embeddedExt == ext) { "ZIP cartridge type changed" }
                                 temp.outputStream().buffered().use { output ->
@@ -2642,12 +2793,12 @@ class MainActivity : Activity() {
                                         val n = raw.read(buffer)
                                         if (n < 0) break
                                         copied += n
-                                        require(copied <= RomSource.MAX_ROM_BYTES) {
-                                            "ROM exceeds 64 MiB"
+                                        require(copied <= RomSource.maxRomBytes(ext)) {
+                                            "ROM exceeds ${RomSource.maxRomBytes(ext) shr 20} MiB"
                                         }
                                         output.write(buffer, 0, n)
                                     }
-                                    require(copied >= RomSource.MIN_ROM_BYTES) { "ROM too small" }
+                                    require(copied >= Systems.minRomBytes(ext)) { "ROM too small" }
                                 }
                             }
                         } ?: error("Cannot read this ROM")
@@ -2671,8 +2822,8 @@ class MainActivity : Activity() {
                 val saves = storage.savesRoot?.let(Uri::parse)
                 val states = storage.statesRoot?.let(Uri::parse)
                 val shared = RetroArchStorage.target(this, rawUri, core, saves, states,
-                    scannedFileName = if (RomSource.isContainer(name))
-                        RomSource.archiveSaveFilename(name, ext) else null,
+                    scannedFileName = if (splore) "Splore.p8" else if (ext == Systems.NEOGEO_SET || twin != null) name
+                        else if (RomSource.isContainer(name)) RomSource.archiveSaveFilename(name, ext) else null,
                     shareGbaSaves = storage.shareGbaSaves)
                 // A save folder that can't be read no longer stops the game
                 // (amadeus12, 2026-11-15): it starts with slot.'s own saves,
@@ -2688,11 +2839,18 @@ class MainActivity : Activity() {
                 // A whole copy (a folder just chosen) can take minutes: the
                 // player is told instead of waiting (beta38). A copy that
                 // only writes to the folder isn't waited for.
+                // This game's saves still being copied to the RetroArch
+                // folders (its last eject): the launch reads them whole.
+                // Another game's copy goes on meanwhile (3.2 perf).
+                awaitExports(exportKey(shared)).takeIf { it > 20 }?.let {
+                    SlotLog.i(TAG, "Slot launch waited ${it}ms for ${shared.stem}'s save export")
+                }
                 slotFolder.copyPercent()?.let { percent ->
                     nativeGameError(rawUri, "say:Copying to your slot. folder… $percent%")
                     return@execute
                 }
                 val folderWaitAt = SystemClock.elapsedRealtime()
+                val targetMs = folderWaitAt - romReadyAt
                 // Only this game's saves, states, cheats and settings are
                 // waited for (3.0.1-beta11): the copy takes them first, the
                 // other games' follow after the launch. A game whose own
@@ -2709,6 +2867,7 @@ class MainActivity : Activity() {
                 (SystemClock.elapsedRealtime() - folderWaitAt).takeIf { it > 20 }?.let {
                     SlotLog.i(TAG, "Slot launch waited ${it}ms for the slot. folder")
                 }
+                val importAt = SystemClock.elapsedRealtime()
                 if (!settleDeletedOutside(shared)) {
                     nativeGameError(rawUri, "quiet:Deleted save choice cancelled")
                     return@execute
@@ -2723,8 +2882,9 @@ class MainActivity : Activity() {
                     val useSetAside = handheldWanted == two.handheldSetAside
                     slotFolder.settleTwoSaves(two, useSetAside)
                     if (useSetAside) {
-                        RetroArchStorage.markFolderSave(filesDir, shared.core, shared.stem)
-                        RetroArchStorage.applyFolderSaveMark(filesDir, shared.core, shared.stem, shared.romIdentity)
+                        RetroArchStorage.markFolderSave(filesDir, shared.saveCore, shared.stem)
+                        RetroArchStorage.applyFolderSaveMark(filesDir, shared.saveCore, shared.stem,
+                            shared.romIdentity, shared.core)
                     }
                     SlotLog.i(TAG, "Two saves of ${shared.stem}: " +
                         (if (handheldWanted) "this handheld's" else "the folder's") + " chosen")
@@ -2772,14 +2932,14 @@ class MainActivity : Activity() {
                 if (folderFailed) {
                     runOnUiThread {
                         if (!isDestroyed) SlotToast.makeText(this@MainActivity,
-                            "Couldn't read your save folder, so this game uses slot.'s own save. " +
-                                "Choose the folder again in START > Library.",
+                            "Save folder unreadable: slot.'s save used.",
                             Toast.LENGTH_LONG).show()
                     }
                 }
                 // Sync Saves with RomM (2.5): the server's newer save comes
                 // in first. Never stops the game.
                 // Not while this game's save is still going up: it's the newest.
+                val rommStartAt = SystemClock.elapsedRealtime()
                 if (rommBusy.containsKey(rommKey(shared))) {
                     SlotLog.i(TAG, "RomM: ${shared.stem}'s save is still being sent; launching with it")
                 } else {
@@ -2820,6 +2980,7 @@ class MainActivity : Activity() {
                         }
                     }
                 }
+                val rommMs = SystemClock.elapsedRealtime() - rommStartAt
                 step = "core"
                 // Share Saves never silently chooses an old same-core state
                 // over freshly imported cross-core SRAM. A direct same-core
@@ -2897,6 +3058,10 @@ class MainActivity : Activity() {
                 val readyAt = SystemClock.elapsedRealtime()
                 SlotLog.i(TAG, "Slot launch preparation: ROM cache=${romReadyAt - launchStart}ms, " +
                     "RetroArch import=${readyAt - romReadyAt}ms, total=${readyAt - launchStart}ms")
+                SlotLog.i(TAG, "Slot launch steps: queue=${queueWait}ms, zip check=${carryAt - inspectAt}ms, " +
+                    "old names=${copyAt - carryAt}ms, ROM copy=${romReadyAt - copyAt}ms, save target=${targetMs}ms, " +
+                    "slot. folder=${importAt - folderWaitAt}ms, RetroArch folders=${rommStartAt - importAt}ms, " +
+                    "RomM=${rommMs}ms, rest=${readyAt - rommStartAt - rommMs}ms")
                 nativeSetNextResumeMode(resumeChoice)
                 nativeGameReady(rawUri, target.absolutePath)
                 if (ext == "gba") prefs.edit().putString("last_gba_core_$digest", core).apply()
@@ -3419,7 +3584,7 @@ class MainActivity : Activity() {
                         Log.i("SlotAutoLabels", "Deferred: Android default Internet network is not validated")
                         if (manualArtworkRefresh.get() && manualOfflineNotice.compareAndSet(false, true)) uiHandler.post {
                             if (!isDestroyed && resumed) SlotToast.makeText(this,
-                                "ROM library scanned. Labels will resume when online.", Toast.LENGTH_SHORT).show()
+                                "Library scanned. Labels when online.", Toast.LENGTH_SHORT).show()
                         }
                         return@execute
                     }
@@ -3456,6 +3621,8 @@ class MainActivity : Activity() {
                             }
                         }
                     }
+                    // PICO-8 carts carry their labels: no network needed.
+                    Pico8Labels.fill(applicationContext, shouldContinue = keepGoing, onSaved = savedLabel)
                     HomeCartLabels.announce(applicationContext)
                     if (!autoLabelsOwnPassDone) {
                         // Both catalogue families precede slow external fallback.
@@ -3549,8 +3716,8 @@ class MainActivity : Activity() {
                                             val errors = report.networkError + report.otherError
                                             val message = when {
                                                 !ok -> "Library scanned. Folder sync pending."
-                                                manualBiosFailed.get() -> "Library scanned. BIOS folder unavailable."
-                                                manualCatalogueFailed.get() || errors > 0 -> "Library scanned. Some labels could not be checked."
+                                                manualBiosFailed.get() -> "Scanned. BIOS folder unavailable."
+                                                manualCatalogueFailed.get() || errors > 0 -> "Library scanned. Some labels unchecked."
                                                 else -> "Library is up to date."
                                             }
                                             SlotToast.makeText(this, message, Toast.LENGTH_SHORT).show()
@@ -3701,7 +3868,7 @@ class MainActivity : Activity() {
         if (isDestroyed || nativeIsPlaying()) return
         if (attempt >= 25) {
             SlotToast.makeText(this,
-                "Unlocks still saving. Sign-out cancelled.",
+                "Unlocks saving. Sign-out cancelled.",
                 Toast.LENGTH_LONG).show()
             return
         }
@@ -3729,7 +3896,7 @@ class MainActivity : Activity() {
         if (isDestroyed || nativeIsPlaying()) return
         if (attempt >= 150) {
             SlotToast.makeText(this,
-                "Couldn't sign out. Restart slot. and try again.",
+                "Couldn't sign out. Restart slot.",
                 Toast.LENGTH_LONG).show()
             return
         }
@@ -3889,7 +4056,7 @@ class MainActivity : Activity() {
      */
     private fun toggleShareGbaSaves() {
         if (nativeIsPlaying()) {
-            SlotToast.makeText(this, "Eject the cartridge before changing this setting.",
+            SlotToast.makeText(this, "Eject the cartridge first.",
                 Toast.LENGTH_LONG).show()
             return
         }
@@ -3902,7 +4069,7 @@ class MainActivity : Activity() {
         }
         nativeSetShareSaves(enabled)
         SlotToast.makeText(this,
-            if (enabled) "mGBA, gpSP and Gambatte now share the same saves."
+            if (enabled) "mGBA, gpSP and Gambatte share saves."
             else "Each core now keeps its own saves.",
             Toast.LENGTH_LONG).show()
     }
@@ -3916,7 +4083,7 @@ class MainActivity : Activity() {
         }
         val uri = Uri.parse(saved)
         if (contentResolver.persistedUriPermissions.none { it.uri == uri && it.isReadPermission }) {
-            SlotToast.makeText(this, "ROM folder access expired. Choose it again.", Toast.LENGTH_SHORT).show()
+            SlotToast.makeText(this, "ROM folder access lost. Choose it again.", Toast.LENGTH_SHORT).show()
             openRomFolderPicker()
             return
         }
@@ -3988,6 +4155,9 @@ class MainActivity : Activity() {
             try {
                 val imported = BiosLibrary.importFrom(this, uri, allowEmpty = !persistSelection)
                 SlotLog.i(TAG, "BIOS imported (${imported.size}): ${imported.joinToString()}")
+                // PICO-8 staged: its shelf and Splore show now, not at the
+                // next start (Siham 2026-11-28). The same carts: nothing moves.
+                if ("PICO-8" in imported) nativeTouchLibrary()
                 // Restoring the already selected BIOS at startup stays silent.
                 val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
                 if (persistSelection) {
@@ -4006,7 +4176,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     if (manualRefresh) {
-                        SlotToast.makeText(this, "BIOS folder unavailable. Existing BIOS kept.", Toast.LENGTH_LONG).show()
+                        SlotToast.makeText(this, "BIOS folder unavailable. BIOS kept.", Toast.LENGTH_LONG).show()
                     } else if (!persistSelection) {
                         // Silent startup restore: right after a reboot (slot.
                         // as home app) the storage provider may not be ready
@@ -4018,7 +4188,7 @@ class MainActivity : Activity() {
                             }, 5_000L)
                         }
                     } else {
-                        SlotToast.makeText(this, "Couldn't import BIOS files. Check the folder.",
+                        SlotToast.makeText(this, "Couldn't import BIOS. Check the folder.",
                             Toast.LENGTH_LONG).show()
                     }
                 }
@@ -4133,7 +4303,7 @@ class MainActivity : Activity() {
     private fun resetVisualFile(kind: Int) {
         val file = visualFile(kind)
         if (file.exists() && !file.delete()) {
-            SlotToast.makeText(this, "Couldn't remove the wallpaper. Try again.", Toast.LENGTH_LONG).show()
+            SlotToast.makeText(this, "Couldn't remove wallpaper. Try again.", Toast.LENGTH_LONG).show()
             return
         }
         nativeReloadVisualAssets()
@@ -4485,7 +4655,7 @@ class MainActivity : Activity() {
                     val states = requestCode == STATE_REQUEST
                     val kind = if (states) "Save State" else "Save"
                     SlotToast.makeText(this,
-                        "$kind folder selected. Copying your ${if (states) "states" else "saves"} there…",
+                        "Folder chosen. Copying ${if (states) "states" else "saves"}…",
                         Toast.LENGTH_LONG).show()
                     transferToFolder(uri, states)
                 }
@@ -4494,7 +4664,7 @@ class MainActivity : Activity() {
             if (requestCode == FOLDER_REQUEST) {
                 nativeSetShelfStatus(shelfPermissionError)
             } else {
-                SlotToast.makeText(this, "Couldn't access this folder. Select it again.", Toast.LENGTH_LONG).show()
+                SlotToast.makeText(this, "Can't access folder. Select it again.", Toast.LENGTH_LONG).show()
             }
             SlotLog.e(TAG, "Android folder permission error", error)
         }
@@ -4507,6 +4677,9 @@ class MainActivity : Activity() {
     private fun transferToFolder(root: Uri, states: Boolean) {
         val noun = if (states) "state" else "save"
         gameLoader.execute {
+            // Every game's copy to the folders first: the transfer sees
+            // the saves as they are (3.2 perf, saveExports).
+            awaitExports(null)
             val result = try {
                 val plan = RetroArchStorage.planTransfer(applicationContext, root, states)
                 val keepSlot = plan.different.isEmpty() ||
@@ -4519,7 +4692,7 @@ class MainActivity : Activity() {
                 null
             }
             val text = when {
-                result == null -> "Couldn't copy your ${noun}s to the folder. Your ${noun}s are safe in slot."
+                result == null -> "Couldn't copy ${noun}s. They're safe."
                 result.copied + result.replaced + result.kept == 0 && result.failed == 0 ->
                     if (result.same > 0) "Your ${noun}s were already in the folder." else "No ${noun}s to copy yet."
                 else -> buildString {
@@ -4682,7 +4855,7 @@ class MainActivity : Activity() {
             // Even after a quiet scan: the player should know why some
             // games are missing (issue #122).
             SlotToast.makeText(this,
-                "ROM folder too big: $count cartridges ready, some games skipped.",
+                "Too many games: $count ready, rest skipped.",
                 Toast.LENGTH_LONG).show()
         } else if (!next.quiet && !next.refreshArtwork && count > 0) {
             SlotToast.makeText(this,
@@ -4876,9 +5049,13 @@ class MainActivity : Activity() {
         pendingLibraryIndex = null
         if (::libraryRefreshIndicator.isInitialized) libraryRefreshIndicator.hide()
         scanner.shutdownNow()
+        pico8Favourites?.stopWatching()
+        pico8Worker.shutdownNow()
         raLoginWorker.shutdownNow()
         raSmartWorker.shutdownNow()
         gameLoader.shutdownNow()
+        // A save's copy under way finishes: never cut in the middle.
+        saveExports.shutdown()
         romWarmWorker.shutdownNow()
         autoLabelsWorker.shutdownNow()
         uiHandler.removeCallbacks(pulse)

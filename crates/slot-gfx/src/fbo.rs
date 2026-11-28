@@ -202,6 +202,11 @@ impl Compositor {
         self.game.set_fit(fit);
     }
 
+    /// Where a fitted frame's picture is on the canvas (see GamePass).
+    pub fn game_rect(&self) -> Option<[f32; 4]> {
+        self.game.game_rect()
+    }
+
     pub fn set_game_top(&mut self, top: bool) {
         self.game.set_top(top);
     }
@@ -258,6 +263,11 @@ impl Compositor {
         self.game.set_effect(effect);
     }
 
+    /// A coming game's shader compiled ahead (GamePipeline::prepare_effect).
+    pub fn prepare_screen_effect(&mut self, effect: crate::ScreenEffect, lcd: crate::LcdEffect) {
+        self.game.prepare_effect(effect, lcd);
+    }
+
     pub fn set_colour_correction(&mut self, enabled: bool) {
         self.game.set_colour_correction(enabled);
     }
@@ -276,6 +286,11 @@ impl Compositor {
 
     pub fn set_lcd_effect(&mut self, lcd: crate::LcdEffect) {
         self.game.set_lcd_effect(lcd);
+    }
+
+    /// Vignette and Curvature of a home console's picture, 0 to 1.
+    pub fn set_crt(&mut self, vignette: f32, curvature: f32) {
+        self.game.set_crt(vignette, curvature);
     }
 
     /// Screen > Upscaler (GBA Video carts).

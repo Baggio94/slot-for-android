@@ -261,7 +261,7 @@ internal class SlotFolder(private val activity: MainActivity) {
             }
         }
         try {
-            SlotToast.makeText(activity, "Open your slot. folder, or create one named slot, then tap Use this folder.",
+            SlotToast.makeText(activity, "Pick or create a folder named slot.",
                 Toast.LENGTH_LONG).show()
             @Suppress("DEPRECATION")
             activity.startActivityForResult(intent, REQUEST)
@@ -276,7 +276,7 @@ internal class SlotFolder(private val activity: MainActivity) {
         prefs.edit().remove(TREE).remove(ROOT).apply()
         activity.nativeSetSlotFolder(0)
         activity.nativeExternalReturn()
-        SlotToast.makeText(activity, "slot. keeps everything on this handheld only. Your slot. folder is untouched.",
+        SlotToast.makeText(activity, "Kept on this handheld. Folder untouched.",
             Toast.LENGTH_LONG).show()
     }
 
@@ -294,14 +294,13 @@ internal class SlotFolder(private val activity: MainActivity) {
             SlotLog.w(TAG, "No lasting access to the slot folder", error)
             TaskPill.problem(storageProblem(uri, listOf(SlotStorageProblem.describe(error))))
             activity.nativeExternalReturn()
-            SlotToast.makeText(activity, "Android didn't give slot. access to this folder.", Toast.LENGTH_LONG).show()
+            SlotToast.makeText(activity, "No access to this folder.", Toast.LENGTH_LONG).show()
             return
         }
         // Scenario A7: never a folder slot. already uses for something else.
         if (uri.toString() in activity.otherFolders()) {
             activity.nativeExternalReturn()
-            SlotToast.makeText(activity, "This folder is already your ROM, BIOS, save or state folder. " +
-                "Choose another one.", Toast.LENGTH_LONG).show()
+            SlotToast.makeText(activity, "Folder already in use. Choose another.", Toast.LENGTH_LONG).show()
             return
         }
         worker.execute { look(uri, DocumentsContract.getTreeDocumentId(uri)) }
@@ -419,7 +418,7 @@ internal class SlotFolder(private val activity: MainActivity) {
         ui { activity.nativeExternalReturn(); toast("Copying to your slot. folder…") }
         val report = try {
             val tombs = readTombs(side)
-            FolderSync.sync(privateSide(), side, base, if (first) start else FolderSync.Start.SYNC,
+            FolderSync.sync(privateSide(), FolderSync.OwnFilesInFolder(side), base, if (first) start else FolderSync.Start.SYNC,
                 tombs = tombs, restore = paths(restoreFile), progress = progress()).also {
                 if (it.tombsChanged) writeTombs(side, tombs)?.let { error -> it.failures.add(error) }
                 keepGone(it)
@@ -683,7 +682,7 @@ internal class SlotFolder(private val activity: MainActivity) {
             val started = SystemClock.elapsedRealtime()
             val report = try {
                 val tombs = readTombs(side)
-                FolderSync.sync(privateSide(), side, base, pull = pull, tombs = tombs,
+                FolderSync.sync(privateSide(), FolderSync.OwnFilesInFolder(side), base, pull = pull, tombs = tombs,
                     restore = paths(restoreFile), launchFilesDone = launchFilesDone,
                     progress = { done, total -> syncDone = done; syncTotal = total },
                     scope = scope, changed = { syncHasChanges = true }, shouldYield = shouldYield,
@@ -813,7 +812,7 @@ internal class SlotFolder(private val activity: MainActivity) {
     /** This game's two saves, if a copy met them. */
     fun twoSavesFor(target: RetroArchStorage.Target): TwoSavesFound? {
         if (!twoDir.isDirectory) return null
-        val cores = if (target.isGba && target.shareGbaSaves) listOf("mGBA", "gpSP") else listOf(target.core)
+        val cores = if (target.isGba && target.shareGbaSaves) listOf("mGBA", "gpSP") else listOf(target.saveCore)
         for (core in cores) {
             val path = "Saves/$core/${target.stem}.${Systems.saveExtension(core)}"
             val key = FolderSync.sha1(path.toByteArray(Charsets.UTF_8))
@@ -1150,6 +1149,23 @@ internal class SlotFolder(private val activity: MainActivity) {
             val id = files[path] ?: return
             DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(tree, id))
             files.remove(path)
+        }
+
+        /** Within the card (Saves/Resume, 3.2.0-beta10): Android moves the
+         *  file itself, its size and time kept. Null where the provider can't. */
+        override fun move(from: String, to: String): FolderSync.Meta? {
+            val id = files[from] ?: return null
+            val above = from.substringBeforeLast('/', "")
+            val source = if (above.isEmpty()) root else dirs[above] ?: return null
+            val target = dirOf(to)
+            val moved = DocumentsContract.moveDocument(resolver,
+                DocumentsContract.buildDocumentUriUsingTree(tree, id),
+                DocumentsContract.buildDocumentUriUsingTree(tree, source),
+                DocumentsContract.buildDocumentUriUsingTree(tree, target)) ?: return null
+            val newId = DocumentsContract.getDocumentId(moved)
+            files.remove(from)
+            files[to] = newId
+            return meta(newId)
         }
 
         /** Deletes what slot. put in this folder (scenario A10, confirmed). */

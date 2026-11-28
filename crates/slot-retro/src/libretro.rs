@@ -7,16 +7,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use libloading::Library;
 
-use crate::core::{AvInfo, ButtonMask, CoreError, RetroCore, GBA_H, GBA_W};
+use crate::core::{AvInfo, ButtonMask, CoreError, PdHud, RetroCore, Throttle, GBA_H, GBA_W};
 use crate::ffi::*;
 use crate::link::Link;
 use crate::rumble::Rumble;
 use crate::sensors;
 
 const VIDEO_BYTES: usize = (GBA_W * GBA_H * 4) as usize;
-/// Largest frame a home console core hands over (SNES hi-res interlaced,
-/// PAL Mega Drive interlaced): 512x512 is ample.
-const NATIVE_MAX: u32 = 512;
+/// Largest frame a core hands over at its own size: SNES hi-res and PAL
+/// Mega Drive interlaced (512), PokeDaisy's widest canvas (640x480).
+const NATIVE_MAX: u32 = 640;
 
 static LIVE: AtomicBool = AtomicBool::new(false);
 // Run-Ahead "second instance": one private prediction copy of the core,
@@ -54,6 +54,9 @@ struct Host {
     inputs: [u16; 2],
     /// A second local player's buttons (NES, SNES, Mega Drive) for solo frames.
     port2: u16,
+    /// The finger on the picture, as libretro's pointer reads it: x, y
+    /// (-0x7fff to 0x7fff) and whether it is down (PokeDaisy's touch).
+    pointer: (i16, i16, bool),
     // Borrowed memory descriptors, valid only while game/core are loaded.
     memory: Vec<MemoryDescriptor>,
     system_dir: CString,
@@ -69,6 +72,49 @@ struct Host {
     options: std::collections::HashMap<String, std::ffi::CString>,
     options_dirty: bool,
     declared: std::collections::HashMap<String, Vec<String>>,
+    /// PokeDaisy's own commands and slot.'s to it, answered for it alone.
+    pd: PdHost,
+    /// The core ended the game (SHUTDOWN).
+    shut_down: bool,
+}
+
+/// What PokeDaisy and slot. say to each other (cores/pokedaisy).
+#[derive(Default)]
+struct PdHost {
+    enabled: bool,
+    throttle: c_uint,
+    hold: bool,
+    view: Option<String>,
+    menu: bool,
+    /// The HUD as it came (ARGB8888) and its box, to tell a change.
+    hud_raw: Vec<u32>,
+    hud_meta: (bool, (u32, u32), [i32; 4], i32),
+    hud_changed: bool,
+    /// The core read the finger down since it was put down: a lift waits
+    /// for that, so a tap shorter than a frame still reaches it.
+    pointer_read: bool,
+    pointer_lift: bool,
+}
+
+/// PD_ENV_SET_HUD: the HUD kept when it changed. True for PokeDaisy alone,
+/// so it draws the HUD in its own picture for any other core's frontend.
+unsafe fn pd_set_hud(h: &mut Host, data: *const c_void) -> bool {
+    if !h.pd.enabled { return false; }
+    if data.is_null() { return true; }
+    let m = &*(data as *const PdHudMessage);
+    let active = m.active != 0 && !m.pixels.is_null() && (1..=1024).contains(&m.src_w)
+        && (1..=1024).contains(&m.src_h) && m.w > 0 && m.h > 0;
+    let size = if active { (m.src_w as u32, m.src_h as u32) } else { (0, 0) };
+    let pixels: &[u32] = if active {
+        std::slice::from_raw_parts(m.pixels, (size.0 * size.1) as usize)
+    } else { &[] };
+    let meta = (active, size, [m.x, m.y, m.w, m.h], m.pct);
+    if meta == h.pd.hud_meta && pixels == &h.pd.hud_raw[..] { return true; }
+    h.pd.hud_meta = meta;
+    h.pd.hud_raw.clear();
+    h.pd.hud_raw.extend_from_slice(pixels);
+    h.pd.hud_changed = true;
+    true
 }
 
 thread_local! {
@@ -152,8 +198,33 @@ unsafe extern "C" fn get_sensor_input(port: c_uint, id: c_uint) -> f32 {
     with_host(|h| h.sensors.input(id)).unwrap_or(0.0)
 }
 
+/// slot.'s own environment call: an HTTP fetch to a file, which the
+/// player's own PICO-8 (cores/pico8real) uses for Splore's wget. Not libretro's.
+const SLOT_GET_HTTP: c_uint = 0x20000 | 0x5038;
+#[repr(C)]
+struct SlotHttp {
+    get: unsafe extern "C" fn(*const c_char, *const c_char, *const c_char) -> c_int,
+}
+/// Fetch `url` (POSTing the file at the second path, if any) into the file
+/// at the third path; true when it arrived.
+pub type HttpHook = fn(&str, Option<&std::path::Path>, &std::path::Path) -> bool;
+static HTTP_HOOK: std::sync::OnceLock<HttpHook> = std::sync::OnceLock::new();
+/// The frontend's HTTP fetch for cores that ask with SLOT_GET_HTTP.
+pub fn set_http_hook(hook: HttpHook) { let _ = HTTP_HOOK.set(hook); }
+unsafe extern "C" fn slot_http_get(url: *const c_char, post: *const c_char, out: *const c_char) -> c_int {
+    let (Some(hook), false, false) = (HTTP_HOOK.get(), url.is_null(), out.is_null()) else { return -1 };
+    let text = |p: *const c_char| std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned();
+    let post = (!post.is_null()).then(|| std::path::PathBuf::from(text(post)));
+    if hook(&text(url), post.as_deref(), std::path::Path::new(&text(out))) { 0 } else { -1 }
+}
+
 unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
     match cmd {
+        SLOT_GET_HTTP => {
+            if data.is_null() || HTTP_HOOK.get().is_none() { return false; }
+            (data as *mut SlotHttp).write(SlotHttp { get: slot_http_get });
+            true
+        }
         SET_MEMORY_MAPS => {
             if data.is_null() { return false; }
             let map = &*(data as *const MemoryMap);
@@ -165,6 +236,41 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
                         map.num_descriptors as usize).to_vec() };
             }).is_some()
         }
+        PD_ENV_SET_HUD => with_host(|h| pd_set_hud(h, data)).unwrap_or(false),
+        SLOT_ENV_VIEW => with_host(|h| {
+            if !h.pd.enabled || data.is_null() { return false; }
+            let view = std::ffi::CStr::from_ptr(data as *const c_char).to_string_lossy().into_owned();
+            // The core's option follows the companion's pick, unflagged:
+            // a later options change must not put the old view back.
+            if let Ok(value) = CString::new(view.as_str()) {
+                h.options.insert("pokedaisy_aspect".to_string(), value);
+            }
+            h.pd.view = Some(view);
+            true
+        }).unwrap_or(false),
+        SLOT_ENV_MENU => with_host(|h| {
+            if !h.pd.enabled || data.is_null() { return false; }
+            h.pd.menu = *(data as *const bool);
+            true
+        }).unwrap_or(false),
+        SLOT_ENV_HOLD => with_host(|h| {
+            if !h.pd.enabled || data.is_null() { return false; }
+            *(data as *mut bool) = h.pd.hold;
+            true
+        }).unwrap_or(false),
+        GET_THROTTLE_STATE => with_host(|h| {
+            if !h.pd.enabled || data.is_null() { return false; }
+            let state = &mut *(data as *mut ThrottleState);
+            state.mode = h.pd.throttle;
+            state.rate = if h.pd.throttle == THROTTLE_FAST_FORWARD { 0.0 } else { 60.0 };
+            true
+        }).unwrap_or(false),
+        GET_FASTFORWARDING => with_host(|h| {
+            if !h.pd.enabled || data.is_null() { return false; }
+            *(data as *mut bool) = h.pd.throttle == THROTTLE_FAST_FORWARD;
+            true
+        }).unwrap_or(false),
+        SHUTDOWN => with_host(|h| h.shut_down = true).is_some(),
         GET_CAN_DUPE => {
             if data.is_null() {
                 return false;
@@ -616,6 +722,19 @@ unsafe extern "C" fn audio_batch(data: *const i16, frames: usize) -> usize {
 unsafe extern "C" fn input_poll() {}
 
 unsafe extern "C" fn input_state(port: c_uint, device: c_uint, _index: c_uint, id: c_uint) -> i16 {
+    if device == DEVICE_POINTER {
+        if port != 0 { return 0; }
+        return with_host(|h| {
+            let (x, y, pressed) = h.pointer;
+            if id == POINTER_PRESSED && pressed { h.pd.pointer_read = true; }
+            match id {
+                POINTER_X => x,
+                POINTER_Y => y,
+                POINTER_PRESSED => i16::from(pressed),
+                _ => 0,
+            }
+        }).unwrap_or(0);
+    }
     if device != DEVICE_JOYPAD {
         return 0;
     }
@@ -812,6 +931,7 @@ impl LibretroCore {
         let name = dylib.file_name().and_then(|name| name.to_str());
         let is_gpsp = name == Some("libgpsp_libretro.so");
         let is_mgba = name == Some("libmgba_libretro.so");
+        let is_pokedaisy = name == Some("libpokedaisy_libretro.so");
         // mGBA sizes its audio ring after a ROM is loaded. Resolve its
         // private exports now, but allocate only after core.load_game().
         let mgba_audio_exports = if is_mgba {
@@ -876,6 +996,8 @@ impl LibretroCore {
             audio: Vec::new(),
             inputs: [0; 2],
             port2: 0,
+            pointer: (0, 0, false),
+            shut_down: false,
             memory: Vec::new(),
             system_dir: cdir(system_dir)?,
             save_dir: cdir(save_dir)?,
@@ -892,6 +1014,7 @@ impl LibretroCore {
                 .collect(),
             options_dirty: false,
             declared: std::collections::HashMap::new(),
+            pd: PdHost { enabled: is_pokedaisy, ..PdHost::default() },
         });
         unsafe {
             let _a = Active::bind(&mut host);
@@ -1060,26 +1183,44 @@ struct HomeMap {
     /// The work RAM's address on the console bus, for cores that only
     /// describe it through a memory map.
     bus: usize,
+    /// RetroAchievements reads this RAM in 16-bit words of the host's byte
+    /// order (Arcade: as FinalBurn Neo keeps it). A core that keeps it in
+    /// the console's own order and says so (RETRO_MEMDESC_BIGENDIAN:
+    /// Geolith) has each word's two bytes swapped, as RetroArch does.
+    host_words: bool,
 }
+
+/// libretro.h: RETRO_MEMDESC_BIGENDIAN.
+const MEMDESC_BIGENDIAN: u64 = 1 << 1;
 
 fn home_map(console: u32) -> Option<HomeMap> {
     match console {
-        7 => Some(HomeMap { ram: 0x800, mirror_to: 0x2000, save_at: 0x6000, save_max: 0x2000, bus: 0 }),
-        3 => Some(HomeMap { ram: 0x20000, mirror_to: 0x20000, save_at: 0x20000, save_max: 0x20000, bus: 0x7e0000 }),
-        1 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0x10000, bus: 0xff0000 }),
+        7 => Some(HomeMap { ram: 0x800, mirror_to: 0x2000, save_at: 0x6000, save_max: 0x2000, bus: 0, host_words: false }),
+        3 => Some(HomeMap { ram: 0x20000, mirror_to: 0x20000, save_at: 0x20000, save_max: 0x20000, bus: 0x7e0000, host_words: false }),
+        1 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0x10000, bus: 0xff0000, host_words: false }),
         // Master System and Game Gear: 8 KiB RAM, cart RAM at 0x2000 (32 KiB).
-        11 | 15 => Some(HomeMap { ram: 0x2000, mirror_to: 0x2000, save_at: 0x2000, save_max: 0x8000, bus: 0xc000 }),
+        11 | 15 => Some(HomeMap { ram: 0x2000, mirror_to: 0x2000, save_at: 0x2000, save_max: 0x8000, bus: 0xc000, host_words: false }),
         // Neo Geo Pocket: 16 KiB RAM (0x4000 on the bus), nothing after.
-        14 => Some(HomeMap { ram: 0x4000, mirror_to: 0x4000, save_at: 0x4000, save_max: 0, bus: 0x4000 }),
+        14 => Some(HomeMap { ram: 0x4000, mirror_to: 0x4000, save_at: 0x4000, save_max: 0, bus: 0x4000, host_words: false }),
         // Lynx: its 64 KiB RAM.
-        13 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0, bus: 0 }),
+        13 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0, bus: 0, host_words: false }),
         // Pokemon mini: 8 KiB, as RetroArch lays PokeMini's RAM.
-        24 => Some(HomeMap { ram: 0x2000, mirror_to: 0x2000, save_at: 0x2000, save_max: 0, bus: 0 }),
+        24 => Some(HomeMap { ram: 0x2000, mirror_to: 0x2000, save_at: 0x2000, save_max: 0, bus: 0, host_words: false }),
         // WonderSwan: 64 KiB RAM, cart RAM at 0x10000 (as far as the
         // 256 KiB window reaches: 192 KiB).
-        53 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0x30000, bus: 0 }),
+        53 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0x30000, bus: 0, host_words: false }),
+        // PC Engine HuCards: 8 KiB RAM (bank 0xf8 on the bus), nothing after.
+        8 => Some(HomeMap { ram: 0x2000, mirror_to: 0x2000, save_at: 0x2000, save_max: 0, bus: 0x1f0000, host_words: false }),
+        // Arcade (FinalBurn Neo's Neo Geo): its 64 KiB 68000 RAM, as the
+        // core hands it to RetroArch.
+        27 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0, bus: 0, host_words: true }),
         _ => None,
     }
+}
+
+/// Each 16-bit word's two bytes swapped (big-endian RAM read as the host's).
+fn swap_words(ram: &mut [u8]) {
+    for pair in ram.chunks_exact_mut(2) { pair.swap(0, 1); }
 }
 
 /// Copy `len` bytes to `at`, marking them as mapped. Returns newly covered bytes.
@@ -1118,6 +1259,14 @@ impl LibretroCore {
         while at < map.mirror_to {
             filled += cover(source, size, at, ram, coverage);
             at += map.ram;
+        }
+        let big = self.host.memory.iter().any(|d| {
+            d.flags & MEMDESC_BIGENDIAN != 0 && !d.ptr.is_null()
+                && unsafe { (d.ptr as *const u8).add(d.offset) } == source
+        });
+        if map.host_words && big {
+            let end = map.mirror_to.min(ram.len());
+            swap_words(&mut ram[..end]);
         }
         let save = unsafe { (self.api.get_memory_data)(MEMORY_SAVE_RAM) } as *const u8;
         let save_size = unsafe { (self.api.get_memory_size)(MEMORY_SAVE_RAM) }.min(map.save_max);
@@ -1182,14 +1331,27 @@ impl RetroCore for LibretroCore {
 
     fn load(&mut self, rom: &Path) -> Result<(), CoreError> {
         self.unload();
-        self.rom = std::fs::read(rom)?;
+        // A core that reads the file itself gets only its path when the
+        // file is bigger than any cart before the Neo Geo (64 MiB): a Neo
+        // Geo set is up to a hundred MB, never held twice. Smaller files
+        // still come with their data, as every core had them until 3.2.
+        let big = std::fs::metadata(rom).is_ok_and(|m| m.len() > 64 << 20);
+        let fullpath = big && self.api.get_system_info.is_some_and(|info| {
+            let mut out = SystemInfo {
+                library_name: ptr::null(), library_version: ptr::null(),
+                valid_extensions: ptr::null(), need_fullpath: false, block_extract: false,
+            };
+            unsafe { info(&mut out) };
+            out.need_fullpath
+        });
+        self.rom = if fullpath { Vec::new() } else { std::fs::read(rom)? };
         self.rom_path = Some(
             CString::new(rom.as_os_str().as_encoded_bytes())
                 .map_err(|_| CoreError::Load("rom path contains a nul".into()))?,
         );
         let info = GameInfo {
             path: self.rom_path.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
-            data: self.rom.as_ptr() as *const c_void,
+            data: if self.rom.is_empty() { ptr::null() } else { self.rom.as_ptr() as *const c_void },
             size: self.rom.len(),
             meta: ptr::null(),
         };
@@ -1208,7 +1370,13 @@ impl RetroCore for LibretroCore {
         self.mgba_runahead_size_age = 0;
         self.try_init_mgba_audio();
         let mut av = SystemAvInfo::default();
-        unsafe { (self.api.get_system_av_info)(&mut av) };
+        {
+            // Bound like load_game: fake-08 asks for RGB565 from
+            // get_system_av_info, and an unbound host dropped that, so its
+            // colours were read as 0RGB1555.
+            let _a = Active::bind(&mut self.host);
+            unsafe { (self.api.get_system_av_info)(&mut av) };
+        }
         self.av = AvInfo {
             fps: av.timing.fps,
             sample_rate: av.timing.sample_rate,
@@ -1232,9 +1400,53 @@ impl RetroCore for LibretroCore {
         self.run_frame_linked(input, ButtonMask(self.host.port2));
     }
 
+    fn set_pointer(&mut self, x: i16, y: i16, pressed: bool) {
+        let held = self.host.pointer.2;
+        if !pressed && held && !self.host.pd.pointer_read {
+            // Lifted before the core saw it down: kept down one frame more.
+            self.host.pd.pointer_lift = true;
+            return;
+        }
+        if pressed && !held { self.host.pd.pointer_read = false; }
+        self.host.pd.pointer_lift = false;
+        self.host.pointer = (x, y, pressed);
+    }
+
+    fn set_throttle(&mut self, throttle: Throttle) {
+        self.host.pd.throttle = match throttle {
+            Throttle::Normal => THROTTLE_NONE,
+            Throttle::FastForward => THROTTLE_FAST_FORWARD,
+            Throttle::Rewinding => THROTTLE_REWINDING,
+        };
+    }
+
+    fn set_hold(&mut self, hold: bool) {
+        self.host.pd.hold = hold;
+    }
+
+    fn take_pd_view(&mut self) -> Option<String> {
+        self.host.pd.view.take()
+    }
+
+    fn pd_menu(&self) -> bool {
+        self.host.pd.menu
+    }
+
+    fn take_pd_hud(&mut self) -> Option<PdHud> {
+        if !std::mem::take(&mut self.host.pd.hud_changed) { return None; }
+        let (active, size, area, pct) = self.host.pd.hud_meta;
+        let mut rgba = Vec::with_capacity(self.host.pd.hud_raw.len() * 4);
+        for p in &self.host.pd.hud_raw {
+            rgba.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8, (p >> 24) as u8]);
+        }
+        Some(PdHud { rgba, size, area, pct, active })
+    }
+
     fn set_port2(&mut self, input: ButtonMask) {
         self.host.port2 = input.0;
     }
+
+    fn shut_down(&self) -> bool { self.host.shut_down }
 
     fn link_step_fault(&self) -> bool {
         self.mgba_gb_link_fault.is_some_and(|probe| unsafe { probe() != 0 })
@@ -1248,6 +1460,10 @@ impl RetroCore for LibretroCore {
         {
             let _a = Active::bind(&mut self.host);
             unsafe { (self.api.run)() };
+        }
+        if self.host.pd.pointer_lift && self.host.pd.pointer_read {
+            self.host.pointer.2 = false;
+            self.host.pd.pointer_lift = false;
         }
         // Read gpSP execution backend only on the first frame and at long
         // intervals thereafter. Changing dynarec/JIT policy is intentionally
@@ -1563,6 +1779,8 @@ mod tests {
             audio: Vec::new(),
             inputs: [0; 2],
             port2: 0,
+            pointer: (0, 0, false),
+            shut_down: false,
             memory: Vec::new(),
             system_dir: CString::new(".").unwrap(),
             save_dir: CString::new(".").unwrap(),
@@ -1577,6 +1795,7 @@ mod tests {
             options,
             options_dirty,
             declared: HashMap::new(),
+            pd: PdHost::default(),
         })
     }
 
@@ -1738,8 +1957,16 @@ mod tests {
     }
 
     #[test]
+    fn arcade_ram_in_big_endian_words_reads_as_finalburn_neo_keeps_it() {
+        let mut ram = [0x12, 0x34, 0x56, 0x78];
+        swap_words(&mut ram);
+        assert_eq!(ram, [0x34, 0x12, 0x78, 0x56]);
+        assert!(home_map(27).unwrap().host_words && !home_map(1).unwrap().host_words);
+    }
+
+    #[test]
     fn every_home_map_fits_the_achievement_window() {
-        for console in [1, 3, 7, 11, 13, 14, 15, 24, 53] {
+        for console in [1, 3, 7, 8, 11, 13, 14, 15, 24, 27, 53] {
             let map = home_map(console).expect("mapped console");
             assert!(map.ram <= map.mirror_to && map.mirror_to <= map.save_at, "{console}");
             assert!(map.save_at + map.save_max <= 0x40000, "{console}");
@@ -1805,6 +2032,54 @@ mod tests {
                 (&enormous as *const MemoryMap).cast_mut().cast()) });
         }
         assert!(host.memory.is_empty());
+    }
+
+    #[test]
+    fn pokedaisy_alone_gets_its_hud_drawn_by_slot() {
+        let mut other = host_with(HashMap::new(), false);
+        let probe = PdHudMessage { pixels: ptr::null(), src_w: 0, src_h: 0, x: 0, y: 0, w: 0, h: 0, pct: 0, active: 0 };
+        {
+            let _active = Active::bind(&mut other);
+            assert!(!unsafe { environment(PD_ENV_SET_HUD, &probe as *const _ as *mut c_void) },
+                "another core keeps its HUD in its picture");
+        }
+        let mut host = host_with(HashMap::new(), false);
+        host.pd.enabled = true;
+        let pixels = [0x80ff0000u32, 0x0000ff00, 0xff0000ff, 0x00000000];
+        let hud = PdHudMessage { pixels: pixels.as_ptr(), src_w: 2, src_h: 2, x: 0, y: 0, w: 240, h: 160, pct: 50, active: 1 };
+        {
+            let _active = Active::bind(&mut host);
+            assert!(unsafe { environment(PD_ENV_SET_HUD, &probe as *const _ as *mut c_void) });
+            assert!(unsafe { environment(PD_ENV_SET_HUD, &hud as *const _ as *mut c_void) });
+        }
+        assert!(host.pd.hud_changed);
+        host.pd.hud_changed = false;
+        {
+            let _active = Active::bind(&mut host);
+            unsafe { environment(PD_ENV_SET_HUD, &hud as *const _ as *mut c_void) };
+        }
+        assert!(!host.pd.hud_changed, "the same HUD again is no change");
+        assert_eq!(host.pd.hud_meta, (true, (2, 2), [0, 0, 240, 160], 50));
+    }
+
+    #[test]
+    fn pokedaisy_tells_its_view_and_slot_keeps_it_as_the_option() {
+        let mut host = host_with(HashMap::new(), false);
+        host.pd.enabled = true;
+        let view = CString::new("zoom2").unwrap();
+        let mut held = true;
+        host.pd.hold = true;
+        {
+            let _active = Active::bind(&mut host);
+            assert!(unsafe { environment(SLOT_ENV_VIEW, view.as_ptr() as *mut c_void) });
+            let mut asked = false;
+            assert!(unsafe { environment(SLOT_ENV_HOLD, &mut asked as *mut bool as *mut c_void) });
+            held = held && asked;
+        }
+        assert!(held);
+        assert_eq!(host.pd.view.as_deref(), Some("zoom2"));
+        assert_eq!(host.options.get("pokedaisy_aspect").and_then(|v| v.to_str().ok()), Some("zoom2"));
+        assert!(!host.options_dirty, "the core knows its own pick");
     }
 
     #[test]

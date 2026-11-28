@@ -131,6 +131,8 @@ impl Engine {
             Platform::Sms => "sms", Platform::Gg => "gg",
             Platform::Ngp => "ngp", Platform::Ws => "ws",
             Platform::Lynx => "lynx", Platform::Pokemini => "pokemini",
+            Platform::Pico8 => "pico8",
+            Platform::NeoGeo => "neogeo", Platform::Pce => "pce",
         }
     }
 
@@ -138,7 +140,14 @@ impl Engine {
     /// WonderSwan game's are filed apart, its buttons turned with it.
     fn game_system_key(&self, platform: Platform) -> &'static str {
         let upright = platform == Platform::Ws && self.game.as_ref().is_some_and(GameSession::upright);
-        if upright { controls::WS_UPRIGHT_SYSTEM } else { Self::system_key(platform) }
+        if upright { controls::WS_UPRIGHT_SYSTEM } else { self.pad_system_key(platform) }
+    }
+
+    /// The PC Engine's Controls with the 6-button pad are filed apart, its
+    /// III to VI on Y, X, L1 and R1.
+    fn pad_system_key(&self, platform: Platform) -> &'static str {
+        if platform == Platform::Pce && self.settings.pce_six_buttons { controls::PCE6_SYSTEM }
+        else { Self::system_key(platform) }
     }
 
     /// The game being played, as its Controls are filed: its portable name
@@ -148,7 +157,7 @@ impl Engine {
     }
 
     fn layout_scope(&self, platform: Platform, game: bool) -> Scope {
-        let system = if game { self.game_system_key(platform) } else { Self::system_key(platform) };
+        let system = if game { self.game_system_key(platform) } else { self.pad_system_key(platform) };
         match self.game_key().filter(|_| game) {
             Some(game) => Scope::Game { system, game },
             None => Scope::System(system),
@@ -416,7 +425,7 @@ impl Engine {
                     self.persist_controls();
                 } else if let Some(holder) = holder {
                     let holder = controls::BUTTONS[holder].0;
-                    set_message(format!("Menus need this key for {holder}. Move {holder} first."));
+                    set_message(format!("Menus need this key for {holder}."));
                 }
             }
             Listen::Console { port, button, .. } => {
@@ -787,15 +796,15 @@ impl Engine {
                     }
                     LayoutRow::Xy => {
                         let (role, own) = self.controls.xy(&scope, port, default_xy);
-                        dim(line("X / Y", role.label().into(), true), own)
+                        dim(line("X / Y", controls::role_label(system, role.label()).into(), true), own)
                     }
                     LayoutRow::Cz => {
                         let (role, own) = self.controls.cz(&scope, port);
-                        dim(line("C / Z", role.cz_label().into(), true), own)
+                        dim(line("C / Z", controls::role_label(system, role.cz_label()).into(), true), own)
                     }
                     LayoutRow::Shoulders => {
                         let (role, own) = self.controls.shoulders(&scope, port);
-                        dim(line("L1 / R1", role.label().into(), true), own)
+                        dim(line("L1 / R1", controls::role_label(system, role.label()).into(), true), own)
                     }
                     LayoutRow::Reset => line("Reset to Default", String::new(), false),
                 }).collect();

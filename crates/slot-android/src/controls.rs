@@ -571,10 +571,30 @@ const LYNX: [ConsoleButton; 9] = [DPAD[0], DPAD[1], DPAD[2], DPAD[3],
 const POKEMINI: [ConsoleButton; 9] = [DPAD[0], DPAD[1], DPAD[2], DPAD[3],
     cb("A", bit::A), cb("B", bit::B), cb("C", bit::R), cb("Shake", bit::L),
     cb_on("Power", bit::SELECT, 0)];
+/// fake-08 reads PICO-8's O from B, X from A and Pause from START.
+const PICO8: [ConsoleButton; 7] = [DPAD[0], DPAD[1], DPAD[2], DPAD[3],
+    cb("O", bit::B), cb("X", bit::A), cb("Pause", bit::START)];
+
+/// FinalBurn Neo and Geolith read the Neo Geo pad as RetroArch does: A
+/// from B, B from A, C from Y, D from X, Coin from SELECT.
+const NEOGEO: [ConsoleButton; 10] = [DPAD[0], DPAD[1], DPAD[2], DPAD[3],
+    cb("A", bit::B), cb("B", bit::A), cb("C", bit::Y), cb("D", bit::X),
+    cb("Coin", bit::SELECT), cb("START", bit::START)];
+/// Beetle PCE Fast and Beetle PCE read the PC Engine pad as RetroArch
+/// does: I from A, II from B, Run from START.
+const PCE: [ConsoleButton; 8] = [DPAD[0], DPAD[1], DPAD[2], DPAD[3],
+    cb("I", bit::A), cb("II", bit::B), cb("SELECT", bit::SELECT), cb("Run", bit::START)];
+/// The 6-button Avenue Pad 6 (Settings > Systems > PC Engine > Pad), as
+/// RetroArch reads it: III from Y, IV from X, V from L1, VI from R1.
+const PCE6: [ConsoleButton; 12] = [DPAD[0], DPAD[1], DPAD[2], DPAD[3],
+    cb("I", bit::A), cb("II", bit::B), cb("III", bit::Y), cb("IV", bit::X),
+    cb("V", bit::L), cb("VI", bit::R), cb("SELECT", bit::SELECT), cb("Run", bit::START)];
+/// The PC Engine's controls with the 6-button pad.
+pub const PCE6_SYSTEM: &str = "pce6";
 
 /// Systems, by the names slot. files their controls under.
-pub const SYSTEMS: [&str; 13] = ["gba", "gbc", "gb", "nes", "snes", "md", "sms", "gg", "ngp", "ws", "wsv",
-    "lynx", "pokemini"];
+pub const SYSTEMS: [&str; 17] = ["gba", "gbc", "gb", "nes", "snes", "md", "sms", "gg", "ngp", "ws", "wsv",
+    "lynx", "pokemini", "pico8", "neogeo", "pce", "pce6"];
 
 /// Controls of a WonderSwan game made to be held upright.
 pub const WS_UPRIGHT_SYSTEM: &str = "wsv";
@@ -591,12 +611,29 @@ pub fn console_buttons(system: &str) -> &'static [ConsoleButton] {
         "wsv" => &WS_UPRIGHT,
         "lynx" => &LYNX,
         "pokemini" => &POKEMINI,
+        "pico8" => &PICO8,
+        "neogeo" => &NEOGEO,
+        "pce" => &PCE,
+        "pce6" => &PCE6,
         _ => &TWO_BUTTONS,
     }
 }
 
-/// Only NES, SNES, Mega Drive and Master System take a second player.
-pub fn takes_port2(system: &str) -> bool { matches!(system, "nes" | "snes" | "md" | "sms") }
+/// A role's label in the console's own button names: PICO-8's A and B
+/// are its X and O (fake-08 reads O from B, X from A).
+pub fn role_label(system: &str, label: &'static str) -> &'static str {
+    if system != "pico8" { return label; }
+    match label {
+        "Turbo A / B" => "Turbo X / O",
+        "B / A" => "O / X",
+        "A / B" => "X / O",
+        other => other,
+    }
+}
+
+/// Only NES, SNES, Mega Drive, Master System, Neo Geo and PC Engine take a
+/// second player.
+pub fn takes_port2(system: &str) -> bool { matches!(system, "nes" | "snes" | "md" | "sms" | "neogeo" | "pce" | "pce6") }
 
 /// What X and Y do on a console without them (Game Boys, NES).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -665,9 +702,11 @@ impl ShoulderRole {
 
 /// X / Y and L1 / R1 rows: on which systems they are spare.
 pub fn spare_xy(system: &str) -> bool {
-    matches!(system, "gba" | "gb" | "gbc" | "nes" | "sms" | "gg" | "ngp" | "lynx" | "pokemini")
+    matches!(system, "gba" | "gb" | "gbc" | "nes" | "sms" | "gg" | "ngp" | "lynx" | "pokemini" | "pico8" | "pce")
 }
-pub fn spare_shoulders(system: &str) -> bool { matches!(system, "gb" | "gbc" | "nes" | "sms" | "gg" | "ngp") }
+pub fn spare_shoulders(system: &str) -> bool {
+    matches!(system, "gb" | "gbc" | "nes" | "sms" | "gg" | "ngp" | "neogeo" | "pce")
+}
 /// C / Z row: every system but the Mega Drive, whose pad has them.
 pub fn spare_cz(system: &str) -> bool { system != "md" }
 
@@ -1279,6 +1318,19 @@ mod tests {
     }
 
     #[test]
+    fn the_pc_engine_six_button_pad_plays_iii_to_vi_on_y_x_l_r() {
+        let controls = Controls::default();
+        let six = controls.resolve(PCE6_SYSTEM, None, 0, XyRole::TurboAB);
+        assert_eq!(six.xy, None, "X and Y are III and IV, not turbo");
+        assert_eq!(six.apply(bit::Y | bit::X | bit::L | bit::R, 0), bit::Y | bit::X | bit::L | bit::R);
+        assert!(takes_port2(PCE6_SYSTEM));
+        // The 2-button pad keeps X / Y as Turbo I / II.
+        let two = controls.resolve("pce", None, 0, XyRole::TurboAB);
+        assert_eq!(two.xy, Some(XyRole::TurboAB));
+        assert_eq!(two.apply(bit::X, 0), bit::A);
+    }
+
+    #[test]
     fn c_and_z_play_nothing_unless_controls_map_them() {
         let controls = Controls::default();
         for system in SYSTEMS {
@@ -1539,6 +1591,27 @@ mod tests {
 
     const NES: Scope = Scope::System("nes");
     fn game() -> Scope { Scope::Game { system: "nes", game: "mario".into() } }
+
+    #[test]
+    fn pico8_roles_read_its_own_button_names() {
+        assert_eq!(role_label("pico8", XyRole::TurboAB.label()), "Turbo X / O");
+        assert_eq!(role_label("pico8", XyRole::BA.label()), "O / X");
+        assert_eq!(role_label("pico8", ShoulderRole::AB.label()), "X / O");
+        assert_eq!(role_label("pico8", ShoulderRole::States.label()), "Load / Save");
+        assert_eq!(role_label("nes", XyRole::BA.label()), "B / A");
+    }
+
+    #[test]
+    fn pico8_plays_o_x_and_pause_from_b_a_and_start() {
+        let resolved = Controls::default().resolve("pico8", None, 0, XyRole::BA);
+        let dpad = bit::UP | bit::DOWN | bit::LEFT | bit::RIGHT;
+        assert_eq!(resolved.apply(dpad, 0), dpad);
+        assert_eq!(resolved.apply(bit::B, 0), bit::B, "O");
+        assert_eq!(resolved.apply(bit::A, 0), bit::A, "X");
+        assert_eq!(resolved.apply(bit::START, 0), bit::START, "Pause");
+        let names: Vec<_> = console_buttons("pico8").iter().map(|b| b.name).collect();
+        assert_eq!(names, ["Up", "Down", "Left", "Right", "O", "X", "Pause"]);
+    }
 
     #[test]
     fn untouched_systems_play_exactly_as_before() {

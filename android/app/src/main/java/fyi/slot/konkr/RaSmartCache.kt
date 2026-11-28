@@ -34,14 +34,64 @@ internal object RaSmartCache {
             cached.size == size && cached.modified == modified &&
             cached.md5.length == 32 && cached.md5.all { it in '0'..'9' || it in 'a'..'f' }
 
+    /** RetroAchievements' Arcade id: a Neo Geo set on FinalBurn Neo. */
+    private const val ARCADE_CONSOLE = 27
+
+    /** An arcade set's RetroAchievements hash: its name's (mslug for
+     *  mslug.zip), as rcheevos hashes Arcade games. Null for a Geolith .neo. */
+    internal fun arcadeHash(filename: String): String? {
+        val name = filename.substringAfterLast('/')
+        if (!name.endsWith(".zip", ignoreCase = true)) return null
+        val stem = name.dropLast(4).ifEmpty { return null }
+        return MessageDigest.getInstance("MD5").digest(stem.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
+    /** A Geolith .neo's RetroAchievements hash (rcheevos 12.4
+     *  rc_hash_neogeo_cart): its ROM data after the 4 KiB header, the first
+     *  64 MiB of it. */
+    internal fun neoHash(input: java.io.InputStream): String {
+        val header = ByteArray(NEO_HEADER)
+        var got = 0
+        while (got < NEO_HEADER) {
+            val n = input.read(header, got, NEO_HEADER - got)
+            if (n < 0) break
+            got += n
+        }
+        require(got == NEO_HEADER && header[0] == 'N'.code.toByte() && header[1] == 'E'.code.toByte() &&
+            header[2] == 'O'.code.toByte() && header[3] == 1.toByte()) { "Not a valid .neo file" }
+        val digest = MessageDigest.getInstance("MD5") // RA's ROM identity, not for security
+        val buffer = ByteArray(64 * 1024)
+        var left = NEO_HASHED_BYTES
+        var any = false
+        while (left > 0) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            val n = input.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+            if (n < 0) break
+            digest.update(buffer, 0, n)
+            left -= n
+            any = any || n > 0
+        }
+        require(any) { "Not a valid .neo file" }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+    private const val NEO_HEADER = 4096
+    private const val NEO_HASHED_BYTES = 64L * 1024 * 1024
+
     private fun hashRom(context: Context, uri: Uri, filename: String, console: Int): String {
+        if (console == ARCADE_CONSOLE && filename.endsWith(".neo", ignoreCase = true)) {
+            return context.contentResolver.openInputStream(uri)?.use { neoHash(it) }
+                ?: error("Cannot open ROM through Android SAF")
+        }
+        if (console == ARCADE_CONSOLE) return arcadeHash(filename) ?: error("Not an arcade set")
         val digest = MessageDigest.getInstance("MD5") // RA's ROM identity, not for security
         // RetroAchievements hashes NES carts without their iNES header and Super
         // Nintendo carts without a 512-byte copier header, as the native rcheevos
         // hash at launch does; every other cart whole. Whether a Super Nintendo
         // dump carries a copier header is only known from its unpacked size, so
         // that cart is hashed both ways and the right one kept at the end.
-        val copier = if (console == 3) MessageDigest.getInstance("MD5") else null
+        // A HuCard (PC Engine, 8) may carry the same 512-byte copier header.
+        val copier = if (console == 3 || console == 8) MessageDigest.getInstance("MD5") else null
         var consumed = 0L
         context.contentResolver.openInputStream(uri)?.use { source ->
             RomSource.useRom(source, filename) { input, _ ->

@@ -2,6 +2,26 @@
 
 This changelog covers the public releases of slot. for Android, an Android port born on the KONKR Pocket Advance (formerly slot. for KONKR Pocket Advance). Earlier development experiments are preserved in Git history.
 
+## v3.2.0 — 28 November 2026
+
+- Neo Geo (FinalBurn Neo for .zip sets, Neo Geo subset build; Geolith for .neo files): one cart for a game found as both (FinalBurn Neo by default, SELECT for Geolith); sets found in neogeo, arcade, fbneo, fba and mame (only the sets FinalBurn Neo knows), with their real titles and labels by set name; neogeo.zip and aes.zip from the BIOS folder or next to the games; BIOS (Auto, AES, MVS, Universe BIOS) and Region settings; FinalBurn Neo's NVRAM and memory card in Saves/FinalBurn Neo/fbneo as in RetroArch, Geolith's memory card, NVRAM and cartridge RAM shared.
+- PC Engine / TurboGrafx-16 / SuperGrafx (Beetle PCE Fast, Beetle PCE): one shelf over pcengine, tg16 and supergrafx; a .sgx, or a .pce in a supergrafx folder, always on Beetle PCE; 6-button pad (III to VI on Y, X, L1, R1); 224 lines shown; HuCard labels from slot.'s art set.
+- PICO-8 (fake-08, or the player's own PICO-8 from its Raspberry Pi zip in the BIOS folder, with Splore as the shelf's first cart): .p8 and .p8.png carts, one cartdata save per game (.p8d.txt), Splore favourites saved in the ROM folder's pico8 and shown on the shelf; Integer picture; three overlays (Pocket by default, Color, Palette) drawn for the panel beside the picture when the bars are at least 8% of the height.
+- PokéDaisy (mGBA 0.10.5 with its companion, HUD, minimap and palettes) for Pokémon games and ROM hacks on GB, GBC and GBA: picture filling the screen, quick menu Y, companion X, HUD cursor L3, intro Expanded or Original; its save is mGBA's own file.
+- Vignette and Curvature for NES, SNES, Mega Drive, Master System, Neo Geo and PC Engine: one line each from -10 to +10 (GDV Mini Ultra's vignette / crt-pi's barrel below 0, crt-royale's border / sphere above 0), per system and per game.
+- Overlays: Watomsk's Neo Geo, PC Engine, TurboGrafx-16 (AUTO from the game's name) and Master System (default); a band under the picture moved to the top on every system when there is no side room; thin bars start OFF once per handheld.
+- Shelves: a third layout, OFF (B on the shelf no longer opens the Shelves page).
+- Labels: GB, GBC and GBA ROM hacks matched by name to their own fan-made labels (with their authors' permission), official alternatives findable with Search in Cart Studio; Neo Geo labels for every FinalBurn Neo parent set.
+- RetroAchievements (slot-achievements): rcheevos 12.5.0; PC Engine and Arcade (Neo Geo sets by name on FinalBurn Neo, .neo hash on Geolith); a new unlock is sent at once even while the worker waits after a network error; unlock, award and error lines in slot.'s own log.
+- Cores: bsnes from bsnes-emu/bsnes d217a2c6 (save state format 115.1, as RetroArch's; earlier slot. bsnes states no longer load), Gearsystem and FCEUmm updated; Handy at 60 Hz unless the screen runs at 75 Hz, PokeMini rumble at RetroArch's level, FinalBurn Neo with RetroArch's sound and colour options, Geolith palette answered (no black picture) and full speed.
+- Share Core Saves: Master System, Game Gear, Neo Geo Pocket and PICO-8.
+- RetroArch folders (RetroArchStorage.kt): after a transfer that keeps the folder's save, RetroArch's own state is resumed instead of a cold start; slot.'s older states stay aside.
+- Speed: games start sooner after the cart goes in, the next screen is prepared while the cart seats, labels ready before carts come on screen, an unchanged save is not written again at eject.
+- RomM: SuperGrafx games downloaded to supergrafx, the pico8 platform recognised, a BIOS up to 16 MB (a full neogeo.zip).
+- Controls (runtime.rs, #138): with changed hotkeys, a SELECT released in the game menu is no longer left held (X no longer opens the menu, START no longer ejects on their own); the Screen page's Hotkey Button and the controllers' held keys are let go on pause too.
+- Core picker chips for every cart mould, a refused switch says why; on-screen messages fit one line; a game that shuts itself down is ejected.
+- Stable Android 3.2.0, versionCode 667. Signed ARM64 upgrade retaining existing package, signature and user data.
+
 ## v3.1.1 — 26 November 2026
 
 - slot. folder (SlotFolder.kt, FolderSync.kt): a folder whose name differs only in letter case is the same folder where storage doesn't tell case apart (internal storage, SD cards). It is found in any case instead of asked for again, so Android no longer makes "POKEMINI (1)", "(2)"... at each copy until it refuses ("Failed to create unique file", COPY FAILED; Pokémon mini's States/POKEMINI beside RetroArch's States/PokeMini). The folder's files are compared under slot.'s own names; the duplicate folders made before stay in the folder, never copied back.

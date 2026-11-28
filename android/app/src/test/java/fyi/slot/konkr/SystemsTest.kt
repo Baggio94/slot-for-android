@@ -83,20 +83,78 @@ class SystemsTest {
         assertEquals("U", Systems.homeHeader("md", rom, "ps.md").region)
     }
 
+    @Test fun aTinyPico8TextCartIsStillACart() {
+        assertEquals(16, Systems.minRomBytes("p8"))
+        assertEquals(RomSource.MIN_ROM_BYTES, Systems.minRomBytes("nes"))
+        assertEquals(RomSource.MIN_ROM_BYTES, Systems.minRomBytes("gba"))
+    }
+
+    @Test fun pico8CartsAreP8FilesAndCartPictures() {
+        assertEquals("PICO8", Systems.platformFor("p8"))
+        assertEquals("PICO8", Systems.platformFor("PNG"))
+        assertEquals("fake-08", Systems.coreFolder("", "png"))
+        assertEquals("PICO-8", Systems.coreFolder("pico8", "p8"))
+        // The player's own PICO-8 plays fake-08's save of the game.
+        assertEquals("fake-08", Systems.saveFolder("PICO-8"))
+        // Without Share Core Saves it keeps its own.
+        assertEquals("PICO-8", Systems.saveFolder("PICO-8", shareCoreSaves = false))
+        assertEquals("mGBA", Systems.saveFolder("PokeDaisy", shareCoreSaves = false))
+        fun png(w: Int, h: Int) = ByteArray(0x150).also {
+            byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(),
+                0x0d, 0x0a, 0x1a, 0x0a).copyInto(it)
+            "IHDR".toByteArray().copyInto(it, 12)
+            it[18] = (w shr 8).toByte(); it[19] = w.toByte()
+            it[22] = (h shr 8).toByte(); it[23] = h.toByte()
+        }
+        assertTrue(Systems.acceptsHeader("png", png(160, 205)))
+        assertFalse(Systems.acceptsHeader("png", png(160, 144)))
+        assertFalse(Systems.acceptsHeader("png", ByteArray(0x150)))
+        assertEquals("Celeste Classic 2", Systems.titleOf("Celeste Classic 2.p8.png"))
+        assertTrue(Systems.acceptsName("Celeste.P8.PNG"))
+        assertFalse(Systems.acceptsName("covers/front.png"))
+        assertTrue(Systems.acceptsName("Sonic.md"))
+        assertEquals("Jelpi", Systems.titleOf("Jelpi.p8"))
+        assertEquals("Sonic (USA)", Systems.titleOf("Sonic (USA).md"))
+        // The game's own cartdata copy is its in-game save.
+        assertEquals("p8d.txt", Systems.saveExtension(Systems.saveFolder("fake-08")))
+        assertTrue(Systems.isSaveName("Celeste.p8d.txt"))
+        assertEquals("Celeste", Systems.saveStem("Celeste.p8d.txt"))
+    }
+
     @Test fun everySystemHasOneCompleteRow() {
-        assertEquals(listOf("GBA", "GB", "GBC", "NES", "SNES", "MD", "SMS", "GG", "NGP", "WS", "LYNX", "POKEMINI"), Systems.PLATFORMS)
+        assertEquals(listOf("GBA", "GB", "GBC", "NES", "SNES", "MD", "SMS", "GG", "NGP", "WS", "LYNX", "POKEMINI", "PICO8",
+            "NEOGEO", "PCE"), Systems.PLATFORMS)
         for (row in Systems.TABLE) {
             val p = row.platform
             assertTrue(p, row.extensions.isNotEmpty() && row.folders.isNotEmpty() && row.romm.isNotEmpty())
             assertEquals(p, 2, row.cores.size)
             for (core in row.cores) assertEquals(p, core, Systems.keyForFolder(Systems.folderForKey(core)))
-            for (ext in row.extensions) assertTrue("$p .$ext", ext in Systems.ROM_EXTENSIONS)
+            // A Neo Geo set's "zip" is the whole ZIP (RomSource.NeoGeoSet).
+            for (ext in row.extensions) assertTrue("$p .$ext", ext in Systems.ROM_EXTENSIONS || ext == Systems.NEOGEO_SET)
             for (slug in row.romm) assertEquals("$p $slug", p, Romm.platformOf(slug))
             assertEquals(p, row.home, p in Systems.HOME_PLATFORMS)
-            assertTrue(p, row.retroAchievements > 0 && row.screenScraper > 0)
+            // PICO-8 has no RetroAchievements set (0).
+            assertTrue(p, (row.retroAchievements > 0 || p == Systems.PICO8) && row.screenScraper > 0)
         }
         assertEquals(Systems.TABLE.size, Systems.TABLE.map { it.retroAchievements }.toSet().size)
         assertEquals(Systems.TABLE.size, Systems.TABLE.map { it.screenScraper }.toSet().size)
+    }
+
+    @Test fun theFileDecidesTheNeoGeoAndSuperGrafxCore() {
+        assertEquals("NEOGEO", Systems.platformFor("neo"))
+        assertEquals("NEOGEO", Systems.platformFor(Systems.NEOGEO_SET))
+        assertEquals("PCE", Systems.platformFor("SGX"))
+        assertEquals("FinalBurn Neo", Systems.coreFolder("geolith", Systems.NEOGEO_SET))
+        assertEquals("Geolith", Systems.coreFolder("fbneo", "neo"))
+        assertEquals("Beetle PCE", Systems.coreFolder("mednafen_pce_fast", "sgx"))
+        assertEquals("Beetle PCE Fast", Systems.coreFolder("", "pce"))
+        assertEquals("Beetle PCE", Systems.coreFolder("mednafen_pce", "pce"))
+        assertTrue(Systems.isNeoGeoBios("neogeo.zip"))
+        assertTrue(Systems.isNeoGeoBios("AES.ZIP"))
+        assertFalse(Systems.isNeoGeoBios("mslug.zip"))
+        assertFalse(Systems.isNeoGeoBios("neogeo.neo"))
+        assertEquals("PCE", Romm.platformOf("tg16"))
+        assertEquals("NEOGEO", Romm.platformOf("neogeoaes"))
     }
 
     @Test fun ourOwnFoldersAreNeverSkippedByTheScan() {
@@ -111,16 +169,20 @@ class SystemsTest {
 
     @Test fun theTableKeepsTheSixSystemsAsTheyWere() {
         assertEquals(setOf("gba", "gb", "gbc", "nes", "fc", "unf", "unif", "sfc", "smc", "md", "gen", "smd", "bin",
-            "sms", "gg", "ngp", "ngc", "ngpc", "ws", "wsc", "lnx", "lyx", "min"), Systems.ROM_EXTENSIONS)
-        assertEquals(setOf("NES", "SNES", "MD", "SMS", "GG", "NGP", "WS", "LYNX", "POKEMINI"), Systems.HOME_PLATFORMS)
+            "sms", "gg", "ngp", "ngc", "ngpc", "ws", "wsc", "lnx", "lyx", "min", "p8", "png", "neo", "pce", "sgx"),
+            Systems.ROM_EXTENSIONS)
+        assertEquals(setOf("NES", "SNES", "MD", "SMS", "GG", "NGP", "WS", "LYNX", "POKEMINI", "PICO8", "NEOGEO", "PCE"),
+            Systems.HOME_PLATFORMS)
         assertEquals("GBA", Systems.platformFor("GBA"))
         assertEquals("GBC", Systems.platformFor("gbc"))
         assertEquals("MD", Systems.platformFor("bin"))
         assertEquals(mapOf("GB" to 4, "GBA" to 5, "GBC" to 6, "NES" to 7, "SNES" to 3, "MD" to 1,
-            "SMS" to 11, "GG" to 15, "NGP" to 14, "WS" to 53, "LYNX" to 13, "POKEMINI" to 24),
+            "SMS" to 11, "GG" to 15, "NGP" to 14, "WS" to 53, "LYNX" to 13, "POKEMINI" to 24, "PICO8" to null,
+            "NEOGEO" to 27, "PCE" to 8),
             Systems.PLATFORMS.associateWith { Systems.retroAchievementsId(it) })
         assertEquals(mapOf("GB" to null, "GBA" to null, "GBC" to null, "NES" to 3, "SNES" to 4, "MD" to 1,
-            "SMS" to 2, "GG" to 21, "NGP" to 25, "WS" to 45, "LYNX" to 28, "POKEMINI" to 211),
+            "SMS" to 2, "GG" to 21, "NGP" to 25, "WS" to 45, "LYNX" to 28, "POKEMINI" to 211, "PICO8" to 234,
+            "NEOGEO" to 142, "PCE" to 31),
             Systems.PLATFORMS.associateWith { HomeCartLabels.systemId(it) })
         assertEquals("MD", Romm.platformOf("Sega-Mega-Drive"))
         assertEquals("GG", Romm.platformOf("gamegear"))
@@ -143,6 +205,12 @@ class SystemsTest {
         assertEquals("Handy", Systems.coreFolder("", "lnx"))
         assertEquals("Beetle Lynx", Systems.coreFolder("mednafen_lynx", "lyx"))
         assertEquals("PokeMini", Systems.coreFolder("", "min"))
+        assertEquals("PokeDaisy", Systems.coreFolder("pokedaisy", "gba"))
+        assertEquals("PokeDaisy", Systems.coreFolder("pokedaisy", "gbc"))
+        assertEquals("Snes9x", Systems.coreFolder("pokedaisy", "sfc"))
+        assertEquals("pokedaisy", Systems.keyForFolder("PokeDaisy"))
+        assertEquals("mGBA", Systems.saveFolder("PokeDaisy"))
+        assertEquals("Gambatte", Systems.saveFolder("Gambatte"))
         assertEquals(listOf("atarilynx", "lynx"), Romm.folderNames("lynx", "LYNX"))
         assertEquals(listOf("ngpc", "ngp"), Romm.folderNames("neo-geo-pocket-color", "NGP"))
         assertEquals(listOf("ngp", "ngpc"), Romm.folderNames("neo-geo-pocket", "NGP"))
@@ -153,6 +221,20 @@ class SystemsTest {
         assertEquals(listOf("snes", "sfc", "snesna"), Romm.folderNames("snes", "SNES"))
         assertEquals(listOf("megadrive", "genesis", "megadrivejp"), Romm.folderNames("genesis", "MD"))
         assertEquals(listOf("gb"), Romm.folderNames("gb", "GB"))
+        // SuperGrafx games in their own folder, PC Engine's in the shelf's.
+        assertEquals(listOf("supergrafx"), Romm.folderNames("supergrafx", Systems.PCE))
+        assertEquals("pcengine", Romm.folderNames("tg16", Systems.PCE).first())
+        assertEquals(Systems.PICO8, Systems.platformForRommSlug("pico8"))
+        assertEquals(Systems.PICO8, Systems.platformForRommSlug("pico"))
+    }
+
+    @Test
+    fun aHuCardInASuperGrafxFolderIsASuperGrafxGame() {
+        assertEquals("sgx", RomLibrary.superGrafxCart("pce", superGrafx = true))
+        assertEquals("pce", RomLibrary.superGrafxCart("pce", superGrafx = false))
+        assertEquals("sgx", RomLibrary.superGrafxCart("sgx", superGrafx = false))
+        assertEquals("gba", RomLibrary.superGrafxCart("gba", superGrafx = true))
+        assertEquals("Beetle PCE", Systems.coreFolder("mednafen_pce", "pce"))
     }
 
     @org.junit.Test

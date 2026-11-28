@@ -41,7 +41,9 @@ internal object RomLibrary {
         val gbTitle: String = "", val gbCode: String = "",
         val gbJapan: Boolean = false, val gbCgbFlag: Int = -1,
         val homeTitle: String = "", val homeRegion: String = "",
-        val homeBattery: Boolean = false, val homeMaker: String = ""
+        val homeBattery: Boolean = false, val homeMaker: String = "",
+        val displayTitle: String = "",
+        val neoSet: String = ""
     )
     internal fun equivalentEntries(left: List<IndexEntry>, right: List<IndexEntry>): Boolean {
         if (left.size != right.size) return false
@@ -61,12 +63,19 @@ internal object RomLibrary {
                 obj.optString("gb_title"), obj.optString("gb_code"),
                 obj.optBoolean("gb_japan"), obj.optInt("gb_cgb_flag", -1),
                 obj.optString("home_title"), obj.optString("home_region"),
-                obj.optBoolean("home_battery"), obj.optString("home_maker"))
+                obj.optBoolean("home_battery"), obj.optString("home_maker"),
+                obj.optString("display_title"), obj.optString("neo_set"))
         }
     }
     internal fun sameIndex(before: String, after: String): Boolean =
         equivalentEntries(indexEntries(before), indexEntries(after))
-    private data class Directory(val id: String, val depth: Int, val folder: String)
+    /** [neoGeo]: in a Neo Geo folder (neogeo, or under one), where a .zip
+     *  without a cartridge in it is a Neo Geo set. [arcade]: in an arcade
+     *  folder (arcade, fbneo, fba, mame, or under one), where only the Neo
+     *  Geo sets FinalBurn Neo knows are carts (NeoGeoSets). */
+    private data class Directory(val id: String, val depth: Int, val folder: String,
+                                 val neoGeo: Boolean = false, val arcade: Boolean = false,
+                                 val superGrafx: Boolean = false)
     /** A cart file listed in the first pass, read in the second. */
     private data class Candidate(val id: String, val name: String, val extension: String,
                                  val size: Long, val modified: Long, val dir: Directory)
@@ -100,7 +109,10 @@ internal object RomLibrary {
         val seen = HashSet<String>()
         // Search the user-selected SAF tree, including custom layouts, but
         // skip folders that ES-DE names after systems slot. does not run.
-        pending.add(Directory(rootId, 0, ""))
+        // The ROM folder may be the Neo Geo's own ("primary:ROMs/neogeo").
+        val rootName = rootId.substringAfterLast(':').substringAfterLast('/')
+        pending.add(Directory(rootId, 0, "", neoGeoFolder(rootName) || arcadeFolder(rootName),
+            arcadeFolder(rootName), superGrafxFolder(rootName)))
         android.util.Log.i("SlotKonkr", "ROM scan scope: selected tree without other systems' folders")
         val games = JSONArray()
         var directories = 0
@@ -114,6 +126,7 @@ internal object RomLibrary {
         )
 
         val found = ArrayList<Candidate>()
+        val neoGeoBios = ArrayList<Pair<Uri, String>>()
         while (pending.isNotEmpty()) {
             checkActive()
             if (directories >= MAX_DIRECTORIES || found.size >= MAX_CANDIDATES) {
@@ -140,14 +153,24 @@ internal object RomLibrary {
                     val mime = cursor.getString(mimeIndex) ?: continue
                     if (name.startsWith(".")) continue
                     if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        if (dir.depth < MAX_DEPTH && !ignoredDirectory(name)) {
-                            pending.add(Directory(id, dir.depth + 1, name))
+                        val arcade = dir.arcade || arcadeFolder(name)
+                        if (dir.depth < MAX_DEPTH && (arcadeFolder(name) || !ignoredDirectory(name))) {
+                            pending.add(Directory(id, dir.depth + 1, name,
+                                dir.neoGeo || neoGeoFolder(name) || arcade, arcade,
+                                dir.superGrafx || superGrafxFolder(name)))
                         }
                         continue
                     }
 
                     val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                    if (!isSupportedRomExtension(extension)) continue
+                    if (!isSupportedRomExtension(extension) || !Systems.acceptsName(name)) continue
+                    // neogeo.zip / aes.zip next to the games: the Neo Geo's BIOS.
+                    if (Systems.isNeoGeoBios(name)) {
+                        neoGeoBios += DocumentsContract.buildDocumentUriUsingTree(treeUri, id) to name
+                        continue
+                    }
+                    // An arcade folder's other games (CPS, MAME...) are no Neo Geo carts.
+                    if (dir.arcade && (extension !in NEOGEO_FILES || !NeoGeoSets.isSet(context, name))) continue
                     if (found.size >= MAX_CANDIDATES) {
                         truncated = true
                         break
@@ -160,6 +183,14 @@ internal object RomLibrary {
                 }
             }
             progress?.invoke(found.size, 0)
+        }
+        for ((uri, name) in neoGeoBios) {
+            try {
+                if (BiosLibrary.stageFromRomFolder(context, uri, name))
+                    android.util.Log.i("SlotKonkr", "Neo Geo BIOS staged from the ROM folder: $name")
+            } catch (error: Exception) {
+                android.util.Log.w("SlotKonkr", "Neo Geo BIOS $name not staged", error)
+            }
         }
         val listedAt = android.os.SystemClock.elapsedRealtime()
         // Bound both open SAF streams and in-flight results. Keep listing
@@ -179,7 +210,7 @@ internal object RomLibrary {
                         val (id, name, extension, size, modified, dir) = found[i]
                         val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
                         readEntry(context, uri, name, extension, size, modified,
-                            dir.folder, previous[uri.toString()])
+                            dir.folder, previous[uri.toString()], dir.neoGeo, dir.arcade, dir.superGrafx)
                     }
                 }
                 for (job in jobs) {
@@ -260,10 +291,14 @@ internal object RomLibrary {
 
     private fun readEntry(context: Context, fileUri: Uri, name: String, extension: String,
                           size: Long, modified: Long, folder: String,
-                          old: JSONObject?): ReadEntry? {
+                          old: JSONObject?, neoGeo: Boolean = false,
+                          arcade: Boolean = false,
+                          superGrafx: Boolean = superGrafxFolder(folder)): ReadEntry? {
         val resolver = context.contentResolver
+        // neogeo.zip and aes.zip are the Neo Geo's BIOS (BiosLibrary), not games.
+        if (Systems.isNeoGeoBios(name)) return null
         // Keep the shelf title identical to the RetroArch save basename.
-        val title = name.substringBeforeLast('.').trim().take(200)
+        val title = Systems.titleOf(name).trim().take(200)
         if (title.isEmpty()) return null
         val uriText = fileUri.toString()
         val reuse = old != null && canReuseHeader(
@@ -284,10 +319,22 @@ internal object RomLibrary {
         // by the ZIP's SAF URI and filename. Resolve the embedded
         // ROM header/extension only on cache misses.
         val zipped = extension == "zip"
-        val zipHeader = if (zipped && !reuse) {
+        // A Neo Geo set is known by its first chip (RomSource.NeoGeoSet), or
+        // in a Neo Geo folder as a ZIP with no cartridge in it.
+        val neoGeoSet = RomSource.Header(Systems.NEOGEO_SET, ByteArray(0))
+        val zipHeader = if (zipped && !reuse && arcade) neoGeoSet
+        else if (zipped && !reuse) {
             try {
                 resolver.openInputStream(fileUri)?.use { input ->
                     RomSource.inspectWithBattery(input, name)
+                }
+            } catch (_: RomSource.NeoGeoSet) {
+                neoGeoSet
+            } catch (error: IllegalArgumentException) {
+                if (neoGeo) neoGeoSet else {
+                    android.util.Log.w("SlotKonkr",
+                        "Skipping unsupported/corrupt cartridge ZIP: " + name.take(80), error)
+                    null
                 }
             } catch (error: Exception) {
                 android.util.Log.w("SlotKonkr",
@@ -379,10 +426,19 @@ internal object RomLibrary {
             .put("color_only", colorOnly)
             .put("size", size)
             .put("modified", modified)
+        // A Neo Geo set's real name, its file keeping the set's (FinalBurn
+        // Neo needs it): "Metal Slug" for mslug.zip.
+        if (platform == Systems.NEOGEO) {
+            NeoGeoSets.title(context, name).takeIf { it.isNotEmpty() }?.let { game.put("display_title", it) }
+            // The set pairs a .zip and a .neo of one game in one cart.
+            game.put("neo_set", NeoGeoSets.setOf(context, name))
+        }
         if (home) {
             // The home console shells, labels and battery read
-            // these; rom_ext lets a cached ZIP keep its system.
-            game.put("rom_ext", embeddedExtension)
+            // these; rom_ext lets a cached ZIP keep its system. A HuCard in
+            // a SuperGrafx folder is a SuperGrafx game (No-Intro names them
+            // .pce): "sgx" gives it Beetle PCE (Core::imposed_by).
+            game.put("rom_ext", superGrafxCart(embeddedExtension, superGrafx))
                 .put("home_title", homeHeader.title)
                 .put("home_region", homeHeader.region)
                 .put("home_battery", homeHeader.battery)
@@ -448,9 +504,9 @@ internal object RomLibrary {
             } ?: return null
             if (name.startsWith(".")) return null
             val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-            if (!isSupportedRomExtension(extension)) return null
+            if (!isSupportedRomExtension(extension) || !Systems.acceptsName(name)) return null
             added += readEntry(context, fileUri, name, extension, size, modified,
-                file.folder, null)?.game ?: return null
+                file.folder, null, neoGeoFolder(file.folder))?.game ?: return null
         }
         return mergeGames(gamesJson, added)
     }
@@ -475,6 +531,25 @@ internal object RomLibrary {
         oldTitle == title && size > 0 && modified > 0 &&
             oldSize == size && oldModified == modified
 
+    /** A folder of Neo Geo games, by an ES-DE name of the system's. */
+    private fun neoGeoFolder(name: String): Boolean =
+        Systems.row(Systems.NEOGEO)?.folders?.contains(name.lowercase(Locale.ROOT)) == true
+
+    /** ES-DE's arcade folders, searched for Neo Geo sets (Siham 2026-11-28). */
+    internal val NEOGEO_ARCADE_DIRECTORIES = setOf("arcade", "fbneo", "fba", "mame")
+    private val NEOGEO_FILES = setOf("zip", "neo")
+
+    /** ES-DE's SuperGrafx folder (RomM's SuperGrafx games go there). */
+    private fun superGrafxFolder(name: String): Boolean = name.equals("supergrafx", ignoreCase = true)
+
+    /** The cart's extension as the shelf keeps it: a .pce in a SuperGrafx
+     *  folder is a SuperGrafx game. */
+    internal fun superGrafxCart(extension: String, superGrafx: Boolean): String =
+        if (superGrafx && extension == "pce") "sgx" else extension
+
+    private fun arcadeFolder(name: String): Boolean =
+        name.lowercase(Locale.ROOT) in NEOGEO_ARCADE_DIRECTORIES
+
     private fun ignoredDirectory(name: String): Boolean {
         val lower = name.lowercase(Locale.ROOT)
         return lower in IGNORED_DIRECTORIES || lower in OTHER_SYSTEM_DIRECTORIES
@@ -493,7 +568,7 @@ internal object RomLibrary {
      * thousands of files, and listing them through SAF is most of a scan's
      * time. Our own systems' folders (gb, gbc, gba, sgb, nes, famicom, snes,
      * sfc, snesna, megadrive, megadrivejp, genesis, mastersystem, gamegear, ngp, ngpc,
-     * wonderswan, wonderswancolor) and any folder with an
+     * wonderswan, wonderswancolor, neogeo, pcengine, tg16, supergrafx...) and any folder with an
      * unknown name are still searched, so custom layouts keep working.
      */
     internal val OTHER_SYSTEM_DIRECTORIES = setOf(
@@ -509,13 +584,13 @@ internal object RomLibrary {
         "lcdgames", "lowresnx", "lutro", "macintosh", "mame", "mame-advmame",
         "megacd", "megacdjp", "megaduck", "mess", "model2", "model3", "moto", "msx", "msx1",
         "msx2", "msxturbor", "mugen", "multivision", "n3ds", "n64", "n64dd", "naomi",
-        "naomi2", "naomigd", "nds", "neogeo", "neogeocd", "neogeocdjp", "ngage",
+        "naomi2", "naomigd", "nds", "neogeocd", "neogeocdjp", "ngage",
         "odyssey2", "openbor", "oric", "palm", "pc", "pc88", "pc98", "pcarcade",
-        "pcengine", "pcenginecd", "pcfx", "pico8", "plus4", "ports", "ps2", "ps3",
+        "pcenginecd", "pcfx", "plus4", "ports", "ps2", "ps3",
         "ps4", "psp", "psvita", "psx", "pv1000", "quake", "samcoupe", "saturn", "saturnjp",
         "scummvm", "scv", "sega32x", "sega32xjp", "sega32xna", "segacd", "sg-1000",
-        "solarus", "spectravideo", "steam", "stv", "supergrafx", "supervision", "supracan",
-        "switch", "symbian", "tanodragon", "tg16", "tg-cd", "ti99", "tic80", "to8", "trs-80",
+        "solarus", "spectravideo", "steam", "stv", "supervision", "supracan",
+        "switch", "symbian", "tanodragon", "tg-cd", "ti99", "tic80", "to8", "trs-80",
         "uzebox", "vectrex", "vic20", "videopac", "virtualboy", "vpinball", "vsmile",
         "wasm4", "wii", "wiiu", "windows", "windows3x", "windows9x",
         "x1", "x68000", "xbox", "xbox360", "zmachine", "zx81", "zxnext",

@@ -210,7 +210,8 @@ fn sma4_runahead_guard(rom: &Path, platform: Platform) -> bool {
 }
 
 fn mgba_flash_runahead_guard(rom: &Path, which: Core, platform: Platform) -> bool {
-    if which != Core::Mgba || platform != Platform::Gba { return false; }
+    // PokeDaisy is mGBA too, and plays the same Flash (mGBA's own file).
+    if !matches!(which, Core::Mgba | Core::PokeDaisy) || platform != Platform::Gba { return false; }
     let Ok(mut file) = std::fs::File::open(rom) else { return false; };
     if file.seek(SeekFrom::Start(0xAC)).is_err() { return false; }
     let mut code = [0u8; 4];
@@ -424,6 +425,11 @@ pub struct GameSession {
     battery_writer: Option<BatteryWriter>,
     pub sample_rate: i32,
     pub fps: f64,
+    /// Last, so it drops after the core: the player's own PICO-8's save
+    /// goes back to the game's (see pico8::SaveBridge).
+    pico8_saves: Option<crate::pico8::SaveBridge>,
+    /// What the last checkpoint took, part by part, for the eject's line.
+    save_parts: String,
 }
 
 struct HomeNetplay {
@@ -454,8 +460,119 @@ fn xy_buttons(buttons: ButtonMask, turbo: bool, frame: u32) -> ButtonMask {
     ButtonMask(mapped)
 }
 
+/// A Save & Eject's state from this size up (the player's own PICO-8's
+/// 33 MB) is written off the screen's thread: the eject plays at once, and
+/// the next launch and the save's copy (SAVE_SYNC) wait for it.
+const BIG_STATE: usize = 4 << 20;
+static STATE_WRITER: std::sync::Mutex<Option<std::thread::JoinHandle<Result<(), String>>>> =
+    std::sync::Mutex::new(None);
+static STATE_WRITES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A Save & Eject's state is still being written.
+pub fn state_writes_pending() -> bool { STATE_WRITES.load(std::sync::atomic::Ordering::Acquire) }
+
+/// Runs `then` once the eject's state is on disk, with how it went: at
+/// once when it was written in place.
+pub fn after_state_writes(then: impl FnOnce(Result<(), String>) + Send + 'static) {
+    let writer = STATE_WRITER.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let Some(writer) = writer else { then(Ok(())); return };
+    std::thread::spawn(move || {
+        let done = writer.join().unwrap_or_else(|_| Err("the state writer stopped".into()));
+        then(done);
+        STATE_WRITES.store(false, std::sync::atomic::Ordering::Release);
+    });
+}
+
+/// A launch reads the states the last eject wrote: never before they're whole.
+fn await_state_writes() {
+    // A writer nobody waits on yet: joined here.
+    let left = STATE_WRITER.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(writer) = left {
+        if let Ok(Err(error)) = writer.join() {
+            log_launch_timing(&format!("Save & Eject's state not written: {error}"));
+        }
+        STATE_WRITES.store(false, std::sync::atomic::Ordering::Release);
+    }
+    let started = Instant::now();
+    while state_writes_pending() && started.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// The cached cart under its game name, for a core that names its own
 /// battery file after the ROM (bsnes). A hard link, or a copy.
+/// Geolith's geolith_system_type for Settings > Systems > Neo Geo > BIOS
+/// (0 Auto, 1 AES, 2 MVS, 3 Universe BIOS): the AES only with aes.zip.
+pub(crate) fn neogeo_system(choice: u8, aes_zip: bool) -> &'static str {
+    match choice {
+        0 | 1 if aes_zip => "aes",
+        3 => "uni",
+        _ => "mvs",
+    }
+}
+
+/// Geolith's colours (geolith_palette, its declared default). Geolith only
+/// builds its colour tables when this option is answered: unanswered, every
+/// colour stays 0 and the picture is black (RetroArch always answers it).
+pub(crate) const GEOLITH_PALETTE: &str = "resnet";
+
+/// Geolith's region (geolith_region) for Settings > Systems > Neo Geo >
+/// Region (0 Europe, 1 USA, 2 Japan).
+pub(crate) fn geolith_region(region: u8) -> &'static str {
+    match region { 1 => "us", 2 => "jp", _ => "eu" }
+}
+
+/// Whether a BIOS archive holds the AES's own BIOS for a region (neo-po.bin
+/// in Japan, neo-epo.bin elsewhere) and the 000-lo.lo every BIOS needs, as
+/// FinalBurn Neo's neogeo.zip does. A ZIP keeps its file names in plain
+/// text in its directory.
+pub(crate) fn holds_aes_bios(zip: &[u8], japan: bool) -> bool {
+    let has = |name: &[u8]| zip.windows(name.len()).any(|w| w.eq_ignore_ascii_case(name));
+    has(b"000-lo.lo") && has(if japan { b"neo-po.bin" } else { b"neo-epo.bin" })
+}
+
+/// The system folder handed to Geolith: links to the BIOS folder's
+/// neogeo.zip and aes.zip, aes.zip being neogeo.zip itself when only that
+/// one is there and it holds the AES BIOS (Siham's: Geolith starts on the
+/// AES and found no aes.zip, 2026-11-28). Returns it and whether it has an
+/// AES BIOS.
+fn geolith_system_dir(storage: &Path, bios: &Path, japan: bool) -> std::io::Result<(PathBuf, bool)> {
+    let dir = storage.join("CoreLinks").join("geolith-system");
+    std::fs::create_dir_all(&dir)?;
+    let neogeo = bios.join("neogeo.zip");
+    let own_aes = bios.join("aes.zip");
+    let aes_from = if own_aes.is_file() { Some(own_aes) }
+        else if std::fs::read(&neogeo).is_ok_and(|zip| holds_aes_bios(&zip, japan)) { Some(neogeo.clone()) }
+        else { None };
+    for (name, target) in [("neogeo.zip", neogeo.is_file().then_some(neogeo.clone())), ("aes.zip", aes_from.clone())] {
+        let link = dir.join(name);
+        let _ = std::fs::remove_file(&link);
+        if let Some(target) = target {
+            std::os::unix::fs::symlink(std::fs::canonicalize(&target)?, &link)?;
+        }
+    }
+    Ok((dir, aes_from.is_some()))
+}
+
+/// The save directory handed to FinalBurn Neo: a folder whose "fbneo" is
+/// a link to the core's own Saves folder (outside Saves, so nothing that
+/// copies saves walks it twice).
+fn fbneo_save_dir(storage: &Path, core_root: &Path) -> std::io::Result<PathBuf> {
+    let dir = storage.join("CoreLinks").join("fbneo-saves");
+    std::fs::create_dir_all(&dir)?;
+    let link = dir.join("fbneo");
+    let target = std::fs::canonicalize(core_root)?;
+    if std::fs::read_link(&link).ok().as_deref() != Some(target.as_path()) {
+        match std::fs::symlink_metadata(&link) {
+            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&link)?,
+            Ok(_) => std::fs::remove_file(&link)?,
+            Err(_) => {}
+        }
+        std::os::unix::fs::symlink(&target, &link)?;
+    }
+    Ok(dir)
+}
+
 fn named_rom_alias(storage: &Path, rom: &Path, rom_stem: &str) -> Result<PathBuf, String> {
     let dir = storage.join("RomNames");
     std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot prepare ROM name: {e}"))?;
@@ -560,6 +677,8 @@ impl GameSession {
                      linked_resume: Option<&[u8]>,
                      peer_rom: Option<&Path>,
                      peer_bios: &crate::link_net::PeerBios) -> Result<Self, String> {
+        // The last eject's big state, written off the screen's thread, first.
+        await_state_writes();
         let opening_at = Instant::now();
         // gpSP is GBA-only; mGBA also links two Game Boys.
         if linked_boot.is_some() && ((platform != Platform::Gba && which != Core::Mgba) ||
@@ -571,6 +690,8 @@ impl GameSession {
         // trigger: it runs without RetroAchievements and shows none of its
         // notices, as RetroArch with that core (Snes9x keeps them).
         let achievements = achievements.filter(|_| which != Core::Bsnes);
+        // PokeDaisy plays with RetroAchievements as mGBA does, in slot.'s
+        // softcore (its companion's FLY or PC anywhere would end hardcore).
         if peer_rom.is_some() && (linked_boot.is_none() || which != Core::Mgba) {
             return Err("A remote cartridge is only valid inside mGBA Cable Link".into());
         }
@@ -621,8 +742,15 @@ impl GameSession {
                 .map_err(|e| format!("Cannot allocate private Link session: {e}"))?
         } else { solo_core_root.clone() };
         std::fs::create_dir_all(&core_root).map_err(|e| e.to_string())?;
-        let save = core_root.join(format!("{rom_stem}.srm"));
-        let rtc = core_root.join(format!("{rom_stem}.rtc"));
+        // PokeDaisy's in-game save is mGBA's own file (the same emulator);
+        // its save states and its companion's settings stay in its folder.
+        let battery_root = if which == Core::PokeDaisy && linked_boot.is_none() {
+            let mgba = root.join(Core::Mgba.text());
+            std::fs::create_dir_all(&mgba).map_err(|e| e.to_string())?;
+            mgba
+        } else { core_root.clone() };
+        let save = battery_root.join(format!("{rom_stem}.srm"));
+        let rtc = battery_root.join(format!("{rom_stem}.rtc"));
         if linked_boot.is_some() {
             // Preserve the exact pre-Link solo SRAM/RTC and state identity in
             // the unique private session. Check the original files have not
@@ -689,17 +817,44 @@ impl GameSession {
         // has already staged only allowed BIOS files into this private folder.
         let bios = storage.join("BIOS");
         std::fs::create_dir_all(&bios).map_err(|e| e.to_string())?;
+        // Both Neo Geo cores need a BIOS: neogeo.zip (Geolith's AES can do
+        // with aes.zip alone). Say which, rather than "the core refused".
+        // Geolith reads its system and region in retro_init, before the
+        // options below are set: they go with the core's opening, and its
+        // AES BIOS may be neogeo.zip's own.
+        let extras = crate::settings::CoreExtras::current();
+        let (system_dir, geolith_aes) = if which == Core::Geolith {
+            geolith_system_dir(storage, &bios, extras.neogeo_region == 2)
+                .map_err(|e| format!("Cannot prepare the Neo Geo BIOS: {e}"))?
+        } else { (bios.clone(), false) };
+        if platform == Platform::NeoGeo && !bios.join("neogeo.zip").is_file()
+            && !(which == Core::Geolith && neogeo_system(extras.neogeo_bios, geolith_aes) == "aes") {
+            return Err("Neo Geo needs neogeo.zip (BIOS folder or next to the games)".into());
+        }
         // Gambatte decides on the boot ROM in retro_init, before the
         // options below are set.
         let init_options = match which {
             Core::Gambatte => vec![("gambatte_gb_bootloader".to_string(), "enabled".to_string())],
+            Core::Geolith => vec![
+                ("geolith_system_type".to_string(), neogeo_system(extras.neogeo_bios, geolith_aes).to_string()),
+                ("geolith_region".to_string(), geolith_region(extras.neogeo_region).to_string()),
+                ("geolith_palette".to_string(), GEOLITH_PALETTE.to_string()),
+            ],
             _ => Vec::new(),
         };
-        let mut core = LibretroCore::open_with_options(core_file, &bios, &core_root, &init_options)
+        // FinalBurn Neo keeps a game's NVRAM (<set>.fs) and memory card
+        // (<set>.memcard) in <save directory>/fbneo/, as in RetroArch: that
+        // folder is Saves/FinalBurn Neo itself, so they sit beside every
+        // other core's save (Share Saves, RomM, backups).
+        let save_dir = if which == Core::FbNeo && linked_boot.is_none() {
+            fbneo_save_dir(storage, &core_root).unwrap_or_else(|_| core_root.clone())
+        } else { core_root.clone() };
+        let mut core = LibretroCore::open_with_options(core_file, &system_dir, &save_dir, &init_options)
             .map_err(|e| e.to_string())?;
         // Home consoles hand over frames of varying size (SNES hi-res, MD
         // H32/H40): keep each as it is instead of the GBA canvas.
-        core.set_native_video(!platform.handheld());
+        // PokeDaisy's canvas is the panel's shape at a whole game scale.
+        core.set_native_video(!platform.handheld() || which == Core::PokeDaisy);
         // Exact upstream Slot libretro options for colour and Game Boy palettes.
         // Read only the 336-byte header: never read the entire cached ROM.
         // Game Boy carts only: byte 0x143 of a NES, SNES or Mega Drive ROM
@@ -754,6 +909,33 @@ impl GameSession {
                 core.set_option("mgba_color_correction",
                     if colour_correction { "Auto" } else { "OFF" });
             }
+            // PokeDaisy is mGBA 0.10.5 with its companion over it: mGBA's
+            // own options as slot. sets them (no Link), then its canvas
+            // for this panel with EXPAND, the map out to the screen's edges.
+            Core::PokeDaisy => {
+                core.set_option("mgba_use_bios", "ON");
+                core.set_option("mgba_skip_bios", "OFF");
+                core.set_option("mgba_sgb_borders", "OFF");
+                if let Some(name) = gb_palette.filter(|_| dmg_only) {
+                    core.set_option("mgba_gb_model", "Game Boy");
+                    core.set_option("mgba_gb_colors_preset", "0");
+                    core.set_option("mgba_gb_colors", name);
+                } else {
+                    core.set_option("mgba_gb_model", "Autodetect");
+                    core.set_option("mgba_gb_colors_preset", "1");
+                    core.set_option("mgba_gb_colors", "GBC Dark Green →A");
+                }
+                core.set_option("mgba_color_correction",
+                    if colour_correction { "Auto" } else { "OFF" });
+                let (w, h) = crate::runtime::panel_size();
+                core.set_option("pokedaisy_panel", &format!("{w}x{h}"));
+                // ZOOM, EXPAND or ORIGINAL, as this game was last shown.
+                core.set_option("pokedaisy_aspect",
+                    &crate::pokedaisy_view::view_for(storage, rom_stem).option());
+                // INTRO: the start-up screens in ORIGINAL or EXPAND.
+                core.set_option("pokedaisy_intro", crate::pokedaisy_view::intro_option(
+                    crate::pokedaisy_view::intro_expands(storage, rom_stem)));
+            }
             Core::Gpsp => {
                 // Replicate official Slot/fork's core.rs: this option must
                 // precede core.load(), and reloading is necessary to switch.
@@ -805,7 +987,13 @@ impl GameSession {
                 // cold-boot freeze and BIOS mapping on resumed states.
                 core.set_option("genesis_plus_gx_bios", "disabled");
             }
-            Core::Picodrive => {}
+            // fake-08 needs no options: its defaults are PICO-8's.
+            Core::Picodrive | Core::Fake08 => {}
+            // Splore fetches through slot. (cores/pico8real has no HTTP of its own).
+            Core::Pico8 => {
+                crate::pico8::install_http();
+                core.set_option("pico8_boot", if crate::pico8::splore() { "splore" } else { "cart" });
+            }
             Core::Gearsystem => {
                 core.set_option("gearsystem_bios_gg", "Disabled");
                 core.set_option("gearsystem_bios_sms", "Disabled");
@@ -824,19 +1012,63 @@ impl GameSession {
             // with it: both cores' own Auto, as RetroArch starts them.
             // SELECT turns the screen by hand in Beetle Lynx's Manual
             // mode only; slot. never maps SELECT for the Lynx.
-            Core::Handy => core.set_option("handy_rot", "Auto"),
+            // Handy at 60 Hz, as RetroArch starts it, unless the screen
+            // itself runs at the Lynx's 75 Hz (left unset, Handy takes 75).
+            Core::Handy => {
+                core.set_option("handy_rot", "Auto");
+                core.set_option("handy_refresh_rate", if crate::runtime::handheld_core_60hz(75.0) {
+                    "60"
+                } else { "75" });
+            }
             Core::BeetleLynx => core.set_option("lynx_rot_screen", "auto"),
             // PokeMini runs on its own defaults, as RetroArch starts it (the
             // cart's rumble on the device), its LCD Filter the player's
             // (Settings > Systems > Pokemon mini), and its LCD drawn at the
             // scale that leaves the screen a whole multiple (KPA: 5x, then
             // x2), else 4x as RetroArch.
+            // FinalBurn Neo finds the set's BIOS in neogeo.zip (the game's
+            // folder, then system/); a BIOS it lacks falls back to the
+            // set's own DIP switch (MVS), as in RetroArch.
+            Core::FbNeo => {
+                let aes = bios.join("aes.zip").is_file();
+                let extras = crate::settings::CoreExtras::current();
+                core.set_option("fbneo-neogeo-mode",
+                    crate::settings::fbneo_neogeo_mode(extras.neogeo_bios, extras.neogeo_region, aes));
+                // Each game its own memory card, as Geolith's (the AES saves
+                // its games there).
+                core.set_option("fbneo-memcard-mode", "per-game");
+                // RetroArch's defaults, which FinalBurn Neo only takes when
+                // asked: 4-point sound and FM, 32-bit colours, high scores.
+                core.set_option("fbneo-sample-interpolation", "4-point 3rd order");
+                core.set_option("fbneo-fm-interpolation", "4-point 3rd order");
+                core.set_option("fbneo-allow-depth-32", "enabled");
+                core.set_option("fbneo-hiscores", "enabled");
+            }
+            // Geolith reads aes.zip for the AES, neogeo.zip for the MVS and
+            // the Universe BIOS; AES without aes.zip starts on the MVS.
+            Core::Geolith => {
+                core.set_option("geolith_system_type", neogeo_system(extras.neogeo_bios, geolith_aes));
+                core.set_option("geolith_region", geolith_region(extras.neogeo_region));
+                core.set_option("geolith_palette", GEOLITH_PALETTE);
+            }
+            // 224 lines, as the SNES and the NES with their overscan hidden
+            // (Siham 2026-11-27).
+            Core::BeetlePceFast => {
+                core.set_option("pce_fast_initial_scanline", "11");
+                core.set_option("pce_fast_last_scanline", "234");
+            }
+            Core::BeetlePce => {
+                core.set_option("pce_initial_scanline", "11");
+                core.set_option("pce_last_scanline", "234");
+            }
             Core::PokeMini => {
                 let scale = crate::video_mode::pokemini_scale(crate::runtime::panel_size());
                 core.set_option("pokemini_video_scale", &format!("{scale}x"));
                 core.set_option("pokemini_60hz_mode", if crate::runtime::handheld_core_60hz(72.0) {
                     "enabled"
                 } else { "disabled" });
+                // The cart's rumble at RetroArch's level (left unset: 0, none).
+                core.set_option("pokemini_rumble_lv", "10");
             }
         }
         // The 3.0 systems' own options from Settings > Systems (sprite
@@ -856,18 +1088,26 @@ impl GameSession {
             rom: rom.to_path_buf(),
             options: core.options(),
             primary_id: core.instance_id(),
-            native_video: !platform.handheld(),
+            native_video: !platform.handheld() || which == Core::PokeDaisy,
         });
+        // A system slot. has no RetroAchievements for (PICO-8: 0) is never
+        // wrapped. The Neo Geo's sets are RetroAchievements' Arcade ones,
+        // made on FinalBurn Neo's memory; Geolith's .neo (rcheevos 12.4
+        // hash) reads the same RAM once its words are swapped (slot-retro
+        // home_map 27), softcore as everywhere (Siham 2026-11-28).
+        let ra_core = console != 27 || matches!(which, Core::FbNeo | Core::Geolith);
         let mut core: Box<dyn RetroCore> = match achievements {
-            Some(service) => service.wrap_for_console(Box::new(core), console),
-            None => Box::new(core),
+            Some(service) if slot_achievements::supported_console(console) && ra_core =>
+                service.wrap_for_console(Box::new(core), console),
+            _ => Box::new(core),
         };
         // bsnes keeps its battery itself, named after the ROM file and
         // written to the save directory when the game unloads, as in
         // RetroArch. Hand it the cart under its own name, so the file is
         // Saves/bsnes/<game>.srm like every other core's. Handy (.eeprom),
         // PokeMini (.eep), Beetle NeoPop (.flash) and RACE (.ngf) name
-        // theirs the same way, as in RetroArch.
+        // theirs the same way, as in RetroArch; fake-08 (.p8d.txt, the
+        // game's first cartdata, and .p8key, its id) by slot.'s patch.
         // 3.0-rc1 let NeoPop and RACE name their flash after the cached ROM
         // file: that save becomes the game's own once.
         if linked_boot.is_none() {
@@ -881,21 +1121,51 @@ impl GameSession {
                 }
             }
         }
+        // FinalBurn Neo knows a Neo Geo game by its set's file name
+        // (mslug.zip), Geolith names its saves after the file: both get the
+        // cart's own name too.
         let named_rom = if matches!(which, Core::Bsnes | Core::Handy | Core::PokeMini
-                | Core::Neopop | Core::Race)
+                | Core::Neopop | Core::Race | Core::Fake08 | Core::FbNeo | Core::Geolith)
             && linked_boot.is_none() {
             Some(named_rom_alias(storage, rom, rom_stem)?)
         } else { None };
+        // The player's own PICO-8 plays the game's save: fake-08's with Share
+        // Core Saves, else its own (Saves/PICO-8).
+        let pico8_saves = (which == Core::Pico8 && linked_boot.is_none() && !crate::pico8::splore())
+            .then(|| crate::pico8::SaveBridge::open(
+                &root.join(if crate::gb_core_switch::sharing() { Core::Fake08 } else { Core::Pico8 }.text()),
+                &core_root.join("pico-8"), rom_stem));
+        // A Neo Geo Pocket core reads its flash file as the game loads: the
+        // other core's newer one is written its way first (Share Core Saves).
+        let carried_flash = platform == Platform::Ngp && linked_boot.is_none()
+            && crate::gb_core_switch::sharing() && match
+            crate::gb_core_switch::carry_ngp_flash(&root, rom_stem, which, rom) {
+            Ok(carried) => carried,
+            Err(error) => {
+                crate::log_warn(&format!("flash carry from the other core skipped: {error}"));
+                false
+            }
+        };
         core.load(named_rom.as_deref().unwrap_or(rom)).map_err(|e| e.to_string())?;
         let load_ms = opening_at.elapsed().as_millis();
         let restore_started = Instant::now();
         // With Share Saves, a GB/GBC cart switched between mGBA and Gambatte
         // brings its newer battery along; that core's older state must not resume.
-        let carried_battery = linked_boot.is_none() && crate::gb_core_switch::sharing() && match
+        let carried_battery = carried_flash || linked_boot.is_none() && crate::gb_core_switch::sharing() && match
             crate::gb_core_switch::carry_battery_for(&root, rom_stem, which, platform, Some(rom)) {
             Ok(carried) => carried,
             Err(error) => {
                 crate::log_warn(&format!("battery carry from the other core skipped: {error}"));
+                false
+            }
+        };
+        // Share Core Saves off: a Pokemon game PokeDaisy now plays by default
+        // finds the other core's save the first time (carry_first_battery).
+        let carried_battery = carried_battery || linked_boot.is_none() && !crate::gb_core_switch::sharing()
+            && match crate::gb_core_switch::carry_first_battery(&root, rom_stem, which, platform) {
+            Ok(carried) => carried,
+            Err(error) => {
+                crate::log_warn(&format!("battery carry to PokeDaisy skipped: {error}"));
                 false
             }
         };
@@ -990,6 +1260,21 @@ impl GameSession {
         let stale_state = root.join(format!("{id}.{}.state-stale.once", which.as_str()));
         // Link sessions never consume a pending solo mGBA/gpSP
         // cross-core guard; it belongs exclusively to solo resume.
+        // mGBA and PokeDaisy run one battery: the other one saved since
+        // this core's states were made, so they are older than the save.
+        let shares_battery = linked_boot.is_none() && Core::pokedaisy_system(platform)
+            && matches!(which, Core::Mgba | Core::PokeDaisy);
+        if shares_battery {
+            if crate::gb_core_switch::battery_changed_hands(&save, which) && !stale_state.exists() {
+                atomic_write(&stale_state, &[1])
+                    .map_err(|e| format!("Cannot set aside the older save states: {e}"))?;
+                log_launch_timing(&format!(
+                    "{}: the save changed under the other core, its states not resumed", which.text()));
+            }
+            if let Err(error) = crate::gb_core_switch::mark_battery_holder(&save, which) {
+                crate::log_warn(&format!("battery holder not noted: {error}"));
+            }
+        }
         let cross_core_import = linked_boot.is_none()
             && (skip_resume_marker.exists() || stale_state.exists());
         if cross_core_import {
@@ -1121,20 +1406,23 @@ impl GameSession {
             gambatte_legacy_export, ring,
             rewind: RewindThread::spawn(REWIND_BYTES), rewind_frames: 0,
             frame_count: 0, palette_live, core_kind: which,
-            full_pad: matches!(platform, Platform::Snes | Platform::Md | Platform::Ws),
+            full_pad: matches!(platform, Platform::Snes | Platform::Md | Platform::Ws | Platform::NeoGeo),
             upright: which == Core::BeetleCygne && ws_upright(rom),
             square_listed: crate::square_games::listed(platform, rom),
             colour: colour_cart(platform, rom),
             // The Game Gear, Neo Geo Pocket and WonderSwan have no second
             // pad: their link cable is another console.
             second_player: !platform.handheld() && !matches!(platform,
-                Platform::Gg | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini),
+                Platform::Gg | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini
+                | Platform::Pico8),
             port2: 0, layouts: [None, None],
             blending: None, slot_blending: crate::frame_blend::Mode::Off,
             runahead_video: Vec::new(), runahead_size: (0, 0), runahead_state: Vec::new(),
             // bsnes shows the frame before an unserialize on the first run
             // after it, so a predicted picture would be stale: no Run-Ahead.
-            runahead_unavailable: which == Core::Bsnes,
+            // The player's own PICO-8: a 33 MB state, none while Splore downloads.
+            // fake-08's state holds its Lua heap: too heavy to run ahead for PICO-8's games.
+            runahead_unavailable: matches!(which, Core::Bsnes | Core::Pico8 | Core::Fake08),
             runahead_rollback_failed: false,
             runahead_discard_confirm: false,
             runahead_probe: RunaheadProbe::default(),
@@ -1152,6 +1440,8 @@ impl GameSession {
             cheats: Vec::new(),
             sample_rate: core_sample_rate(sample_rate),
             fps,
+            pico8_saves,
+            save_parts: String::new(),
         };
         // The handheld's default sun until the runtime applies this game's own.
         let light = slot_retro::sensors::available() & slot_retro::sensors::ILLUMINANCE != 0;
@@ -1165,6 +1455,9 @@ impl GameSession {
         }
         Ok(session)
     }
+
+    /// What the last checkpoint took, part by part (the eject's line).
+    pub fn take_save_parts(&mut self) -> String { std::mem::take(&mut self.save_parts) }
 
     /// The cheats turned on for this game.
     pub fn cheats(&self) -> &[crate::cheats::Cheat] { &self.cheats }
@@ -1221,6 +1514,19 @@ impl GameSession {
 
     /// slot.'s buttons on `port` as the core reads them on `frame`.
     fn pad(&self, port: usize, buttons: ButtonMask, turbo: bool, frame: u32) -> ButtonMask {
+        // PokeDaisy's own keys reach it as they are: X its companion, Y and
+        // L3 its quick menu (no turbo or second A / B on X and Y), L1 / R1
+        // its companion's tabs, on the Game Boy too (whose game ignores them).
+        if self.core_kind == Core::PokeDaisy && port == 0 {
+            let own = buttons.0 & (ButtonMask::X | ButtonMask::Y | ButtonMask::L3
+                | ButtonMask::L | ButtonMask::R);
+            let rest = self.pad_mapped(port, ButtonMask(buttons.0 & !own), turbo, frame);
+            return ButtonMask(rest.0 | own);
+        }
+        self.pad_mapped(port, buttons, turbo, frame)
+    }
+
+    fn pad_mapped(&self, port: usize, buttons: ButtonMask, turbo: bool, frame: u32) -> ButtonMask {
         match &self.layouts[port] {
             Some(layout) => ButtonMask(layout.apply(buttons.0, frame)),
             // Without Controls the core gets slot.'s buttons as they are,
@@ -1274,7 +1580,8 @@ impl GameSession {
         self.last_step_timings.core_us = core_started.elapsed().as_micros() as u64;
         if !advanced { return false; }
         self.frame_count = self.frame_count.wrapping_add(1);
-        if record_rewind && !self.in_multiplayer() {
+        // The player's own PICO-8's state is 33 MB: no rewind history.
+        if record_rewind && !self.in_multiplayer() && self.core_kind != Core::Pico8 {
             self.rewind_frames += 1;
             if self.rewind_frames >= REWIND_CAPTURE_FRAMES {
                 self.rewind_frames = 0;
@@ -1697,6 +2004,8 @@ impl GameSession {
     /// True only after prediction has mutated the core and full restoration
     /// failed. Treat all save paths as unsafe until a fresh session is loaded.
     pub fn runahead_rollback_failed(&self) -> bool { self.runahead_rollback_failed }
+    /// The game ended itself (libretro's SHUTDOWN): it is ejected.
+    pub fn shut_down(&self) -> bool { self.core.shut_down() }
 
     /// Require two deliberate Exit actions before discarding a poisoned
     /// in-memory session. Do not touch existing on-disk checkpoints.
@@ -1707,7 +2016,10 @@ impl GameSession {
     }
 
     pub fn runahead_supported(&self) -> bool {
-        !self.mgba_flash_runahead_guard && !self.sma4_runahead_guard
+        // PokeDaisy rebuilds its map past the screen's edges after every
+        // state load: never a speculative frame (its redraw is held_redraw).
+        self.core_kind != Core::PokeDaisy
+            && !self.mgba_flash_runahead_guard && !self.sma4_runahead_guard
             && !self.in_multiplayer()
             && self.link.is_none() && !self.runahead_unavailable
             && self.core.speculative_audio_supported()
@@ -1873,6 +2185,7 @@ impl GameSession {
     /// whose audio cannot be rolled back.
     pub fn set_preemptive_frames(&mut self, frames: u8) {
         let allowed = !self.runahead_rollback_failed && !self.runahead_unavailable
+            && self.core_kind != Core::PokeDaisy
             && !self.mgba_flash_runahead_guard && !self.sma4_runahead_guard
             && !self.in_multiplayer()
             && self.core.speculative_audio_supported();
@@ -1950,7 +2263,12 @@ impl GameSession {
     /// until play resumes. False when the core can't roll back safely: the
     /// change shows on resume.
     pub fn redraw_paused(&mut self, mut before_last: impl FnMut(&[u8], (u32, u32))) -> bool {
-        if !self.runahead_supported() || self.runahead_rollback_failed { return false; }
+        // PokeDaisy never runs ahead, but a paused Game Boy game may run a
+        // few frames and come back for a palette: no Flash to keep there.
+        let pokedaisy_once = self.core_kind == Core::PokeDaisy && !self.mgba_flash_runahead_guard
+            && !self.sma4_runahead_guard && !self.in_multiplayer() && self.link.is_none()
+            && !self.runahead_unavailable && self.core.speculative_audio_supported();
+        if !(self.runahead_supported() || pokedaisy_once) || self.runahead_rollback_failed { return false; }
         if self.core.serialize_into(&mut self.runahead_state).is_err()
             || self.core.capture_speculative_audio().is_err() { return false; }
         self.core.set_frame_skip(false);
@@ -2034,6 +2352,65 @@ impl GameSession {
         if let Some(copy) = self.runahead_secondary.as_mut() { copy.set_option(key, value); }
     }
 
+    /// The finger on the picture, for PokeDaisy's touch (libretro's
+    /// pointer), on the real core and its Run-Ahead copy alike.
+    pub fn set_pointer(&mut self, x: i16, y: i16, pressed: bool) {
+        self.core.set_pointer(x, y, pressed);
+        if let Some(copy) = self.runahead_secondary.as_mut() { copy.set_pointer(x, y, pressed); }
+    }
+
+    /// PokeDaisy's view (ZOOM's steps, EXPAND, ORIGINAL): the core lays
+    /// out its canvas again at its next frame, without restarting.
+    pub fn set_pokedaisy_view(&mut self, view: crate::pokedaisy_view::View) {
+        if self.core_kind == Core::PokeDaisy {
+            self.set_core_option("pokedaisy_aspect", &view.option());
+        }
+    }
+
+    /// PokeDaisy's INTRO: the start-up screens in EXPAND or ORIGINAL.
+    pub fn set_pokedaisy_intro(&mut self, expand: bool) {
+        if self.core_kind == Core::PokeDaisy {
+            self.set_core_option("pokedaisy_intro", crate::pokedaisy_view::intro_option(expand));
+        }
+    }
+
+    /// The view PokeDaisy's companion picked since the last call.
+    pub fn take_pokedaisy_view(&mut self) -> Option<crate::pokedaisy_view::View> {
+        if self.core_kind != Core::PokeDaisy { return None; }
+        self.core.take_pd_view().as_deref().and_then(crate::pokedaisy_view::View::parse)
+    }
+
+    /// PokeDaisy's companion or quick menu is over the game.
+    pub fn pokedaisy_menu(&self) -> bool {
+        self.core_kind == Core::PokeDaisy && self.core.pd_menu()
+    }
+
+    /// PokeDaisy's HUD, when it changed: slot. draws it over the picture.
+    pub fn take_pokedaisy_hud(&mut self) -> Option<slot_retro::PdHud> {
+        if self.core_kind != Core::PokeDaisy { return None; }
+        self.core.take_pd_hud()
+    }
+
+    /// Fast-forward or rewind, for PokeDaisy (its map past the edges).
+    pub fn set_throttle(&mut self, throttle: slot_retro::Throttle) {
+        if self.core_kind == Core::PokeDaisy { self.core.set_throttle(throttle); }
+    }
+
+    /// PokeDaisy's paused game drawn again as it is, without running it: a
+    /// view, a colour or a shader changed in slot.'s menu shows at once.
+    /// The game doesn't move, so its save can't change. False for any
+    /// other core.
+    pub fn redraw_held(&mut self) -> bool {
+        if self.core_kind != Core::PokeDaisy || self.runahead_rollback_failed { return false; }
+        self.core.set_hold(true);
+        self.core.set_frame_skip(false);
+        self.core.run_speculative_frame(ButtonMask(0));
+        self.core.set_hold(false);
+        self.core.discard_audio();
+        self.runahead_video.clear();
+        true
+    }
+
     /// Per-game GB palette enable/disable is applied through the core's live
     /// options, without restarting libretro or touching ROM SRAM/RTC.
     pub fn set_gb_palette_mode(&mut self, enabled: bool, name: &str) {
@@ -2052,7 +2429,9 @@ impl GameSession {
             return;
         }
         self.set_core_option("mgba_gb_colors_preset", if enabled { "0" } else { "1" });
-        if enabled { self.set_core_option("mgba_gb_colors", name); }
+        // Off: the game's own GBC colours, or the palette a game mGBA has
+        // none for starts with (as at boot).
+        self.set_core_option("mgba_gb_colors", if enabled { name } else { "GBC Dark Green →A" });
     }
 
     /// Frame Blending, as slot. original: the Game Boy cores mix frames
@@ -2087,11 +2466,17 @@ impl GameSession {
     }
 
     /// The mixing slot. does before the picture is drawn (NES, SNES, Mega Drive).
-    pub fn slot_blending(&self) -> crate::frame_blend::Mode { self.slot_blending }
+    pub fn slot_blending(&self) -> crate::frame_blend::Mode {
+        // PokeDaisy's companion and quick menu are no LCD: never blended.
+        if self.core_kind == Core::PokeDaisy && self.core.pd_menu() {
+            return crate::frame_blend::Mode::Off;
+        }
+        self.slot_blending
+    }
 
     pub fn set_colour_correction(&mut self, enabled: bool) {
         let (key, value) = match self.core_kind {
-            Core::Mgba => ("mgba_color_correction",
+            Core::Mgba | Core::PokeDaisy => ("mgba_color_correction",
                 if enabled { "Auto" } else { "OFF" }),
             Core::Gpsp => ("gpsp_color_correction",
                 if enabled { "enabled" } else { "disabled" }),
@@ -2316,6 +2701,9 @@ impl GameSession {
                 log_launch_timing("Pokémon Flash has no complete save; the save on disk is kept");
                 self.kept_flash_save = true;
             }
+            // The same bytes as on disk already (3.2 perf): nothing to
+            // write, the save is there and whole.
+            Some(bytes) if std::fs::read(&self.save).is_ok_and(|disk| disk == bytes) => wrote = true,
             Some(bytes) => match atomic_write(&self.save, &bytes) {
                 Ok(()) => wrote = true,
                 Err(err) => error = Some(format!("Battery save: {err}")),
@@ -2323,7 +2711,9 @@ impl GameSession {
             None => {}
         }
         if let Some(bytes) = self.core.save_rtc() {
-            match atomic_write(&self.rtc, &bytes) {
+            if std::fs::read(&self.rtc).is_ok_and(|disk| disk == bytes) {
+                wrote = true;
+            } else { match atomic_write(&self.rtc, &bytes) {
                 Ok(()) => wrote = true,
                 Err(err) => {
                     let reason = format!("RTC save: {err}");
@@ -2332,7 +2722,7 @@ impl GameSession {
                         previous.push_str(&reason);
                     } else { error = Some(reason); }
                 }
-            }
+            } }
         }
         self.last_sram = Instant::now();
         error.map_or(Ok(wrote), Err)
@@ -2343,6 +2733,17 @@ impl GameSession {
     /// rewrites a corrupt battery over a known-good file. An absent battery
     /// on a ROM that does not implement SRAM is not an I/O failure.
     pub fn save_for_eject(&mut self, with_state: bool) -> Result<bool, String> {
+        self.save_checkpoint(with_state, false)
+    }
+
+    /// Save & Eject: as save_for_eject, but a big state (BIG_STATE) is
+    /// written off this thread; the caller hands what follows it to
+    /// after_state_writes.
+    pub fn save_for_eject_in_background(&mut self, with_state: bool) -> Result<bool, String> {
+        self.save_checkpoint(with_state, true)
+    }
+
+    fn save_checkpoint(&mut self, with_state: bool, background: bool) -> Result<bool, String> {
         // A failed Link's private pair is not a valid solo timeline.
         // Preserve the immutable pre-Link solo checkpoint rather than
         // replacing good SRAM/RTC/auto-state with a damaged sandbox.
@@ -2357,32 +2758,60 @@ impl GameSession {
         if self.runahead_rollback_failed {
             return Err("Run-Ahead rollback failed; exit without saving instead".into());
         }
+        let battery_at = Instant::now();
         let battery = self.save_sram_checked()?;
+        self.save_parts = format!("battery {}ms", battery_at.elapsed().as_millis());
+        if self.core.shut_down() {
+            // A game that shut itself down has nothing to resume: the next
+            // launch starts it afresh (older auto-states are kept).
+            self.retire_auto_state();
+            return Ok(battery);
+        }
         if !with_state && !self.in_multiplayer() {
             self.mark_state_stale_if_saved();
         }
         if !with_state || self.in_multiplayer() {
             return Ok(battery);
         }
+        let capture_at = Instant::now();
         let data = self.core.serialize()
             .map_err(|e| format!("Auto state capture: {e}"))?;
-        atomic_write(&self.state, &data)
-            .map_err(|e| format!("Auto state write: {e}"))?;
-        let container = retroarch_state::encode(&self.for_retroarch(data))
-            .map_err(|e| format!("RetroArch state encoding: {e}"))?;
-        atomic_write(&self.retroarch_export, &container)
-            .map_err(|e| format!("RetroArch state export: {e}"))?;
+        let capture_ms = capture_at.elapsed().as_millis();
         // Its picture beside it, for Sync States with RomM (3.0): what the
         // state shows in RomM. Only with the sync on; never fails the save.
         let syncing = crate::runtime::ROMM_STATES.load(std::sync::atomic::Ordering::Acquire) == 2;
-        if let Some(png) = syncing.then(|| thumb::png_fit(self.core.video_xrgb8888(), self.core.video_size(),
-            self.core.display_aspect())).flatten() {
-            let mut picture = self.retroarch_export.clone().into_os_string();
-            picture.push(".png");
-            if let Err(error) = atomic_write(std::path::Path::new(&picture), &png) {
-                crate::log_warn(&format!("state picture not kept: {error}"));
+        let png = syncing.then(|| thumb::png_fit(self.core.video_xrgb8888(), self.core.video_size(),
+            self.core.display_aspect())).flatten();
+        let mut picture = self.retroarch_export.clone().into_os_string();
+        picture.push(".png");
+        let picture = PathBuf::from(picture);
+        let data_len = data.len();
+        let big = background && data.len() >= BIG_STATE;
+        let container = retroarch_state::encode(&self.for_retroarch(data.clone()))
+            .map_err(|e| format!("RetroArch state encoding: {e}"))?;
+        let (state, export) = (self.state.clone(), self.retroarch_export.clone());
+        let write = move || -> Result<(), String> {
+            atomic_write(&state, &data).map_err(|e| format!("Auto state write: {e}"))?;
+            atomic_write(&export, &container).map_err(|e| format!("RetroArch state export: {e}"))?;
+            if let Some(png) = png {
+                if let Err(error) = atomic_write(&picture, &png) {
+                    crate::log_warn(&format!("state picture not kept: {error}"));
+                }
             }
+            Ok(())
+        };
+        let prepared_ms = capture_at.elapsed().as_millis() - capture_ms;
+        let write_at = Instant::now();
+        if big {
+            STATE_WRITES.store(true, std::sync::atomic::Ordering::Release);
+            let writer = std::thread::spawn(write);
+            *STATE_WRITER.lock().unwrap_or_else(|e| e.into_inner()) = Some(writer);
+        } else {
+            write()?;
         }
+        self.save_parts.push_str(&format!(", state {} KB: capture {capture_ms}ms, picture and container {prepared_ms}ms, \
+            write {}", data_len / 1024,
+            if big { "in the background".to_string() } else { format!("{}ms", write_at.elapsed().as_millis()) }));
         // The auto-state now matches this battery.
         if self.stale_state.is_some() {
             self.opening_battery = self.core.save_ram_verified().ok().flatten().map(|ram| battery_hash(&ram));
@@ -2393,11 +2822,17 @@ impl GameSession {
     /// Ejected without a state after saving in-game: the auto-state on disk
     /// is older than the battery, so the next resume must not bring it back.
     fn mark_state_stale_if_saved(&mut self) {
-        let Some(marker) = self.stale_state.as_ref() else { return };
+        if self.stale_state.is_none() { return; }
         let now = self.core.save_ram_verified().ok().flatten().map(|ram| battery_hash(&ram));
         if now.is_none() || now == self.opening_battery { return; }
+        self.retire_auto_state();
+    }
+
+    /// The auto-state on disk won't resume: the next launch starts a new one.
+    fn retire_auto_state(&mut self) {
+        let Some(marker) = self.stale_state.as_ref() else { return };
         match atomic_write(marker, b"battery newer than the auto-state") {
-            Ok(()) => log_launch_timing("Saved in-game without a state: the older auto-state won't resume"),
+            Ok(()) => log_launch_timing("The older auto-state won't resume"),
             Err(error) => log_launch_timing(&format!("Stale auto-state guard not written: {error}")),
         }
     }
@@ -2825,5 +3260,73 @@ mod xy_mapping_tests {
         assert!(super::no_game_boy_player(b"V49E"));
         assert!(!super::no_game_boy_player(b"AXVE"));
         assert!(!super::no_game_boy_player(b"M\0\0\0"));
+    }
+}
+
+#[cfg(test)]
+mod neogeo_bios_tests {
+    #[test]
+    fn fbneo_saves_land_in_its_own_saves_folder() {
+        let storage = std::env::temp_dir().join(format!("slot-fbneo-saves-{}", std::process::id()));
+        let core_root = storage.join("Saves").join("FinalBurn Neo");
+        std::fs::create_dir_all(&core_root).unwrap();
+        let dir = super::fbneo_save_dir(&storage, &core_root).unwrap();
+        std::fs::create_dir_all(dir.join("fbneo")).unwrap();
+        std::fs::write(dir.join("fbneo").join("mslug.fs"), b"nvram").unwrap();
+        assert_eq!(std::fs::read(core_root.join("mslug.fs")).unwrap(), b"nvram");
+        // Again: the link stays.
+        assert_eq!(super::fbneo_save_dir(&storage, &core_root).unwrap(), dir);
+        assert!(core_root.join("mslug.fs").is_file());
+        let _ = std::fs::remove_dir_all(&storage);
+    }
+
+    #[test]
+    fn geolith_takes_the_aes_bios_from_neogeo_zip() {
+        let storage = std::env::temp_dir().join(format!("slot-geolith-sys-{}", std::process::id()));
+        let bios = storage.join("BIOS");
+        std::fs::create_dir_all(&bios).unwrap();
+        std::fs::write(bios.join("neogeo.zip"), b"PK..neo-epo.bin..000-lo.lo..").unwrap();
+        let (dir, aes) = super::geolith_system_dir(&storage, &bios, false).unwrap();
+        assert!(aes);
+        assert_eq!(std::fs::read(dir.join("aes.zip")).unwrap(), b"PK..neo-epo.bin..000-lo.lo..");
+        assert!(dir.join("neogeo.zip").is_file());
+        // The player's own aes.zip wins.
+        std::fs::write(bios.join("aes.zip"), b"own").unwrap();
+        let (dir, aes) = super::geolith_system_dir(&storage, &bios, true).unwrap();
+        assert!(aes);
+        assert_eq!(std::fs::read(dir.join("aes.zip")).unwrap(), b"own");
+        // An MVS-only neogeo.zip gives no AES.
+        std::fs::remove_file(bios.join("aes.zip")).unwrap();
+        std::fs::write(bios.join("neogeo.zip"), b"PK..sp-s2.sp1..000-lo.lo..").unwrap();
+        let (dir, aes) = super::geolith_system_dir(&storage, &bios, false).unwrap();
+        assert!(!aes);
+        assert!(!dir.join("aes.zip").exists());
+        let _ = std::fs::remove_dir_all(&storage);
+    }
+
+    use super::neogeo_system;
+
+    #[test]
+    fn finalburn_neo_s_neogeo_zip_holds_the_aes_bios() {
+        // Names as a ZIP's directory keeps them.
+        let fbneo = b"PK\x01\x02....sp-s2.sp1....neo-epo.bin....neo-po.bin....000-lo.lo....sfix.sfix";
+        assert!(super::holds_aes_bios(fbneo, false));
+        assert!(super::holds_aes_bios(fbneo, true));
+        let mvs_only = b"PK\x01\x02....sp-s2.sp1....000-lo.lo....sfix.sfix";
+        assert!(!super::holds_aes_bios(mvs_only, false));
+        assert!(!super::holds_aes_bios(b"PK....NEO-EPO.BIN", false));
+        assert_eq!(super::geolith_region(2), "jp");
+        assert_eq!(super::geolith_region(0), "eu");
+    }
+
+    #[test]
+    fn geolith_starts_the_aes_only_with_aes_zip() {
+        // Auto and AES: the AES with aes.zip, else the MVS.
+        assert_eq!(neogeo_system(0, true), "aes");
+        assert_eq!(neogeo_system(0, false), "mvs");
+        assert_eq!(neogeo_system(1, true), "aes");
+        assert_eq!(neogeo_system(1, false), "mvs");
+        assert_eq!(neogeo_system(2, true), "mvs");
+        assert_eq!(neogeo_system(3, false), "uni");
     }
 }

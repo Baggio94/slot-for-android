@@ -29,8 +29,9 @@ const COVERAGE_SIZE: usize = 0x40000;
 pub fn supported_console(console: u32) -> bool {
     // Mega Drive, SNES, GB, GBA, GBC, NES, then the 3.0 systems: Master
     // System 11, Lynx 13, Neo Geo Pocket 14, Game Gear 15, Pokemon mini 24,
-    // WonderSwan 53.
-    matches!(console, 1 | 3 | 4..=7 | 11 | 13 | 14 | 15 | 24 | 53)
+    // WonderSwan 53, then 3.2's: PC Engine 8, Arcade 27 (Neo Geo sets on
+    // FinalBurn Neo).
+    matches!(console, 1 | 3 | 4..=8 | 11 | 13 | 14 | 15 | 24 | 27 | 53)
 }
 
 /// Whether a ROM run as `rom` can play `game`'s set: the same console, or a
@@ -57,8 +58,20 @@ unsafe extern "C" {
         text: *const std::ffi::c_char) -> i32;
 }
 
+/// Where the app keeps its own journal (the player's exported logs): Android
+/// keeps only minutes of logcat on some handhelds.
+static JOURNAL: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+/// The app's journal also gets these diagnostics, from then on.
+pub fn journal_to(write: fn(&str)) {
+    let _ = JOURNAL.set(write);
+}
+
 /// Diagnostics reach logcat on the device (tag SlotKONKR), stderr elsewhere.
 fn log(message: &str) {
+    if let Some(write) = JOURNAL.get() {
+        write(&format!("slot-ra: {message}"));
+    }
     #[cfg(target_os = "android")]
     if let Ok(text) = std::ffi::CString::new(format!("slot-ra: {message}")) {
         unsafe {
@@ -757,6 +770,7 @@ fn evaluate(
                     };
                     match store.lock().unwrap().record(unlock.clone()) {
                         Ok(true) => {
+                            log(&format!("unlock {id} earned"));
                             let _ = notices.send(notice);
                         }
                         Ok(false) => {}

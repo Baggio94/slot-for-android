@@ -19,7 +19,8 @@ The port has since grown to other Android handhelds and more systems. The goal s
 ## Highlights
 
 - **Cartridges first.** Your library is a shelf of cartridges with their real labels, insertion and ejection animations and sounds.
-- **12 systems.** Game Boy, Game Boy Color, Game Boy Advance, NES, Super Nintendo, Mega Drive, Master System, Game Gear, Neo Geo Pocket/Color, WonderSwan/Color, Atari Lynx and Pokémon mini, with multiple emulation cores where available.
+- **15 systems.** Game Boy, Game Boy Color, Game Boy Advance, NES, Super Nintendo, Mega Drive, Master System, Game Gear, Neo Geo Pocket/Color, WonderSwan/Color, Atari Lynx, Pokémon mini, Neo Geo, PC Engine/TurboGrafx-16 and PICO-8 (played by fake-08, or by your own copy of PICO-8), with multiple emulation cores where available.
+- **PokéDaisy.** A core for Pokémon games and ROM hacks on Game Boy, Game Boy Color and Game Boy Advance, with its companion, HUD, minimap and palettes, sharing its save with mGBA.
 - **Any screen shape.** The interface adapts to square, 4:3, 3:2 and widescreen handhelds at their native resolution.
 - **Cart Studio.** Change a cartridge's label, shell colour, finish and shape, right on the handheld.
 - **Themes.** Dark, OLED, Light and Original, with a wallpaper for each shelf.
@@ -36,6 +37,8 @@ The port has since grown to other Android handhelds and more systems. The goal s
 1. Download the APK from [Releases](https://github.com/Baggio94/slot-for-android/releases/latest) and install it on your Android handheld (Android 12 or later).
 2. Open slot., press **START → Library → Choose ROM Folder**, and select your games folder.
 3. Pick a cartridge, insert it, and play!
+
+**Your own PICO-8 (optional):** slot. does not include PICO-8. If you own it, copy `pico8_64` and `pico8.dat` from its Raspberry Pi download (or the `pico-8_*_raspi.zip` itself) into your BIOS folder (**START → Library → Choose BIOS Folder**). PICO-8 carts can then run on the real PICO-8 (tested with 0.2.7), and Splore is the first cart on the PICO-8 shelf. Pick the core per cart with **SELECT**, or for every cart in **START → Settings → Systems → PICO-8 → Default Core**.
 
 For supported formats, BIOS files, controls, updates, and optional features, see the [Getting Started guide](https://github.com/Baggio94/slot-for-android/wiki/Getting-Started).
 
@@ -68,10 +71,16 @@ The [slot. for Android Wiki](https://github.com/Baggio94/slot-for-android/wiki) 
 
 **Features:** [RomM](https://github.com/Baggio94/slot-for-android/wiki/RomM) · [slot. Folder](https://github.com/Baggio94/slot-for-android/wiki/slot.-Folder) · [RetroAchievements](https://github.com/Baggio94/slot-for-android/wiki/RetroAchievements) · [Multiplayer](https://github.com/Baggio94/slot-for-android/wiki/Multiplayer)
 
+**Systems:** [PokéDaisy](https://github.com/Baggio94/slot-for-android/wiki/PokeDaisy) · [PICO-8](https://github.com/Baggio94/slot-for-android/wiki/PICO-8)
+
 **Handhelds:** [KONKR Pocket Advance](https://github.com/Baggio94/slot-for-android/wiki/KONKR-Pocket-Advance) · [Retroid Pocket Classic](https://github.com/Baggio94/slot-for-android/wiki/Retroid-Pocket-Classic) · [RG Rotate](https://github.com/Baggio94/slot-for-android/wiki/RG-Rotate)
 
 ## Credits & License
 
 Thanks to **[Brandon Kowalski](https://github.com/BrandonKowalski/slot)**, creator of the original [slot.](https://slot-cfw.fyi/), **[Markus](https://github.com/MarkusMaribu)** for its artwork, and to the authors of the emulation cores, shaders, overlays and tools slot. for Android uses. The full list is on the [Credits](https://github.com/Baggio94/slot-for-android/wiki/Credits) page.
+
+PICO-8 games are played by fake-08 by jtothebell - https://github.com/jtothebell/fake-08 (MIT, see [its license](licenses/fake-08-MIT.txt)). PICO-8 is a product of Lexaloffle Games; slot. includes none of its files.
+
+The PokéDaisy core is based on PokeDaisy by Lidor Itzhari - https://github.com/lidor30/pokedaisy (GNU GPL-3.0, see [its notice](licenses/pokedaisy-GPL-3.0-NOTICE.txt)).
 
 This is an unofficial community port, not affiliated with or endorsed by the original Slot developers or any handheld manufacturer. The Slot-derived source code is distributed under the [GNU GPL-3.0](LICENSE). Third-party components keep their own licenses, listed in [licenses](licenses).

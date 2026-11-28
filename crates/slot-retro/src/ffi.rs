@@ -10,6 +10,8 @@ pub const API_VERSION: c_uint = 1;
 pub const SET_ROTATION: c_uint = 1;
 
 pub const GET_CAN_DUPE: c_uint = 3;
+/// The game ended itself (a Quit or Shutdown in its own menu).
+pub const SHUTDOWN: c_uint = 7;
 pub const GET_SYSTEM_DIRECTORY: c_uint = 9;
 pub const SET_PIXEL_FORMAT: c_uint = 10;
 pub const GET_VARIABLE: c_uint = 15;
@@ -47,6 +49,36 @@ pub struct MemoryMap {
     pub num_descriptors: c_uint,
 }
 pub const SET_AUDIO_BUFFER_STATUS_CALLBACK: c_uint = 62;
+pub const GET_FASTFORWARDING: c_uint = 49 | 0x10000;
+pub const GET_THROTTLE_STATE: c_uint = 71 | 0x10000;
+pub const THROTTLE_NONE: c_uint = 0;
+pub const THROTTLE_FAST_FORWARD: c_uint = 2;
+pub const THROTTLE_REWINDING: c_uint = 4;
+/// retro_throttle_state.
+#[repr(C)]
+pub struct ThrottleState {
+    pub mode: c_uint,
+    pub rate: f32,
+}
+/// PokeDaisy's own commands (its linux/pd_env.h): its field HUD at its own
+/// pixels, for a frontend that draws it over the picture.
+pub const PD_ENV_SET_HUD: c_uint = 0x20003;
+#[repr(C)]
+pub struct PdHudMessage {
+    pub pixels: *const u32,
+    pub src_w: c_int,
+    pub src_h: c_int,
+    pub x: c_int,
+    pub y: c_int,
+    pub w: c_int,
+    pub h: c_int,
+    pub pct: c_int,
+    pub active: c_int,
+}
+/// slot.'s own commands to PokeDaisy (cores/pokedaisy/02-slot-host.patch).
+pub const SLOT_ENV_VIEW: c_uint = 0x20100;
+pub const SLOT_ENV_MENU: c_uint = 0x20101;
+pub const SLOT_ENV_HOLD: c_uint = 0x20102;
 pub const SET_NETPACKET_INTERFACE: c_uint = 78;
 
 #[repr(C)]
@@ -62,6 +94,11 @@ pub const PIXEL_FORMAT_0RGB1555: c_uint = 0;
 pub const PIXEL_FORMAT_XRGB8888: c_uint = 1;
 pub const PIXEL_FORMAT_RGB565: c_uint = 2;
 pub const DEVICE_JOYPAD: c_uint = 1;
+/// A touchscreen: X and Y from -0x7fff to 0x7fff over the picture, PRESSED.
+pub const DEVICE_POINTER: c_uint = 6;
+pub const POINTER_X: c_uint = 0;
+pub const POINTER_Y: c_uint = 1;
+pub const POINTER_PRESSED: c_uint = 2;
 pub const MEMORY_SAVE_RAM: c_uint = 0;
 pub const MEMORY_RTC: c_uint = 1;
 pub const MEMORY_SYSTEM_RAM: c_uint = 2;
@@ -72,6 +109,17 @@ pub const NETPACKET_RELIABLE: i32 = 1 << 0;
 pub const NETPACKET_UNSEQUENCED: i32 = 1 << 1;
 pub const NETPACKET_FLUSH_HINT: i32 = 1 << 2;
 pub const NETPACKET_BROADCAST: u16 = 0xFFFF;
+
+/// retro_system_info: only need_fullpath is read (a core that loads the
+/// file itself, such as FinalBurn Neo with a whole Neo Geo set).
+#[repr(C)]
+pub struct SystemInfo {
+    pub library_name: *const c_char,
+    pub library_version: *const c_char,
+    pub valid_extensions: *const c_char,
+    pub need_fullpath: bool,
+    pub block_extract: bool,
+}
 
 #[repr(C)]
 pub struct GameInfo {
@@ -188,6 +236,7 @@ pub struct Api {
     /// both; missing ones only turn cheats off.
     pub cheat_reset: Option<unsafe extern "C" fn()>,
     pub cheat_set: Option<unsafe extern "C" fn(c_uint, bool, *const c_char)>,
+    pub get_system_info: Option<unsafe extern "C" fn(*mut SystemInfo)>,
 }
 
 impl Api {
@@ -220,6 +269,7 @@ impl Api {
             get_memory_size: get!("retro_get_memory_size"),
             cheat_reset: lib.get(b"retro_cheat_reset\0").ok().map(|f| *f),
             cheat_set: lib.get(b"retro_cheat_set\0").ok().map(|f| *f),
+            get_system_info: lib.get(b"retro_get_system_info\0").ok().map(|f| *f),
         })
     }
 }

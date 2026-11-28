@@ -35,6 +35,8 @@ struct GameProgram {
     u_dm_bgc: gl::types::GLint,
     u_dm_lum: gl::types::GLint,
     u_cached: gl::types::GLint,
+    u_vignette: gl::types::GLint,
+    u_curve: gl::types::GLint,
 }
 
 impl GameProgram {
@@ -84,6 +86,8 @@ impl GameProgram {
             u_dm_bgc: at("u_dm_bgc"),
             u_dm_lum: at("u_dm_lum"),
             u_cached: at("u_cached"),
+            u_vignette: at("u_vignette"),
+            u_curve: at("u_curve"),
         })
     }
 }
@@ -257,6 +261,8 @@ pub struct GamePass {
     /// A home console picture at the top of the screen, not centred (a
     /// Watomsk logo sits in the band under it).
     top: bool,
+    /// Vignette and Curvature over the picture, 0 (off) to 1.
+    crt: [f32; 2],
 }
 
 impl GamePass {
@@ -280,6 +286,7 @@ impl GamePass {
 
     pub(crate) fn restore_settings_into(&self, target: &mut Self) {
         target.colour_correct = self.colour_correct;
+        target.crt = self.crt;
         target.fbo_scale = self.fbo_scale;
         target.pic = self.pic;
         target.lcd = self.lcd;
@@ -349,7 +356,16 @@ impl GamePass {
             royale_failed: Cell::new(false),
             fit: Fit::Canvas,
             top: false,
+            crt: [0.0, 0.0],
         })
+    }
+
+    /// A home console's Vignette and Curvature over every shader, worked
+    /// out in the screen pass itself, no extra pass. Vignette from -1 (GDV
+    /// Mini Ultra's at its strongest) through 0 (off) to 1 (crt-royale's
+    /// border at twice its own size); Curvature 0 (off) to 1.
+    pub fn set_crt(&mut self, vignette: f32, curvature: f32) {
+        self.crt = [vignette.clamp(-1.0, 1.0), curvature.clamp(-1.0, 1.0)];
     }
 
     pub fn set_power(&mut self, t: f32) {
@@ -432,6 +448,16 @@ impl GamePass {
     }
 
     /// Pixel Transparency / Sunlight Shimmer over the current shader.
+    /// Compile what [effect] with [lcd] will need, before it is chosen (a
+    /// coming game's screen): nothing else changes. As set_effect then
+    /// set_lcd_effect would, with the LCD Effect in use and the coming one.
+    pub fn prepare_effect(&mut self, effect: ScreenEffect, lcd: LcdEffect) {
+        if self.context_lost { return; }
+        let current = self.lcd;
+        self.build(effect, current, false);
+        self.build(effect, lcd, false);
+    }
+
     pub fn set_lcd_effect(&mut self, lcd: LcdEffect) {
         if self.build(self.effect, lcd, false) {
             if self.running != Upscaler::Off { self.build(self.effect, lcd, true); }
@@ -645,6 +671,18 @@ impl GamePass {
         }
     }
 
+    /// Where a fitted frame's picture is on the canvas (x, y, w, h in
+    /// canvas units): what a finger or a HUD over the picture follows.
+    /// None for the Game Boy Advance canvas (its own picture rect).
+    pub fn game_rect(&self) -> Option<[f32; 4]> {
+        if self.fit == Fit::Canvas { return None; }
+        let (window, _, _, canvas) = self.live();
+        let [wx, wy, ww, wh] = window;
+        if ww <= 0.0 || wh <= 0.0 { return None; }
+        let (cw, ch) = (canvas[2], canvas[3]);
+        Some([-wx / ww * cw, -wy / wh * ch, cw / ww, ch / wh])
+    }
+
     /// What the live game draws with: source rect, texture size, picture
     /// and canvas rects.
     fn live(&self) -> ([f32; 4], (u32, u32), [f32; 4], [f32; 4]) {
@@ -700,6 +738,15 @@ impl GamePass {
             let (_, _, w, h) = screen_rect_in(area, self.power);
             let shown = (w * self.fbo_scale[0], h * self.fbo_scale[1]);
             let window = crate::royale::pixel_window(src, shown, view);
+            // Curvature bends crt-royale's finished picture: read between
+            // its texels, or its mask's columns and rows skip one here and
+            // there (dark seams).
+            let filter = if self.crt[1] != 0.0 { gl::LINEAR } else { gl::NEAREST } as i32;
+            unsafe {
+                gl::BindTexture(gl::TEXTURE_2D, royale);
+                gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, filter);
+                gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, filter);
+            }
             self.draw_program(effect, false, royale, quad, window, view, pic, area, readout);
             return;
         }
@@ -785,6 +832,8 @@ impl GamePass {
             gl::Uniform3f(p.u_dm_bgc, bg[0], bg[1], bg[2]);
             gl::Uniform2f(p.u_dm_lum, luma(light), luma(dark));
             gl::Uniform1f(p.u_cached, if cache.cached { 1.0 } else { 0.0 });
+            gl::Uniform1f(p.u_vignette, self.crt[0]);
+            gl::Uniform1f(p.u_curve, self.crt[1]);
             self.caches.borrow().bind(effect);
             gl::ActiveTexture(gl::TEXTURE2);
             gl::BindTexture(gl::TEXTURE_2D, self.dot_bg);

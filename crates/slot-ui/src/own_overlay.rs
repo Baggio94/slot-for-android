@@ -13,8 +13,13 @@ pub enum Design {
     WonderSwan, WonderSwanColor,
     Lynx, LynxGold,
     PokemonMini,
+    /// PICO-8's (3.2, Siham 2026-11-28): the PICO Pocket pack's look
+    /// (AnotherGlossy's), the colour logo, PICO-8's palette on black. Drawn
+    /// from the logo's own pixels (PICO8_CELLS), no picture.
+    Pico8Pocket, Pico8Colour, Pico8Palette,
 }
 
+/// The overlays drawn from a logo picture.
 pub const ALL: [Design; 9] = [
     Design::MasterSystem, Design::GameGear,
     Design::NeoGeoPocket, Design::NeoGeoPocketColor,
@@ -35,6 +40,8 @@ pub enum Place {
 fn logo_png(design: Design) -> &'static [u8] {
     use Design::*;
     match design {
+        // Drawn from PICO8_CELLS (pico8_draw): never asked for a picture.
+        Pico8Pocket | Pico8Colour | Pico8Palette => POWER_PNG,
         MasterSystem => include_bytes!("../../../assets/overlays-3.0/master-system.png"),
         GameGear => include_bytes!("../../../assets/overlays-3.0/game-gear.png"),
         NeoGeoPocket => include_bytes!("../../../assets/overlays-3.0/neo-geo-pocket.png"),
@@ -264,6 +271,9 @@ fn fit(aspect: f32, max_w: f32, max_h: f32) -> (f32, f32) {
 /// Watomsk's Genesis bar, 115 px on a 1080 screen, carries a logo about a
 /// third of the height long.
 pub fn draw(design: Design, place: Place, out: (u32, u32), pic: [f32; 4]) -> Option<Vec<u8>> {
+    if matches!(design, Design::Pico8Pocket | Design::Pico8Colour | Design::Pico8Palette) {
+        return pico8_draw(design, place, out, pic);
+    }
     let (pw, ph) = (out.0 as f32, out.1 as f32);
     let logo = Image::decode(logo_png(design))?;
     let mut canvas = Canvas::new(out.0, out.1);
@@ -306,6 +316,288 @@ pub fn draw(design: Design, place: Place, out: (u32, u32), pic: [f32; 4]) -> Opt
     Some(canvas.rgba)
 }
 
+// ---------------------------------------------------------------------
+// PICO-8's overlays (3.2, Siham 2026-11-28), drawn from the logo's own
+// pixels as slot.'s previews were: A the PICO Pocket pack's look (near
+// black, the sparkle and POWER on the left, the logo in grey on the
+// right), B the colour logo and the sparkle as the power light, C the
+// cream logo and PICO-8's sixteen colours on black. Every logo reads
+// bottom to top, as the pack's.
+
+/// PICO-8's logo, one character a pixel: '.' none, 'a' its black outline,
+/// 'd' its cream letters, the others the sparkle's colours.
+const PICO8_CELLS: [&str; 11] = [
+    ".................................a...",
+    "................................aba..",
+    "...............................acdea.",
+    "..............................afdddga",
+    "..aaaaaaaaa..aaa..aaaa.....aaaaahdia.",
+    ".addddaddddaadddaadddda...addddaaja..",
+    "addaddaaddaaddaaaddaddaaaaadaada.a...",
+    "adddddaaddaadda.addaddaddaddddda.....",
+    "addaaa.addaaddaaaddaddaaaaddaada.....",
+    "adda..addddaddddadddda...addddda.....",
+    ".aa....aaaaaaaaaaaaaa.....aaaaa......",
+];
+
+fn pico8_colour(c: u8) -> Option<[f32; 3]> {
+    Some(match c {
+        b'a' => [0.0, 0.0, 0.0],
+        b'b' => [255.0, 0.0, 77.0],
+        b'c' => [255.0, 163.0, 0.0],
+        b'd' => P8_CREAM,
+        b'e' => [255.0, 204.0, 170.0],
+        b'f' => [255.0, 255.0, 39.0],
+        b'g' => [255.0, 119.0, 168.0],
+        b'h' => [0.0, 231.0, 86.0],
+        b'i' => [131.0, 118.0, 156.0],
+        b'j' => [41.0, 173.0, 255.0],
+        _ => return None,
+    })
+}
+
+const P8_CREAM: [f32; 3] = [255.0, 241.0, 232.0];
+const P8_GREY: [f32; 3] = [83.0, 78.0, 76.0];
+/// PICO-8's sixteen colours.
+const P8_PALETTE: [[f32; 3]; 16] = [
+    [0.0, 0.0, 0.0], [29.0, 43.0, 83.0], [126.0, 37.0, 83.0], [0.0, 135.0, 81.0],
+    [171.0, 82.0, 54.0], [95.0, 87.0, 79.0], [194.0, 195.0, 199.0], [255.0, 241.0, 232.0],
+    [255.0, 0.0, 77.0], [255.0, 163.0, 0.0], [255.0, 236.0, 39.0], [0.0, 228.0, 54.0],
+    [41.0, 173.0, 255.0], [131.0, 118.0, 156.0], [255.0, 119.0, 168.0], [255.0, 204.0, 170.0],
+];
+
+/// POWER in PICO-8's own 3x5 letters.
+const P8_POWER: [[&str; 5]; 5] = [
+    ["111", "101", "111", "100", "100"],
+    ["111", "101", "101", "101", "111"],
+    ["101", "101", "101", "111", "111"],
+    ["111", "100", "110", "100", "111"],
+    ["111", "101", "110", "101", "101"],
+];
+
+/// Some of the logo's pixels, `w` x `h` of them.
+struct Cells {
+    px: Vec<(i32, i32, [f32; 3])>,
+    w: i32,
+    h: i32,
+}
+
+impl Cells {
+    fn pick(keep: impl Fn(i32, i32, u8) -> bool) -> Cells {
+        let mut px = Vec::new();
+        for (y, row) in PICO8_CELLS.iter().enumerate() {
+            for (x, c) in row.bytes().enumerate() {
+                let (x, y) = (x as i32, y as i32);
+                if let Some(rgb) = pico8_colour(c) {
+                    if keep(x, y, c) { px.push((x, y, rgb)); }
+                }
+            }
+        }
+        let (x0, y0) = (px.iter().map(|p| p.0).min().unwrap_or(0), px.iter().map(|p| p.1).min().unwrap_or(0));
+        for p in &mut px { p.0 -= x0; p.1 -= y0; }
+        let w = px.iter().map(|p| p.0 + 1).max().unwrap_or(0);
+        let h = px.iter().map(|p| p.1 + 1).max().unwrap_or(0);
+        Cells { px, w, h }
+    }
+
+    /// The cream letters PICO-8 (the logo's lower rows, left of the sparkle).
+    fn letters() -> Cells { Cells::pick(|x, y, c| y >= 5 && x < 32 && c == b'd') }
+
+    /// The sparkle, without its outline.
+    fn sparkle() -> Cells { Cells::pick(|x, y, c| y < 6 && x >= 31 && c != b'a') }
+
+    /// The whole logo with its outline, untrimmed.
+    fn whole() -> Cells {
+        let mut px = Vec::new();
+        for (y, row) in PICO8_CELLS.iter().enumerate() {
+            for (x, c) in row.bytes().enumerate() {
+                if let Some(rgb) = pico8_colour(c) { px.push((x as i32, y as i32, rgb)); }
+            }
+        }
+        Cells { px, w: PICO8_CELLS[0].len() as i32, h: PICO8_CELLS.len() as i32 }
+    }
+
+    /// These cells grown by one all round (the letters' dark outline).
+    fn grown(&self) -> Cells {
+        let mut on = vec![false; ((self.w + 2) * (self.h + 2)) as usize];
+        for &(x, y, _) in &self.px {
+            for dy in 0..3 {
+                for dx in 0..3 { on[((y + dy) * (self.w + 2) + x + dx) as usize] = true; }
+            }
+        }
+        let px = (0..self.h + 2).flat_map(|y| (0..self.w + 2).map(move |x| (x, y)))
+            .filter(|&(x, y)| on[(y * (self.w + 2) + x) as usize])
+            .map(|(x, y)| (x, y, [0.0; 3])).collect();
+        Cells { px, w: self.w + 2, h: self.h + 2 }
+    }
+
+    /// Width and height on screen at `cell` pixels a cell; `turned`: a
+    /// quarter turn, reading bottom to top.
+    fn size(&self, cell: f32, turned: bool) -> (f32, f32) {
+        if turned { (self.h as f32 * cell, self.w as f32 * cell) } else { (self.w as f32 * cell, self.h as f32 * cell) }
+    }
+}
+
+impl Canvas {
+    /// A filled box, its edges on whole pixels.
+    fn fill(&mut self, x: f32, y: f32, w: f32, h: f32, rgb: [f32; 3]) {
+        let (x0, y0) = (x.round().max(0.0) as i32, y.round().max(0.0) as i32);
+        let x1 = ((x + w).round() as i32).min(self.w as i32);
+        let y1 = ((y + h).round() as i32).min(self.h as i32);
+        for oy in y0..y1 {
+            for ox in x0..x1 { self.over(ox, oy, rgb, 1.0); }
+        }
+    }
+
+    /// Lay `cells` with its top-left at x, y; `turned`: a quarter turn
+    /// anticlockwise, so the logo reads bottom to top. `ink`: one colour
+    /// for all, else each cell's own.
+    fn cells(&mut self, cells: &Cells, x: f32, y: f32, cell: f32, turned: bool, ink: Option<[f32; 3]>) {
+        for &(cx, cy, rgb) in &cells.px {
+            let (tx, ty) = if turned { (cy, cells.w - 1 - cx) } else { (cx, cy) };
+            self.fill(x + tx as f32 * cell, y + ty as f32 * cell, cell, cell, ink.unwrap_or(rgb));
+        }
+    }
+
+    /// POWER in PICO-8's letters, `cell` pixels a dot, 19 dots wide.
+    fn p8_power(&mut self, x: f32, y: f32, cell: f32, rgb: [f32; 3]) {
+        for (i, glyph) in P8_POWER.iter().enumerate() {
+            for (r, row) in glyph.iter().enumerate() {
+                for (c, dot) in row.bytes().enumerate() {
+                    if dot == b'1' {
+                        self.fill(x + (i * 4 + c) as f32 * cell, y + r as f32 * cell, cell, cell, rgb);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A soft glow of `rgb` around a point.
+    fn glow_of(&mut self, cx: f32, cy: f32, r: f32, rgb: [f32; 3], alpha: f32) {
+        for oy in (cy - 3.0 * r) as i32..=(cy + 3.0 * r) as i32 {
+            for ox in (cx - 3.0 * r) as i32..=(cx + 3.0 * r) as i32 {
+                let d = ((ox as f32 + 0.5 - cx).powi(2) + (oy as f32 + 0.5 - cy).powi(2)).sqrt() / r;
+                self.over(ox, oy, rgb, alpha * (-2.5 * d * d).exp());
+            }
+        }
+    }
+
+    /// The window over the picture, see-through to its edge (the pack's
+    /// look: no shadow, its thin frame round it).
+    fn window_plain(&mut self, [x, y, w, h]: [f32; 4]) {
+        for oy in y.max(0.0) as i32..(y + h).min(self.h as f32).ceil() as i32 {
+            for ox in x.max(0.0) as i32..(x + w).min(self.w as f32).ceil() as i32 {
+                let (px, py) = (ox as f32 + 0.5, oy as f32 + 0.5);
+                if px < x || py < y || px >= x + w || py >= y + h { continue; }
+                let i = ((oy as u32 * self.w + ox as u32) * 4) as usize;
+                self.rgba[i..i + 4].copy_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+    }
+
+    /// The pack's thin dark frame round the window.
+    fn p8_frame(&mut self, [x, y, w, h]: [f32; 4], base: f32) {
+        for (k, grey) in [23.0, 13.0, 0.0].into_iter().enumerate() {
+            let o = (3 - k) as f32 * 2.0 * base;
+            self.fill(x - o, y - o, w + 2.0 * o, h + 2.0 * o, [grey; 3]);
+        }
+    }
+
+    fn background(&mut self, rgb: [u8; 3]) {
+        for p in self.rgba.chunks_exact_mut(4) { p.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]); }
+    }
+}
+
+/// Whole pixels a cell, at least 2.
+fn p8_cell(size: f32, cells: i32) -> f32 { ((size / cells as f32).floor()).max(2.0) }
+
+fn pico8_draw(design: Design, place: Place, out: (u32, u32), pic: [f32; 4]) -> Option<Vec<u8>> {
+    let (pw, ph) = (out.0 as f32, out.1 as f32);
+    let base = ph / 1080.0;
+    let mut c = Canvas::new(out.0, out.1);
+    let letters = Cells::letters();
+    let sparkle = Cells::sparkle();
+    if design == Design::Pico8Pocket { c.background([8, 8, 8]); }
+    if place == Place::Band {
+        // A screen narrower than the square picture: the logo under it.
+        let top = pic[1] + pic[3];
+        let band = (ph - top).max(0.0);
+        let logo = if design == Design::Pico8Colour { Cells::whole() } else { Cells::letters() };
+        let cell = p8_cell((band * 0.45).min(ph * 0.06), logo.h).min(p8_cell(pw * 0.36, logo.w));
+        let (w, h) = logo.size(cell, false);
+        let (x, y) = ((pw - w) / 2.0, top + (band - h) / 2.0);
+        match design {
+            Design::Pico8Pocket => c.cells(&logo, x, y, cell, false, Some(P8_GREY)),
+            Design::Pico8Colour => c.cells(&logo, x, y, cell, false, None),
+            _ => {
+                c.cells(&logo.grown(), x - cell, y - cell, cell, false, Some([0.0; 3]));
+                c.cells(&logo, x, y, cell, false, Some(P8_CREAM));
+            }
+        }
+        if design == Design::Pico8Pocket { c.window_plain(pic) } else { c.window(pic, base) }
+        return Some(c.rgba);
+    }
+    let left = pic[0].max(0.0);
+    let right0 = (pic[0] + pic[2]).min(pw);
+    let right = pw - right0;
+    let g = (right / (0.106 * ph)).max(1.0).sqrt().min(1.9);
+    match design {
+        Design::Pico8Pocket => {
+            let cell = p8_cell((right * 0.30).min(ph * 0.09), letters.h);
+            let (lw, lh) = letters.size(cell, true);
+            c.cells(&letters, right0 + (right - lw) / 2.0, (ph - lh) / 2.0, cell, true, Some(P8_GREY));
+            let sc = p8_cell((left * 0.34).min(ph * 0.075), sparkle.w);
+            let (cx, sy) = (left / 2.0, ph * 0.37);
+            let n = sparkle.w as f32;
+            c.cells(&sparkle, cx - n * sc / 2.0, sy - n * sc / 2.0, sc, false, None);
+            let tc = p8_cell((left * 0.60).min(ph * 0.13), 19);
+            c.p8_power(cx - 19.0 * tc / 2.0, sy + n * sc / 2.0 + tc * 3.0, tc, P8_GREY);
+            c.p8_frame(pic, base);
+            c.window_plain(pic);
+        }
+        Design::Pico8Colour => {
+            let logo = Cells::whole();
+            let cell = p8_cell((ph * 0.075 * g).min(right * 0.45), logo.h);
+            let (lw, lh) = logo.size(cell, true);
+            c.cells(&logo, right0 + (right - lw) / 2.0, (ph - lh) / 2.0, cell, true, None);
+            let (cx, cy) = (left / 2.0, ph * 0.70);
+            let sc = p8_cell((left * 0.26).min(ph * 0.06), sparkle.w);
+            for (rgb, dx, dy) in [([255.0, 0.0, 77.0], 0.0, -1.0), ([41.0, 173.0, 255.0], 0.0, 1.0),
+                ([255.0, 236.0, 39.0], -1.0, 0.0), ([255.0, 119.0, 168.0], 1.0, 0.0)]
+            {
+                c.glow_of(cx + dx * sc * 1.5, cy + dy * sc * 1.5, sc * 3.2, rgb, 0.22);
+            }
+            let n = sparkle.w as f32;
+            c.cells(&sparkle, cx - n * sc / 2.0, cy - n * sc / 2.0, sc, false, None);
+            let power = Image::decode(POWER_PNG)?;
+            let th = (left * 0.17).max(12.0).min(ph / 45.0) * 0.78;
+            let tw = th * power.w as f32 / power.h as f32;
+            c.image(&power, [cx - tw / 2.0, cy + n * sc / 2.0 + sc * 1.6, tw, th], false);
+            c.window(pic, base);
+        }
+        _ => {
+            let cell = p8_cell((ph * 0.075 * g).min(right * 0.45) * 0.8, letters.h);
+            let (lw, lh) = letters.size(cell, true);
+            let (lx, ly) = (right0 + (right - lw) / 2.0, (ph - lh) / 2.0);
+            c.cells(&letters.grown(), lx - cell, ly - cell, cell, true, Some([0.0; 3]));
+            c.cells(&letters, lx, ly, cell, true, Some(P8_CREAM));
+            let sq = (left * 0.10).min(ph * 0.022).floor().max(4.0);
+            let gap = (sq / 4.0).floor().max(2.0);
+            let col_h = 16.0 * sq + 15.0 * gap;
+            let (x0, y0) = (left / 2.0 - sq / 2.0, (ph - col_h) / 2.0 - ph * 0.04);
+            for (i, rgb) in P8_PALETTE.iter().enumerate() {
+                let y = y0 + i as f32 * (sq + gap);
+                c.fill(x0 - gap / 2.0, y - gap / 2.0, sq + gap, sq + gap, [40.0; 3]);
+                c.fill(x0, y, sq, sq, *rgb);
+            }
+            let tc = p8_cell((left * 0.50).min(ph * 0.11), 19);
+            c.p8_power(left / 2.0 - 19.0 * tc / 2.0, y0 + col_h + sq * 1.2, tc, P8_CREAM);
+            c.window(pic, base);
+        }
+    }
+    Some(c.rgba)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,6 +638,52 @@ mod tests {
         let lit = (930..1080).any(|y| (400..1040).any(|x| px(&rgba, 1440, x, y)[0] > 128));
         assert!(lit);
         assert_eq!(px(&rgba, 1440, 10, 1075), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn pico8_overlays_frame_the_integer_picture() {
+        // The KONKR at 1620x1080: 128 x 9 = 1152, 36 lines cropped top and bottom.
+        let pic = [234.0, -36.0, 1152.0, 1152.0];
+        for design in [Design::Pico8Pocket, Design::Pico8Colour, Design::Pico8Palette] {
+            let rgba = draw(design, Place::Side, (1620, 1080), pic).unwrap();
+            assert_eq!(rgba.len(), 1620 * 1080 * 4);
+            assert_eq!(px(&rgba, 1620, 810, 540)[3], 0, "{design:?}: window see-through");
+            assert_eq!(px(&rgba, 1620, 5, 5)[3], 255, "{design:?}: opaque bar");
+            // The logo in the right bar, the power on the left.
+            let right = (200..880).any(|y| (1390..1615).any(|x| px(&rgba, 1620, x, y)[0] > 60));
+            let left = (200..1000).any(|y| (0..230).any(|x| px(&rgba, 1620, x, y)[0] > 60));
+            assert!(right && left, "{design:?}");
+        }
+        // A: the pack's near black and its grey logo.
+        let a = draw(Design::Pico8Pocket, Place::Side, (1620, 1080), pic).unwrap();
+        assert_eq!(px(&a, 1620, 5, 5), [8, 8, 8, 255]);
+        assert!((200..880).any(|y| (1390..1615).any(|x| px(&a, 1620, x, y) == [83, 78, 76, 255])));
+        // C: PICO-8's sixteen colours, its red among them.
+        let c = draw(Design::Pico8Palette, Place::Side, (1620, 1080), pic).unwrap();
+        assert!((0..1080).any(|y| (0..230).any(|x| px(&c, 1620, x, y) == [255, 0, 77, 255])));
+        // A screen narrower than the picture: the logo under it.
+        let band = draw(Design::Pico8Colour, Place::Band, (720, 900), [0.0, 0.0, 720.0, 720.0]).unwrap();
+        assert!((730..900).any(|y| (0..720).any(|x| px(&band, 720, x, y)[0] > 200)));
+    }
+
+    #[test]
+    fn the_logo_reads_bottom_to_top() {
+        // Turned, the logo's first letter (P) is at the bottom of the bar.
+        let pic = [234.0, -36.0, 1152.0, 1152.0];
+        let rgba = draw(Design::Pico8Palette, Place::Side, (1620, 1080), pic).unwrap();
+        let cream = |y0: u32, y1: u32| (y0..y1).flat_map(|y| (1390..1615).map(move |x| (x, y)))
+            .filter(|&(x, y)| px(&rgba, 1620, x, y)[..3] == [255, 241, 232]).count();
+        let (top, bottom) = (cream(0, 540), cream(540, 1080));
+        assert!(top > 0 && bottom > 0);
+        // The previews' cells: PICO-8 30 x 5, the sparkle 5 x 5.
+        let letters = Cells::letters();
+        assert_eq!((letters.w, letters.h), (30, 5));
+        assert_eq!((Cells::sparkle().w, Cells::sparkle().h), (5, 5));
+        // Turned anticlockwise, the P's left stroke (x 0) is the bottom row.
+        let mut c = Canvas::new(10, 40);
+        c.cells(&letters, 0.0, 0.0, 1.0, true, Some([255.0; 3]));
+        let lit = |y: u32| (0..10).any(|x| c.rgba[((y * 10 + x) * 4) as usize] == 255);
+        assert!(lit(29) && !lit(30));
     }
 
     #[test]
