@@ -13,55 +13,6 @@ import java.io.File
  * save conflict arbitration and all emulation state. This cache ONLY primes
  * the exact private file the original launch path already consumes.
  */
-/**
- * What a cached ROM was copied from (3.2.2): the source's size and date, in
- * <digest>.src beside the copy. A source changed on the card (a new dump, a
- * set re-zipped) makes the copy stale, and it is made again: a stale copy
- * once kept two handhelds with the same file from finding each other in
- * Multiplayer. A copy with no stamp is made again once.
- */
-internal object RomCacheStamp {
-    /** The source's size and date, or null where the provider gives none
-     *  (then the copy is trusted, as before). */
-    fun of(context: Context, uri: Uri): String? {
-        if (uri.scheme != "content") return null
-        return try {
-            context.contentResolver.query(uri, arrayOf(
-                android.provider.OpenableColumns.SIZE,
-                android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)
-                ?.use { c ->
-                    if (!c.moveToFirst() || c.isNull(0)) null
-                    else "${c.getLong(0)}:${if (c.isNull(1)) 0L else c.getLong(1)}"
-                }
-        } catch (_: Exception) { null }
-    }
-
-    private fun file(dir: File, digest: String) = File(dir, "$digest.src")
-
-    /** Drops this ROM's cached copies (and its noted type) when they were
-     *  made from another version of the source. */
-    fun dropStale(dir: File, digest: String, stamp: String?) {
-        if (stamp == null) return
-        val noted = try { file(dir, digest).takeIf { it.isFile }?.readText()?.trim() } catch (_: Exception) { null }
-        if (noted == stamp) return
-        dir.listFiles()?.forEach { cached ->
-            if (cached.isFile && cached.name.startsWith("$digest.") && cached.name != "$digest.src") cached.delete()
-        }
-        file(dir, digest).delete()
-    }
-
-    fun write(dir: File, digest: String, stamp: String?) {
-        if (stamp == null) return
-        try {
-            val target = file(dir, digest)
-            if (target.isFile && target.readText().trim() == stamp) return
-            val temp = File(dir, "$digest.src.tmp")
-            temp.writeText(stamp)
-            if (!temp.renameTo(target)) temp.delete()
-        } catch (_: Exception) { }
-    }
-}
-
 internal object RomWarmCache {
     private const val TAG = "SlotRomWarm"
     private const val MAX_ROM = 64L * 1024 * 1024
@@ -125,8 +76,6 @@ internal object RomWarmCache {
         val digest = GameKeys.digest(rawUri)
         val dir = File(context.cacheDir, "rom-cache").apply { mkdirs() }
         val target = File(dir, "$digest.$ext")
-        val stamp = RomCacheStamp.of(context, uri)
-        RomCacheStamp.dropStale(dir, digest, stamp)
         if (target.isFile && target.length() >= Systems.minRomBytes(ext)) return
 
         val temporary = File(dir, "$digest.warm.tmp")
@@ -181,7 +130,6 @@ internal object RomWarmCache {
             if (!target.exists()) {
                 temporary.setLastModified(System.currentTimeMillis() - WARM_AGE_MS)
                 if (!temporary.renameTo(target)) return
-                RomCacheStamp.write(dir, digest, stamp)
                 Log.i(TAG, "Warmed selected ROM ($count bytes)")
             }
             // Cache-only files. No saves, screenshots, labels or states touched.
@@ -195,9 +143,13 @@ internal object RomWarmCache {
     }
 
     private fun trim(dir: File, selected: File) {
-        val files = dir.listFiles()?.filter {
+        val all = dir.listFiles() ?: return
+        // The source stamps of 3.2.2-beta3/beta4 (<digest>.src), no longer
+        // read: Neo Geo sets are matched by their files since beta4.
+        all.forEach { if (it.isFile && (it.name.endsWith(".src") || it.name.endsWith(".src.tmp"))) it.delete() }
+        val files = all.filter {
             it.isFile && CACHE_NAME.matches(it.name)
-        }?.sortedByDescending { it.lastModified() } ?: return
+        }.sortedByDescending { it.lastModified() }
         var kept = 0L
         for (file in files) {
             if (file == selected) { kept += file.length(); continue }
