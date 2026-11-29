@@ -34,6 +34,8 @@ impl Engine {
         let checksums = std::fs::read(game.rom_path())
             .map(|rom| crate::cheats::rom_checksums(platform, &rom)).unwrap_or_default();
         self.cheat_sources = crate::cheats::lookup(platform, &checksums, game.rom_stem());
+        // FinalBurn Neo's own cheats (its options, from the set's .ini).
+        if let Some(source) = game.option_cheats() { self.cheat_sources.insert(0, source); }
         // The player's own cheat file first (CustomCheats, slot. 2.5).
         let storage = PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(root, _)| root.clone());
         if let Some(storage) = storage {
@@ -97,7 +99,14 @@ impl Engine {
                     self.game.as_ref().map(|game| game.cheats().to_vec()).unwrap_or_default();
                 match on.iter().position(|c| c.code == cheat.code) {
                     Some(at) => { on.remove(at); }
-                    None => on.push(cheat),
+                    None => {
+                        // One value per FinalBurn Neo cheat: another of its
+                        // values goes off.
+                        if let Some(key) = crate::cheats::option_key(&cheat.code) {
+                            on.retain(|c| crate::cheats::option_key(&c.code) != Some(key));
+                        }
+                        on.push(cheat)
+                    }
                 }
                 self.set_game_cheats(on);
             },

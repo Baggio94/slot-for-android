@@ -82,4 +82,9 @@ fn a_paused_game_offers_only_what_its_core_does() {
     assert!(pause_rows_with(false, false, true, true).contains(&PauseRow::Cheats));
     // The PC Engine's, on Beetle PCE Fast (3.2.2).
     assert!(cheats_offered(Platform::Pce));
+    assert!(core_cheats_offered(Platform::Pce, Core::BeetlePceFast));
+    assert!(!core_cheats_offered(Platform::Pce, Core::BeetlePce));
+    // The Neo Geo's: FinalBurn Neo's own files, none with Geolith (3.2.2).
+    assert!(core_cheats_offered(Platform::NeoGeo, Core::FbNeo));
+    assert!(!core_cheats_offered(Platform::NeoGeo, Core::Geolith));
 }

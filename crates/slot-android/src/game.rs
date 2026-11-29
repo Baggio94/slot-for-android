@@ -1146,6 +1146,16 @@ impl GameSession {
                 false
             }
         };
+        // FinalBurn Neo turns <system>/fbneo/cheats/<set>.ini into options
+        // as the game loads: the set's cheats are written there first.
+        if which == Core::FbNeo {
+            let loaded = named_rom.as_deref().unwrap_or(rom);
+            if let Some(set) = loaded.file_stem().and_then(|s| s.to_str()) {
+                if let Err(error) = crate::cheats::stage_fbneo(&system_dir, set) {
+                    crate::log_warn(&format!("FinalBurn Neo cheats not written: {error}"));
+                }
+            }
+        }
         core.load(named_rom.as_deref().unwrap_or(rom)).map_err(|e| e.to_string())?;
         let load_ms = opening_at.elapsed().as_millis();
         let restore_started = Instant::now();
@@ -1461,6 +1471,22 @@ impl GameSession {
 
     /// The cheats turned on for this game.
     pub fn cheats(&self) -> &[crate::cheats::Cheat] { &self.cheats }
+
+    /// The cheats the core offers as its own options (FinalBurn Neo: the
+    /// set's .ini), one per value that is not off.
+    pub fn option_cheats(&self) -> Option<crate::cheats::Source> {
+        let cheats: Vec<crate::cheats::Cheat> = self.core.option_cheats().into_iter()
+            .flat_map(|(key, name, values)| {
+                let several = values.len() > 2;
+                values.into_iter().skip(1).map(move |value| crate::cheats::Cheat {
+                    desc: if several { format!("{name}: {}", crate::cheats::option_value_label(&value)) }
+                        else { name.clone() },
+                    code: format!("{}{key}={value}", slot_retro::OPTION_CHEAT),
+                })
+            })
+            .collect();
+        (!cheats.is_empty()).then(|| crate::cheats::Source { label: "FinalBurn Neo".into(), cheats })
+    }
 
     /// Cheats belong to a solo game (Multiplayer boots a private one).
     pub fn takes_cheats(&self) -> bool { self.cheat_file.is_some() }

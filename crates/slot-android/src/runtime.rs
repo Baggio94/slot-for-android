@@ -6410,8 +6410,7 @@ impl Engine {
         let linked = self.game.as_ref().is_some_and(GameSession::linked);
         let relaunch = self.game.as_ref().is_some_and(GameSession::requires_relaunch);
         pause_rows_with(linked, relaunch, self.multiplayer_offered(),
-            cheats_offered(self.current_cart_platform())
-                && !self.game.as_ref().is_some_and(|g| g.core_kind() == Core::BeetlePce))
+            self.game.as_ref().map_or(false, |g| core_cheats_offered(self.current_cart_platform(), g.core_kind())))
     }
 
     /// The cart played is an American release: (USA) or (U) in its name,
@@ -11597,6 +11596,16 @@ fn core_has_multiplayer(core: Core) -> bool {
 fn cheats_offered(platform: Platform) -> bool {
     !matches!(platform, Platform::Ngp | Platform::Lynx | Platform::Pokemini | Platform::Pico8
         | Platform::NeoGeo)
+}
+/// Cheats for this game's core: its system's, but none with Beetle PCE
+/// (retro_cheat_set does nothing), and on the Neo Geo only FinalBurn Neo's
+/// own (Geolith has none).
+fn core_cheats_offered(platform: Platform, core: Core) -> bool {
+    match core {
+        Core::BeetlePce => false,
+        Core::FbNeo => true,
+        _ => cheats_offered(platform),
+    }
 }
 /// A system one of whose cores makes the handheld rumble (mGBA, gpSP,
 /// Gambatte, PokeDaisy, PokeMini ask for rumble; the others never do).

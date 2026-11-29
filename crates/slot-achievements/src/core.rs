@@ -135,6 +135,9 @@ impl RetroCore for Tracked {
     fn set_cheats(&mut self, codes: &[String]) {
         self.core.set_cheats(codes);
     }
+    fn option_cheats(&self) -> Vec<(String, String, Vec<String>)> {
+        self.core.option_cheats()
+    }
     fn set_sun(&mut self, luminance: u8) {
         self.core.set_sun(luminance);
     }

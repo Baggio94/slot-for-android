@@ -188,6 +188,54 @@ pub fn lookup(platform: Platform, checksums: &[u32], rom_stem: &str) -> Vec<Sour
     sources.into_iter().map(|(_, s)| s).filter(|s| !s.cheats.is_empty()).collect()
 }
 
+/// FinalBurn Neo's own cheat file for a Neo Geo set (<set>.ini, as in
+/// finalburnneo/FBNeo-cheats, packed by tools/cheats/pack_fbneo.py).
+pub fn fbneo_ini(set: &str) -> Option<String> {
+    let mut text = String::new();
+    flate2::read::ZlibDecoder::new(&include_bytes!("../cheats/neogeo-fbneo.cht.z")[..])
+        .read_to_string(&mut text).ok()?;
+    let set = set.to_ascii_lowercase();
+    let mut lines = text.lines();
+    if lines.next() != Some("slot-fbneo-cheats 1") { return None; }
+    let mut ini: Option<String> = None;
+    for line in lines {
+        if let Some(name) = line.strip_prefix("S ") {
+            if ini.is_some() { break; }
+            if name == set { ini = Some(String::new()); }
+        } else if let (Some(ini), Some(body)) = (ini.as_mut(), line.strip_prefix("L ").or((line == "L").then_some(""))) {
+            ini.push_str(body);
+            ini.push('\n');
+        }
+    }
+    ini
+}
+
+/// "3 - Mission 4" -> "Mission 4" (FinalBurn Neo numbers its values).
+pub fn option_value_label(value: &str) -> &str {
+    value.split_once(" - ").filter(|(n, _)| n.trim().parse::<u32>().is_ok())
+        .map(|(_, label)| label.trim()).unwrap_or(value)
+}
+
+/// The option a FinalBurn Neo cheat sets ("option:<key>=<value>"), if it is one.
+pub fn option_key(code: &str) -> Option<&str> {
+    code.strip_prefix("option:")?.split_once('=').map(|(key, _)| key)
+}
+
+/// Write the set's cheat file where FinalBurn Neo reads it
+/// (<system>/fbneo/cheats/<set>.ini) before the game starts. A file
+/// already there (the player's own) is kept.
+pub fn stage_fbneo(system_dir: &Path, set: &str) -> std::io::Result<bool> {
+    let dir = system_dir.join("fbneo").join("cheats");
+    let file = dir.join(format!("{}.ini", set.to_ascii_lowercase()));
+    if file.exists() { return Ok(false); }
+    let Some(ini) = fbneo_ini(set) else { return Ok(false) };
+    std::fs::create_dir_all(&dir)?;
+    let partial = dir.join(format!(".{}.ini.part", set.to_ascii_lowercase()));
+    std::fs::write(&partial, ini)?;
+    std::fs::rename(&partial, &file)?;
+    Ok(true)
+}
+
 /// The player's own cheat file for a game (slot. 2.5): put in the slot.
 /// folder's CustomCheats/<system>/<game>.cht, it reaches slot.'s files with
 /// the folder. Named like the ROM, as RetroArch's; else like the game's
@@ -261,6 +309,28 @@ pub fn write_saved(path: &Path, cheats: &[Cheat]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neo_geo_sets_have_final_burn_neos_own_cheats() {
+        let ini = fbneo_ini("mslug").expect("mslug");
+        assert!(ini.contains("cheat \"Infinite Time\""));
+        assert!(fbneo_ini("MSLUG").is_some());
+        assert!(fbneo_ini("not-a-set").is_none());
+        assert_eq!(option_value_label("3 - Mission 4"), "Mission 4");
+        assert_eq!(option_key("option:fbneo-cheat-0-mslug-Infinite_Time=1 - Enabled"),
+            Some("fbneo-cheat-0-mslug-Infinite_Time"));
+        assert_eq!(option_key("010F-3C"), None);
+        let dir = std::env::temp_dir().join(format!("slot-fbneo-cheats-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(stage_fbneo(&dir, "mslug").unwrap());
+        let file = dir.join("fbneo/cheats/mslug.ini");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), ini);
+        // The player's own file is kept.
+        std::fs::write(&file, "mine").unwrap();
+        assert!(!stage_fbneo(&dir, "mslug").unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_players_own_cheat_file_comes_first_by_rom_name() {
