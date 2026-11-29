@@ -243,9 +243,10 @@ pub fn find<T>(
     // Otherwise a genuine ROM/core/BIOS mismatch falsely becomes "Nobody
     // Came" when the mDNS lookup times out.
     let mut greeting_refused = false;
-    // A host waiting with another game file (3.2.2): said so, instead of
-    // "Nobody arrived", when no host of this one answers.
-    let mut other_game = false;
+    // Hosts that answered for another game code (3.2.2): the same game in
+    // another file on the other console, most likely. Said so, with both
+    // codes, instead of "Nobody arrived", when no host of this one answers.
+    let mut other_codes: Vec<String> = Vec::new();
     loop {
         if cancel.is_cancelled() {
             return Err(io::Error::new(
@@ -258,8 +259,9 @@ pub fn find<T>(
             return if greeting_refused {
                 Err(io::Error::new(io::ErrorKind::InvalidData,
                     "an advertised host rejected the KMLB/2 game/core/BIOS identity"))
-            } else if other_game {
-                Err(io::Error::other(OTHER_GAME_FILE))
+            } else if !other_codes.is_empty() {
+                Err(io::Error::other(format!(
+                    "{OTHER_GAME_FILE}: host code {}, this console {game}", other_codes.join("/"))))
             } else {
                 Err(io::Error::new(io::ErrorKind::TimedOut,
                     "no host answered on this network"))
@@ -274,7 +276,9 @@ pub fn find<T>(
         };
         for host in link_mdns::hosts(&p) {
             if host.game != game {
-                other_game = true;
+                if other_codes.len() < 4 && !other_codes.contains(&host.game) {
+                    other_codes.push(host.game.clone());
+                }
                 continue;
             }
             let now = Instant::now();
@@ -448,7 +452,8 @@ mod tests {
         let (mut wire, _) = fake(vec![host(7211, 5, "2GQ7")]);
         let err = find(&mut wire, "2K7J", &Cancel::new(), Duration::from_millis(90),
             |_| -> io::Result<()> { panic!("another game's host is never tried") }).unwrap_err();
-        assert_eq!(err.to_string(), OTHER_GAME_FILE);
+        assert_eq!(err.to_string(),
+            format!("{OTHER_GAME_FILE}: host code 2GQ7, this console 2K7J"));
         let (mut wire, _) = fake(vec![]);
         let err = find(&mut wire, "2K7J", &Cancel::new(), Duration::from_millis(90),
             |_| -> io::Result<()> { Ok(()) }).unwrap_err();

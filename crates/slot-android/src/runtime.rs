@@ -1753,6 +1753,10 @@ struct Engine {
     requested_uri: Option<String>,
     prepared_rom: Option<String>,
     game_accum: f64,
+    /// Frames a home console's link held back while the other console's
+    /// input was late (RETROARCH clock): run on the next refreshes, at most
+    /// two, so a short wait costs no game time and no sound (3.2.2-beta3).
+    link_owed: u8,
     ra_clock: crate::ra_clock_lab::Clock,
     ra_sync_steps: crate::ra_sync::VsyncSteps,
     ra_resampler: crate::ra_sync::Resampler,
@@ -2679,6 +2683,7 @@ impl Engine {
             requested_uri: None,
             prepared_rom: None,
             game_accum: 0.0,
+            link_owed: 0,
             ra_clock: crate::ra_clock_lab::Clock::default(),
             ra_sync_steps: crate::ra_sync::VsyncSteps::default(),
             ra_resampler: crate::ra_sync::Resampler::default(),
@@ -10731,7 +10736,9 @@ impl Engine {
                     } else {
                         self.ra_sync_steps.steps(vsync_frame_ns, display_hz)
                     };
-                    self.game_accum = period * refreshes as f64;
+                    let owed = if session.linked() && !fast { self.link_owed } else { 0 };
+                    self.link_owed = 0;
+                    self.game_accum = period * (refreshes as f64 + f64::from(owed));
                 } else if mgba_cable_pacing {
                     self.ra_sync_steps.reset();
                     self.game_accum = crate::settings::frame_debt_mgba_cable(
@@ -10776,6 +10783,13 @@ impl Engine {
                     frame_phases.periodic_battery_us = frame_phases.periodic_battery_us
                         .saturating_add(timing.periodic_battery_us);
                     if !advanced {
+                        // A home console's held frames are owed, not lost:
+                        // both consoles run them once the input is in.
+                        if ra_display_clocked && session.linked() && !fast
+                            && session.core_kind() != Core::Mgba
+                            && session.link_fault().is_none() {
+                            self.link_owed = (self.game_accum / period).floor().clamp(0.0, 2.0) as u8;
+                        }
                         // A waiting mGBA Cable frame is NOT an emulated frame.
                         // Retain at most two frames of debt; only real remote
                         // inputs can advance them later. Never preserve debt
@@ -10847,7 +10861,13 @@ impl Engine {
                     session.recycle_audio(samples);
                 }
                 // RETROARCH never carries fractional time between refreshes;
-                // MAX starts each refresh afresh.
+                // MAX starts each refresh afresh. A linked home console keeps
+                // the whole frames it still owes (at most two) for the next.
+                if ra_display_clocked && session.linked() && !fast
+                    && session.core_kind() != Core::Mgba && session.link_fault().is_none() {
+                    let left = (self.game_accum / period).floor().clamp(0.0, 2.0) as u8;
+                    self.link_owed = self.link_owed.max(left);
+                }
                 if ra_display_clocked || ff_max { self.game_accum = 0.0; }
             }
             if stepped > 0 && !self.rewind_held && !self.ff_held && !self.ff_latched

@@ -59,10 +59,12 @@ pub enum Progress {
 }
 
 fn report_setup_error(error: &io::Error) {
-    let message = format!("KMLB4 setup failure: kind={:?} reason={error}",
-        error.kind());
+    report_setup(&format!("KMLB4 setup failure: kind={:?} reason={error}", error.kind()));
+}
+
+fn report_setup(message: &str) {
     #[cfg(target_os = "android")]
-    crate::game::log_launch_timing(&message);
+    crate::game::log_launch_timing(message);
     #[cfg(not(target_os = "android"))]
     eprintln!("SlotKONKR: {message}");
 }
@@ -102,6 +104,9 @@ mod failure_classification_tests {
         assert_eq!(classify(&io::Error::new(io::ErrorKind::TimedOut, "wait")),
             Failure::NobodyCame);
         assert_eq!(classify(&io::Error::other(crate::link_lan::OTHER_GAME_FILE)),
+            Failure::OtherFile);
+        assert_eq!(classify(&io::Error::other(format!(
+            "{}: host code 2GQ7, this console 2K7J", crate::link_lan::OTHER_GAME_FILE))),
             Failure::OtherFile);
         assert_eq!(classify(&io::Error::new(io::ErrorKind::ConnectionReset, "later")),
             Failure::PeerVanished);
@@ -274,7 +279,13 @@ impl LinkConfig {
             mode: match self.mode {
                 LinkKind::Cable => 1, LinkKind::Wireless => 2,
             },
-            rom_sha256: sha256_file(&self.rom, 256 * 1024 * 1024).map_err(|e|
+            // A home console's ZIP by its files, as its Link code is: two
+            // handhelds' cached copies of one set may be packed differently.
+            rom_sha256: match self.backend {
+                Backend::HomeNetplay => crate::link_rom::home_zip_sha256(&self.rom)
+                    .ok().flatten().map_or_else(|| sha256_file(&self.rom, 256 * 1024 * 1024), Ok),
+                _ => sha256_file(&self.rom, 256 * 1024 * 1024),
+            }.map_err(|e|
                 io::Error::new(e.kind(), format!("read active ROM fingerprint: {e}")))?,
             core_sha256: if self.backend == Backend::HomeNetplay {
                 let mut digest = Context::new(&SHA256);
@@ -326,6 +337,9 @@ fn connect(role: Role, network: &Network, config: &LinkConfig,
     }
     let fingerprint = config.fingerprint().map_err(|e|
         io::Error::new(e.kind(), format!("prepare Link ROM/core/BIOS fingerprint: {e}")))?;
+    // The code the other console must find, for the log of both.
+    report_setup(&format!("KMLB4 Wi-Fi {role:?}: game code {}",
+        crate::link_compat::discovery_key(&config.game)));
     let link = match role {
         Role::Host => {
             // Validate multicast and join the correct interface before announcing.

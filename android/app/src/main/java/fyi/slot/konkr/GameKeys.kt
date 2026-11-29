@@ -54,23 +54,23 @@ internal object GameKeys {
     }
 
     /**
-     * A game now unzipped (Aladdin (USA).md where Aladdin (USA).zip was,
-     * 3.2.2) keeps what its .zip had: its file is copied, never moved, as
-     * the .zip may still be on the shelf. True when copied.
+     * A game now in another form (Aladdin (USA).md where Aladdin (USA).zip
+     * was, or the other way round; 3.2.2) keeps what its twin had: the
+     * first twin's file found is copied, never moved, as the twin may still
+     * be on the shelf. True when copied.
      */
-    fun copyFromZip(dir: File, uri: String, suffix: String, new: File): Boolean {
-        val name = name(uri)
-        val dot = name.lastIndexOf('.')
-        if (dot <= name.lastIndexOf('/') || name.substring(dot + 1).equals("zip", ignoreCase = true)) return false
-        val zipped = File(dir, fnv(name.substring(0, dot) + ".zip") + suffix)
-        if (!zipped.isFile || new.exists()) return false
+    fun copyFromTwin(dir: File, uri: String, suffix: String, new: File): Boolean {
+        if (new.exists()) return false
+        val twin = CartLabelTwins.twins(name(uri)).asSequence()
+            .map { File(dir, fnv(it) + suffix) }
+            .firstOrNull { it.isFile && it.length() > 0 } ?: return false
         return try {
             new.parentFile?.mkdirs()
             val temp = File(new.parentFile, new.name + ".carry.tmp")
-            zipped.copyTo(temp, overwrite = true)
+            twin.copyTo(temp, overwrite = true)
             temp.renameTo(new).also { if (!it) temp.delete() }
         } catch (error: Exception) {
-            warn("Couldn't take ${zipped.name} over", error)
+            warn("Couldn't take ${twin.name} over", error)
             false
         }
     }
