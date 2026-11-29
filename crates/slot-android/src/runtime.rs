@@ -10736,7 +10736,7 @@ impl Engine {
                     } else {
                         self.ra_sync_steps.steps(vsync_frame_ns, display_hz)
                     };
-                    let owed = if session.linked() && !fast { self.link_owed } else { 0 };
+                    let owed = if session.linked() && !fast && session.core_kind().netplay() { self.link_owed } else { 0 };
                     self.link_owed = 0;
                     self.game_accum = period * (refreshes as f64 + f64::from(owed));
                 } else if mgba_cable_pacing {
@@ -10786,7 +10786,7 @@ impl Engine {
                         // A home console's held frames are owed, not lost:
                         // both consoles run them once the input is in.
                         if ra_display_clocked && session.linked() && !fast
-                            && session.core_kind() != Core::Mgba
+                            && session.core_kind().netplay()
                             && session.link_fault().is_none() {
                             self.link_owed = (self.game_accum / period).floor().clamp(0.0, 2.0) as u8;
                         }
@@ -10864,7 +10864,7 @@ impl Engine {
                 // MAX starts each refresh afresh. A linked home console keeps
                 // the whole frames it still owes (at most two) for the next.
                 if ra_display_clocked && session.linked() && !fast
-                    && session.core_kind() != Core::Mgba && session.link_fault().is_none() {
+                    && session.core_kind().netplay() && session.link_fault().is_none() {
                     let left = (self.game_accum / period).floor().clamp(0.0, 2.0) as u8;
                     self.link_owed = self.link_owed.max(left);
                 }
