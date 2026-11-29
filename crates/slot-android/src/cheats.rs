@@ -192,7 +192,7 @@ pub fn lookup(platform: Platform, checksums: &[u32], rom_stem: &str) -> Vec<Sour
 /// finalburnneo/FBNeo-cheats, packed by tools/cheats/pack_fbneo.py).
 pub fn fbneo_ini(set: &str) -> Option<String> {
     let mut text = String::new();
-    flate2::read::ZlibDecoder::new(&include_bytes!("../cheats/neogeo-fbneo.cht.z")[..])
+    flate2::read::ZlibDecoder::new(FBNEO_PACK)
         .read_to_string(&mut text).ok()?;
     let set = set.to_ascii_lowercase();
     let mut lines = text.lines();
@@ -221,14 +221,25 @@ pub fn option_key(code: &str) -> Option<&str> {
     code.strip_prefix("option:")?.split_once('=').map(|(key, _)| key)
 }
 
+const FBNEO_PACK: &[u8] = include_bytes!("../cheats/neogeo-fbneo.cht.z");
+
 /// Write the set's cheat file where FinalBurn Neo reads it
 /// (<system>/fbneo/cheats/<set>.ini) before the game starts. A file
-/// already there (the player's own) is kept.
+/// already there (the player's own) is kept. A set the pack has no cheats
+/// for is noted (.<set>.none-<pack size>), so its next launches don't
+/// unpack the whole pack again; another pack notes again.
 pub fn stage_fbneo(system_dir: &Path, set: &str) -> std::io::Result<bool> {
     let dir = system_dir.join("fbneo").join("cheats");
-    let file = dir.join(format!("{}.ini", set.to_ascii_lowercase()));
+    let set = set.to_ascii_lowercase();
+    let file = dir.join(format!("{set}.ini"));
     if file.exists() { return Ok(false); }
-    let Some(ini) = fbneo_ini(set) else { return Ok(false) };
+    let none = dir.join(format!(".{set}.none-{}", FBNEO_PACK.len()));
+    if none.exists() { return Ok(false); }
+    let Some(ini) = fbneo_ini(&set) else {
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(&none, [])?;
+        return Ok(false);
+    };
     std::fs::create_dir_all(&dir)?;
     let partial = dir.join(format!(".{}.ini.part", set.to_ascii_lowercase()));
     std::fs::write(&partial, ini)?;
@@ -329,6 +340,12 @@ mod tests {
         std::fs::write(&file, "mine").unwrap();
         assert!(!stage_fbneo(&dir, "mslug").unwrap());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+        // A set with no cheats is noted once, and nothing else is written.
+        assert!(!stage_fbneo(&dir, "not-a-set").unwrap());
+        let none = dir.join(format!("fbneo/cheats/.not-a-set.none-{}", FBNEO_PACK.len()));
+        assert!(none.is_file());
+        assert!(!dir.join("fbneo/cheats/not-a-set.ini").exists());
+        assert!(!stage_fbneo(&dir, "not-a-set").unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
