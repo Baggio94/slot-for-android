@@ -32,7 +32,7 @@ pub struct System {
     pub handheld: bool,
 }
 
-pub const SYSTEMS: [System; 16] = [
+pub const SYSTEMS: [System; 17] = [
     System {
         platform: Platform::Gba, name: "Game Boy Advance", dir: "GBA",
         extensions: &["gba"], folders: &["gba"], romm: &["gba"],
@@ -151,6 +151,16 @@ pub const SYSTEMS: [System; 16] = [
         romm: &["turbografx16--1", "pc-engine", "pcengine", "tg16", "supergrafx"],
         retroachievements: 8, screenscraper: 31,
         cores: [Core::BeetlePceFast, Core::BeetlePce], picture: (256, 224), handheld: false,
+    },
+    // Nintendo DS: melonDS DS is its only core, both sockets hold it. The
+    // picture is both screens, the top one above the touch screen.
+    // ScreenScraper's Nintendo DS is 15, RetroAchievements' 18.
+    System {
+        platform: Platform::Nds, name: "Nintendo DS", dir: "NDS",
+        extensions: &["nds"], folders: &["nds"],
+        romm: &["nds", "nintendo-ds"],
+        retroachievements: 18, screenscraper: 15,
+        cores: [Core::MelonDsDs, Core::MelonDsDs], picture: (256, 384), handheld: false,
     },
     // The installed Android games (3.5.0): their own apps play them. No
     // files, folders, RomM, RetroAchievements or ScreenScraper; Core::Android
