@@ -1,5 +1,3 @@
-# slot. for Android v3.2.1
-
 **Neo Geo, PC Engine and PICO-8 join the shelves, the PokéDaisy core for your Pokémon games, new shader options, and more!**
 
 ### New in 3.2.0
@@ -17,8 +15,9 @@
 ### Fixed in 3.2.1
 
 - **Fast-forward** — The sound now plays at 3x and above, and the picture stays smooth at every speed.
-- **PokéDaisy** — On square screens such as the RG Rotate, the quick menu is no longer cut off (GRID) or overlapping (RING), and your shader stays on behind it. Expanded stays on while you rewind.
-- **Overlays** — On square screens, the NES, SNES and PC Engine overlays no longer cover the picture. PICO-8's Pocket overlay now has a black background and the same picture edge as the other two. Switching to Stretch no longer shows a message.
+- **PokéDaisy** — On square screens such as the RG Rotate, the quick menu is no longer cut off (GRID) or overlapping (RING).
+- **Overlays** — On square screens, the NES, SNES and PC Engine overlays no longer cover the picture.
+- **Hotkeys** — After Save and Eject with a custom hotkey, the Hotkey Button no longer stays held in the next game.
 
 ### Fixed in 3.2.0
 

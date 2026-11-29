@@ -4697,6 +4697,13 @@ impl Engine {
                 self.cancel_link_discovery();
                 self.link_identity = None;
                 self.reset_time_controls();
+                // A changed hotkey's Save and Eject (#139): its keys are let
+                // go once the game is gone, where custom_hotkey no longer
+                // runs, so nothing must stay held into the next game.
+                self.hk_mod_down = false;
+                self.hk_chorded = false;
+                self.hk_forwarded = false;
+                self.hk_releases.clear();
                 self.pending_game = None; self.screen_ready = None;
                 // Preserve the final video texture for the original 160ms CRT
                 // power-off before the mechanical 450ms cartridge ejection.
@@ -12393,6 +12400,25 @@ mod library_update_tests {
     }
 }
 
+
+#[cfg(test)]
+mod hotkey_eject_tests {
+    use super::*;
+
+    #[test]
+    fn select_b_save_eject_leaves_no_hotkey_held() {
+        // #139: Save and Eject on SELECT + B, let go on the shelf.
+        let _surface = slot_gfx::TestEgl::new();
+        let mut engine = Engine::new(0, None).unwrap();
+        engine.hk_mod_down = true;
+        engine.hk_chorded = true;
+        engine.hk_forwarded = true;
+        engine.hk_releases.insert(97, crate::controls::Action::SaveEject);
+        engine.handle(Input::Exit);
+        assert!(!engine.hk_mod_down && !engine.hk_chorded && !engine.hk_forwarded);
+        assert!(engine.hk_releases.is_empty(), "B's release is no hotkey in the next game");
+    }
+}
 
 #[cfg(test)]
 mod audio_and_refresh_parity_tests {

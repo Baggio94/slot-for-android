@@ -12,7 +12,8 @@ This changelog covers the public releases of slot. for Android, an Android port 
 - RetroArch folders: slot.'s own unchanged .state.auto resumed without decoding it again.
 - Shaders (slot-gfx program_cache.rs): linked programs kept on disk, so a game's shader is not compiled again at its next launch.
 - RomM: FinalBurn Neo's memory card and Geolith's NVRAM synced with the save; Neo Geo sets from RomM's Arcade platform.
-- Stable Android 3.2.1, versionCode 674. Signed ARM64 upgrade retaining existing package, signature and user data.
+- Controls (runtime.rs, #139): a changed hotkey's Save and Eject lets go of the Hotkey Button and its key (their releases come once the game is gone), so neither stays held into the next game.
+- Stable Android 3.2.1, versionCode 675. Signed ARM64 upgrade retaining existing package, signature and user data.
 
 ## v3.2.0 — 28 November 2026
 
