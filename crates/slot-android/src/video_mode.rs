@@ -186,6 +186,15 @@ pub fn screen_fits(platform: Platform, panel: (u32, u32)) -> bool {
     (panel / shape - 1.0).abs() < 0.01
 }
 
+/// Whether Screen Size is offered for this system on this panel: hidden
+/// only where the panel has the system's shape AND Integer is the very
+/// same picture (GBA on the KONKR, 4x). PICO-8 on the RG Rotate's 720x720:
+/// Integer is 6x with its edges cut, Original Ratio the whole screen, so
+/// both are offered (issue #140, Siham 2026-11-29).
+pub fn sizes_offered(platform: Platform, panel: (u32, u32)) -> bool {
+    !(screen_fits(platform, panel) && integer_is_ratio(platform, panel))
+}
+
 /// PokeMini's own LCD scale (1x..6x of 96x64) for this panel: the largest
 /// whose picture the panel then shows at a whole multiple, so its dot
 /// matrix stays even; 4x, PokeMini's default, when no scale does.
@@ -264,8 +273,15 @@ pub fn default_mode(platform: Platform, panel: (u32, u32)) -> VideoMode {
 pub fn game_default_mode(platform: Platform, panel: (u32, u32), square: bool,
     frame: (u32, u32)) -> VideoMode
 {
-    // PICO-8's 128x128 starts at Integer: every pixel the same size.
-    if platform == Platform::Pico8 { return VideoMode::Actual; }
+    // PICO-8's 128x128 starts at Integer: every pixel the same size. On a
+    // screen of its own shape where Integer isn't the whole screen (the RG
+    // Rotate: 6x, edges cut), at Original Ratio: the screen filled, nothing
+    // cut (issue #140, Siham 2026-11-29).
+    if platform == Platform::Pico8 {
+        return if screen_fits(platform, panel) && !integer_is_ratio(platform, panel) {
+            VideoMode::Aspect
+        } else { VideoMode::Actual };
+    }
     // Neo Geo games start at Original Ratio, the screen's full height
     // (Siham 2026-11-28).
     if !home_console(platform) || platform == Platform::NeoGeo { return VideoMode::Aspect; }
@@ -1006,10 +1022,12 @@ mod tests {
             ((1080, 1080), [A, A, A, A]),
         ] {
             assert_eq!(systems.map(|p| default_mode(p, panel)), expected, "{panel:?}");
-            // PICO-8 starts at Integer everywhere.
+            // PICO-8 starts at Integer, but at Original Ratio on a square
+            // screen Integer doesn't fill exactly.
             for p in Platform::ALL {
                 if !home_console(p) {
-                    assert_eq!(default_mode(p, panel), if p == Platform::Pico8 { I } else { A },
+                    let pico8 = if panel.0 == panel.1 && panel.0 % 128 != 0 { A } else { I };
+                    assert_eq!(default_mode(p, panel), if p == Platform::Pico8 { pico8 } else { A },
                         "{p:?} {panel:?}");
                 }
             }
@@ -1305,6 +1323,22 @@ mod tests {
         assert_eq!(Bezel::WsAuto.own(true), Some(Design::WonderSwanColor));
         assert_eq!(Bezel::WsColor.own(false), Some(Design::WonderSwanColor));
         assert_eq!(watomsk_fit(Bezel::None, Platform::Ngp, VideoMode::Aspect, kpa, home), None);
+    }
+
+    #[test]
+    fn screen_size_offered_unless_integer_is_the_whole_screen() {
+        // GBA on the KONKR: 4x is the whole 960x640, nothing to choose.
+        assert!(!sizes_offered(Platform::Gba, (960, 640)));
+        // PICO-8 on the RG Rotate: 6x with 4 pixels cut per edge, or the
+        // whole 720x720 (issue #140).
+        assert!(screen_fits(Platform::Pico8, (720, 720)));
+        assert!(sizes_offered(Platform::Pico8, (720, 720)));
+        assert_eq!(picture_rect(Platform::Pico8, VideoMode::Actual, (720, 720))[2], 768.0);
+        assert_eq!(picture_rect(Platform::Pico8, VideoMode::Aspect, (720, 720)), [0.0, 0.0, 720.0, 720.0]);
+        assert_eq!(default_mode(Platform::Pico8, (720, 720)), VideoMode::Aspect);
+        // PICO-8 on the KONKR keeps Integer, its sizes offered as before.
+        assert!(sizes_offered(Platform::Pico8, (960, 640)));
+        assert_eq!(default_mode(Platform::Pico8, (960, 640)), VideoMode::Actual);
     }
 
     #[test]

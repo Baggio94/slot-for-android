@@ -6888,8 +6888,9 @@ impl Engine {
     fn screen_rows_on(platform: Platform, panel: (u32,u32))-> &'static [usize] {
         let bezel=video_mode::bezel_offered(platform,panel);
         // A system whose shape the panel already has offers no Screen Size,
-        // in game as on its Settings page (Siham 2026-11-21).
-        let fits=video_mode::screen_fits(platform,panel);
+        // in game as on its Settings page (Siham 2026-11-21), when Integer
+        // is that whole screen too (issue #140, 2026-11-29).
+        let fits=!video_mode::sizes_offered(platform,panel);
         match (platform,bezel) {
             (Platform::Snes|Platform::Md|Platform::Ws|Platform::Lynx,false) if fits=>&[124],
             (Platform::Snes|Platform::Md|Platform::Ws|Platform::Lynx,true) if fits=>&[124,90],
@@ -6938,7 +6939,7 @@ impl Engine {
     }
     fn screen_keys_on(platform: Platform, panel: (u32,u32))-> &'static [usize] {
         let bezel=video_mode::bezel_offered(platform,panel);
-        let fits=video_mode::screen_fits(platform,panel);
+        let fits=!video_mode::sizes_offered(platform,panel);
         match (platform,bezel) {
             (Platform::Snes,false) if fits=>&[48],
             (Platform::Md,false) if fits=>&[49],
@@ -7185,7 +7186,7 @@ impl Engine {
         Self::system_rows_on(platform,panel_size())
     }
     fn system_rows_on(platform: Platform, panel: (u32,u32))-> &'static [usize] {
-        let fits=video_mode::screen_fits(platform,panel);
+        let fits=!video_mode::sizes_offered(platform,panel);
         let bezel=video_mode::bezel_offered(platform,panel);
         match (platform,fits,bezel) {
             (Platform::Gba,true,_)=>&[118,34,29],
@@ -7232,7 +7233,7 @@ impl Engine {
         Self::system_keys_on(platform,panel_size())
     }
     fn system_keys_on(platform: Platform, panel: (u32,u32))-> &'static [usize] {
-        let fits=video_mode::screen_fits(platform,panel);
+        let fits=!video_mode::sizes_offered(platform,panel);
         let bezel=video_mode::bezel_offered(platform,panel);
         match (platform,fits,bezel) {
             (Platform::Gba,true,_)=>&[29,0,22],
@@ -9203,7 +9204,7 @@ impl Engine {
                 | SHADER_NEOGEO_KEY | SHADER_PCE_KEY)
     }
     fn screen_page_sizes(&self) -> bool {
-        !video_mode::screen_fits(self.current_cart_platform(), panel_size())
+        video_mode::sizes_offered(self.current_cart_platform(), panel_size())
     }
 
     fn screen_panel(&self) -> bool {
