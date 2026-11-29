@@ -31,6 +31,9 @@ pub enum Failure {
     WrongCode,
     /// Internet: the relay could not be reached, or none is configured.
     NoRelay,
+    /// Same Wi-Fi: a host answered, but with another game file (another
+    /// dump, or a stale copy): never the same game for slot.
+    OtherFile,
 }
 
 /// Where the other console is looked for.
@@ -68,6 +71,7 @@ fn classify(err: &io::Error) -> Failure {
     match err.kind() {
         io::ErrorKind::Interrupted => Failure::Cancelled,
         io::ErrorKind::TimedOut => Failure::NobodyCame,
+        _ if err.to_string().contains(crate::link_lan::OTHER_GAME_FILE) => Failure::OtherFile,
         io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
             if err.to_string().contains("code") => Failure::WrongCode,
         _ if err.to_string().contains("relay") => Failure::NoRelay,
@@ -97,6 +101,8 @@ mod failure_classification_tests {
             Failure::IncompatiblePeer);
         assert_eq!(classify(&io::Error::new(io::ErrorKind::TimedOut, "wait")),
             Failure::NobodyCame);
+        assert_eq!(classify(&io::Error::other(crate::link_lan::OTHER_GAME_FILE)),
+            Failure::OtherFile);
         assert_eq!(classify(&io::Error::new(io::ErrorKind::ConnectionReset, "later")),
             Failure::PeerVanished);
         assert_eq!(classify(&io::Error::new(io::ErrorKind::NotFound, "no room has this code")),

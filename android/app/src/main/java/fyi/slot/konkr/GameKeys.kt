@@ -53,6 +53,28 @@ internal object GameKeys {
         return file
     }
 
+    /**
+     * A game now unzipped (Aladdin (USA).md where Aladdin (USA).zip was,
+     * 3.2.2) keeps what its .zip had: its file is copied, never moved, as
+     * the .zip may still be on the shelf. True when copied.
+     */
+    fun copyFromZip(dir: File, uri: String, suffix: String, new: File): Boolean {
+        val name = name(uri)
+        val dot = name.lastIndexOf('.')
+        if (dot <= name.lastIndexOf('/') || name.substring(dot + 1).equals("zip", ignoreCase = true)) return false
+        val zipped = File(dir, fnv(name.substring(0, dot) + ".zip") + suffix)
+        if (!zipped.isFile || new.exists()) return false
+        return try {
+            new.parentFile?.mkdirs()
+            val temp = File(new.parentFile, new.name + ".carry.tmp")
+            zipped.copyTo(temp, overwrite = true)
+            temp.renameTo(new).also { if (!it) temp.delete() }
+        } catch (error: Exception) {
+            warn("Couldn't take ${zipped.name} over", error)
+            false
+        }
+    }
+
     /** Copies `old` to `new` when only the old one exists, then keeps the
      *  old one as `<name>.carried` (never deleted, never carried twice). */
     fun carry(old: File, new: File) {

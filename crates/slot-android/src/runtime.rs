@@ -2169,6 +2169,7 @@ impl Engine {
             .unwrap_or_else(|| Settings::first_install_defaults_for_device(device));
         settings.own_bezels_by_room(size);
         settings.bezels_3_2_by_room(size);
+        settings.bezels_3_2_2_by_room(size);
         crate::settings::CoreExtras::store(&settings);
         // General's wallpaper too (a blur takes a moment): Default's mosaic
         // follows the shelf on screen, not known yet, and is made once the
@@ -4281,8 +4282,11 @@ impl Engine {
                         crate::multiplayer::Failure::PeerVanished => LinkFail::PeerVanished,
                         crate::multiplayer::Failure::WrongCode => LinkFail::WrongCode,
                         crate::multiplayer::Failure::NoRelay => LinkFail::Radio,
+                        crate::multiplayer::Failure::OtherFile => LinkFail::NobodyCame,
                     };
-                    let details = if reason == crate::multiplayer::Failure::IncompatiblePeer {
+                    let details = if reason == crate::multiplayer::Failure::OtherFile {
+                        "A host is waiting with another file of a game. Use the very same file on both consoles."
+                    } else if reason == crate::multiplayer::Failure::IncompatiblePeer {
                         "The other console refused. Use the same game, core and slot. version."
                     } else if internet {
                         match reason {

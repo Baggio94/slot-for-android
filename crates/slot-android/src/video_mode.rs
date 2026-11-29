@@ -543,10 +543,12 @@ pub fn own_place(aspect: f32, frame: (u32, u32), mode: VideoMode, panel: (u32, u
     let (pw, ph) = (panel.0.max(1) as f32, panel.1.max(1) as f32);
     let full = home_rect(VideoMode::Aspect, aspect, frame, panel, false, crop);
     let min = own_overlay::MIN_BAR * ph;
-    if full[3] >= ph - 0.5 && full[0] >= min {
+    // The rule holds for the picture shown (3.2.2): an Integer picture
+    // leaves room an Original Ratio one doesn't (the NGP on the RG Rotate).
+    if full[3] >= ph - 0.5 {
         let pic = home_rect(mode, aspect, frame, panel, false, crop);
         (pic[0] >= min).then_some((Place::Side, pic))
-    } else if full[2] >= pw - 0.5 && ph - full[3] >= min {
+    } else if full[2] >= pw - 0.5 {
         let pic = home_rect(mode, aspect, frame, panel, true, crop);
         (ph - pic[3] >= min).then_some((Place::Band, pic))
     } else {
@@ -573,15 +575,33 @@ fn own_aspects(platform: Platform) -> &'static [f32] {
 /// screen's height: its side bar or band at Original Ratio, the widest of
 /// its shapes; 0 where it has none.
 pub fn own_room(platform: Platform, panel: (u32, u32)) -> f32 {
+    own_room_in(platform, panel, &[VideoMode::Aspect])
+}
+
+/// The same room, for whichever of Original Ratio and Integer leaves the
+/// most (3.2.2: the NGP's band on the RG Rotate is an Integer one).
+pub fn own_room_shown(platform: Platform, panel: (u32, u32)) -> f32 {
+    own_room_in(platform, panel, &[VideoMode::Aspect, VideoMode::Actual])
+}
+
+fn own_room_in(platform: Platform, panel: (u32, u32), modes: &[VideoMode]) -> f32 {
     let (pw, ph) = (panel.0.max(1) as f32, panel.1.max(1) as f32);
-    own_aspects(platform).iter().filter_map(|&aspect| {
-        let (place, pic) = own_place(aspect, platform.picture(), VideoMode::Aspect, panel,
-            crop_limit(platform))?;
-        Some(match place {
-            Place::Side => pic[0] / ph,
-            Place::Band => (ph - pic[3]) / ph,
-        })
-    }).fold(0.0, f32::max).min(pw / ph)
+    own_aspects(platform).iter().flat_map(|&aspect|
+        modes.iter().filter_map(move |&mode| {
+            let (place, pic) = own_place(aspect, platform.picture(), mode, panel,
+                crop_limit(platform))?;
+            Some(match place {
+                Place::Side => pic[0] / ph,
+                Place::Band => (ph - pic[3]) / ph,
+            })
+        })).fold(0.0, f32::max).min(pw / ph)
+}
+
+/// Whether a 3.0 system's own overlay fits its Original Ratio picture on
+/// `panel` (before 3.2.2, the only one it was ever offered for).
+pub fn own_fits_original_ratio(platform: Platform, panel: (u32, u32)) -> bool {
+    own_aspects(platform).iter().any(|&aspect|
+        own_place(aspect, platform.picture(), VideoMode::Aspect, panel, crop_limit(platform)).is_some())
 }
 
 /// Under this share of the height the bars are thin: the overlay is there
@@ -692,7 +712,8 @@ pub fn bezel_offered(platform: Platform, panel: (u32, u32)) -> bool {
             || own_place(4.0 / 3.0, platform.picture(), VideoMode::Aspect, panel, crop_limit(platform)).is_some(),
         Platform::Gg | Platform::Ngp | Platform::Ws
         | Platform::Lynx | Platform::Pokemini => own_aspects(platform).iter().any(|&aspect|
-            own_place(aspect, platform.picture(), VideoMode::Aspect, panel, crop_limit(platform)).is_some()),
+            [VideoMode::Aspect, VideoMode::Actual].into_iter().any(|mode|
+                own_place(aspect, platform.picture(), mode, panel, crop_limit(platform)).is_some())),
         // PICO-8 always plays in Integer: bars of 8% beside that picture.
         Platform::Pico8 => own_place(1.0, platform.picture(), VideoMode::Actual, panel,
             crop_limit(platform)).is_some(),
@@ -1272,7 +1293,8 @@ mod tests {
         assert_eq!(pokemini_scale((1920, 1080)), 4);
         assert_eq!(pokemini_scale((640, 480)), 4);
         assert_eq!(pokemini_scale((720, 720)), 4);
-        assert!(!bezel_offered(Platform::Ngp, (720, 720)));
+        // The RG Rotate: its Integer picture leaves the band (3.2.2).
+        assert!(bezel_offered(Platform::Ngp, (720, 720)));
         // A Color game gets the Color overlay with AUTO; both stay choosable.
         let home = (160.0 / 152.0, (160, 152));
         let fit = watomsk_fit(Bezel::NgpAuto, Platform::Ngp, VideoMode::Aspect, kpa, home);
@@ -1318,6 +1340,27 @@ mod tests {
         assert!(!thin(Platform::Ngp, (1620, 1080)));
         assert!(!thin(Platform::Sms, (1920, 1080)));
         assert!(!thin(Platform::Pokemini, (1440, 1080)));
+    }
+
+    /// The 8% rule holds for the picture shown (3.2.2): the NGP's Integer
+    /// picture on the RG Rotate and the WonderSwan's on the KPA leave a band
+    /// their Original Ratio picture doesn't.
+    #[test]
+    fn own_overlays_follow_the_picture_shown() {
+        let ngp = (160.0 / 152.0, Platform::Ngp.picture());
+        let rotate = (720, 720);
+        assert_eq!(own_place(ngp.0, ngp.1, VideoMode::Aspect, rotate, 4.0), None);
+        assert_eq!(own_place(ngp.0, ngp.1, VideoMode::Actual, rotate, 4.0),
+            Some((Place::Band, [40.0, 0.0, 640.0, 608.0])));
+        assert!(bezel_offered(Platform::Ngp, rotate));
+        assert!(!own_fits_original_ratio(Platform::Ngp, rotate));
+        assert!(own_room_shown(Platform::Ngp, rotate) >= OWN_ROOM_ON);
+        let ws = (224.0 / 144.0, Platform::Ws.picture());
+        assert_eq!(own_place(ws.0, ws.1, VideoMode::Aspect, (960, 640), 4.0), None);
+        assert_eq!(own_place(ws.0, ws.1, VideoMode::Actual, (960, 640), 4.0),
+            Some((Place::Band, [32.0, 0.0, 896.0, 576.0])));
+        // Still nothing in Stretch, nor where no picture leaves 8%.
+        assert_eq!(own_place(ngp.0, ngp.1, VideoMode::Stretch, rotate, 4.0), None);
     }
 }
 

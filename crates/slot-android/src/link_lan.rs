@@ -224,6 +224,10 @@ fn answer(wire: &mut dyn Wire, info: &HostInfo, stop: &AtomicBool) {
 /// Hosts are tried in the order they answered. One that does not take the connection is left
 /// alone for a moment and then tried again, since it may only have been slow to listen; the
 /// others are not held up for it.
+/// The error `find` ends with when the only hosts it heard wait with
+/// another game file.
+pub const OTHER_GAME_FILE: &str = "only hosts waiting with another game file answered";
+
 pub fn find<T>(
     wire: &mut dyn Wire,
     game: &str,
@@ -239,6 +243,9 @@ pub fn find<T>(
     // Otherwise a genuine ROM/core/BIOS mismatch falsely becomes "Nobody
     // Came" when the mDNS lookup times out.
     let mut greeting_refused = false;
+    // A host waiting with another game file (3.2.2): said so, instead of
+    // "Nobody arrived", when no host of this one answers.
+    let mut other_game = false;
     loop {
         if cancel.is_cancelled() {
             return Err(io::Error::new(
@@ -251,6 +258,8 @@ pub fn find<T>(
             return if greeting_refused {
                 Err(io::Error::new(io::ErrorKind::InvalidData,
                     "an advertised host rejected the KMLB/2 game/core/BIOS identity"))
+            } else if other_game {
+                Err(io::Error::other(OTHER_GAME_FILE))
             } else {
                 Err(io::Error::new(io::ErrorKind::TimedOut,
                     "no host answered on this network"))
@@ -265,6 +274,7 @@ pub fn find<T>(
         };
         for host in link_mdns::hosts(&p) {
             if host.game != game {
+                other_game = true;
                 continue;
             }
             let now = Instant::now();
@@ -431,6 +441,18 @@ mod tests {
             },
         ).unwrap();
         assert_eq!(peer.ip().octets()[3], 6);
+    }
+
+    #[test]
+    fn only_another_game_file_heard_is_said_so() {
+        let (mut wire, _) = fake(vec![host(7211, 5, "2GQ7")]);
+        let err = find(&mut wire, "2K7J", &Cancel::new(), Duration::from_millis(90),
+            |_| -> io::Result<()> { panic!("another game's host is never tried") }).unwrap_err();
+        assert_eq!(err.to_string(), OTHER_GAME_FILE);
+        let (mut wire, _) = fake(vec![]);
+        let err = find(&mut wire, "2K7J", &Cancel::new(), Duration::from_millis(90),
+            |_| -> io::Result<()> { Ok(()) }).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]

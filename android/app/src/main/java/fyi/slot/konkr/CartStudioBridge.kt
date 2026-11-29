@@ -10,8 +10,11 @@ import java.io.File
 internal object CartStudioBridge {
     fun key(uri: String): String = GameKeys.key(uri)
 
-    private fun profile(context: Context, uri: String): File =
-        GameKeys.file(File(context.filesDir, "Studio"), uri, ".shell")
+    private fun profile(context: Context, uri: String): File {
+        val dir = File(context.filesDir, "Studio")
+        // An unzipped game keeps its .zip's Cart Studio shell (3.2.2).
+        return GameKeys.file(dir, uri, ".shell").also { GameKeys.copyFromZip(dir, uri, ".shell", it) }
+    }
 
     fun savedShell(context: Context, uri: String): String? {
         val file = profile(context, uri)

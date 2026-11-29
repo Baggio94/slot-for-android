@@ -1813,6 +1813,8 @@ class MainActivity : Activity() {
         taskIndicators = SlotShelfTaskIndicators(this, frame)
         libraryRefreshIndicator = taskIndicators.library
         autoLabelIndicator = taskIndicators.labels
+        // A game now unzipped shows its .zip's label at once (3.2.2).
+        CartLabelPaths.carried = { uri -> autoLabelUpdates.add(uri) }
         // There is no Android status view: the native Slot renderer owns all
         // shelf messages and controller hints, even during ROM rescanning.
         performanceHud = TextView(this).apply {
@@ -2737,6 +2739,10 @@ class MainActivity : Activity() {
                 // opened again to learn its type (3.2 perf): its type was
                 // noted beside the cache the first time.
                 val romDir = File(cacheDir, "rom-cache")
+                // A copy made from another version of the file is dropped
+                // first (3.2.2), its noted type with it.
+                val sourceStamp = if (splore) null else RomCacheStamp.of(this@MainActivity, uri)
+                RomCacheStamp.dropStale(romDir, GameKeys.digest(rawUri), sourceStamp)
                 val zipNote = File(romDir, GameKeys.digest(rawUri) + ".type")
                 val noted = if (!splore && !neoGeoSet && RomSource.isContainer(name)) try {
                     zipNote.takeIf { it.isFile }?.readText()?.trim()?.takeIf {
@@ -2805,6 +2811,7 @@ class MainActivity : Activity() {
                         check(temp.renameTo(target)) { "Cannot cache ROM" }
                     } finally { temp.delete() }
                 }
+                if (target.isFile) RomCacheStamp.write(dir, digest, sourceStamp)
                 RomWarmCache.launching.compareAndSet(rawUri, null)
                 RomWarmCache.played(target)
                 step = "saves"
