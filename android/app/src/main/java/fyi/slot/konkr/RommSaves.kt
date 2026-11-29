@@ -13,8 +13,9 @@ import java.util.Locale
  * and a newer one from the server comes back before the game starts, so the
  * same progress follows them on every handheld and in RomM's other clients.
  *
- * Only the in-game save (.srm, or .eeprom and .eep for the Lynx and the Pokemon mini); the
- * resume state has its own sync, RommStates (3.0).
+ * Only the in-game save (.srm, or .eeprom and .eep for the Lynx and the Pokemon mini), with
+ * the files a core keeps beside it (3.2.1: FinalBurn Neo's memory card, Geolith's MVS
+ * NVRAM and cartridge RAM); the resume state has its own sync, RommStates (3.0).
  * Off by default. What slot. last exchanged with the server is remembered
  * per game (the server's save and the save's fingerprint), so:
  *  - the server changed, the handheld didn't: the server's save comes in;
@@ -48,7 +49,12 @@ internal object RommSaves {
 
     /** What the server's save was at the last exchange, and ours then. */
     internal data class Record(val romId: Long, val saveId: Long, val serverStamp: String, val sha1: String,
-                               val rtcSha1: String = "")
+                               val rtcSha1: String = "",
+                               val companions: Map<String, Companion> = emptyMap())
+
+    /** A file beside the save (Systems.saveCompanions), as last exchanged:
+     *  its fingerprint here and the server's date for it. */
+    internal data class Companion(val sha1: String, val serverStamp: String)
 
     private fun recordFile(context: Context, target: RetroArchStorage.Target): File =
         File(File(context.filesDir, "RommSync"),
@@ -62,16 +68,29 @@ internal object RommSaves {
 
     private fun record(context: Context, target: RetroArchStorage.Target): Record? = try {
         val json = JSONObject(recordFile(context, target).readText(Charsets.UTF_8))
+        val companions = HashMap<String, Companion>()
+        json.optJSONObject("companions")?.let { all ->
+            for (name in all.keys()) {
+                val one = all.optJSONObject(name) ?: continue
+                companions[name] = Companion(one.optString("sha1"), one.optString("stamp"))
+            }
+        }
         Record(json.getLong("rom"), json.getLong("save"), json.getString("stamp"), json.getString("sha1"),
-            json.optString("rtc"))
+            json.optString("rtc"), companions)
     } catch (_: Exception) { null }
 
-    private fun keep(context: Context, target: RetroArchStorage.Target, record: Record) {
+    /** [companions] null: the ones last kept stay as they were. */
+    private fun keep(context: Context, target: RetroArchStorage.Target, record: Record,
+                     companions: Map<String, Companion>? = null) {
         val file = recordFile(context, target)
         file.parentFile?.mkdirs()
+        val beside = companions ?: record(context, target)?.companions.orEmpty()
+        val json = JSONObject()
+        for ((name, one) in beside) json.put(name, JSONObject().put("sha1", one.sha1).put("stamp", one.serverStamp))
         val temp = File(file.parentFile, file.name + ".tmp")
         temp.writeText(JSONObject().put("rom", record.romId).put("save", record.saveId)
             .put("stamp", record.serverStamp).put("sha1", record.sha1).put("rtc", record.rtcSha1)
+            .put("companions", json)
             .toString(), Charsets.UTF_8)
         if (!temp.renameTo(file)) temp.delete()
     }
@@ -128,7 +147,11 @@ internal object RommSaves {
         val platform = platformOf(target) ?: return Outcome(null)
         val started = System.nanoTime()
         return try {
-            Romm.within(LAUNCH_BUDGET_MS) { checkServer(context, target, platform, ask, askDeletedElsewhere) }.also {
+            Romm.within(LAUNCH_BUDGET_MS) {
+                checkServer(context, target, platform, ask, askDeletedElsewhere).let { outcome ->
+                    companionsIn(context, target, platform, outcome)
+                }
+            }.also {
                 uncheckedFile(context, target).delete()
             }
         } catch (error: Romm.SignedOut) {
@@ -166,7 +189,7 @@ internal object RommSaves {
                 // 2026-11-19); kept, it goes up again after the game.
                 if (kept != null && kept.saveId > 0 && local != null) {
                     val delete = askDeletedElsewhere()
-                    keep(context, target, Record(romId, DELETED, "", ""))
+                    keep(context, target, Record(romId, DELETED, "", ""), emptyMap())
                     SlotLog.i(TAG, "RomM: ${target.stem}'s save was deleted on another handheld; " +
                         if (delete) "deleted here too" else "kept here")
                     return Outcome(null, deleteHere = delete)
@@ -232,25 +255,33 @@ internal object RommSaves {
             Romm.deleteSaves(context, ours.map { it.id })
             // What stays on the server (another client's) is "unchanged".
             val left = newest(saves - ours.toSet(), target)?.takeUnless { isOurs(it, target) }
-            keep(context, target, Record(romId, DELETED, left?.updatedAt.orEmpty(), ""))
+            keep(context, target, Record(romId, DELETED, left?.updatedAt.orEmpty(), ""), emptyMap())
             SlotLog.i(TAG, "RomM: ${ours.size} save(s) of ${target.stem} deleted")
         } catch (error: Exception) {
             SlotLog.w(TAG, "RomM save deletion waits", error)
-            keep(context, target, Record(kept?.romId ?: 0L, DELETE_PENDING, kept?.serverStamp.orEmpty(), ""))
+            keep(context, target, Record(kept?.romId ?: 0L, DELETE_PENDING, kept?.serverStamp.orEmpty(), ""), emptyMap())
         }
     }
 
-    /** After a save in slot.: sends it when changed. Only a completed upload
-     *  calls [onUploaded]; unchanged, deferred and failed saves never confirm. */
+    /** After a save in slot.: sends it when changed, and the files beside
+     *  it that changed. Only a completed upload of the save calls
+     *  [onUploaded]; unchanged, deferred and failed saves never confirm. */
     fun afterSave(context: Context, target: RetroArchStorage.Target,
                   onUploaded: () -> Unit = {}): String? {
         if (!enabled(context) || !Romm.signedIn(context)) return null
         val platform = platformOf(target) ?: return null
-        val local = target.saveLocal.takeIf { it.isFile }?.readBytes() ?: return null
-        val localSha = sha1(local)
+        val local = target.saveLocal.takeIf { it.isFile }?.readBytes()
+        val beside = target.companions.mapNotNull { (name, file) ->
+            file.takeIf { it.isFile }?.readBytes()?.takeIf { it.isNotEmpty() }?.let { name to it }
+        }
+        // Geolith on an MVS keeps only its .nv: that goes up on its own.
+        if (local == null && beside.isEmpty()) return null
+        val localSha = local?.let(::sha1)
         return try {
             val kept = record(context, target)
-            if (kept != null && kept.sha1 == localSha) return null
+            val besideChanged = beside.filter { (name, bytes) -> kept?.companions?.get(name)?.sha1 != sha1(bytes) }
+            val saveChanged = local != null && (kept == null || kept.sha1 != localSha)
+            if (!saveChanged && besideChanged.isEmpty()) return null
             // A deletion the server hasn't taken yet goes first.
             if (kept?.saveId == DELETE_PENDING) {
                 deleted(context, target)
@@ -262,17 +293,38 @@ internal object RommSaves {
                 // The launch didn't reach the server: send only over what
                 // slot. last saw there. A save another handheld sent since
                 // stays, and the next launch asks which to keep.
-                val server = newest(Romm.saves(context, romId), target)
-                if (server != null && (kept == null || server.updatedAt != kept.serverStamp)) {
+                val saves = Romm.saves(context, romId)
+                val server = newest(saves, target)
+                val besideMoved = target.companions.any { (name, _) ->
+                    val there = newestNamed(saves, target, name) ?: return@any false
+                    there.updatedAt != kept?.companions?.get(name)?.serverStamp
+                }
+                if ((server != null && (kept == null || server.updatedAt != kept.serverStamp)) || besideMoved) {
                     SlotLog.i(TAG, "RomM: the server's save of ${target.stem} changed while slot. couldn't " +
                         "check it; not sent, the next launch asks")
                     return null
                 }
                 unchecked.delete()
             }
-            val sent = Romm.uploadSave(context, romId, emulator(target), target.saveName, local)
-            keep(context, target, Record(romId, sent.id, sent.updatedAt, localSha, sendRtc(context, target, romId, kept)))
-            onUploaded()
+            val companions = HashMap(kept?.companions.orEmpty())
+            for ((name, bytes) in besideChanged) {
+                try {
+                    val up = Romm.uploadSave(context, romId, emulator(target), name, bytes)
+                    companions[name] = Companion(sha1(bytes), up.updatedAt)
+                } catch (error: Romm.SignedOut) {
+                    throw error
+                } catch (error: Exception) {
+                    SlotLog.w(TAG, "RomM: ${target.stem}'s $name not sent", error)
+                }
+            }
+            if (saveChanged && local != null) {
+                val sent = Romm.uploadSave(context, romId, emulator(target), target.saveName, local)
+                keep(context, target, Record(romId, sent.id, sent.updatedAt, localSha.orEmpty(),
+                    sendRtc(context, target, romId, kept)), companions)
+                onUploaded()
+            } else {
+                keep(context, target, kept?.copy(romId = romId) ?: Record(romId, 0L, "", ""), companions)
+            }
             null
         } catch (error: Romm.SignedOut) {
             "Signed out of RomM: this save wasn't sent."
@@ -282,6 +334,70 @@ internal object RommSaves {
             if (error.message?.contains("can't keep saves") == true) "This RomM account can't keep saves."
             else null
         }
+    }
+
+    /**
+     * Before a game starts, after its save (3.2.1): the files the core keeps
+     * beside it. With the server's save brought in, the server's come with
+     * it; with this handheld's kept over the server's, these stay too.
+     * Otherwise each one on its own, as the save: the server's newer one
+     * comes in when this handheld's didn't change since the last exchange;
+     * when both changed, this handheld's stays (it goes up after the game)
+     * and the server's is kept beside it (.romm).
+     */
+    private fun companionsIn(context: Context, target: RetroArchStorage.Target, platform: String,
+                             outcome: Outcome): Outcome {
+        if (target.companions.isEmpty() || outcome.deleteHere || outcome.pick == Pick.KEPT_HANDHELD) return outcome
+        val kept = record(context, target)
+        if (kept?.saveId == DELETE_PENDING) return outcome
+        val romId = kept?.romId?.takeIf { it > 0 } ?: Romm.romIdFor(context, platform, target.stem) ?: return outcome
+        val saves = Romm.saves(context, romId)
+        val companions = HashMap(kept?.companions.orEmpty())
+        var brought = false
+        var broughtAt = ""
+        for ((name, local) in target.companions) {
+            val server = newestNamed(saves, target, name) ?: continue
+            val last = kept?.companions?.get(name)
+            if (outcome.pick != Pick.BROUGHT && last?.serverStamp == server.updatedAt) continue
+            val bytes = Romm.downloadSave(context, server)
+            if (bytes.isEmpty()) continue
+            val serverSha = sha1(bytes)
+            val here = local.takeIf { it.isFile }?.readBytes()
+            val hereSha = here?.let(::sha1)
+            if (hereSha == serverSha) {
+                companions[name] = Companion(serverSha, server.updatedAt)
+                continue
+            }
+            val handheldChanged = here != null && (last == null || last.sha1 != hereSha)
+            if (outcome.pick == Pick.BROUGHT || !handheldChanged) {
+                if (here != null) File(local.parentFile, local.name + ".before-romm").writeBytes(here)
+                RetroArchStorage.stage(local, bytes)
+                companions[name] = Companion(serverSha, server.updatedAt)
+                brought = true
+                if (server.updatedAt > broughtAt) broughtAt = server.updatedAt
+            } else {
+                File(local.parentFile, local.name + ".romm").writeBytes(bytes)
+                companions[name] = Companion("", server.updatedAt)
+            }
+        }
+        if (brought && outcome.pick != Pick.BROUGHT) {
+            // The game starts from these, not from slot.'s older save state.
+            RetroArchStorage.markFolderSave(context.filesDir, target.saveCore, target.stem)
+            RetroArchStorage.applyFolderSaveMark(context.filesDir, target.saveCore, target.stem,
+                target.romIdentity, target.core)
+        }
+        keep(context, target, kept?.copy(romId = romId) ?: Record(romId, 0L, "", ""), companions)
+        // Geolith on an MVS has only its .nv: that is the save brought in.
+        return if (brought && outcome.pick != Pick.BROUGHT) Outcome(outcome.message ?: "Save brought in from RomM.",
+            outcome.deleteHere, Pick.BROUGHT, outcome.serverAt.ifEmpty { broughtAt }) else outcome
+    }
+
+    /** The server's newest file of this name from slot.'s core, else from
+     *  another client. */
+    internal fun newestNamed(saves: List<Romm.ServerSave>, target: RetroArchStorage.Target,
+                             name: String): Romm.ServerSave? {
+        val named = saves.filter { it.fileName.equals(name, ignoreCase = true) }
+        return (named.filter { isOurs(it, target) }.ifEmpty { named }).maxByOrNull { it.updatedAt }
     }
 
     /** The game's clock after its save, when it changed; its fingerprint. */

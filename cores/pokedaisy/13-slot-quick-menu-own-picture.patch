@@ -1,0 +1,168 @@
+slot. for Android: the quick menu as its own picture (PD_ENV_SET_HUD), as the field HUD.
+- The game stays at the canvas it plays at under the menu: the frontend's shader stays on it, only the companion
+  tells SLOT_ENV_MENU.
+- The menu at the companion's size, at its whole scale on the panel: a small canvas (a GBA on the RG Rotate's 720x720,
+  240x240) no longer cuts GRID's top row or squeezes the RING into overlapping tiles.
+- Touch over the menu read in its own picture's pixels.
+Any other frontend (no PD_ENV_SET_HUD) draws the menu into the picture as before.
+
+diff --git a/libretro/pd_libretro.c b/libretro/pd_libretro.c
+index d536cbf..e8c9059 100644
+--- a/libretro/pd_libretro.c
++++ b/libretro/pd_libretro.c
+@@ -807,6 +807,12 @@ static bool hudFocus, hudShown;
+ /* The frontend draws the field HUD itself (PD_ENV_SET_HUD): a ZOOM step's canvas is scaled to the window, and a HUD
+  * blended into it would be resampled with the picture, soft at 1x and sharp only at 2x. */
+ static bool hudHost, hudNativeOn;
++/* slot.: the quick menu as its own picture (PD_ENV_SET_HUD), at the companion's size on the panel, over the game's
++ * picture at the canvas it plays at: the frontend's shader stays on the game behind it, the menu stays sharp, and a
++ * small canvas (a GBA on a square 720x720 screen: 240x240) no longer cuts GRID's top row or squeezes the RING. */
++static bool quick_layer(void) { return hudHost && panelW > 0 && panelH > 0 && menuW > 0 && menuH > 0; }
++static bool quickShown; // slot.: this frame's quick menu goes to the frontend as its own picture
++static int quickShownW, quickShownH;
+ static int hudNativePct; // SIZE the picture goes over the box for: 100 the whole box, 50 its four corners
+ static uint32_t *hudPixels;
+ static uint32_t hudDrawnKey;
+@@ -1336,7 +1342,7 @@ static void choose_canvas(void) {
+ 
+ /* Keep GBA Quick Menu on the selected gameplay canvas. Companion has its own layout. */
+ static int want_canvas(void) {
+-  if (companion || (quickOpen && !PD_BE_IS_GBA()))
++  if (companion || (quickOpen && !PD_BE_IS_GBA() && !quick_layer()))
+     return CANVAS_MENU;
+   if (settings.aspect == PD_ASPECT_ORIGINAL)
+     return PD_BE_IS_GBA() ? CANVAS_EXPAND : CANVAS_ZOOM;
+@@ -1412,7 +1418,7 @@ static void canvas_update(bool notify) {
+   int w = menuW, h = menuH, scale = 1;
+   unsigned fw = gameW ? gameW : (unsigned)baseGW, fh = gameH ? gameH : (unsigned)baseGH;
+   const bool original = settings.aspect == PD_ASPECT_ORIGINAL || (wideSupported && !wideSeen && !introExpand);
+-  if (!companion && original && fw && fh && (PD_BE_IS_GBA() || !quickOpen)) {
++  if (!companion && original && fw && fh && (PD_BE_IS_GBA() || !quickOpen || quick_layer())) {
+     w = (int)fw;
+     h = (int)fh;
+   } else if (panelW) {
+@@ -1430,7 +1436,8 @@ static void canvas_update(bool notify) {
+     int s2 = panelW / (2 * w) < panelH / (2 * h) ? panelW / (2 * w) : panelH / (2 * h);
+     shrinks = 2 * s2 < s1;
+   }
+-  if (PD_BE_IS_GBA() && !companion && quickOpen && !shrinks && (w < 320 || h < 240) && w <= CWMAX / 2 && h <= CHMAX / 2) {
++  if (PD_BE_IS_GBA() && !companion && quickOpen && !quick_layer() && !shrinks && (w < 320 || h < 240) &&
++      w <= CWMAX / 2 && h <= CHMAX / 2) {
+     scale = 2;
+     w *= scale;
+     h *= scale;
+@@ -1905,6 +1912,11 @@ static int touchX, touchY, touchX0, touchY0;
+  * EXPAND's 512x384 and ORIGINAL's 480x320 at 341x256 and 341x227, spread over the canvas by blend_overlay_area. An
+  * unknown panel (no pokedaisy_panel) draws it 1:1. */
+ static void quick_size(int *w, int *h) {
++  if (quick_layer()) { // slot.: its own picture, the companion's size
++    *w = menuW;
++    *h = menuH;
++    return;
++  }
+   *w = CW;
+   *h = CH;
+   if (!PD_BE_IS_GBA() || !panelW || !panelH || menuW <= 0 || menuH <= 0)
+@@ -1922,6 +1934,23 @@ static void quick_size(int *w, int *h) {
+ }
+ static int quick_width(void) { int w, h; quick_size(&w, &h); return w; }
+ static int quick_height(void) { int w, h; quick_size(&w, &h); return h; }
++/* slot.: the quick menu's box over the canvas (canvas pixels, PD_ENV_SET_HUD's x y w h): the panel at the menu's whole
++ * scale, centred, as the frontend shows the canvas (as large as it fits). Without its own picture, the whole canvas. */
++static void quick_area(int a[4]) {
++  a[0] = a[1] = 0;
++  a[2] = CW;
++  a[3] = CH;
++  if (!quick_layer() || CW <= 0 || CH <= 0)
++    return;
++  const double fit = (double)panelW / CW < (double)panelH / CH ? (double)panelW / CW : (double)panelH / CH;
++  int s = panelW / menuW < panelH / menuH ? panelW / menuW : panelH / menuH;
++  if (s < 1)
++    s = 1;
++  a[2] = (int)lround(menuW * s / fit);
++  a[3] = (int)lround(menuH * s / fit);
++  a[0] = (CW - a[2]) / 2;
++  a[1] = (CH - a[3]) / 2;
++}
+ 
+ static void touch_poll(void) {
+   touchWas = touchDown;
+@@ -2084,7 +2113,9 @@ RETRO_API void retro_run(void) {
+   // A tap on the quick menu: a tile (or a FLY / REPEL list row) is picked as A picks it; outside, the list or the menu
+   // closes as B. On the field, a tap that starts and ends on one HUD part presses it; the game picture itself does nothing.
+   if (touch_tapped() && quickOpen && !companion) {
+-    const int x = touchX * quick_width() / CW, y = touchY * quick_height() / CH;
++    int qa[4];
++    quick_area(qa);
++    const int x = (touchX - qa[0]) * quick_width() / qa[2], y = (touchY - qa[1]) * quick_height() / qa[3];
+     int i = (flyList || repelList) ? quick_list_hit(x, y) : quick_hit(x, y);
+     if (i >= 0) {
+       if (flyList)
+@@ -2805,6 +2836,7 @@ RETRO_API void retro_run(void) {
+   }
+   PF_T(td0);
+   hudNativeOn = false; // the companion or the quick menu has the picture, not the HUD
++  quickShown = false;
+   if (companion) {
+     pd_ui_update(&ui, &snap);
+     ui.focusId = focusId;
+@@ -2841,7 +2873,10 @@ RETRO_API void retro_run(void) {
+   } else if (quickOpen && ovPixels) {
+     // slot.: the paused game at the size it was shown, whatever the menu's canvas. The quick menu's canvas is larger
+     // than the game's (its icons and text sharp): drawn 1:1 in it, the picture shrank to its middle.
+-    if (wideReady && settings.aspect != PD_ASPECT_ORIGINAL)
++    // With the menu as its own picture the canvas is the game's: the game as it was on screen.
++    if (quick_layer())
++      draw_game();
++    else if (wideReady && settings.aspect != PD_ASPECT_ORIGINAL)
+       draw_wide_quick_background();
+     else
+       draw_game_quick_background();
+@@ -2854,7 +2889,12 @@ RETRO_API void retro_run(void) {
+       quick_list_draw(&qc, flyList ? "FLY" : "REPEL", rows, flyList ? flyT.count : repelKindCount, flyList ? flySel : repelSel, settings.hudLook);
+     else
+       drawn = quick_draw(&qc, &game, quick, quickN, quickSel, settings.hudLook);
+-    if (drawn) {
++    quickShown = drawn && quick_layer();
++    if (quickShown) {
++      quick_finish(&qc);
++      quickShownW = qc.w;
++      quickShownH = qc.h;
++    } else if (drawn) {
+       quick_finish(&qc);
+       if (qc.w == CW && qc.h == CH)
+         blend_overlay(ovPixels, qc.w, qc.h, 1, 0, 0);
+@@ -2902,18 +2942,31 @@ RETRO_API void retro_run(void) {
+       hud.h = CH;
+       hud.pct = hudNativePct;
+       hud.active = 1;
++    } else if (quickShown) { // slot.: the quick menu, sharp over the game's picture
++      int qa[4];
++      quick_area(qa);
++      hud.pixels = ovPixels;
++      hud.src_w = quickShownW;
++      hud.src_h = quickShownH;
++      hud.x = qa[0];
++      hud.y = qa[1];
++      hud.w = qa[2];
++      hud.h = qa[3];
++      hud.pct = 100;
++      hud.active = 1;
+     }
+     realEnv(PD_ENV_SET_HUD, &hud);
+   }
+   {
+-    const int menu = companion || quickOpen;
++    // slot.: the quick menu as its own picture leaves the game's look on (its shader): only the companion is a menu.
++    const int menu = companion || (quickOpen && !quick_layer());
+     if (menu != slotMenuSent && realEnv) {
+       bool on = menu;
+       realEnv(SLOT_ENV_MENU, &on);
+       slotMenuSent = menu;
+     }
+   }
+-  ccFrame = !companion && !quickOpen;
++  ccFrame = !companion && (!quickOpen || quick_layer());
+   present();
+   haveGameFrame = !companion && !quickOpen && !hudFocus;
+   PF_T(td2);

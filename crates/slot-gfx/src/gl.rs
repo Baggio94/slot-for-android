@@ -12,6 +12,10 @@ pub fn load(surface: &dyn Surface) {
             .to_string_lossy()
             .starts_with("OpenGL ES");
     ES.store(es, Ordering::Relaxed);
+    if !version.is_null() {
+        let version = unsafe { std::ffi::CStr::from_ptr(version as *const std::ffi::c_char) }.to_string_lossy();
+        crate::program_cache::on_load(&version);
+    }
 }
 
 pub fn es() -> bool {
@@ -45,6 +49,10 @@ fn shader(kind: gl::types::GLenum, src: &str) -> Result<gl::types::GLuint, GfxEr
 }
 
 pub fn program(vert: &str, frag: &str) -> Result<gl::types::GLuint, GfxError> {
+    let kept = crate::program_cache::key(vert, frag);
+    if let Some(p) = kept.as_ref().and_then(crate::program_cache::load) {
+        return Ok(p);
+    }
     let vs = shader(gl::VERTEX_SHADER, vert)?;
     let fs = match shader(gl::FRAGMENT_SHADER, frag) {
         Ok(fs) => fs,
@@ -60,6 +68,7 @@ pub fn program(vert: &str, frag: &str) -> Result<gl::types::GLuint, GfxError> {
         if let Ok(pos) = CString::new("a_pos") {
             gl::BindAttribLocation(p, crate::quad::POS_LOCATION, pos.as_ptr());
         }
+        if kept.is_some() { crate::program_cache::retrievable(p); }
         gl::LinkProgram(p);
         gl::DeleteShader(vs);
         gl::DeleteShader(fs);
@@ -70,6 +79,7 @@ pub fn program(vert: &str, frag: &str) -> Result<gl::types::GLuint, GfxError> {
             gl::DeleteProgram(p);
             return Err(GfxError::Shader(log));
         }
+        if let Some(key) = kept { crate::program_cache::keep(key, p); }
         Ok(p)
     }
 }

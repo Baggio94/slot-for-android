@@ -838,8 +838,10 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeConfigure(
 ) {
     RPC_DEFAULT_RESPONSIVE.store(is_retroid_pocket_classic != 0, Ordering::Release);
     if let (Ok(root), Ok(libraries)) = (env.get_string(&root), env.get_string(&libraries)) {
+        let root = PathBuf::from(root.to_string_lossy().as_ref());
+        slot_gfx::set_program_cache(root.join("Cache").join("shader-programs"));
         *PATHS.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some((PathBuf::from(root.to_string_lossy().as_ref()), PathBuf::from(libraries.to_string_lossy().as_ref())));
+            Some((root, PathBuf::from(libraries.to_string_lossy().as_ref())));
     }
 }
 

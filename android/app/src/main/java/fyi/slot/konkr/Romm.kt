@@ -56,8 +56,9 @@ internal object Romm {
         data class Failed(val message: String) : Result
     }
 
-    /** A system of the server that slot. plays. */
-    class Console(val id: Int, val slug: String, val platform: String)
+    /** A system of the server that slot. plays. [arcade]: RomM's Arcade
+     *  platform, whose Neo Geo sets are slot.'s Neo Geo games (3.2.1). */
+    class Console(val id: Int, val slug: String, val platform: String, val arcade: Boolean = false)
 
     class Game(val id: Long, val platform: String, val slug: String, val file: String,
                val title: String, val size: Long, val crc: String,
@@ -65,6 +66,18 @@ internal object Romm {
 
     /** RomM's platform slugs (IGDB's) for the six systems slot. plays. */
     internal fun platformOf(slug: String): String? = Systems.platformForRommSlug(slug)
+
+    /** RomM's arcade platforms (its Arcade slug, or a server folder named as
+     *  the arcade folders the scan knows): only their Neo Geo sets play here. */
+    internal fun isArcade(slug: String): Boolean =
+        slug.lowercase(Locale.ROOT) in RomLibrary.NEOGEO_ARCADE_DIRECTORIES
+
+    /** An arcade platform's game that is a Neo Geo set FinalBurn Neo knows,
+     *  as an arcade folder on the handheld takes it (RomLibrary). */
+    internal fun isNeoGeoSet(file: String, known: (String) -> Boolean): Boolean {
+        val extension = file.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return extension in setOf("zip", "neo") && !Systems.isNeoGeoBios(file) && known(file)
+    }
 
     /** ROM folder names for a RomM system, ES-DE's first: an existing one is
      *  used, else the first is created. */
@@ -409,9 +422,12 @@ internal object Romm {
         return (0 until list.length()).mapNotNull { i ->
             val p = list.optJSONObject(i) ?: return@mapNotNull null
             val slug = p.optString("slug")
-            val platform = platformOf(slug) ?: platformOf(p.optString("fs_slug")) ?: return@mapNotNull null
+            val fsSlug = p.optString("fs_slug")
+            val known = platformOf(slug) ?: platformOf(fsSlug)
+            val arcade = known == null && (isArcade(slug) || isArcade(fsSlug))
+            val platform = known ?: Systems.NEOGEO.takeIf { arcade } ?: return@mapNotNull null
             if (p.optInt("rom_count", 1) == 0) return@mapNotNull null
-            Console(p.optInt("id"), slug.ifBlank { p.optString("fs_slug") }, platform)
+            Console(p.optInt("id"), slug.ifBlank { fsSlug }, platform, arcade)
         }
     }
 
@@ -435,6 +451,7 @@ internal object Romm {
      *  systems at once) ran the RG Rotate out of memory (beta42, 2026-11-19). */
     fun games(context: Context, system: Console, counted: (Int) -> Unit = {}): List<Game> {
         val games = ArrayList<Game>()
+        val read = ArrayList<Game>()
         var offset = 0
         while (true) {
             // platform_ids for RomM 4.4 and later, platform_id before: an
@@ -442,7 +459,18 @@ internal object Romm {
             val page = authorizedJson(context, "/api/roms?platform_ids=${system.id}&platform_id=${system.id}" +
                 "&limit=$PAGE&offset=$offset&order_by=name&order_dir=asc" +
                 "&with_char_index=false&with_filter_values=false&with_rom_id_index=false" +
-                "&with_provider_metadata=false") { reader -> readGamesPage(reader, system, games) }
+                "&with_provider_metadata=false") { reader -> readGamesPage(reader, system, read) }
+            // An arcade platform: only its Neo Geo sets. A Neo Geo set is
+            // named as on the shelf, by the dat's title.
+            if (system.platform == Systems.NEOGEO) {
+                for (game in read) {
+                    if (system.arcade && !isNeoGeoSet(game.file) { NeoGeoSets.isSet(context, it) }) continue
+                    val title = NeoGeoSets.title(context, game.file).ifEmpty { game.title }
+                    games += Game(game.id, game.platform, game.slug, game.file, title, game.size, game.crc,
+                        game.regions, game.revision)
+                }
+            } else games += read
+            read.clear()
             offset += page.items
             counted(games.size)
             if (page.plainList || page.items < PAGE || (page.total in 0..offset)) break
@@ -606,19 +634,21 @@ internal object Romm {
         cachedLibrary(context)?.first?.firstOrNull {
             it.platform == platform && sameName(it.file.substringBeforeLast('.'), stem)
         }?.let { return it.id }
-        val console = consoles(context).firstOrNull { it.platform == platform } ?: return null
-        val reply = authorized(context, "/api/roms?platform_ids=${console.id}&platform_id=${console.id}" +
-            "&search_term=" + URLEncoder.encode(stem, "UTF-8") + "&limit=50" +
-            "&with_char_index=false&with_filter_values=false&with_rom_id_index=false" +
-            "&with_provider_metadata=false")
-        if (reply.code != 200) throw IOException("RomM search HTTP ${reply.code}")
-        val text = String(reply.body, Charsets.UTF_8).trim()
-        val items = if (text.startsWith("[")) JSONArray(text) else JSONObject(text).optJSONArray("items")
-            ?: return null
-        for (i in 0 until items.length()) {
-            val rom = items.optJSONObject(i) ?: continue
-            val name = rom.optString("fs_name_no_ext").ifBlank { rom.optString("fs_name").substringBeforeLast('.') }
-            if (sameName(name, stem)) return rom.optLong("id")
+        // A Neo Geo set can be in RomM's Neo Geo platform or its Arcade one.
+        for (console in consoles(context).filter { it.platform == platform }) {
+            val reply = authorized(context, "/api/roms?platform_ids=${console.id}&platform_id=${console.id}" +
+                "&search_term=" + URLEncoder.encode(stem, "UTF-8") + "&limit=50" +
+                "&with_char_index=false&with_filter_values=false&with_rom_id_index=false" +
+                "&with_provider_metadata=false")
+            if (reply.code != 200) throw IOException("RomM search HTTP ${reply.code}")
+            val text = String(reply.body, Charsets.UTF_8).trim()
+            val items = (if (text.startsWith("[")) JSONArray(text) else JSONObject(text).optJSONArray("items"))
+                ?: continue
+            for (i in 0 until items.length()) {
+                val rom = items.optJSONObject(i) ?: continue
+                val name = rom.optString("fs_name_no_ext").ifBlank { rom.optString("fs_name").substringBeforeLast('.') }
+                if (sameName(name, stem)) return rom.optLong("id")
+            }
         }
         return null
     }

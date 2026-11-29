@@ -679,7 +679,10 @@ mod tests {
 
     #[test]
     fn home_vignette_curvature_and_neo_geo_pce_looks_are_per_game() {
-        let globals = Settings::first_install_defaults();
+        // 3.2.1: Vignette +5 out of the box, the Neo Geo's off.
+        assert_eq!(Settings::first_install_defaults().crt_vignette, settings::VIGNETTE_3_2_1);
+        let mut globals = Settings::first_install_defaults();
+        globals.crt_vignette = [0; 6];
         for platform in settings::CRT_PLATFORMS {
             let mut profile = EmulationProfile::from_settings(&globals);
             for curve in [false, true] {

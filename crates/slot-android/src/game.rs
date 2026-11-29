@@ -2380,7 +2380,8 @@ impl GameSession {
         self.core.take_pd_view().as_deref().and_then(crate::pokedaisy_view::View::parse)
     }
 
-    /// PokeDaisy's companion or quick menu is over the game.
+    /// PokeDaisy's companion is over the game (its quick menu, a core
+    /// that draws it into the picture).
     pub fn pokedaisy_menu(&self) -> bool {
         self.core_kind == Core::PokeDaisy && self.core.pd_menu()
     }
@@ -2467,7 +2468,7 @@ impl GameSession {
 
     /// The mixing slot. does before the picture is drawn (NES, SNES, Mega Drive).
     pub fn slot_blending(&self) -> crate::frame_blend::Mode {
-        // PokeDaisy's companion and quick menu are no LCD: never blended.
+        // PokeDaisy's companion is no LCD: never blended.
         if self.core_kind == Core::PokeDaisy && self.core.pd_menu() {
             return crate::frame_blend::Mode::Off;
         }

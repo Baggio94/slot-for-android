@@ -3179,6 +3179,8 @@ class MainActivity : Activity() {
             // Android's fast mixer (low-latency output) cannot time-stretch,
             // so Fast Forward runs on an ordinary track instead.
             var playerLowLatency = false
+            // The Fast Forward speed the track's buffer was sized for.
+            var playerSpeedRoom = 1000
             // Diagnostic only: how fast AudioTrack's own playback-head clock
             // advances relative to submitted PCM. No buffer or DSP changes.
             var playbackHeadAtProbe = 0L
@@ -3205,8 +3207,10 @@ class MainActivity : Activity() {
                         SystemClock.sleep(35)
                         continue
                     }
-                    val lowLatency = nativeAudioSpeedPermille() <= 1000
-                    if (player == null || rate != wanted || lowLatency != playerLowLatency) {
+                    val speedNow = nativeAudioSpeedPermille().coerceIn(1000, 6000)
+                    val lowLatency = speedNow <= 1000
+                    if (player == null || rate != wanted || lowLatency != playerLowLatency ||
+                        (!lowLatency && speedNow > playerSpeedRoom)) {
                         player?.release()
                         val minBytes = AudioTrack.getMinBufferSize(
                             wanted, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT
@@ -3216,7 +3220,13 @@ class MainActivity : Activity() {
                             continue
                         }
                         // Preserve the validated low-latency legacy AudioTrack buffer.
-                        val bufferBytes = maxOf(16384, minBytes * 2)
+                        // Fast Forward: Android time-stretches only with a buffer
+                        // of at least its minimum times the speed (3.2.1-beta4: at
+                        // 3x and more the 16 KiB one was refused, FF silent).
+                        val bufferBytes = if (lowLatency) maxOf(16384, minBytes * 2)
+                            else maxOf(16384, minBytes * 2,
+                                ((minBytes.toLong() * speedNow * 5 / 4000 + 3) / 4 * 4).toInt())
+                        playerSpeedRoom = if (lowLatency) 1000 else speedNow
                         audioBufferBytes = bufferBytes
                         nativeSetAudioOutputDepth(0, bufferBytes / 4)
                         SlotLog.i(TAG, "Audio diagnostic: rate=$wanted Hz, " +

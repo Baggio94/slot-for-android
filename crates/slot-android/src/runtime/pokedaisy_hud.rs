@@ -1,7 +1,9 @@
 //! PokeDaisy's field HUD, drawn by slot. over the picture (its
 //! PD_ENV_SET_HUD): at the screen's corners in EXPAND and every ZOOM step,
 //! at its own pixels, and never through the game's shader. Its parts stay
-//! where PokeDaisy's touch looks for them (the same box).
+//! where PokeDaisy's touch looks for them (the same box). Its quick menu
+//! comes the same way (3.2.1): at the companion's size on the panel, sharp
+//! over the paused game, which keeps its shader.
 //!
 //! Based on PokeDaisy by Lidor Itzhari - https://github.com/lidor30/pokedaisy
 use super::*;

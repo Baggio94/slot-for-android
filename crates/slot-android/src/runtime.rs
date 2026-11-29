@@ -1806,8 +1806,10 @@ struct Engine {
     disk_fill: (usize, usize, usize, usize),
     /// PokeDaisy's HUD, drawn by slot. over the picture.
     pokedaisy_hud: pokedaisy_hud::PokedaisyHud,
-    /// PokeDaisy's companion or quick menu is over the game: no shader, LCD
-    /// Effect or Frame Blending on it.
+    /// PokeDaisy's companion is over the game: no shader, LCD Effect or
+    /// Frame Blending on it. Its quick menu comes as its own picture (with
+    /// the HUD, cores/pokedaisy/13-slot-quick-menu-own-picture.patch): the
+    /// game keeps its look under it.
     pokedaisy_menu: bool,
     wallpaper_texture: Option<slot_gfx::TexId>,
     wallpaper_personal: bool,
@@ -6463,9 +6465,11 @@ impl Engine {
         if matches!(effect, E::DotMatrix | E::DotMatrixColour) && !self.gpu.has_dot_background() {
             if let Some((size, rgba)) = shader_texture(DOT_MATRIX_PNG) { self.gpu.set_dot_background(size, &rgba); }
         }
+        let shader_at = Instant::now();
         self.gpu.prepare_screen_effect(effect, lcd.gpu());
         crate::game::log_launch_timing(&format!(
-            "Coming screen ready while seated: {}ms ({effect:?})", started.elapsed().as_millis()));
+            "Coming screen ready while seated: {}ms ({effect:?}, shader {}ms)",
+            started.elapsed().as_millis(), shader_at.elapsed().as_millis()));
     }
 
     fn apply_video_geometry(&mut self) {
@@ -6625,7 +6629,7 @@ impl Engine {
 
     /// The game's shader in [mode], PokeDaisy's or another core's.
     fn game_effect_for(&self, mode: VideoMode, pokedaisy: bool) -> slot_gfx::ScreenEffect {
-        // PokeDaisy's companion and quick menu: its own drawing, no shader.
+        // PokeDaisy's companion: its own drawing, no shader.
         // Its canvas is a whole multiple of the screen on most panels, not
         // all: Sharp Bilinear keeps every pixel the same size (the same
         // picture where the multiple is whole).
@@ -10640,6 +10644,14 @@ impl Engine {
                 let display_hz = f64::from(DISPLAY_REFRESH_MILLIHZ.load(Ordering::Acquire)) / 1000.0;
                 let ra_display_clocked = ra_sync && !fast
                     && crate::ra_sync::display_can_clock_core(display_hz, session.fps);
+                // Fast Forward at 2/3/4/6x on a panel at the core's rate:
+                // exactly that many frames each refresh, never a catch-up
+                // burst (3.2.1-beta4: GBA at 3x on the RG Rotate was emulated
+                // at full speed but shown at 20 fps, up to 12 frames between
+                // two pictures). A device too slow for the speed runs a little
+                // slower instead of jerking.
+                let ff_clocked = ra_sync && fast && !ff_max
+                    && crate::ra_sync::display_can_clock_core(display_hz, session.fps);
                 let wanted_rate = if ra_sync { crate::ra_sync::OUTPUT_RATE } else { session.sample_rate };
                 let current_rate = SAMPLE_RATE.load(Ordering::Acquire);
                 if current_rate != 0 && current_rate != wanted_rate {
@@ -10702,18 +10714,24 @@ impl Engine {
                         self.game_accum, f64::from(dt), period);
                 } else if ff_max {
                     self.game_accum = period * FF_MAX_FRAMES as f64;
+                } else if ff_clocked {
+                    self.game_accum = period * multiplier;
                 } else if ra_clock {
                     self.game_accum = crate::settings::frame_debt_ra_clock(
                         self.game_accum, ra_elapsed, multiplier, period);
                 } else {
                     self.game_accum = crate::settings::frame_debt(
                         self.game_accum, f64::from(dt), multiplier, fast);
+                    // Other panels' Fast Forward: at most one frame more than
+                    // the speed of debt, so it never piles up into bursts.
+                    if fast { self.game_accum = self.game_accum.min(period * (multiplier + 1.0)); }
                 }
                 // RA CLOCK commits strictly one frame per callback: two-frame
                 // catch-up measured worse motion and controls on the KONKR.
                 let frame_limit = if ra_display_clocked || mgba_cable_pacing { 2 }
                     else if ff_max { FF_MAX_FRAMES }
-                    else if fast { usize::from(live.ff_speed) * 4 }
+                    else if ff_clocked { usize::from(live.ff_speed) }
+                    else if fast { usize::from(live.ff_speed) + 1 }
                     else if ra_clock { 1 } else { 4 };
                 // A13.1: revert the experimental second-frame budget.
                 // Real-world A13 KONKR/AVD tests suffered repeated Link

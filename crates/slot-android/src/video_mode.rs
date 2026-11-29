@@ -114,14 +114,11 @@ pub fn bezel_fits(bezel: Bezel, mode: VideoMode) -> bool {
 
 /// Why `bezel` is hidden in `mode`, for the short Android message.
 pub fn bezel_hidden_message(bezel: Bezel, mode: VideoMode) -> Option<&'static str> {
-    if bezel_fits(bezel, mode) {
+    // Stretch: the overlay just goes, no message (Siham, 3.2.1-beta5).
+    if bezel_fits(bezel, mode) || mode == VideoMode::Stretch {
         return None;
     }
-    Some(if mode == VideoMode::Stretch {
-        "No bezel in Stretch."
-    } else {
-        "The slot. bezel needs Integer scale."
-    })
+    Some("The slot. bezel needs Integer scale.")
 }
 
 /// Original Ratio is not a whole multiple of the Game Boy picture: plain
@@ -362,6 +359,11 @@ pub fn home_aspect(platform: Platform, core: f32, frame: (u32, u32), square: boo
         Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms
         | Platform::NeoGeo | Platform::Pce if !square => 4.0 / 3.0,
         Platform::Md | Platform::Sms => square_shape(platform, frame),
+        // NES, SNES and PC Engine square pixels: the frame's own shape, as
+        // home_fit draws it (8:7 for 256x224), whatever the core reports
+        // (bsnes says 4:3: the RG Rotate's overlay band then sat over the
+        // Integer picture, 3.2.1-beta3).
+        Platform::Nes | Platform::Snes | Platform::Pce => square_shape(platform, frame),
         // The Game Gear's LCD: its 160x144 pixels are square.
         Platform::Gg => 10.0 / 9.0,
         // NeoPop and RACE report 160x152's square pixels, Beetle Cygne
@@ -753,6 +755,64 @@ mod tests {
     }
 
     use super::*;
+
+    /// Every home console overlay's window holds the picture home_fit
+    /// draws, on every panel, mode, frame and core aspect: a window
+    /// computed for another shape puts the frame or band over the game
+    /// (NES and SNES square pixels on the RG Rotate, 3.2.1-beta3).
+    #[test]
+    fn home_overlays_never_cover_the_picture() {
+        let panels = [(720, 720), (960, 640), (1920, 1080), (1240, 1080), (1280, 960), (640, 480),
+            (1080, 1240), (1600, 720), (1024, 768), (800, 480), (1080, 1920), (750, 1334)];
+        let frames = [(256, 224), (256, 240), (240, 224), (240, 240), (512, 448), (512, 224),
+            (256, 448), (320, 224), (304, 224), (256, 192), (248, 192), (320, 240), (256, 232),
+            (352, 240), (512, 240)];
+        let mut bad = Vec::new();
+        for platform in [Platform::Nes, Platform::Snes, Platform::Md, Platform::Sms,
+            Platform::NeoGeo, Platform::Pce] {
+            for &panel in &panels {
+                let out = (panel.0 as f32, panel.1 as f32);
+                for &frame in &frames {
+                    for core in [4.0 / 3.0, 8.0 / 7.0, 1.0] {
+                        for listed in [false, true] {
+                            let square = square_game(platform, panel, listed);
+                            for mode in [VideoMode::Actual, VideoMode::Aspect] {
+                                let pic = match home_fit(platform, mode, core, frame, square) {
+                                    slot_gfx::Fit::SmartInteger(a, logical, crop) =>
+                                        slot_gfx::smart_integer_size(logical, a, out, crop),
+                                    slot_gfx::Fit::Aspect(a) =>
+                                        if out.1 * a <= out.0 { (out.1 * a, out.1) } else { (out.0, out.0 / a) },
+                                    _ => out,
+                                };
+                                let home = (home_aspect(platform, core, frame, square),
+                                    logical_frame(platform, frame));
+                                // A listed Master System or Mega Drive game's 320-wide
+                                // screens in Integer: drawn 4:3 as large as they fit,
+                                // under the overlay of its 8:7 game (known, Siham to
+                                // choose, 3.2.1-beta3).
+                                if square && matches!(platform, Platform::Md | Platform::Sms)
+                                    && !narrow_frame(frame) && mode == VideoMode::Actual { continue; }
+                                for &bezel in Bezel::list(platform) {
+                                    let window = match watomsk_fit(bezel, platform, mode, panel, home) {
+                                        Some(WatomskFit::Side(_, w)) | Some(WatomskFit::Band(w))
+                                        | Some(WatomskFit::Own(_, w)) => w,
+                                        None => continue,
+                                    };
+                                    // The picture drawn inside the window (a side frame
+                                    // and a band show the whole picture's height too).
+                                    if window[2] + 1.0 < pic.0.min(out.0) || window[3] + 1.0 < pic.1.min(out.1) {
+                                        bad.push(format!("{platform:?} {panel:?} {frame:?} core {core:.3} \
+                                            listed {listed} {mode:?} {bezel:?}: window {window:?} picture {pic:?}"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} overlays over the picture:\n{}", bad.len(), bad.join("\n"));
+    }
 
     #[test]
     fn the_konkr_keeps_its_three_sizes() {
@@ -1151,9 +1211,9 @@ mod tests {
             assert!(bezel_fits(watomsk, Actual));
             assert!(bezel_fits(watomsk, Aspect));
             assert!(!bezel_fits(watomsk, Stretch));
-            assert_eq!(bezel_hidden_message(watomsk, Stretch), Some("No bezel in Stretch."));
+            assert_eq!(bezel_hidden_message(watomsk, Stretch), None);
         }
-        assert_eq!(bezel_hidden_message(Bezel::Default, Stretch), Some("No bezel in Stretch."));
+        assert_eq!(bezel_hidden_message(Bezel::Default, Stretch), None);
         assert!(bezel_hidden_message(Bezel::Default, Aspect).unwrap().contains("Integer"));
         assert_eq!(bezel_hidden_message(Bezel::Gb, Aspect), None);
     }

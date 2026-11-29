@@ -2,6 +2,18 @@
 
 This changelog covers the public releases of slot. for Android, an Android port born on the KONKR Pocket Advance (formerly slot. for KONKR Pocket Advance). Earlier development experiments are preserved in Git history.
 
+## v3.2.1 — 29 November 2026
+
+- Fast Forward (MainActivity.kt, runtime.rs): sound at 3x and above (the audio track is sized for the speed, so Android's time-stretch is no longer refused); on a panel at the core's rate exactly the speed's frames each refresh, elsewhere at most one frame of debt, so no catch-up bursts.
+- PokéDaisy: the quick menu as its own picture over the game (cores/pokedaisy/13), sized for square screens (GRID no longer cut off, RING no longer overlapping), the game's shader kept behind it; EXPAND kept while rewinding (cores/pokedaisy/14).
+- Overlays (video_mode.rs, own_overlay.rs): NES, SNES and PC Engine square pixels placed for the picture actually drawn (RG Rotate Integer: the band no longer covers the game), with a cross-check test; PICO-8 Pocket overlay on black with the window edge of Color and Palette; no message when Stretch hides the overlay.
+- Defaults, once (settings.rs): Game Boy Pocket overlay for Game Boy, Vignette +5 for NES, SNES, Mega Drive, Master System and PC Engine where it was 0; the player's own choices kept.
+- Real PICO-8 (RetroArchStorage.kt): no RetroArch folder copy of its saves and states (RetroArch has no PICO-8 core), so no 3 s state copy at eject; fake-08 unchanged.
+- RetroArch folders: slot.'s own unchanged .state.auto resumed without decoding it again.
+- Shaders (slot-gfx program_cache.rs): linked programs kept on disk, so a game's shader is not compiled again at its next launch.
+- RomM: FinalBurn Neo's memory card and Geolith's NVRAM synced with the save; Neo Geo sets from RomM's Arcade platform.
+- Stable Android 3.2.1, versionCode 674. Signed ARM64 upgrade retaining existing package, signature and user data.
+
 ## v3.2.0 — 28 November 2026
 
 - Neo Geo (FinalBurn Neo for .zip sets, Neo Geo subset build; Geolith for .neo files): one cart for a game found as both (FinalBurn Neo by default, SELECT for Geolith); sets found in neogeo, arcade, fbneo, fba and mame (only the sets FinalBurn Neo knows), with their real titles and labels by set name; neogeo.zip and aes.zip from the BIOS folder or next to the games; BIOS (Auto, AES, MVS, Universe BIOS) and Region settings; FinalBurn Neo's NVRAM and memory card in Saves/FinalBurn Neo/fbneo as in RetroArch, Geolith's memory card, NVRAM and cartridge RAM shared.

@@ -207,4 +207,43 @@ class RommTest {
         assertEquals(setOf("mgba", "gpsp"), RommSaves.emulators(gba("gpSP", true)))
         assertEquals(setOf("gpsp"), RommSaves.emulators(gba("gpSP", false)))
     }
+
+    @Test
+    fun anArcadePlatformGivesOnlyItsNeoGeoSets() {
+        assertTrue(Romm.isArcade("arcade"))
+        assertTrue(Romm.isArcade("FBNeo"))
+        assertFalse(Romm.isArcade("neogeoaes"))
+        assertNull(Romm.platformOf("arcade"))
+        val known = setOf("mslug.zip", "Metal Slug (mslug).neo")
+        assertTrue(Romm.isNeoGeoSet("mslug.zip") { it in known })
+        assertTrue(Romm.isNeoGeoSet("Metal Slug (mslug).neo") { it in known })
+        assertFalse(Romm.isNeoGeoSet("sf2.zip") { it in known })
+        assertFalse(Romm.isNeoGeoSet("neogeo.zip") { true })
+        assertFalse(Romm.isNeoGeoSet("mslug.7z") { true })
+    }
+
+    private fun neoGeo(core: String): RetroArchStorage.Target {
+        val f = java.io.File("x")
+        return RetroArchStorage.Target("content://roms/neogeo/mslug.zip", "mslug", core, f, f, f, f, f, f,
+            null, null, false, "id")
+    }
+
+    @Test
+    fun theFilesBesideANeoGeoSaveAreFoundByName() {
+        val saves = listOf(
+            Romm.ServerSave(1, "mslug.fs", "2026-11-28T10:00:00", "fbneo", ""),
+            Romm.ServerSave(2, "mslug.memcard", "2026-11-28T11:00:00", "fbneo", ""),
+            Romm.ServerSave(3, "mslug.memcard", "2026-11-28T12:00:00", "other", ""),
+            Romm.ServerSave(4, "mslug.nv", "2026-11-28T09:00:00", "geolith", ""),
+        )
+        val fbneo = neoGeo("FinalBurn Neo")
+        assertEquals(listOf("mslug.memcard"), fbneo.companions.map { it.first })
+        // slot.'s core's own first, then another client's.
+        assertEquals(2L, RommSaves.newestNamed(saves, fbneo, "mslug.memcard")?.id)
+        assertEquals(1L, RommSaves.newest(saves, fbneo)?.id)
+        val geolith = neoGeo("Geolith")
+        assertEquals(listOf("mslug.nv", "mslug.srm"), geolith.companions.map { it.first })
+        assertEquals(4L, RommSaves.newestNamed(saves, geolith, "mslug.nv")?.id)
+        assertNull(RommSaves.newestNamed(saves, geolith, "mslug.srm"))
+    }
 }

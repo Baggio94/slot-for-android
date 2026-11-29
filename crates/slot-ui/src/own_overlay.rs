@@ -318,9 +318,9 @@ pub fn draw(design: Design, place: Place, out: (u32, u32), pic: [f32; 4]) -> Opt
 
 // ---------------------------------------------------------------------
 // PICO-8's overlays (3.2, Siham 2026-11-28), drawn from the logo's own
-// pixels as slot.'s previews were: A the PICO Pocket pack's look (near
-// black, the sparkle and POWER on the left, the logo in grey on the
-// right), B the colour logo and the sparkle as the power light, C the
+// pixels as slot.'s previews were: A the PICO Pocket pack's look (the
+// sparkle and POWER on the left, the logo in grey on the right; on black
+// with B and C's shaded window since 3.2.1), B the colour logo and the sparkle as the power light, C the
 // cream logo and PICO-8's sixteen colours on black. Every logo reads
 // bottom to top, as the pack's.
 
@@ -481,31 +481,6 @@ impl Canvas {
             }
         }
     }
-
-    /// The window over the picture, see-through to its edge (the pack's
-    /// look: no shadow, its thin frame round it).
-    fn window_plain(&mut self, [x, y, w, h]: [f32; 4]) {
-        for oy in y.max(0.0) as i32..(y + h).min(self.h as f32).ceil() as i32 {
-            for ox in x.max(0.0) as i32..(x + w).min(self.w as f32).ceil() as i32 {
-                let (px, py) = (ox as f32 + 0.5, oy as f32 + 0.5);
-                if px < x || py < y || px >= x + w || py >= y + h { continue; }
-                let i = ((oy as u32 * self.w + ox as u32) * 4) as usize;
-                self.rgba[i..i + 4].copy_from_slice(&[0, 0, 0, 0]);
-            }
-        }
-    }
-
-    /// The pack's thin dark frame round the window.
-    fn p8_frame(&mut self, [x, y, w, h]: [f32; 4], base: f32) {
-        for (k, grey) in [23.0, 13.0, 0.0].into_iter().enumerate() {
-            let o = (3 - k) as f32 * 2.0 * base;
-            self.fill(x - o, y - o, w + 2.0 * o, h + 2.0 * o, [grey; 3]);
-        }
-    }
-
-    fn background(&mut self, rgb: [u8; 3]) {
-        for p in self.rgba.chunks_exact_mut(4) { p.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]); }
-    }
 }
 
 /// Whole pixels a cell, at least 2.
@@ -517,7 +492,7 @@ fn pico8_draw(design: Design, place: Place, out: (u32, u32), pic: [f32; 4]) -> O
     let mut c = Canvas::new(out.0, out.1);
     let letters = Cells::letters();
     let sparkle = Cells::sparkle();
-    if design == Design::Pico8Pocket { c.background([8, 8, 8]); }
+    // A on black with B and C's shaded edge round the picture (Siham, 3.2.1-beta5).
     if place == Place::Band {
         // A screen narrower than the square picture: the logo under it.
         let top = pic[1] + pic[3];
@@ -534,7 +509,7 @@ fn pico8_draw(design: Design, place: Place, out: (u32, u32), pic: [f32; 4]) -> O
                 c.cells(&logo, x, y, cell, false, Some(P8_CREAM));
             }
         }
-        if design == Design::Pico8Pocket { c.window_plain(pic) } else { c.window(pic, base) }
+        c.window(pic, base);
         return Some(c.rgba);
     }
     let left = pic[0].max(0.0);
@@ -552,8 +527,7 @@ fn pico8_draw(design: Design, place: Place, out: (u32, u32), pic: [f32; 4]) -> O
             c.cells(&sparkle, cx - n * sc / 2.0, sy - n * sc / 2.0, sc, false, None);
             let tc = p8_cell((left * 0.60).min(ph * 0.13), 19);
             c.p8_power(cx - 19.0 * tc / 2.0, sy + n * sc / 2.0 + tc * 3.0, tc, P8_GREY);
-            c.p8_frame(pic, base);
-            c.window_plain(pic);
+            c.window(pic, base);
         }
         Design::Pico8Colour => {
             let logo = Cells::whole();
@@ -654,9 +628,9 @@ mod tests {
             let left = (200..1000).any(|y| (0..230).any(|x| px(&rgba, 1620, x, y)[0] > 60));
             assert!(right && left, "{design:?}");
         }
-        // A: the pack's near black and its grey logo.
+        // A: black as B and C, its grey logo.
         let a = draw(Design::Pico8Pocket, Place::Side, (1620, 1080), pic).unwrap();
-        assert_eq!(px(&a, 1620, 5, 5), [8, 8, 8, 255]);
+        assert_eq!(px(&a, 1620, 5, 5), [0, 0, 0, 255]);
         assert!((200..880).any(|y| (1390..1615).any(|x| px(&a, 1620, x, y) == [83, 78, 76, 255])));
         // C: PICO-8's sixteen colours, its red among them.
         let c = draw(Design::Pico8Palette, Place::Side, (1620, 1080), pic).unwrap();

@@ -927,6 +927,11 @@ pub struct Settings {
     /// thin bars on this screen were started OFF (Siham 2026-11-27, 3.2).
     #[serde(default)]
     pub bezels_3_2: bool,
+    /// Set once 3.2.1's defaults were given (Siham 2026-11-29): the Game
+    /// Boy Pocket overlay in place of the Game Boy one, Vignette +5 on NES,
+    /// SNES, Mega Drive, Master System and PC Engine where it was off.
+    #[serde(default)]
+    pub defaults_3_2_1: bool,
     /// Frame Blending of each system (Systems > [system] > Frame Blending).
     #[serde(default)]
     pub blending_gba: Blending,
@@ -1053,7 +1058,7 @@ impl Default for Settings {
             nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false,
             gb_palette_twb64: false, gb_overlays_watomsk: false,
             simpletex_gba_colour: false, lcd_3_0: false, lcd3x_3_0: false, side_bars_3_0: false,
-            own_bezels_room: false, bezels_3_2: false,
+            own_bezels_room: false, bezels_3_2: false, defaults_3_2_1: false,
             blending_gba: Blending::Off, blending_gbc: Blending::Off, blending_gb: Blending::Off,
             blending_nes: Blending::Off, blending_snes: Blending::Off, blending_md: Blending::Off,
             blending_sms: Blending::Off, blending_gg: Blending::Off,
@@ -1085,7 +1090,7 @@ impl Settings {
             // Watomsk's frames, wherever the screen leaves room beside the
             // picture (3:2, 4:3, 16:9; Siham 2026-11-04).
             bezel_gbc: Bezel::Color,
-            bezel_gb: Bezel::Gb,
+            bezel_gb: Bezel::Pocket,
             // Shown only where the GBA picture leaves room (not the KONKR).
             bezel_gba: Bezel::GbaClassic,
             gb_palettes: true,
@@ -1100,6 +1105,8 @@ impl Settings {
             home_bezel_three_two: true,
             gb_palette_twb64: true,
             gb_overlays_watomsk: true,
+            crt_vignette: VIGNETTE_3_2_1,
+            defaults_3_2_1: true,
             simpletex_gba_colour: true,
             lcd_3_0: true,
             lcd3x_3_0: true,
@@ -1259,6 +1266,16 @@ impl Settings {
                     if s.bezel_gb == Bezel::None { s.bezel_gb = Bezel::Gb; }
                     if s.bezel_gbc == Bezel::None { s.bezel_gbc = Bezel::Color; }
                     s.gb_overlays_watomsk = true;
+                }
+                // Once (3.2.1): the Game Boy Pocket overlay is the Game
+                // Boy's default, Vignette +5 the home consoles' (not the Neo
+                // Geo's); another choice already made stays.
+                if !s.defaults_3_2_1 {
+                    if s.bezel_gb == Bezel::Gb { s.bezel_gb = Bezel::Pocket; }
+                    for (now, new) in s.crt_vignette.iter_mut().zip(VIGNETTE_3_2_1) {
+                        if *now == 0 { *now = new; }
+                    }
+                    s.defaults_3_2_1 = true;
                 }
                 // Once: Simpletex on the GBA no longer has its own GBA
                 // Color; a player who used it keeps colours close to before.
@@ -1926,6 +1943,9 @@ pub const PCE_PAD_KEY: usize = 164;
 pub const VIGNETTE_NES_KEY: usize = 165;
 pub const CURVATURE_NES_KEY: usize = 171;
 pub const CURVATURE_PCE_KEY: usize = 176;
+/// Vignette's default codes in CRT_PLATFORMS order (3.2.1): +5 (code 15)
+/// on NES, SNES, Mega Drive, Master System and PC Engine, off on the Neo Geo.
+pub const VIGNETTE_3_2_1: [u8; 6] = [15, 15, 15, 15, 0, 15];
 /// The home consoles whose picture takes Vignette and Curvature.
 pub const CRT_PLATFORMS: [slot_store::Platform; 6] = [slot_store::Platform::Nes,
     slot_store::Platform::Snes, slot_store::Platform::Md, slot_store::Platform::Sms,
@@ -2776,7 +2796,8 @@ mod tests {
         assert_eq!(s.bezel_gba,Bezel::GbaClassic);
         // GB/GBC: Watomsk's frames where the screen has room (2026-11-04).
         assert_eq!(s.bezel_gbc,Bezel::Color);
-        assert_eq!(s.bezel_gb,Bezel::Gb);
+        // 3.2.1: the Game Boy Pocket frame for the Game Boy.
+        assert_eq!(s.bezel_gb,Bezel::Pocket);
         assert_eq!((s.bezel_nes,s.bezel_snes,s.bezel_md),
             (Bezel::Nes,Bezel::Snes,Bezel::GenesisClassic));
         assert!(s.gb_palettes);
@@ -2795,6 +2816,26 @@ mod tests {
         assert_eq!(s.run_ahead_frames,0);
     }
     #[test]
+    fn defaults_3_2_1_given_once_choices_kept() {
+        let root=std::env::temp_dir().join(format!("slot-3-2-1-defaults-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut old=Settings { bezel_gb: Bezel::Gb, bezel_gbc: Bezel::Color, gb_overlays_watomsk: true,
+            ..Settings::default() };
+        old.crt_vignette=[0, 3, 0, 0, 0, 12];
+        old.save(&root).unwrap();
+        let mut s=Settings::load_for_device(&root, Device::KONKR);
+        assert_eq!(s.bezel_gb, Bezel::Pocket);
+        // Off becomes +5 (code 15); the SNES's -3 and the PC Engine's +2 stay, the Neo Geo stays off.
+        assert_eq!(s.crt_vignette, [15, 3, 15, 15, 0, 12]);
+        // Once: a later Game Boy frame and Vignette OFF are kept.
+        s.bezel_gb=Bezel::Gb; s.crt_vignette[0]=0;
+        s.save(&root).unwrap();
+        let again=Settings::load_for_device(&root, Device::KONKR);
+        assert_eq!((again.bezel_gb, again.crt_vignette[0]), (Bezel::Gb, 0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    #[test]
     fn gb_and_gbc_overlays_left_off_move_to_watomsk_once() {
         let root=std::env::temp_dir().join(format!("slot-gb-watomsk-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
@@ -2802,7 +2843,8 @@ mod tests {
             ..Settings::default() };
         old.save(&root).unwrap();
         let mut s=Settings::load_for_device(&root, Device::KONKR);
-        assert_eq!((s.bezel_gb, s.bezel_gbc), (Bezel::Gb, Bezel::Color));
+        // Watomsk's Game Boy frame, then 3.2.1's Pocket in its place.
+        assert_eq!((s.bezel_gb, s.bezel_gbc), (Bezel::Pocket, Bezel::Color));
         assert_eq!(s.bezel_gba, Bezel::None, "GBA keeps its choice");
         // Turned OFF again afterwards: kept.
         s.bezel_gb=Bezel::None;
@@ -3221,7 +3263,7 @@ mod tests {
         // Already past the one-time 3:2 home overlay change.
         let mut s = Settings { home_bezel_three_two: true, gb_palette_twb64: true,
             gb_overlays_watomsk: true, simpletex_gba_colour: true, gbav_fsr: true,
-            lcd_3_0: true, lcd3x_3_0: true, side_bars_3_0: true, ..Settings::default() };
+            lcd_3_0: true, lcd3x_3_0: true, side_bars_3_0: true, defaults_3_2_1: true, ..Settings::default() };
         s.change(0, true); s.change(6, true); s.gb_palette = 47;
         s.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir), s);

@@ -24,6 +24,8 @@ import java.util.Locale
 internal object RetroArchStorage {
     private const val TAG = "SlotKonkr"
     private const val MAX_SAVE = 2 * 1024 * 1024
+    /** The real PICO-8 core's folder name (fake-08 is RetroArch's). */
+    internal const val REAL_PICO8 = "PICO-8"
     class SaveConflict(message: String) : IllegalStateException(message)
     private const val MAX_STATE = 65 * 1024 * 1024
     /** RetroArch's per-core folder names: mGBA and gpSP for GBA, mGBA and
@@ -82,6 +84,10 @@ internal object RetroArchStorage {
         val coreFolder = File(prefix, saveCore).apply { mkdirs() }
         val defaultStates = File(File(context.filesDir, "States"), core).apply { mkdirs() }
         val coreLower = coreLower(core)
+        // RetroArch has no core for the real PICO-8: nothing to share with
+        // its folders, and its 33 MB state took 3 s to copy at each eject,
+        // which a quick relaunch waited for (Siham, 3.2.1-beta5).
+        val retroArch = core != REAL_PICO8
         return Target(rawUri, stem, core,
             File(coreFolder, "$stem.${Systems.saveExtension(saveCore)}"),
             File(coreFolder, "$stem.rtc"),
@@ -89,7 +95,7 @@ internal object RetroArchStorage {
             File(File(prefix, "ManualExports").apply { mkdirs() }, "$digest.$coreLower"),
             File(prefix, "$digest.$coreLower.retroarch-import.state.auto"),
             File(prefix, "$digest.$coreLower.retroarch-export.state.auto"),
-            savesTree, statesTree,
+            savesTree.takeIf { retroArch }, statesTree.takeIf { retroArch },
             name.endsWith(".gba", ignoreCase = true), digest, shareGbaSaves, saveCore)
     }
 
@@ -616,9 +622,16 @@ internal object RetroArchStorage {
             SlotLog.i(TAG, "RetroArch auto-state is newer than the protected one; syncing it again")
         }
         val savesAt = SystemClock.elapsedRealtime()
+        // The folder's state is still the one slot. wrote there itself, from
+        // the engine's own state: resuming that one needs no decode (a real
+        // PICO-8's is 33 MB, about a second to decompress, 3.2.1).
+        var ownUnchanged = false
         val incoming = if (target.statesTree != null) {
             stateRead.value?.also { seen ->
                 rememberSynced(files, stateTree!!, target.core, stateName, seen)
+            }?.takeUnless { seen ->
+                ownFolderExportUnchanged(readFolderExportMark(target), stateTree!!, seen,
+                    ownState(context, target)?.let(::stamp)).also { ownUnchanged = it }
             }
         } else if (target.stateDefaultLocal.isFile && !ownExportUnchanged(context, target)) {
             target.stateDefaultLocal.readBytes()
@@ -636,7 +649,7 @@ internal object RetroArchStorage {
                 (if (target.stateImportLocal.isFile) ", ready" else ", unreadable"))
         } else {
             target.stateImportLocal.delete()
-            folderNote(stateSeen())
+            folderNote(stateSeen() + if (ownUnchanged) ", slot.'s own unchanged" else "")
         }
         val doneAt = SystemClock.elapsedRealtime()
         SlotLog.i(TAG, "RetroArch SAF import breakdown: saves=${savesAt - started}ms, " +
@@ -710,8 +723,10 @@ internal object RetroArchStorage {
                 // Keep the exact #RZIPv1# format used by this KONKR RetroArch.
                 val compressed = RetroArchCompression.encode(bytes)
                 if (target.statesTree != null) {
+                    folderExportMark(target).delete()
                     writeSaf(context, target.statesTree, target.core,
                         target.stem + ".state.auto", compressed, isState = true)
+                    markFolderExport(context, target, target.statesTree.toString(), compressed)
                 } else {
                     // Private defaults use the same per-core RZIP layout as RetroArch.
                     stage(target.stateDefaultLocal, compressed)
@@ -790,12 +805,47 @@ internal object RetroArchStorage {
         val mark = ownExportMark(target)
         if (!mark.isFile || !target.stateDefaultLocal.isFile) return false
         if (mark.readText() != stamp(target.stateDefaultLocal)) return false
+        return ownState(context, target) != null
+    }
+
+    /** What slot. last wrote as the game's .state.auto in the RetroArch
+     *  folder: that folder, the file's digest and the engine's own state it
+     *  came from (size and date), beside slot.'s own copy (a dot file:
+     *  never in the slot. folder). */
+    private fun folderExportMark(target: Target): File =
+        File(target.stateDefaultLocal.parentFile, "." + target.stateDefaultLocal.name + ".slot-folder-export")
+
+    private fun markFolderExport(context: Context, target: Target, tree: String, written: ByteArray) {
+        val own = ownState(context, target) ?: return
+        try { stage(folderExportMark(target), "$tree\n${digestOf(written)}\n${stamp(own)}".toByteArray()) }
+        catch (error: Exception) { SlotLog.w(TAG, "Folder export mark not written", error) }
+    }
+
+    private fun readFolderExportMark(target: Target): String? = try {
+        folderExportMark(target).takeIf(File::isFile)?.readText()
+    } catch (_: Exception) {
+        null
+    }
+
+    /** The folder's state is the one slot. wrote there (same folder, same
+     *  bytes) and the engine's own state it came from is still there, as it
+     *  was (`ownStamp`: its size and date now, null when there is none). */
+    internal fun ownFolderExportUnchanged(mark: String?, tree: String, folderState: ByteArray,
+                                          ownStamp: String?): Boolean {
+        if (ownStamp == null || mark == null) return false
+        val lines = mark.lines()
+        return lines.size >= 3 && lines[0] == tree && lines[1].trim() == digestOf(folderState) &&
+            lines[2].trim() == ownStamp
+    }
+
+    /** The engine's own state for this game and core (its active generation). */
+    private fun ownState(context: Context, target: Target): File? {
         val lower = coreLower(target.core)
         val index = File(context.filesDir, "Saves/${target.romIdentity}.$lower.state-generation.active")
         val key = index.takeIf { it.isFile }?.readText()?.trim()
             ?.takeIf { it.startsWith("${target.romIdentity}.$lower.gen-") && it.matches(Regex("[a-zA-Z0-9.-]{1,180}")) }
         val own = File(context.filesDir, "Saves/${key ?: "${target.romIdentity}.$lower"}.state")
-        return own.isFile && own.length() > 0
+        return own.takeIf { it.isFile && it.length() > 0 }
     }
 
     /** The state slot. last wrote for RetroArch: its protected generation's
