@@ -111,6 +111,8 @@ mod rewind;
 mod core_selection;
 // PICO-8: the player's own engine, Splore, and the saves both cores share.
 mod pico8;
+// The Nintendo DS: melonDS DS's options.
+mod nds;
 // GB/GBC chip swap between mGBA and Gambatte: palettes and battery carry.
 #[cfg(any(test, target_os = "android"))]
 mod gb_core_switch;

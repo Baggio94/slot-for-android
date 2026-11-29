@@ -128,7 +128,7 @@ pub fn shell_for(cart: &Cart) -> Shell {
         Platform::Gb | Platform::Gbc => gb_shell_for(&cart.rom),
         Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms | Platform::Gg
         | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-        | Platform::NeoGeo | Platform::Pce | Platform::Android => crate::home::home_mould_of(cart)
+        | Platform::NeoGeo | Platform::Pce | Platform::Nds | Platform::Android => crate::home::home_mould_of(cart)
             .map_or(DEFAULT_SHELL, |m| shell(m.art().colour, Finish::Solid)),
     }
 }
@@ -384,6 +384,12 @@ const PCE_SWATCHES: &[Swatch] = &[
     swatch("HuCard white", [236, 234, 225], Finish::Solid),
 ];
 
+const NDS_SWATCHES: &[Swatch] = &[
+    swatch("Card grey", [58, 58, 62], Finish::Solid),
+    swatch("Pokémon white", [226, 226, 222], Finish::Solid),
+    swatch("Ranger blue", [44, 98, 176], Finish::Solid),
+];
+
 /// The Android cart's plastics (the kit's, 2026-12-10).
 const ANDROID_SWATCHES: &[Swatch] = &[
     swatch("Graphite", [54, 57, 65], Finish::Translucent),
@@ -425,6 +431,7 @@ pub fn system_swatches(platform: Platform) -> &'static [Swatch] {
         Platform::Pico8 => PICO8_SWATCHES,
         Platform::NeoGeo => NEOGEO_SWATCHES,
         Platform::Pce => PCE_SWATCHES,
+        Platform::Nds => NDS_SWATCHES,
         Platform::Android => ANDROID_SWATCHES,
     }
 }

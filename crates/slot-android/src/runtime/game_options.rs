@@ -974,7 +974,7 @@ impl Engine {
         if !save_profile_later(profile, &uri, core) { return; }
         self.game_emulation=Some(profile);
         if (crate::settings::POKEMINI_FILTER_KEY..=crate::settings::POKEMINI_SHAKE_KEY).contains(&key)
-            || key == crate::settings::LEFT_BAR_NES_KEY {
+            || key == crate::settings::LEFT_BAR_NES_KEY || key == crate::settings::NDS_LAYOUT_KEY {
             // The core takes the game's own values at its next frame.
             let extras=crate::settings::CoreExtras::of(&self.game_settings());
             if let Some(session)=self.game.as_mut() { session.apply_core_extras(extras,platform); }
@@ -985,7 +985,8 @@ impl Engine {
             crate::settings::SHADER_SMS_KEY|crate::settings::SHADER_GG_KEY
             |crate::settings::SHADER_NGP_KEY|crate::settings::SHADER_WS_KEY
             |crate::settings::SHADER_LYNX_KEY|crate::settings::SHADER_POKEMINI_KEY
-            |crate::settings::SHADER_PICO8_KEY|SHADER_NEOGEO_KEY|SHADER_PCE_KEY)
+            |crate::settings::SHADER_PICO8_KEY|SHADER_NEOGEO_KEY|SHADER_PCE_KEY
+            |crate::settings::SHADER_NDS_KEY)
             || Settings::crt_platform(key).is_some() {
             self.apply_game_look();
         }

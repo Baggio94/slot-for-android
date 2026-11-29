@@ -48,6 +48,8 @@ fn pack(platform: Platform) -> &'static [u8] {
         Platform::NeoGeo => &[],
         // An Android game is its own app: slot. has no cheats for it.
         Platform::Android => &[],
+        // melonDS DS applies Action Replay codes, but there is no pack yet.
+        Platform::Nds => &[],
     }
 }
 
@@ -488,7 +490,7 @@ mod tests {
         assert!(pack(Platform::Android).is_empty());
         for platform in Platform::ALL.into_iter()
             .filter(|p| !matches!(p, Platform::Ngp | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-                | Platform::NeoGeo | Platform::Android)) {
+                | Platform::NeoGeo | Platform::Nds | Platform::Android)) {
             let mut text = String::new();
             flate2::read::ZlibDecoder::new(pack(platform)).read_to_string(&mut text).unwrap();
             assert!(text.starts_with("slot-cheats 1\n"), "{platform:?}");

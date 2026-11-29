@@ -740,8 +740,9 @@ impl GameSession {
         self.last_step_timings.core_us = core_started.elapsed().as_micros() as u64;
         if !advanced { return false; }
         self.frame_count = self.frame_count.wrapping_add(1);
-        // The player's own PICO-8's state is 33 MB: no rewind history.
-        if record_rewind && !self.in_multiplayer() && self.core_kind != Core::Pico8 {
+        // The player's own PICO-8's state is 33 MB, melonDS DS's about 5:
+        // no rewind history.
+        if record_rewind && !self.in_multiplayer() && !matches!(self.core_kind, Core::Pico8 | Core::MelonDsDs) {
             self.rewind_frames += 1;
             if self.rewind_frames >= REWIND_CAPTURE_FRAMES {
                 self.rewind_frames = 0;

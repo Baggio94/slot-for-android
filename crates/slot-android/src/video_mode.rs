@@ -221,7 +221,8 @@ pub fn write_system_mode(root: &Path, platform: Platform, mode: VideoMode) -> st
 pub fn screen_fits(platform: Platform, panel: (u32, u32)) -> bool {
     // The handhelds' LCDs: the picture's own shape.
     let shape = if platform.handheld() || matches!(platform,
-        Platform::Gg | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini | Platform::Pico8) {
+        Platform::Gg | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini | Platform::Pico8
+        | Platform::Nds) {
         let (w, h) = platform.picture();
         w as f32 / h as f32
     } else {
@@ -744,8 +745,8 @@ pub fn watomsk_fit(bezel: Bezel, platform: Platform, mode: VideoMode, panel: (u3
         }
         // Their own overlays, above.
         Platform::Gg | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini => None,
-        // PICO-8's own overlays, above.
-        Platform::Pico8 => None,
+        // PICO-8's own overlays, above; the DS has none.
+        Platform::Pico8 | Platform::Nds => None,
         // An Android game draws itself.
         Platform::Android => None,
     }
@@ -808,6 +809,8 @@ pub fn builtin_bezel_offered(platform: Platform, panel: (u32, u32)) -> bool {
         // PICO-8 always plays in Integer: bars of 8% beside that picture.
         Platform::Pico8 => own_place(1.0, platform.picture(), VideoMode::Actual, panel,
             crop_limit(platform)).is_some(),
+        // The DS's two screens fill the screen: no overlay.
+        Platform::Nds => false,
         Platform::Android => false,
     }
 }

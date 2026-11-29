@@ -644,8 +644,8 @@ pub fn six_button_slot(system: &str, name: &str) -> Option<u16> {
 
 /// Systems, by the names slot. files their controls under.
 #[cfg(test)]
-pub const SYSTEMS: [&str; 17] = ["gba", "gbc", "gb", "nes", "snes", "md", "sms", "gg", "ngp", "ws", "wsv",
-    "lynx", "pokemini", "pico8", "neogeo", "pce", "pce6"];
+pub const SYSTEMS: [&str; 18] = ["gba", "gbc", "gb", "nes", "snes", "md", "sms", "gg", "ngp", "ws", "wsv",
+    "lynx", "pokemini", "pico8", "neogeo", "pce", "pce6", "nds"];
 
 /// Controls of a WonderSwan game made to be held upright.
 pub const WS_UPRIGHT_SYSTEM: &str = "wsv";
@@ -653,7 +653,8 @@ pub const WS_UPRIGHT_SYSTEM: &str = "wsv";
 pub fn console_buttons(system: &str) -> &'static [ConsoleButton] {
     match system {
         "gba" => &GBA,
-        "snes" => &SNES,
+        // melonDS DS reads the DS's buttons where the SNES pad has them.
+        "snes" | "nds" => &SNES,
         "md" => &MD,
         "sms" => &SMS,
         "gg" => &GG,

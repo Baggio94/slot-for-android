@@ -19,7 +19,7 @@ include!(concat!(env!("OUT_DIR"), "/themes.rs"));
 
 /// The consoles whose bar a cart goes into, in bitmaps::home_slot's order
 /// (bitmaps::console_slot_family gives a cart's).
-pub const CONSOLES: [&str; 18] = [
+pub const CONSOLES: [&str; 19] = [
     "famicom",
     "nes",
     "super_nintendo",
@@ -37,6 +37,7 @@ pub const CONSOLES: [&str; 18] = [
     "pico8",
     "neo_geo",
     "pc_engine",
+    "nintendo_ds",
     "android",
 ];
 
@@ -75,7 +76,7 @@ pub enum Pages {
     /// The same colours whatever is on screen.
     Colours(MenuPalette),
     /// The colours of the console whose bar is on screen, in CONSOLES' order.
-    Console([MenuPalette; 18]),
+    Console([MenuPalette; 19]),
 }
 
 /// One theme, as its file describes it.
@@ -95,7 +96,7 @@ pub struct ThemeDef {
     pub bars: Bars,
     pub pages: Pages,
     /// Each shelf's Default wallpaper, in mosaic::MOSAIC_KEYS' order.
-    pub shelves: [Mosaic; 19],
+    pub shelves: [Mosaic; 20],
 }
 
 impl ThemeDef {
@@ -319,6 +320,19 @@ pub fn parse(id: &str, text: &str) -> Result<ThemeDef, Vec<String>> {
             raw.shelves.insert("ANDROID".into(), mosaic);
         }
     }
+    // Themes written before the Nintendo DS shelf have no DS entries: its
+    // bar takes PICO-8's pages (the other dark card), its shelf Recents'
+    // silver.
+    if !raw.consoles.contains_key("nintendo_ds") {
+        if let Some(page) = raw.consoles.get("pico8").cloned() {
+            raw.consoles.insert("nintendo_ds".into(), page);
+        }
+    }
+    if !raw.shelves.contains_key("NDS") {
+        if let Some(mosaic) = raw.shelves.get("Recents").cloned() {
+            raw.shelves.insert("NDS".into(), mosaic);
+        }
+    }
     let mut problems = Problems::default();
     if raw.name.trim().is_empty() {
         problems.0.push("name is empty".into());
@@ -359,7 +373,7 @@ pub fn parse(id: &str, text: &str) -> Result<ThemeDef, Vec<String>> {
                 |p, what, page| p.page(what, page),
                 blank,
             );
-            Pages::Console(all.try_into().unwrap_or([blank; 18]))
+            Pages::Console(all.try_into().unwrap_or([blank; 19]))
         }
         other => {
             problems.0.push(format!(
@@ -403,7 +417,7 @@ pub fn parse(id: &str, text: &str) -> Result<ThemeDef, Vec<String>> {
         light: raw.light,
         bars,
         pages,
-        shelves: shelves.try_into().unwrap_or([none; 19]),
+        shelves: shelves.try_into().unwrap_or([none; 20]),
     })
 }
 
