@@ -3969,6 +3969,19 @@ impl Engine {
             backend,
             mode: self.link_mode,
             trusted_dir: storage.join("TrustedLinkDevices"),
+            home_bios: match kind {
+                Core::FbNeo => vec![storage.join("BIOS/neogeo.zip"), storage.join("BIOS/aes.zip")],
+                _ => Vec::new(),
+            },
+            home_options: {
+                let extras = crate::settings::CoreExtras::current();
+                match kind {
+                    Core::FbNeo => format!("neogeo bios={} region={}",
+                        extras.neogeo_bios, extras.neogeo_region),
+                    Core::BeetlePceFast | Core::BeetlePce => format!("pce six={}", extras.pce_six_buttons),
+                    _ => String::new(),
+                }
+            },
         })
     }
 
@@ -6397,7 +6410,8 @@ impl Engine {
         let linked = self.game.as_ref().is_some_and(GameSession::linked);
         let relaunch = self.game.as_ref().is_some_and(GameSession::requires_relaunch);
         pause_rows_with(linked, relaunch, self.multiplayer_offered(),
-            cheats_offered(self.current_cart_platform()))
+            cheats_offered(self.current_cart_platform())
+                && !self.game.as_ref().is_some_and(|g| g.core_kind() == Core::BeetlePce))
     }
 
     /// The cart played is an American release: (USA) or (U) in its name,
@@ -11577,11 +11591,12 @@ fn core_has_multiplayer(core: Core) -> bool {
 }
 /// Whether the paused game offers Cheats: not where its cores apply none
 /// (NeoPop, RACE, Handy, Beetle Lynx, PokeMini, fake-08, PICO-8: their
-/// retro_cheat_set does nothing), nor the Neo Geo and the PC Engine, which
-/// have no cheat pack yet.
+/// retro_cheat_set does nothing), nor the Neo Geo (FinalBurn Neo and
+/// Geolith apply none). The PC Engine's are Beetle PCE Fast's: a game on
+/// Beetle PCE (SuperGrafx) offers none.
 fn cheats_offered(platform: Platform) -> bool {
     !matches!(platform, Platform::Ngp | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-        | Platform::NeoGeo | Platform::Pce)
+        | Platform::NeoGeo)
 }
 /// A system one of whose cores makes the handheld rumble (mGBA, gpSP,
 /// Gambatte, PokeDaisy, PokeMini ask for rumble; the others never do).

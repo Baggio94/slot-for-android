@@ -15,6 +15,13 @@ const CABLES: [&[u8]; 7] = [
 /// Drive's, whose DE-9 connector and cable it shares.
 const SMS_FAMILY: usize = 11;
 const MD_FAMILY: usize = 3;
+/// The Neo Geo AES's and the PC Engine's bars (3.2.2 Multiplayer): their own
+/// fascia, two pad ports drawn with the Mega Drive's plug and cable.
+const NEOGEO_FAMILY: usize = 15;
+const PCE_FAMILY: usize = 16;
+fn shares_md_cable(family: usize) -> bool {
+    matches!(family, SMS_FAMILY | NEOGEO_FAMILY | PCE_FAMILY)
+}
 const RFU: &[u8] = include_bytes!("../assets/link/rfu.png");
 pub const BAR_Y: f32 = slot_gfx::OUT_H as f32 - bitmaps::SLOT_H as f32;
 const SOCKET_H: u32 = 18;
@@ -31,7 +38,7 @@ impl Hardware {
     pub fn new(family: usize, theme: usize, wireless: bool) -> Self {
         // Keep the Master System's own fascia and palette. Only its physical
         // connector geometry and cable artwork are shared with Mega Drive.
-        let family = if family < CABLES.len() || family == SMS_FAMILY {
+        let family = if family < CABLES.len() || shares_md_cable(family) {
             family
         } else {
             6
@@ -45,10 +52,10 @@ impl Hardware {
     }
 
     pub fn dual(self) -> bool {
-        matches!(self.family, 1..=3 | SMS_FAMILY)
+        matches!(self.family, 1..=3) || shares_md_cable(self.family)
     }
     fn connector_family(self) -> usize {
-        if self.family == SMS_FAMILY {
+        if shares_md_cable(self.family) {
             MD_FAMILY
         } else {
             self.family

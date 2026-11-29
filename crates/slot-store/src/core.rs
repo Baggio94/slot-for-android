@@ -94,7 +94,10 @@ impl Core {
     /// its own save file and cannot hand a session to another device.
     pub fn netplay(self) -> bool {
         matches!(self, Core::Fceumm | Core::Nestopia | Core::Snes9x
-            | Core::GenesisPlusGx | Core::Picodrive)
+            | Core::GenesisPlusGx | Core::Picodrive
+            // 3.2.2: the Neo Geo's FinalBurn Neo (made for netplay) and the
+            // PC Engine's two Beetle cores. Not Geolith yet.
+            | Core::FbNeo | Core::BeetlePceFast | Core::BeetlePce)
     }
 
     /// The name RetroArch gives the core, also its save folder name.

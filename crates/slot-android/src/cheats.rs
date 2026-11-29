@@ -40,8 +40,12 @@ fn pack(platform: Platform) -> &'static [u8] {
         Platform::Ngp => &[],
         // Handy, Beetle Lynx, PokeMini and fake-08 apply none either.
         Platform::Lynx | Platform::Pokemini | Platform::Pico8 => &[],
-        // No cheat pack yet for the Neo Geo and the PC Engine (3.2.0).
-        Platform::NeoGeo | Platform::Pce => &[],
+        // PC Engine: Beetle PCE Fast's codes (Beetle PCE, the SuperGrafx
+        // games' core, applies none).
+        Platform::Pce => include_bytes!("../cheats/pce.cht.z"),
+        // FinalBurn Neo and Geolith apply no libretro cheats (FinalBurn Neo
+        // reads its own cheat files as core options).
+        Platform::NeoGeo => &[],
     }
 }
 
@@ -103,7 +107,7 @@ fn file_safe(name: &str) -> String {
 }
 
 /// The checksums the game may have in No-Intro: the whole file, and
-/// without a NES (iNES) or SNES copier header.
+/// without a NES (iNES), SNES or PC Engine copier header.
 pub fn rom_checksums(platform: Platform, rom: &[u8]) -> Vec<u32> {
     let crc = |data: &[u8]| { let mut c = flate2::Crc::new(); c.update(data); c.sum() };
     let mut sums = vec![crc(rom)];
@@ -111,6 +115,9 @@ pub fn rom_checksums(platform: Platform, rom: &[u8]) -> Vec<u32> {
         sums.push(crc(&rom[16..]));
     }
     if platform == Platform::Snes && rom.len() > 512 && rom.len() % 1024 == 512 {
+        sums.push(crc(&rom[512..]));
+    }
+    if platform == Platform::Pce && rom.len() > 512 && rom.len() % 8192 == 512 {
         sums.push(crc(&rom[512..]));
     }
     sums
@@ -279,12 +286,27 @@ mod tests {
         assert!(pack(Platform::Lynx).is_empty() && pack(Platform::Pokemini).is_empty());
         for platform in Platform::ALL.into_iter()
             .filter(|p| !matches!(p, Platform::Ngp | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-                | Platform::NeoGeo | Platform::Pce)) {
+                | Platform::NeoGeo)) {
             let mut text = String::new();
             flate2::read::ZlibDecoder::new(pack(platform)).read_to_string(&mut text).unwrap();
             assert!(text.starts_with("slot-cheats 1\n"), "{platform:?}");
             assert!(text.lines().any(|l| l.starts_with("R ")), "{platform:?}");
         }
+    }
+
+    #[test]
+    fn pc_engine_cheats_by_checksum_with_or_without_a_header() {
+        // Beetle PCE Fast's raw RAM codes (1Fxxxx:xx), found for a HuCard
+        // by its No-Intro checksum, a copier header taken off.
+        let mut text = String::new();
+        flate2::read::ZlibDecoder::new(pack(Platform::Pce)).read_to_string(&mut text).unwrap();
+        let crc = text.lines().find_map(|l| l.strip_prefix("R "))
+            .and_then(|l| l.split(' ').next()).map(|c| u32::from_str_radix(c, 16).unwrap()).unwrap();
+        let sources = lookup(Platform::Pce, &[crc], "No Such Name");
+        assert!(!sources.is_empty() && sources.iter().all(|s| !s.cheats.is_empty()));
+        let rom = vec![7u8; 8192 * 2 + 512];
+        assert_eq!(rom_checksums(Platform::Pce, &rom).len(), 2);
+        assert_eq!(rom_checksums(Platform::Pce, &rom[512..]).len(), 1);
     }
 
     #[test]

@@ -31,6 +31,9 @@ SYSTEMS = {
     # One shelf, two consoles: both folders go into one pack. No Neo Geo
     # Pocket pack: neither NeoPop nor RACE applies cheats.
     "ws": ("Bandai - WonderSwan", "Bandai - WonderSwan Color"),
+    # PC Engine / TurboGrafx-16 for Beetle PCE Fast. No SuperGrafx: its
+    # games always play on Beetle PCE, which applies no cheats.
+    "pce": "NEC - PC Engine - TurboGrafx 16",
 }
 # Tags naming the cheat device, after the game's own No-Intro name.
 DEVICES = ("Action Replay", "Pro Action Replay", "Game Genie", "GameShark",

@@ -74,10 +74,12 @@ fn a_paused_game_offers_only_what_its_core_does() {
         assert!(core_has_multiplayer(core), "{core:?}");
     }
     // Cheats: not where the cores apply none.
-    for platform in [Platform::Ngp, Platform::Lynx, Platform::Pokemini, Platform::Pico8] {
+    for platform in [Platform::Ngp, Platform::Lynx, Platform::Pokemini, Platform::Pico8, Platform::NeoGeo] {
         assert!(!cheats_offered(platform), "{platform:?}");
         let rows = pause_rows_with(false, false, multiplayer_offered(platform), cheats_offered(platform));
         assert!(!rows.contains(&PauseRow::Cheats) && rows.contains(&PauseRow::SaveEject));
     }
     assert!(pause_rows_with(false, false, true, true).contains(&PauseRow::Cheats));
+    // The PC Engine's, on Beetle PCE Fast (3.2.2).
+    assert!(cheats_offered(Platform::Pce));
 }

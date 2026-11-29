@@ -126,6 +126,11 @@ pub struct LinkConfig {
     pub backend: Backend,
     pub mode: LinkKind,
     pub trusted_dir: PathBuf,
+    /// A home console's BIOS files (Neo Geo: neogeo.zip, aes.zip) and the
+    /// settings that change the console both devices run (Neo Geo BIOS and
+    /// region, PC Engine pad): the two must match, as the game does.
+    pub home_bios: Vec<PathBuf>,
+    pub home_options: String,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -224,6 +229,27 @@ impl LinkConfig {
             sha256_file(&self.bios_file, 1024 * 1024).map_err(|e|
                 io::Error::new(e.kind(), format!("read selected GBA BIOS fingerprint: {e}")))?
         } else { [0u8; 32] };
+        // A home console's BIOS and settings: a missing file counts as
+        // missing on both sides alike.
+        let bios_sha256 = if self.backend == Backend::HomeNetplay
+            && (!self.home_bios.is_empty() || !self.home_options.is_empty()) {
+            let mut digest = Context::new(&SHA256);
+            digest.update(b"slot-home-console-v1");
+            for file in &self.home_bios {
+                let name = file.file_name().map_or(&[][..], |n| n.as_encoded_bytes());
+                digest.update(&(name.len() as u64).to_be_bytes());
+                digest.update(name);
+                match file.is_file() {
+                    true => digest.update(&sha256_file(file, 256 * 1024 * 1024).map_err(|e|
+                        io::Error::new(e.kind(), format!("read BIOS fingerprint: {e}")))?),
+                    false => digest.update(&[0u8; 32]),
+                }
+            }
+            digest.update(self.home_options.as_bytes());
+            let mut hash = [0u8; 32];
+            hash.copy_from_slice(digest.finish().as_ref());
+            hash
+        } else { bios_sha256 };
         // Refuse a missing/empty/unreasonably sized native core. Its ELF
         // digest is deliberately NOT compared across CPU architectures.
         // The pinned source + Slot patches supply a portable identity.
@@ -242,7 +268,7 @@ impl LinkConfig {
             mode: match self.mode {
                 LinkKind::Cable => 1, LinkKind::Wireless => 2,
             },
-            rom_sha256: sha256_file(&self.rom, 128 * 1024 * 1024).map_err(|e|
+            rom_sha256: sha256_file(&self.rom, 256 * 1024 * 1024).map_err(|e|
                 io::Error::new(e.kind(), format!("read active ROM fingerprint: {e}")))?,
             core_sha256: if self.backend == Backend::HomeNetplay {
                 let mut digest = Context::new(&SHA256);
@@ -414,6 +440,7 @@ mod cross_abi_fingerprint_tests {
             bios_file: bios.clone(), backend: Backend::MgbaSlotCable,
             mode: LinkKind::Cable,
             trusted_dir: root.join("trusted-devices"),
+            home_bios: Vec::new(), home_options: String::new(),
         };
         let mut right = left.clone();
         right.core_file = konkr;
@@ -551,7 +578,38 @@ mod tests {
         LinkConfig { game: code.into(), rom: PathBuf::from("unused.gba"),
             core_file: PathBuf::from("unused.so"),
             bios_file: PathBuf::from("unused.bin"), backend: Backend::MgbaSlotCable,
-            mode: LinkKind::Cable, trusted_dir: PathBuf::from("unused-trust") }
+            mode: LinkKind::Cable, trusted_dir: PathBuf::from("unused-trust"),
+            home_bios: Vec::new(), home_options: String::new() }
+    }
+
+    #[test]
+    fn neo_geo_bios_and_settings_must_match_as_the_game_does() {
+        // 3.2.2: two devices on the same set but another neogeo.zip, or
+        // AES against MVS, would run two different consoles.
+        let root = std::env::temp_dir().join(format!("slot-home-bios-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let rom = root.join("mslug.zip");
+        let core = root.join("libfbneo_libretro.so");
+        let bios = root.join("neogeo.zip");
+        std::fs::write(&rom, b"the same set").unwrap();
+        std::fs::write(&core, b"ELF").unwrap();
+        std::fs::write(&bios, b"one BIOS").unwrap();
+        let config = LinkConfig { game: "2ABC".into(), rom, core_file: core,
+            bios_file: PathBuf::new(), backend: Backend::HomeNetplay, mode: LinkKind::Cable,
+            trusted_dir: root.join("trust"), home_bios: vec![bios.clone(), root.join("aes.zip")],
+            home_options: "fbneo-neogeo-mode=AES_EUR".into() };
+        let first = config.fingerprint().unwrap();
+        assert_eq!(first.bios_sha256, config.fingerprint().unwrap().bios_sha256);
+        assert_ne!(first.bios_sha256, [0; 32]);
+        let mut mvs = config.clone();
+        mvs.home_options = "fbneo-neogeo-mode=MVS_EUR".into();
+        assert_ne!(first.bios_sha256, mvs.fingerprint().unwrap().bios_sha256);
+        std::fs::write(&bios, b"another BIOS").unwrap();
+        assert_ne!(first.bios_sha256, config.fingerprint().unwrap().bios_sha256);
+        std::fs::write(root.join("aes.zip"), b"an AES BIOS").unwrap();
+        std::fs::write(&bios, b"one BIOS").unwrap();
+        assert_ne!(first.bios_sha256, config.fingerprint().unwrap().bios_sha256);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
