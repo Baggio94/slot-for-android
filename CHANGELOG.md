@@ -2,6 +2,12 @@
 
 This changelog covers the public releases of slot. for Android, an Android port born on the KONKR Pocket Advance (formerly slot. for KONKR Pocket Advance). Earlier development experiments are preserved in Git history.
 
+## v3.2.2 — 30 November 2026
+
+- Neo Geo (FinalBurn Neo) and PC Engine (Beetle PCE Fast, Beetle PCE) multiplayer; cheats for FinalBurn Neo and Beetle PCE Fast.
+- PICO-8 on square screens (#140): Original Ratio fills the picture without cropping; Integer remains selectable. Distinct Screen Ratio options across systems and consistent in-game Screen menu ordering.
+- Stable Android 3.2.2, versionCode 687. Signed ARM64 upgrade retaining existing package, signature and user data.
+
 ## v3.2.1 — 29 November 2026
 
 - Fast Forward (MainActivity.kt, runtime.rs): sound at 3x and above (the audio track is sized for the speed, so Android's time-stretch is no longer refused); on a panel at the core's rate exactly the speed's frames each refresh, elsewhere at most one frame of debt, so no catch-up bursts.
