@@ -132,6 +132,7 @@ fn session(root: &Path, failure: Failure) -> (GameSession, Arc<Mutex<Calls>>) {
         port2: 0,
     });
     let session = GameSession {
+        resume_refused: false,
         core,
         link: None,
         game_link: None,
