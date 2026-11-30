@@ -1757,6 +1757,8 @@ struct Engine {
     ra_sync_steps: crate::ra_sync::VsyncSteps,
     ra_resampler: crate::ra_sync::Resampler,
     ra_resampled: Vec<i16>,
+    home_pcm_resampler: crate::ra_sync::Resampler,
+    home_pcm_active: bool,
     ra_adjust: f64,
     /// RETROARCH mode's automatic Frame Delay; `frame_delay_used_ns` is the
     /// wait applied in this callback.
@@ -2683,6 +2685,8 @@ impl Engine {
             ra_sync_steps: crate::ra_sync::VsyncSteps::default(),
             ra_resampler: crate::ra_sync::Resampler::default(),
             ra_resampled: Vec::with_capacity(4096),
+            home_pcm_resampler: crate::ra_sync::Resampler::default(),
+            home_pcm_active: false,
             ra_adjust: 1.0,
             frame_delay: crate::ra_sync::FrameDelay::default(),
             frame_delay_used_ns: None,
@@ -10057,6 +10061,12 @@ impl Engine {
         let unpaused = self.game.is_some() && matches!(self.overlay, ShelfOverlay::None)
             && self.polaroids.is_none() && !self.exiting_screen && !self.lid_covered;
         GAME_UNPAUSED.store(unpaused, Ordering::Release);
+        let home_pcm = unpaused && self.game.as_ref().is_some_and(|game|
+            game.linked() && game.home_netplay());
+        if self.home_pcm_active != home_pcm {
+            self.home_pcm_resampler.reset();
+            self.home_pcm_active = home_pcm;
+        }
         if !unpaused || self.rewind_held { clear_rumble(); }
         let (dim, sleep) = self.settings.rotate_delays();
         ROTATE_DELAYS.store(u32::from(dim) << 16 | u32::from(sleep)
@@ -10690,6 +10700,7 @@ impl Engine {
                     AUDIO_OUT_QUEUED_FRAMES.store(0, Ordering::Release);
                     self.ra_resampler.reset();
                 }
+                let home_pcm_control = self.home_pcm_active && !fast;
                 let ra_ratio = if ra_sync {
                     let core_rate = f64::from(session.sample_rate);
                     let base = if ra_display_clocked {
@@ -10704,9 +10715,14 @@ impl Engine {
                     };
                     base * self.ra_adjust
                 } else {
-                    self.ra_adjust = 1.0;
                     self.ra_resampler.reset();
-                    1.0
+                    self.ra_adjust = if home_pcm_control {
+                        let fifo_frames = AUDIO.lock().unwrap_or_else(|e| e.into_inner()).len() / 2;
+                        let track = AUDIO_OUT_QUEUED_FRAMES.load(Ordering::Acquire).max(0) as usize;
+                        let capacity = AUDIO_OUT_CAPACITY_FRAMES.load(Ordering::Acquire).max(0) as usize;
+                        crate::ra_sync::home_netplay_audio_adjust(fifo_frames + track, capacity, session.sample_rate)
+                    } else { 1.0 };
+                    self.ra_adjust
                 };
                 // When the panel cannot clock the core, accumulate UI VSync
                 // time instead of GL wall time (RA CLOCK).
@@ -10831,6 +10847,10 @@ impl Engine {
                             let pcm: &[i16] = if ra_sync {
                                 self.ra_resampled.clear();
                                 self.ra_resampler.process(&samples, ra_ratio, &mut self.ra_resampled);
+                                &self.ra_resampled
+                            } else if home_pcm_control {
+                                self.ra_resampled.clear();
+                                self.home_pcm_resampler.process(&samples, ra_ratio, &mut self.ra_resampled);
                                 &self.ra_resampled
                             } else { &samples };
                             // RETROARCH keeps at most one output buffer

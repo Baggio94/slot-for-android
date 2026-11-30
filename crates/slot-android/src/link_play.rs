@@ -154,6 +154,15 @@ impl LinkPlay {
         self
     }
 
+    /// Only home-console LAN sessions use the faster delay recovery.
+    /// No new packets or protocol version, and no GBA/Internet policy change.
+    pub fn with_home_lan_policy(mut self) -> Self {
+        if !self.internet {
+            if let Some(cable) = self.cable.as_mut() { cable.use_home_lan_policy(); }
+        }
+        self
+    }
+
     /// Host sends the authoritative core state before receiving frame inputs.
     /// The guest restores this state before running any linked frame.
     pub fn begin(

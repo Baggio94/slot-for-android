@@ -167,6 +167,25 @@ pub fn rate_control_adjust(queued: usize, capacity: usize) -> f64 {
     1.0 + RATE_CONTROL_DELTA * direction
 }
 
+/// Home netplay keeps the core's native clock and sample rate. Target only
+/// a small output reserve (30ms, or half the actual track if smaller), with
+/// the same bounded +/-0.5% correction. This never changes input scheduling
+/// or the emulated timeline, and does not increase AudioTrack capacity.
+pub fn home_netplay_audio_adjust(queued: usize, capacity: usize, rate: i32) -> f64 {
+    let desired_capacity = (rate.max(0) as usize).saturating_mul(60) / 1000;
+    rate_control_adjust(queued, capacity.min(desired_capacity))
+}
+
+#[cfg(test)]
+#[test]
+fn home_netplay_audio_control_is_bounded_and_targets_30ms() {
+    assert!((home_netplay_audio_adjust(0, 4096, 48000) - 1.005).abs() < 1e-9);
+    assert!((home_netplay_audio_adjust(1440, 4096, 48000) - 1.0).abs() < 1e-9);
+    assert!((home_netplay_audio_adjust(4096, 4096, 48000) - 0.995).abs() < 1e-9);
+    assert_eq!(home_netplay_audio_adjust(0, 0, 48000), 1.0);
+    assert_eq!(home_netplay_audio_adjust(512, 1024, 48000), 1.0);
+}
+
 /// Windowed-sinc taps per output sample, as original Slot 1.8.
 const TAPS: usize = 48;
 const HALF: usize = TAPS / 2;

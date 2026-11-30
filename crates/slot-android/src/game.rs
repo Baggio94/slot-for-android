@@ -1830,7 +1830,8 @@ impl GameSession {
             Role::Join => Some(self.core.serialize().map_err(|e| e.to_string())?),
         };
         let link = LinkPlay::begin(self.core.as_mut(), role, LinkKind::Cable, transport)?
-            .without_bios_check();
+            .without_bios_check()
+            .with_home_lan_policy();
         self.link = Some(link);
         self.home_netplay = Some(HomeNetplay { own });
         if !self.cheats.is_empty() { self.apply_cheats(); }

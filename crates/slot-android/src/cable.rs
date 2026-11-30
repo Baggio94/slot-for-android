@@ -21,6 +21,12 @@ const RAISE_STALLS: u32 = 2;
 const RAISE_WINDOW: u32 = 120;
 const LOWER_AFTER_CALM: u32 = 600;
 const HOLD_AFTER_RAISE: u32 = 1800;
+// Home LAN only: give back unnecessary latency after five calm seconds,
+// with a ten-second hold after a raise. Keep the existing raise policy,
+// ceiling and the handheld/Internet profiles unchanged.
+const HOME_LAN_CALM: u32 = 300;
+const HOME_LAN_HOLD: u32 = 600;
+const HOME_LAN_FLOOR: u64 = 2;
 
 const PACKET: usize = 11;
 
@@ -118,6 +124,7 @@ pub struct AdaptiveDelay {
     ceiling: u64,
     /// Internet: the delay the measured round trip calls for.
     rtt_target: Option<u64>,
+    home_lan: bool,
     stalls: u32,
     window: u32,
     calm: u32,
@@ -131,7 +138,7 @@ impl AdaptiveDelay {
 
     pub fn with_ceiling(delay: u64, ceiling: u64) -> Self {
         let ceiling = ceiling.max(MIN_DELAY);
-        AdaptiveDelay { delay: delay.clamp(MIN_DELAY, ceiling), ceiling, rtt_target: None,
+        AdaptiveDelay { delay: delay.clamp(MIN_DELAY, ceiling), ceiling, rtt_target: None, home_lan: false,
             stalls: 0, window: 0, calm: 0, hold: 0 }
     }
 
@@ -154,6 +161,10 @@ impl AdaptiveDelay {
             self.hold = RTT_HOLD_AFTER_RAISE;
             self.calm = 0;
         }
+    }
+
+    pub fn use_home_lan_policy(&mut self) {
+        self.home_lan = true;
     }
 
     pub fn rtt_target(&self) -> Option<u64> {
@@ -188,7 +199,7 @@ impl AdaptiveDelay {
                 self.window = 0;
                 if self.delay < self.ceiling {
                     self.delay += 1;
-                    self.hold = HOLD_AFTER_RAISE;
+                    self.hold = if self.home_lan { HOME_LAN_HOLD } else { HOLD_AFTER_RAISE };
                 }
             }
             return self.delay;
@@ -196,6 +207,7 @@ impl AdaptiveDelay {
         self.calm = self.calm.saturating_add(1);
         let (after, floor) = match self.rtt_target {
             Some(target) => (RTT_LOWER_AFTER_CALM, target.max(MIN_DELAY)),
+            None if self.home_lan => (HOME_LAN_CALM, HOME_LAN_FLOOR),
             None => (LOWER_AFTER_CALM, MIN_DELAY),
         };
         if self.calm >= after && self.hold == 0 && self.delay > floor {
@@ -359,6 +371,10 @@ impl Cable {
         changed.then_some(target)
     }
 
+    pub fn use_home_lan_policy(&mut self) {
+        self.adaptive.use_home_lan_policy();
+    }
+
     /// Internet play: the input delay may climb to INTERNET_MAX_DELAY.
     pub fn allow_internet_delay(&mut self) {
         self.adaptive.raise_ceiling(INTERNET_MAX_DELAY);
@@ -480,6 +496,25 @@ mod adaptive_tests {
             a.observe(true);
         }
         assert_eq!(a.delay(), MAX_DELAY);
+    }
+
+    #[test]
+    fn home_lan_recovers_delay_without_changing_legacy_policy() {
+        let mut a = AdaptiveDelay::new(DELAY);
+        a.use_home_lan_policy();
+        frames(&mut a, HOME_LAN_CALM - 1, false);
+        assert_eq!(a.delay(), 3);
+        a.observe(false);
+        assert_eq!(a.delay(), 2);
+        frames(&mut a, HOME_LAN_CALM * 4, false);
+        assert_eq!(a.delay(), HOME_LAN_FLOOR);
+        a.observe(true);
+        a.observe(true);
+        assert_eq!(a.delay(), 3);
+        frames(&mut a, HOME_LAN_HOLD - 1, false);
+        assert_eq!(a.delay(), 3);
+        a.observe(false);
+        assert_eq!(a.delay(), 2);
     }
 
     #[test]

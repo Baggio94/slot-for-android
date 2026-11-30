@@ -69,6 +69,14 @@ internal object ManualStateLinks {
         return stamp
     }
 
-    fun hash(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)
-        .joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }
+    fun hash(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        val hex = "0123456789abcdef"
+        return buildString(digest.size * 2) {
+            for (byte in digest) {
+                val n = byte.toInt() and 255
+                append(hex[n ushr 4]); append(hex[n and 15])
+            }
+        }
+    }
 }

@@ -199,9 +199,7 @@ internal object RetroArchStorage {
     internal fun syncPrint(files: File, core: String, name: String): File =
         File(files, "FolderSync/$core/" + (saveSubfolder(core, name)?.let { "$it/" } ?: "") + "$name.seen")
 
-    internal fun digestOf(bytes: ByteArray): String =
-        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
-            .joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }
+    internal fun digestOf(bytes: ByteArray): String = ManualStateLinks.hash(bytes)
 
     internal fun rememberSynced(files: File, tree: String, core: String, name: String,
                                 bytes: ByteArray) {
@@ -1288,10 +1286,18 @@ internal object RetroArchStorage {
         fun delete(name: String)
     }
 
+    // Cache only the cost of a provider listing, never the presence, absence,
+    // timestamp, or content of a state. Every launch checks RetroArch again.
+    private val slowManualLists = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private const val MANUAL_LIST_BUDGET_MS = 100L
+
     private class SafStateDir(val context: Context, val root: Uri, val core: String) : StateDir {
         private var found: Map<String, Uri> = emptyMap()
         override fun list(): Map<String, ManualStateLinks.Seen> {
             val folder = coreFolder(context, root, core, create = false) ?: return emptyMap()
+            return listFolder(folder)
+        }
+        private fun listFolder(folder: Uri): Map<String, ManualStateLinks.Seen> {
             val uri = DocumentsContract.buildChildDocumentsUriUsingTree(root,
                 DocumentsContract.getDocumentId(folder))
             val columns = arrayOf(
@@ -1321,6 +1327,38 @@ internal object RetroArchStorage {
             // grew. ExternalStorageProvider opens each slot directly.
             val direct = names.map { it to directDocument(root, core, it) }
             if (direct.any { it.second == null }) return list().filterKeys { it in names }
+            if (direct.isEmpty()) return emptyMap()
+            val key = "${root}|${core}"
+            // One fresh child query can replace ten absent-file queries, and
+            // also gives us the PNG document IDs for new manual Polaroids.
+            // Large or slow folders retain the beta8 direct-probe path.
+            if (names.size >= 4 && key !in slowManualLists) {
+                val started = SystemClock.elapsedRealtime()
+                try {
+                    val child = requireNotNull(direct.first().second)
+                    val parent = DocumentsContract.getDocumentId(child).substringBeforeLast('/')
+                    val all = listFolder(DocumentsContract.buildDocumentUriUsingTree(root, parent))
+                    val elapsed = SystemClock.elapsedRealtime() - started
+                    if (elapsed > MANUAL_LIST_BUDGET_MS) slowManualLists.add(key)
+                    // A case-folding storage volume may resolve a differently
+                    // cased document ID. Let the original exact provider path
+                    // decide rather than treating that state as absent.
+                    val ambiguousCase = names.any { name ->
+                        name !in all && all.keys.any { it.equals(name, ignoreCase = true) }
+                    }
+                    if (!ambiguousCase) {
+                        SlotLog.i(TAG, "RetroArch manual probe: grouped ${all.size} entries in ${elapsed}ms")
+                        return all.filterKeys { it in names }
+                    }
+                } catch (error: Exception) {
+                    // A provider which cannot list this parent reliably still
+                    // gets all ten original probes. No absent-state cache.
+                    slowManualLists.add(key)
+                    SlotLog.i(TAG, "RetroArch manual probe: direct fallback (${error.javaClass.simpleName})")
+                }
+                found = emptyMap()
+            }
+            val directAt = SystemClock.elapsedRealtime()
             val columns = arrayOf(
                 DocumentsContract.Document.COLUMN_LAST_MODIFIED,
                 DocumentsContract.Document.COLUMN_SIZE
@@ -1347,6 +1385,7 @@ internal object RetroArchStorage {
                 }
             }
             found = uris
+            SlotLog.i(TAG, "RetroArch manual probe: direct ${names.size} names in ${SystemClock.elapsedRealtime() - directAt}ms")
             return seen
         }
         override fun read(name: String): ByteArray? = found[name]
