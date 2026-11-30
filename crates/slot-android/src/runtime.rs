@@ -6031,9 +6031,12 @@ impl Engine {
             && self.last_cart_navigation.elapsed()>=CART_IDLE_GRACE
             && !self.shelves[self.active].is_scrolling()
             && matches!(self.overlay,ShelfOverlay::None);
-        // Two faces a frame, moving or not, within the 2 ms budget (3.2
-        // perf: one while the shelf moved).
-        let limit=2;
+        // A cartridge transition needs the selected face, not a second
+        // unrelated upload in the same frame. Keep the existing 2ms budget
+        // and all requests/ordering; only defer one ready face to next frame.
+        let cart_transition = self.inserted || self.progress > 0.0
+            || self.exiting_screen || self.eject_hold_remaining > 0.0;
+        let limit=if cart_transition { 1 } else { 2 };
         let upload_started=Instant::now();
         let mut uploads=0u32;
         for _ in 0..limit {
@@ -10076,8 +10079,15 @@ impl Engine {
         self.refresh_slot_copy_face();
         let missing_mix = self.advance_missing();
         let wallpaper_at = Instant::now();
-        // One wallpaper upload a frame.
-        if !self.poll_wallpaper() { self.poll_shelf_wallpapers(); }
+        // The current wallpaper remains available. Do not spend a CRT/cart
+        // transition uploading an unrelated shelf's wallpaper when the
+        // active shelf already has its own. Workers retain queued results.
+        let cart_transition = self.exiting_screen || self.eject_hold_remaining > 0.0
+            || (self.game.is_none() && (self.inserted || self.progress > 0.0));
+        let active_wallpaper_ready = self.shelf_wallpaper_ready.get(self.active).copied().unwrap_or(false);
+        if !self.poll_wallpaper() && !(cart_transition && active_wallpaper_ready) {
+            self.poll_shelf_wallpapers();
+        }
         crate::frame_watch::part(crate::frame_watch::PART_WALLPAPER, wallpaper_at.elapsed());
         let before_at = Instant::now();
         // Poll the already-running achievement evaluator without blocking GL.

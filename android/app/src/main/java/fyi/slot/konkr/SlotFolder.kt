@@ -396,7 +396,7 @@ internal class SlotFolder(private val activity: MainActivity) {
     private fun use(tree: Uri, doc: String, json: JSONObject?, start: FolderSync.Start, backup: Boolean) {
         val old = tree() to rootDoc()
         val first = old.second != doc
-        val side = SafSide(activity, tree, doc)
+        val side = SafSide(activity, tree, doc, initialCopy = true)
         // Before touching the private copy or making a backup, test the
         // actual SAF write path rather than trusting a writable-looking URI.
         try {
@@ -443,6 +443,7 @@ internal class SlotFolder(private val activity: MainActivity) {
             SlotLog.i(TAG, "Slot folder copy: ${report.toFolder} out, ${report.toPrivate} in")
             SlotLog.i(TAG, "Slot folder copy by category (ms): " +
                 report.copyNanosByDirectory.entries.joinToString { "${it.key}=${it.value / 1_000_000L}" })
+            SlotLog.i(TAG, "Slot folder copy SAF: " + side.copyDiagnostics())
             // Scenario A13: the folder only counts once the copy is complete.
             if (report.failures.isNotEmpty()) {
                 SlotLog.w(TAG, "Slot folder copy: " + report.failures.joinToString(" | "))
@@ -525,7 +526,16 @@ internal class SlotFolder(private val activity: MainActivity) {
             dialog.dismiss()
             worker.execute {
                 try {
+                    // This worker also serializes selection and copy. A stale
+                    // dialog must never delete the newly reselected folder.
+                    if (this@SlotFolder.tree() == tree && rootDoc() == doc) {
+                        SlotLog.w(TAG, "Old slot folder deletion skipped: folder is active again")
+                        return@execute
+                    }
+                    val started = SystemClock.elapsedRealtime()
+                    SlotLog.i(TAG, "Old slot folder deletion started")
                     SafSide(activity, tree, doc).clear()
+                    SlotLog.i(TAG, "Old slot folder deletion complete: ${SystemClock.elapsedRealtime() - started} ms")
                 } catch (error: Exception) {
                     SlotLog.w(TAG, "Old slot folder not cleared", error)
                     ui { toast("Couldn't delete the old slot. folder.") }
@@ -537,8 +547,12 @@ internal class SlotFolder(private val activity: MainActivity) {
 
     private fun saveBase(base: FolderSync.Base) {
         baseFile.parentFile?.mkdirs()
+        val json = base.toJson()
+        // The metadata must still be written whenever any entry changed.
+        // An identical base needs no second disk write on a no-op sync.
+        if (baseFile.isFile && runCatching { baseFile.readText() == json }.getOrDefault(false)) return
         val temp = File(baseFile.parentFile, "base.json.tmp")
-        temp.writeText(base.toJson())
+        temp.writeText(json)
         temp.renameTo(baseFile)
     }
 
@@ -675,7 +689,10 @@ internal class SlotFolder(private val activity: MainActivity) {
                 if (announce) confirmAfterSync.set(true)
                 return@run false
             }
-            if (!side.reachable()) {
+            // One fresh root listing for reachability, slot.json and tombs.
+            // FolderSync still lists the actual contents afresh before comparing.
+            val rootEntries = try { side.children(doc) } catch (_: Exception) { null }
+            if (rootEntries == null) {
                 // Scenario E1/E2: the card is away; slot. plays on its copy.
                 if (!warnedMissing) {
                     warnedMissing = true
@@ -685,7 +702,7 @@ internal class SlotFolder(private val activity: MainActivity) {
                 return@run false
             }
             warnedMissing = false
-            val stranger = side.readJsonEnv()
+            val stranger = side.readJsonEnv(rootEntries)
             if (stranger != null && stranger != prefs.getString(ENV, null)) {
                 // Scenario E3: another card's slot folder in the same place.
                 SlotLog.w(TAG, "Another slot folder is in place: nothing written")
@@ -693,7 +710,7 @@ internal class SlotFolder(private val activity: MainActivity) {
             }
             val started = SystemClock.elapsedRealtime()
             val report = try {
-                val tombs = readTombs(side)
+                val tombs = readTombs(side, rootEntries)
                 FolderSync.sync(privateSide(), FolderSync.OwnFilesInFolder(side), base, pull = pull, tombs = tombs,
                     restore = paths(restoreFile), launchFilesDone = launchFilesDone,
                     progress = { done, total -> syncDone = done; syncTotal = total },
@@ -764,8 +781,8 @@ internal class SlotFolder(private val activity: MainActivity) {
         }
     }
 
-    private fun readTombs(side: SafSide): MutableMap<String, FolderSync.Tomb> =
-        FolderSync.tombsFromJson(side.readRootText(TOMBS))
+    private fun readTombs(side: SafSide, rootEntries: List<Child>? = null): MutableMap<String, FolderSync.Tomb> =
+        FolderSync.tombsFromJson(side.readRootText(TOMBS, rootEntries))
 
     private fun writeTombs(side: SafSide, tombs: Map<String, FolderSync.Tomb>): String? = try {
         side.write(TOMBS, FolderSync.tombsToJson(tombs).toByteArray(Charsets.UTF_8))
@@ -937,12 +954,20 @@ internal class SlotFolder(private val activity: MainActivity) {
 
     class Child(val id: String, val name: String, val dir: Boolean, val size: Long, val modified: Long)
 
-    class SafSide(private val context: Context, private val tree: Uri, private val root: String) : FolderSync.Side {
+    class SafSide(private val context: Context, private val tree: Uri, private val root: String,
+                  private val initialCopy: Boolean = false) : FolderSync.Side {
         private val resolver = context.contentResolver
         private val dirs = HashMap<String, String>()
         private val failedDirs = HashMap<Pair<String, String>, Exception>()
+        private var descriptorChecks = 0
+        private var tempQueries = 0
+        private var listings = 0
+
+        fun copyDiagnostics(): String =
+            "descriptor_size_checks=$descriptorChecks temp_metadata_queries=$tempQueries directory_queries=$listings"
 
         fun children(doc: String): List<Child> {
+            listings++
             val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, doc)
             val out = ArrayList<Child>()
             resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -985,10 +1010,12 @@ internal class SlotFolder(private val activity: MainActivity) {
             resolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, id))?.use { it.readBytes() }
                 ?: throw IOException("unreadable")
 
-        fun readJson(): JSONObject? = children(root).firstOrNull { it.name == JSON }?.let {
-            try { JSONObject(String(readDoc(it.id), Charsets.UTF_8)) } catch (_: Exception) { null }
-        }
-        fun readJsonEnv(): String? = readJson()?.optString("env")?.takeIf { it.isNotBlank() }
+        fun readJson(rootEntries: List<Child>? = null): JSONObject? =
+            (rootEntries ?: children(root)).firstOrNull { it.name == JSON }?.let {
+                try { JSONObject(String(readDoc(it.id), Charsets.UTF_8)) } catch (_: Exception) { null }
+            }
+        fun readJsonEnv(rootEntries: List<Child>? = null): String? =
+            readJson(rootEntries)?.optString("env")?.takeIf { it.isNotBlank() }
 
         fun createDir(parent: String, name: String): String {
             val uri = DocumentsContract.createDocument(resolver,
@@ -1075,8 +1102,8 @@ internal class SlotFolder(private val activity: MainActivity) {
         }
 
         /** A file at the folder's top, as text; null if absent. */
-        fun readRootText(name: String): String? = try {
-            children(root).firstOrNull { !it.dir && it.name == name }?.let {
+        fun readRootText(name: String, rootEntries: List<Child>? = null): String? = try {
+            (rootEntries ?: children(root)).firstOrNull { !it.dir && it.name == name }?.let {
                 files[name] = it.id
                 String(readDoc(it.id), Charsets.UTF_8)
             }
@@ -1101,6 +1128,29 @@ internal class SlotFolder(private val activity: MainActivity) {
         override fun read(path: String): ByteArray {
             val id = files[path] ?: run { list(); files[path] } ?: throw IOException("missing $path")
             return readDoc(id)
+        }
+
+        /** New files in the initial copy only: Android's own provider exposes
+         * a regular file descriptor. fstat verifies the same temporary file
+         * length without a second Binder metadata query. Existing saves
+         * still use the post-close provider check before any replacement.
+         * Unknown/pipe descriptors fall back to that check too. */
+        private fun writeNewTemp(uri: Uri, bytes: ByteArray): Long? {
+            val descriptor = if (initialCopy && tree.authority == "com.android.externalstorage.documents") {
+                try { resolver.openFileDescriptor(uri, "wt") }
+                catch (_: java.io.FileNotFoundException) { null }
+                catch (_: UnsupportedOperationException) { null }
+            } else null
+            if (descriptor == null) {
+                resolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+                    ?: throw IOException("couldn't write temporary file")
+                return null
+            }
+            return android.os.ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { output ->
+                output.write(bytes)
+                output.flush()
+                descriptor.statSize.takeIf { it >= 0L }
+            }
         }
 
         override fun write(path: String, bytes: ByteArray): FolderSync.Meta {
@@ -1130,9 +1180,19 @@ internal class SlotFolder(private val activity: MainActivity) {
             val temp = DocumentsContract.createDocument(resolver, parentUri, "application/octet-stream",
                 "$name.slot-tmp") ?: throw IOException("couldn't write $path")
             try {
-                resolver.openOutputStream(temp, "wt")?.use { it.write(bytes) } ?: throw IOException("couldn't write $path")
-                val written = meta(DocumentsContract.getDocumentId(temp))
-                if (written != null && written.size != bytes.size.toLong()) throw IOException("$path came out short")
+                val size = if (existing == null) writeNewTemp(temp, bytes) else {
+                    resolver.openOutputStream(temp, "wt")?.use { it.write(bytes) }
+                        ?: throw IOException("couldn't write $path")
+                    null
+                }
+                val checkedSize = if (size != null) {
+                    descriptorChecks++
+                    size
+                } else {
+                    tempQueries++
+                    meta(DocumentsContract.getDocumentId(temp))?.size
+                }
+                if (checkedSize != null && checkedSize != bytes.size.toLong()) throw IOException("$path came out short")
                 if (existing != null) {
                     DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(tree, existing))
                 }

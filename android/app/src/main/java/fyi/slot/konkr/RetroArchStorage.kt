@@ -202,9 +202,9 @@ internal object RetroArchStorage {
     internal fun digestOf(bytes: ByteArray): String = ManualStateLinks.hash(bytes)
 
     internal fun rememberSynced(files: File, tree: String, core: String, name: String,
-                                bytes: ByteArray) {
+                                bytes: ByteArray, digest: String? = null) {
         try {
-            stage(syncPrint(files, core, name), "$tree\n${digestOf(bytes)}".toByteArray())
+            stage(syncPrint(files, core, name), "$tree\n${digest ?: digestOf(bytes)}".toByteArray())
         } catch (error: Exception) {
             SlotLog.w(TAG, "Folder sync print not kept for $core/$name", error)
         }
@@ -220,9 +220,9 @@ internal object RetroArchStorage {
     /** Did the folder's .state.auto change outside slot.? Without a print
      *  (before 2.4.2), slot.'s own export says whether it is slot.'s. */
     internal fun stateChangedOutside(folderState: ByteArray?, last: String?,
-                                     matchesSlotExport: Boolean?): Boolean = when {
+                                     matchesSlotExport: Boolean?, digest: String? = null): Boolean = when {
         folderState == null -> false
-        last != null -> digestOf(folderState) != last
+        last != null -> (digest ?: digestOf(folderState)) != last
         else -> matchesSlotExport != true
     }
 
@@ -233,11 +233,12 @@ internal object RetroArchStorage {
      *  (an export that failed, after a Link trade for example). */
     internal fun folderSaveAction(
         folder: ByteArray?, own: ByteArray?, last: String?, resumable: Boolean,
-        stateOutside: Boolean, shared: Boolean = false, journal: ByteArray? = null
+        stateOutside: Boolean, shared: Boolean = false, journal: ByteArray? = null,
+        digest: String? = null
     ): FolderSaveAction {
         if (folder == null) return FolderSaveAction.NONE
         if (last != null) {
-            if (digestOf(folder) == last) {
+            if ((digest ?: digestOf(folder)) == last) {
                 // Share Core Saves mirrors leave a core's private copy behind
                 // on purpose: never prefer it there.
                 return if (!shared && own != null && !own.contentEquals(folder))
@@ -469,6 +470,7 @@ internal object RetroArchStorage {
         val stateRead = lazy {
             target.statesTree?.let { root -> readNamed(context, root, target.core, stateName, MAX_STATE) }
         }
+        val stateDigest = lazy { stateRead.value?.let(::digestOf) }
         val statePrint = stateTree?.let { lastSynced(files, it, target.core, stateName) }
         val stateOutside = lazy {
             val folderState = stateRead.value
@@ -478,7 +480,7 @@ internal object RetroArchStorage {
                         ?.contentEquals(RetroArchCompression.decode(folderState))
                 } catch (_: Exception) {
                     false
-                })
+                }, digest = if (statePrint != null) stateDigest.value else null)
         }
         if (folderKept && stateTree != null && stateOutside.value &&
             keepFolderState(files, target.romIdentity, target.core)) {
@@ -495,6 +497,7 @@ internal object RetroArchStorage {
         val folderSave = target.savesTree?.let { root ->
             readNamed(context, root, target.saveCore, saveName, MAX_SAVE)
         }
+        val saveDigest = lazy { folderSave?.let(::digestOf) }
         val ownPrivate = target.saveLocal.takeIf { it.isFile }?.readBytes()
         // One line per launch: what the RetroArch folders gave (beta37).
         // Nothing is read for it: only what the launch read anyway.
@@ -510,11 +513,12 @@ internal object RetroArchStorage {
             // Whether the folder's save changed outside slot. needs no state:
             // the state is read only when it did.
             val changed = folderSaveAction(folderSave, ownPrivate, savePrint,
-                resumable = true, stateOutside = false, shared = shared, journal = journal)
+                resumable = true, stateOutside = false, shared = shared, journal = journal,
+                digest = if (savePrint != null) saveDigest.value else null)
             if (changed != FolderSaveAction.ASK) changed else folderSaveAction(
                 folderSave, ownPrivate, savePrint,
                 hasResumePoint(context, target) { stateRead.value }, stateOutside.value,
-                shared, journal)
+                shared, journal, digest = if (savePrint != null) saveDigest.value else null)
         }
         var keepSlotSave = false
         when (action) {
@@ -538,7 +542,7 @@ internal object RetroArchStorage {
                         .format(java.util.Date())
                     writeSaf(context, target.savesTree!!, target.saveCore, "$saveName.folder-$stamp",
                         folderSave!!, isState = false, createOnly = true, backup = false)
-                    rememberSynced(files, saveTree!!, target.saveCore, saveName, folderSave)
+                    rememberSynced(files, saveTree!!, target.saveCore, saveName, folderSave, saveDigest.value)
                     keepSlotSave = true
                     SlotLog.i(TAG, "Resuming slot.'s ${target.core}/${target.stem}; folder save kept as .folder-$stamp")
                 }
@@ -562,7 +566,7 @@ internal object RetroArchStorage {
             folderSave?.let { stage(target.saveLocal, it) }
         }
         if (folderSave != null && saveTree != null && action != FolderSaveAction.KEEP_SLOT_SAVE) {
-            rememberSynced(files, saveTree, target.saveCore, saveName, folderSave)
+            rememberSynced(files, saveTree, target.saveCore, saveName, folderSave, saveDigest.value)
         }
         target.savesTree?.let { root ->
             readNamed(context, root, target.saveCore, target.stem + ".rtc", 4096)
@@ -604,7 +608,7 @@ internal object RetroArchStorage {
         if (skipped || (stateProtected && !folderStateNewer)) {
             // What slot. saw of the folder's state stays what it saw.
             stateRead.takeIf { it.isInitialized() }?.value?.let { seen ->
-                if (stateTree != null) rememberSynced(files, stateTree, target.core, stateName, seen)
+                if (stateTree != null) rememberSynced(files, stateTree, target.core, stateName, seen, stateDigest.value)
             }
             SlotLog.i(TAG, "Deferred stale RetroArch state import; SRAM / existing states preserved")
             folderNote(stateSeen() + ", set aside")
@@ -626,10 +630,10 @@ internal object RetroArchStorage {
         var ownUnchanged = false
         val incoming = if (target.statesTree != null) {
             stateRead.value?.also { seen ->
-                rememberSynced(files, stateTree!!, target.core, stateName, seen)
+                rememberSynced(files, stateTree!!, target.core, stateName, seen, stateDigest.value)
             }?.takeUnless { seen ->
                 ownFolderExportUnchanged(readFolderExportMark(target), stateTree!!, seen,
-                    ownState(context, target)?.let(::stamp)).also { ownUnchanged = it }
+                    ownState(context, target)?.let(::stamp), stateDigest.value).also { ownUnchanged = it }
             }
         } else if (target.stateDefaultLocal.isFile && !ownExportUnchanged(context, target)) {
             target.stateDefaultLocal.readBytes()
@@ -829,10 +833,10 @@ internal object RetroArchStorage {
      *  bytes) and the engine's own state it came from is still there, as it
      *  was (`ownStamp`: its size and date now, null when there is none). */
     internal fun ownFolderExportUnchanged(mark: String?, tree: String, folderState: ByteArray,
-                                          ownStamp: String?): Boolean {
+                                          ownStamp: String?, digest: String? = null): Boolean {
         if (ownStamp == null || mark == null) return false
         val lines = mark.lines()
-        return lines.size >= 3 && lines[0] == tree && lines[1].trim() == digestOf(folderState) &&
+        return lines.size >= 3 && lines[0] == tree && lines[1].trim() == (digest ?: digestOf(folderState)) &&
             lines[2].trim() == ownStamp
     }
 
