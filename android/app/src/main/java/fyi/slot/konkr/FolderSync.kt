@@ -66,6 +66,9 @@ internal object FolderSync {
         fun list(): Map<String, Meta>
         fun list(scope: Scope): Map<String, Meta> = list().filterKeys(scope::includes)
         fun read(path: String): ByteArray
+        /** Read an already-listed file, without altering a provider's index.
+         * Initial artwork comparisons use this only while no writes run. */
+        fun readListed(path: String): ByteArray = read(path)
         /** Writes through a temporary file; returns the file's new meta. */
         fun write(path: String, bytes: ByteArray): Meta
         fun delete(path: String)
@@ -116,6 +119,7 @@ internal object FolderSync {
             return out
         }
         override fun read(path: String): ByteArray = inner.read(left[path] ?: inFolder(path))
+        override fun readListed(path: String): ByteArray = inner.readListed(left[path] ?: inFolder(path))
         override fun write(path: String, bytes: ByteArray): Meta {
             val meta = inner.write(inFolder(path), bytes)
             left.remove(path)?.let { try { inner.delete(it) } catch (_: Exception) {} }
@@ -207,6 +211,7 @@ internal object FolderSync {
         var toFolder = 0
         var toPrivate = 0
         val copyNanosByDirectory = LinkedHashMap<String, Long>()
+        var parallelArtworkMatches = 0
         var conflicts = 0
         var removed = 0
         val failures = ArrayList<String>()
@@ -259,7 +264,8 @@ internal object FolderSync {
              launchFilesDone: () -> Unit = {}, scope: Scope = Scope.ALL,
              changed: () -> Unit = {}, shouldYield: () -> Boolean = { false },
              priority: () -> Priority? = { null },
-             copyProgress: ((Int, Int) -> Unit)? = null): Report {
+             copyProgress: ((Int, Int) -> Unit)? = null,
+             parallelArtwork: Boolean = false): Report {
         val report = Report()
         // What no longer travels is forgotten, never taken for a deletion
         // (beta39: the RetroAchievements cache left the folder).
@@ -283,12 +289,56 @@ internal object FolderSync {
         var launchDone = false
         var processed = 0
         copyProgress?.invoke(0, paths.size)
+
+        // Compare small artwork files in bounded batches through SAF.
+        // No writes run until all reads finish. Compare actual bytes, not
+        // just metadata; changed or unreadable files use the original path.
+        val comparisons = if (parallelArtwork && start != Start.SYNC && copyProgress != null)
+            java.util.concurrent.Executors.newFixedThreadPool(4) else null
+        val verified = HashMap<String, String>()
+        var comparedThrough = 0
+        fun compareAhead(at: Int) {
+            val pool = comparisons ?: return
+            if (at < comparedThrough) return
+            val dir = paths[at].substringBefore('/')
+            if (dir !in setOf("Labels", "ArtworkHistory", "home-real-labels")) return
+            val end = (at + 16).coerceAtMost(paths.size)
+            val group = paths.subList(at, end).takeWhile { it.substringBefore('/') == dir }
+            comparedThrough = at + group.size
+            val candidates = group.filter { path ->
+                val p = mine[path]
+                val f = theirs[path]
+                p != null && f != null && p.size == f.size && p.size in 0L..2_097_152L
+            }
+            if (candidates.isEmpty()) return
+            val started = System.nanoTime()
+            val jobs = candidates.map { path -> java.util.concurrent.Callable {
+                try {
+                    val left = private.readListed(path)
+                    val right = folder.readListed(path)
+                    if (left.size.toLong() == mine.getValue(path).size &&
+                        right.size.toLong() == theirs.getValue(path).size && left.contentEquals(right))
+                        sha1(left) else null
+                } catch (_: Exception) { null }
+            } }
+            for ((index, result) in pool.invokeAll(jobs).withIndex()) {
+                result.get()?.let { verified[candidates[index]] = it }
+            }
+            report.copyNanosByDirectory[dir] =
+                (report.copyNanosByDirectory[dir] ?: 0L) + (System.nanoTime() - started)
+        }
         fun copy(path: String) {
             val started = if (copyProgress != null) System.nanoTime() else 0L
             try {
                 if (path.startsWith("Conflicts/")) return
                 val before = report.toFolder + report.toPrivate + report.removed + report.deletedHere.size
-                step(path, mine[path], theirs[path], base, private, folder, start, pull, now, report,
+                val equal = verified.remove(path)
+                if (equal != null) {
+                    val p = mine.getValue(path)
+                    val f = theirs.getValue(path)
+                    base.entries[path] = Entry(p.size, p.modified, f.size, f.modified, equal)
+                    report.parallelArtworkMatches++
+                } else step(path, mine[path], theirs[path], base, private, folder, start, pull, now, report,
                     tombs, restore)
                 if (report.toFolder + report.toPrivate + report.removed + report.deletedHere.size > before) changed()
             } catch (error: Exception) {
@@ -311,21 +361,26 @@ internal object FolderSync {
         // deletions, the one writer): the rest follows in its order.
         val early = HashSet<String>()
         var asked: Priority? = null
-        for ((done, path) in paths.withIndex()) {
-            priority()?.takeIf { it !== asked }?.let { want ->
-                asked = want
-                for (next in paths.subList(done, paths.size)) {
-                    if (next !in early && want.wants(next)) { early.add(next); copy(next) }
+        try {
+            for ((done, path) in paths.withIndex()) {
+                priority()?.takeIf { it !== asked }?.let { want ->
+                    asked = want
+                    for (next in paths.subList(done, paths.size)) {
+                        if (next !in early && want.wants(next)) { early.add(next); copy(next) }
+                    }
+                    want.served.countDown()
                 }
-                want.served.countDown()
+                if (!launchDone && !forLaunch(path)) { launchDone = true; launchFilesDone() }
+                if (!forLaunch(path) && shouldYield()) {
+                    report.yielded = true
+                    return report
+                }
+                if (path in early) continue
+                compareAhead(done)
+                copy(path)
             }
-            if (!launchDone && !forLaunch(path)) { launchDone = true; launchFilesDone() }
-            if (!forLaunch(path) && shouldYield()) {
-                report.yielded = true
-                return report
-            }
-            if (path in early) continue
-            copy(path)
+        } finally {
+            comparisons?.shutdownNow()
         }
         if (!launchDone) launchFilesDone()
         // Old leftovers go last (beta40): removing thousands of badges from

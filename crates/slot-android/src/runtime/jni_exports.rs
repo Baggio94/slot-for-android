@@ -1341,7 +1341,7 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetSlotFolder(
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetSlotFolderCopy(
     _env: *mut c_void, _this: *mut c_void, percent: i32,
 ) {
-    SLOT_FOLDER_COPY.store(percent.clamp(-1, 100), Ordering::Release);
+    SLOT_FOLDER_COPY.store(percent.clamp(-1, 101), Ordering::Release);
 }
 
 /// Whether the handheld has a touchscreen (beta41).

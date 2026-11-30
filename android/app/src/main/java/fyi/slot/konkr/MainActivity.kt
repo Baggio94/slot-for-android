@@ -263,6 +263,9 @@ class MainActivity : Activity() {
     /** Saves Splore's favourites in the ROM folder; see Pico8Favourites. */
     private val pico8Worker = Executors.newSingleThreadExecutor()
     private var pico8Favourites: android.os.FileObserver? = null
+    // Accessed only by the PICO-8 worker: never nag a read-only ROM library
+    // unless Splore has a favourite waiting to be imported.
+    private var pico8ReadOnlyWarned: String? = null
     /** Folder scans asked and not finished. */
     private val scansRunning = AtomicInteger()
     /** RomM's downloads that came during a folder scan: added once it ends,
@@ -364,7 +367,13 @@ class MainActivity : Activity() {
     private fun publishTaskPill() {
         if (!::taskIndicators.isInitialized) return
         val tasks = ArrayList<TaskPill.Task>()
-        slotFolder.copyPercent()?.let { tasks.add(TaskPill.Task(TaskPill.COPY, "COPYING $it%", it / 100f)) }
+        slotFolder.copyPercent()?.let {
+            tasks.add(when (it) {
+                101 -> TaskPill.Task(TaskPill.COPY, "PREPARING", -1f)
+                100 -> TaskPill.Task(TaskPill.COPY, "FINALIZING", -1f)
+                else -> TaskPill.Task(TaskPill.COPY, "COPYING $it%", it / 100f)
+            })
+        }
         slotFolder.syncProgress()?.let { (done, total) ->
             // Files coming in from the folder, counted as they arrive; a
             // Refresh Library's check shows even when none come in.
@@ -1904,18 +1913,41 @@ class MainActivity : Activity() {
     /** Splore's favourites not yet in the ROM folder are saved there, then
      *  put on the shelf without a folder scan (as RomM's downloads are). */
     private fun syncPico8Favourites() {
-        val saved = getSharedPreferences(PREFS, MODE_PRIVATE).getString(ROM_ROOT, null) ?: return
-        val root = Uri.parse(saved)
-        if (contentResolver.persistedUriPermissions.none { it.uri == root && it.isWritePermission }) return
         pico8Worker.execute {
+            val saved = getSharedPreferences(PREFS, MODE_PRIVATE).getString(ROM_ROOT, null)
+                ?: return@execute
+            val root = Uri.parse(saved)
+            val grant = contentResolver.persistedUriPermissions.firstOrNull { it.uri == root }
+            val readable = grant?.isReadPermission == true
+            val writable = grant?.isWritePermission == true
+            SlotLog.i(TAG, "PICO-8 favourites: ROM folder read=$readable write=$writable")
             val files = try {
+                if (!readable || !writable) {
+                    val pending = Pico8Favourites.pendingCount(this)
+                    if (pending > 0) {
+                        SlotLog.w(TAG, "PICO-8 favourites: $pending pending; ROM folder lacks write access")
+                        if (pico8ReadOnlyWarned != saved) {
+                            pico8ReadOnlyWarned = saved
+                            runOnUiThread {
+                                if (!isDestroyed) SlotToast.makeText(this,
+                                    "ROM folder is read-only. Choose ROM Folder again to import Splore favourites.",
+                                    Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                    return@execute
+                }
+                pico8ReadOnlyWarned = null
                 // Splore's carts play on the player's own PICO-8.
                 Pico8Favourites.sync(this, root) { name -> nativePlayOnPico8(name) }
             } catch (error: Exception) {
                 SlotLog.w(TAG, "PICO-8 favourites not saved", error)
                 emptyList()
             }
-            if (files.isNotEmpty()) runOnUiThread { if (!isDestroyed) addDownloadedGames(files) }
+            if (files.isNotEmpty()) runOnUiThread {
+                if (!isDestroyed && getSharedPreferences(PREFS, MODE_PRIVATE)
+                        .getString(ROM_ROOT, null) == saved) addDownloadedGames(files)
+            }
         }
     }
 
@@ -2853,7 +2885,11 @@ class MainActivity : Activity() {
                     SlotLog.i(TAG, "Slot launch waited ${it}ms for ${shared.stem}'s save export")
                 }
                 slotFolder.copyPercent()?.let { percent ->
-                    nativeGameError(rawUri, "say:Copying to your slot. folder… $percent%")
+                    nativeGameError(rawUri, when (percent) {
+                        101 -> "say:Preparing your slot. folder…"
+                        100 -> "say:Finalizing your slot. folder…"
+                        else -> "say:Copying to your slot. folder… $percent%"
+                    })
                     return@execute
                 }
                 val folderWaitAt = SystemClock.elapsedRealtime()
@@ -4134,6 +4170,7 @@ class MainActivity : Activity() {
             }
         }
         scanFolder(uri, refreshArtwork = true)
+        syncPico8Favourites()
     }
 
     private fun openSharedFolderPicker(requestCode: Int) {
@@ -4675,6 +4712,9 @@ class MainActivity : Activity() {
                     // From RomM the folder is often still empty: its own
                     // "games added" message speaks once the downloads land.
                     if (!(same && forRomm)) scanFolder(uri, quiet = forRomm, shown = true)
+                    // A read-only folder may just have received write access:
+                    // import already queued Splore favourites without a restart.
+                    syncPico8Favourites()
                     // A slot folder's BIOS folder follows; a new installation
                     // is never asked (3.0.1-beta12).
                     if (firstRomFolder && !forRomm && !prefs.contains(BIOS_ROOT))

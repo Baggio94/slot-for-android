@@ -747,7 +747,7 @@ const MENU_TEXT: [&str; 189] = [
     "SYSTEMS",                           // 117
     "Default Core",                      // 118
     "Sun",                               // 119, Boktai's solar sensor
-    "Screen Size",                        // 120
+    "Screen Ratio",                       // 120
     "NES",                               // 121
     "Super Nintendo",                    // 122
     "Mega Drive",                        // 123
@@ -3272,12 +3272,14 @@ impl Engine {
         if percent < 0 { return; }
         // "COPYING n%", or just "n%" where it would reach the row's own
         // label (a square screen like the Pocket Classic's, beta38).
-        let long = quick_value_face(&if percent == 100 { "FINALIZING".to_owned() }
+        let long = quick_value_face(&if percent == 101 { "PREPARING".to_owned() }
+            else if percent == 100 { "FINALIZING".to_owned() }
             else { format!("COPYING {percent}%") }, true);
         let label = self.menu_textures[LIBRARY_ROWS[LIBRARY_SLOT_ROW]].1 as f32 * 0.79;
         let room = out_w() as f32 - 34.0 - 37.0 - label - 24.0;
         let face = if long.w as f32 * 0.79 <= room { long }
-            else { quick_value_face(&if percent == 100 { "FINISHING".to_owned() }
+            else { quick_value_face(&if percent == 101 { "PREP…".to_owned() }
+                else if percent == 100 { "FINISHING".to_owned() }
                 else { format!("{percent}%") }, true) };
         self.gpu.update_face(self.slot_copy_face.0, &face);
         self.slot_copy_face = (self.slot_copy_face.0, face.w, face.h);
@@ -6441,16 +6443,20 @@ impl Engine {
             .map_or(Platform::Gba, |cart| cart.platform)
     }
 
-    /// Whether Integer and Original Ratio are the same picture for the
-    /// game as it is now: a home console by its own frame and shape (a
-    /// title screen, a PAL game or a 320-wide one can differ from its
-    /// system's usual picture), a handheld by its system's.
-    fn game_integer_is_ratio(&self) -> bool {
+    /// Distinct screen ratios for the actual game, including vertical
+    /// WonderSwan / Lynx games and a home console's changing resolution.
+    fn game_screen_modes(&self) -> video_mode::ModeChoices {
         let (platform, panel) = (self.current_cart_platform(), panel_size());
+        // The native 3:2 GBA canvas already draws one full-screen picture.
+        if platform == Platform::Gba && !fitted_canvas() {
+            return video_mode::ModeChoices { integer_ratio: true, ratio_stretch: true };
+        }
         match self.game.as_ref() {
-            Some(session) if video_mode::home_console(platform) => video_mode::home_same_picture(platform,
-                session.display_aspect(), session.frame_size(), self.game_square(), panel),
-            _ => video_mode::integer_is_ratio(platform, panel),
+            Some(session) if !platform.handheld() && session.display_aspect().is_finite()
+                && session.display_aspect() > 0.0 && session.frame_size().0 > 0
+                && session.frame_size().1 > 0 => video_mode::home_mode_choices(platform,
+                    session.display_aspect(), session.frame_size(), self.game_square(), panel),
+            _ => video_mode::mode_choices(platform, panel),
         }
     }
 
@@ -6699,10 +6705,9 @@ impl Engine {
             self.step_pokedaisy_view(bigger);
             return;
         }
-        let same = self.game_integer_is_ratio();
-        let mode = if bigger { self.video_mode.bigger_when(same) }
-            else { self.video_mode.smaller_when(same) };
-        if mode == self.video_mode { return; }
+        let choices = self.game_screen_modes();
+        let mode = choices.step(self.video_mode, bigger);
+        if mode == choices.canonical(self.video_mode) { return; }
         self.set_video_mode(mode);
         if self.video_mode != mode { return; }
         self.hud.toast(self.video_mode_toast(), self.born.elapsed().as_millis() as u64);
@@ -6770,7 +6775,7 @@ impl Engine {
     }
 
     fn video_mode_toast(&self) -> Toast {
-        match self.video_mode {
+        match self.game_screen_modes().canonical(self.video_mode) {
             VideoMode::Actual => Toast::ScreenInteger,
             VideoMode::Aspect => Toast::ScreenRatio,
             VideoMode::Stretch => Toast::ScreenStretch,
@@ -7098,13 +7103,11 @@ impl Engine {
         for (row, &label) in own.iter().enumerate() {
             if let Some(key) = self.pause_screen_key(row) { rows.push(label); keys.push(key); }
         }
-        // PokeDaisy's Intro, under Screen Size, while that is EXPAND or a
-        // ZOOM step (ORIGINAL has no wide canvas to choose for).
+        // All systems expose the ratio in the same place, even where the
+        // shoulders are a shortcut. PokeDaisy keeps its own views and Intro.
         if self.pokedaisy_running() && self.pokedaisy_view.within(self.pokedaisy_zoom_steps())
             != crate::pokedaisy_view::View::Original {
-            if let Some(at) = keys.iter().position(|&k| k == SCREEN_SIZE_KEY) {
-                rows.insert(at + 1, 181); keys.insert(at + 1, POKEDAISY_INTRO_KEY);
-            }
+            rows.push(181); keys.push(POKEDAISY_INTRO_KEY);
         }
         // A GBA Video cart has no LCD Effect and no Frame Blending.
         if !self.playing_video() {
@@ -7122,13 +7125,41 @@ impl Engine {
                     rows.remove(at); keys.remove(at);
                 }
             }
-            Self::palette_after_shader(&mut rows, &mut keys);
-            Self::lcd_after_shader(platform, &mut rows, &mut keys);
-            Self::crt_after_shader(platform, &mut rows, &mut keys);
-            Self::blending_before_shake(&mut rows, &mut keys);
         }
+        Self::order_game_screen(&mut rows, &mut keys, self.screen_page_sizes());
         (rows, keys)
     }
+
+    /// The same relative order on every game's Screen page. Keep labels and
+    /// their values together so a new core option can never shift a key.
+    /// The old system-page ordering remains independent.
+    fn screen_rank(row: usize) -> usize {
+        match row {
+            120 => 0,                         // Screen Ratio
+            181 => 1,                         // PokeDaisy Intro
+            34 | 88 | 89 | 124 | 163 => 2,    // Shader / Pokemon mini LCD Filter
+            136 => 3,                         // Upscaler
+            29 => 4,                          // Color Correction
+            36 | 167 | 171 | 172 => 5,         // Palette
+            131 => 6,                         // LCD Effect
+            166 => 7,                         // LCD Mode
+            187 => 8,                         // Vignette
+            188 => 9,                         // Curvature
+            90 | 173 => 10,                   // Bezel
+            132 => 11,                        // Dither Blending
+            126 => 12,                        // Frame Blending
+            _ => 13,                          // Other system-specific options
+        }
+    }
+    fn order_game_screen(rows: &mut Vec<usize>, keys: &mut Vec<usize>, ratio: bool) {
+        debug_assert_eq!(rows.len(), keys.len());
+        let mut pairs: Vec<_> = rows.iter().copied().zip(keys.iter().copied())
+            .filter(|&(_, key)| key != SCREEN_SIZE_KEY).collect();
+        if ratio { pairs.push((120, SCREEN_SIZE_KEY)); }
+        pairs.sort_by_key(|&(row, _)| Self::screen_rank(row));
+        (*rows, *keys) = pairs.into_iter().unzip();
+    }
+
     /// The Pokemon mini's Frame Blending second to last, before Screen
     /// Shake (Siham 2026-11-22).
     fn blending_before_shake(rows: &mut Vec<usize>, keys: &mut Vec<usize>) {
@@ -7545,13 +7576,7 @@ impl Engine {
             return;
         }
         if key == SCREEN_SIZE_KEY {
-            let same = self.game_integer_is_ratio();
-            let mode = if right { self.video_mode.bigger_when(same) }
-                else { self.video_mode.smaller_when(same) };
-            if mode != self.video_mode {
-                self.set_video_mode(mode);
-                self.hud.toast(self.video_mode_toast(), self.born.elapsed().as_millis() as u64);
-            }
+            self.step_screen_size(right);
             return;
         }
         let Some(uri)=self.selected_rom_uri() else { return };
@@ -8813,7 +8838,7 @@ impl Engine {
             ShelfOverlay::ScreenSystemSettings { platform, .. } =>
                 self.system_video_modes[platform as usize],
             // Original Ratio shown as Integer while they are the same picture.
-            _ => self.video_mode.on_when(self.game_integer_is_ratio()),
+            _ => self.game_screen_modes().canonical(self.video_mode),
         };
         setting_face(key, &self.settings, &scoped, &profile,
             self.current_cart_platform(), video, &self.default_cores)
@@ -9208,7 +9233,7 @@ impl Engine {
                 | SHADER_NEOGEO_KEY | SHADER_PCE_KEY)
     }
     fn screen_page_sizes(&self) -> bool {
-        video_mode::sizes_offered(self.current_cart_platform(), panel_size())
+        self.pokedaisy_running() || self.game_screen_modes().offered()
     }
 
     fn screen_panel(&self) -> bool {
@@ -12167,16 +12192,21 @@ mod settings_value_tests {
                     rows.extend(look_rows); keys.extend(look_keys);
                     let (extra_rows, extra_keys) = Engine::extra_rows(platform, in_game);
                     rows.extend(extra_rows); keys.extend(extra_keys);
-                    Engine::palette_after_shader(&mut rows, &mut keys);
-                    Engine::lcd_after_shader(platform, &mut rows, &mut keys);
+                    if in_game {
+                        Engine::order_game_screen(&mut rows, &mut keys, video_mode::sizes_offered(platform, panel));
+                    } else {
+                        Engine::palette_after_shader(&mut rows, &mut keys);
+                        Engine::lcd_after_shader(platform, &mut rows, &mut keys);
+                    }
                     assert_eq!(rows.len(), keys.len());
                     let at = keys.iter().position(|&k| k == shader).unwrap() + 1;
+                    let lcd_at = at + usize::from(in_game && platform == Platform::Ws);
                     let lcd = Settings::lcd_effect_key(platform).unwrap();
-                    assert_eq!(keys[at], lcd, "{platform:?} {panel:?}");
-                    assert_eq!(MENU_TEXT[rows[at]], "LCD Effect");
+                    assert_eq!(keys[lcd_at], lcd, "{platform:?} {panel:?}");
+                    assert_eq!(MENU_TEXT[rows[lcd_at]], "LCD Effect");
                     assert_eq!(keys.iter().filter(|&&k| k == lcd).count(), 1);
                     if platform == Platform::Ws {
-                        assert_eq!(keys[at + 1], crate::settings::WS_PALETTE_KEY);
+                        assert_eq!(keys[if in_game { at } else { at + 1 }], crate::settings::WS_PALETTE_KEY);
                     }
                 }
             }
@@ -12184,6 +12214,30 @@ mod settings_value_tests {
         for platform in [Platform::Sms, Platform::Nes, Platform::Snes, Platform::Md, Platform::Pokemini] {
             assert!(!Engine::look_rows(platform).1.iter().any(|&k| Settings::lcd_effect_platform(k).is_some()));
         }
+    }
+
+    #[test]
+    fn every_game_screen_has_one_order_and_only_distinct_ratios() {
+        for platform in Platform::ALL {
+            for panel in PANELS {
+                let mut rows = Engine::screen_rows_on(platform, panel).to_vec();
+                let mut keys = Engine::screen_keys_on(platform, panel).to_vec();
+                let (look, look_keys) = Engine::look_rows(platform);
+                rows.extend(look); keys.extend(look_keys);
+                let (extra, extra_keys) = Engine::extra_rows(platform, true);
+                rows.extend(extra); keys.extend(extra_keys);
+                let expected: std::collections::BTreeSet<_> = keys.iter().copied()
+                    .filter(|&key| key != SCREEN_SIZE_KEY).collect();
+                let ratio = video_mode::sizes_offered(platform, panel);
+                Engine::order_game_screen(&mut rows, &mut keys, ratio);
+                assert_eq!(rows.len(), keys.len());
+                assert_eq!(keys.iter().filter(|&&k| k == SCREEN_SIZE_KEY).count(), usize::from(ratio));
+                if ratio { assert_eq!(rows[0], 120); assert_eq!(keys[0], SCREEN_SIZE_KEY); }
+                assert!(rows.windows(2).all(|pair| Engine::screen_rank(pair[0]) <= Engine::screen_rank(pair[1])));
+                assert_eq!(expected, keys.iter().copied().filter(|&k| k != SCREEN_SIZE_KEY).collect::<std::collections::BTreeSet<_>>());
+            }
+        }
+        assert_eq!(MENU_TEXT[120], "Screen Ratio");
     }
 
     #[test]

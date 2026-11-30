@@ -67,6 +67,34 @@ class FolderSyncTest {
         override fun alias(path: String, listed: String) { aliases[path] = listed }
     }
 
+    @Test fun parallelArtworkComparisonChecksBytesAndKeepsOriginalMergeRules() {
+        val (mine, folder) = dirs()
+        put(mine, "Labels/unchanged.png", "same")
+        put(folder, "Labels/unchanged.png", "same")
+        // Deliberately identical sizes and timestamps: metadata alone must
+        // not hide an external modification, even for an artwork cache.
+        put(mine, "Labels/changed.png", "mine")
+        put(folder, "Labels/changed.png", "card")
+        put(mine, "Labels/local.png", "local")
+        put(mine, "Saves/mGBA/Test.srm", "mine")
+        put(folder, "Saves/mGBA/Test.srm", "card")
+        val base = FolderSync.Base()
+        val progress = mutableListOf<Pair<Int, Int>>()
+        val report = FolderSync.sync(FolderSync.PrivateSide(mine), Card(folder), base,
+            FolderSync.Start.FOLDER_WINS, copyProgress = { done, total -> progress.add(done to total) },
+            parallelArtwork = true)
+        assertTrue(report.failures.toString(), report.failures.isEmpty())
+        assertEquals(1, report.parallelArtworkMatches)
+        assertEquals(2, report.toPrivate)
+        assertEquals(1, report.toFolder)
+        assertEquals("card", File(mine, "Labels/changed.png").readText())
+        assertEquals("card", File(mine, "Saves/mGBA/Test.srm").readText())
+        assertEquals("local", File(folder, "Labels/local.png").readText())
+        assertEquals(FolderSync.sha1("same".toByteArray()), base.entries.getValue("Labels/unchanged.png").sha1)
+        assertEquals(4 to 4, progress.last())
+        mine.deleteRecursively(); folder.deleteRecursively()
+    }
+
     @Test fun initialCopyCountsOutgoingAndIncomingFilesAfterProcessing() {
         val (mine, folder) = dirs()
         put(mine, "Cheats/PCE/One.cht", "one")

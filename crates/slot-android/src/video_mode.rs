@@ -55,16 +55,16 @@ impl VideoMode {
     /// One size up on this panel: Original Ratio is left out where it is
     /// the Integer picture itself (Siham 2026-11-22: Integer is kept).
     pub fn bigger_on(self, platform: Platform, panel: (u32, u32)) -> VideoMode {
-        self.bigger_when(integer_is_ratio(platform, panel))
+        mode_choices(platform, panel).step(self, true)
     }
     /// One size down on this panel, as bigger_on.
     pub fn smaller_on(self, platform: Platform, panel: (u32, u32)) -> VideoMode {
-        self.smaller_when(integer_is_ratio(platform, panel))
+        mode_choices(platform, panel).step(self, false)
     }
     /// This size on this panel: Original Ratio is Integer where the two
     /// are the same picture.
     pub fn on(self, platform: Platform, panel: (u32, u32)) -> VideoMode {
-        self.on_when(integer_is_ratio(platform, panel))
+        mode_choices(platform, panel).canonical(self)
     }
     /// One size up, Original Ratio left out when `same` (it is the Integer
     /// picture): in a game, `same` is the running game's own picture.
@@ -83,8 +83,54 @@ impl VideoMode {
     /// (its game may change resolution after its first frame, where the
     /// two would differ); the menus still merge them while they match.
     pub fn at_launch(self, platform: Platform, panel: (u32, u32)) -> VideoMode {
-        if home_console(platform) { self } else { self.on(platform, panel) }
+        if home_console(platform) || matches!(platform, Platform::Ws | Platform::Lynx) { self }
+        else { self.on(platform, panel) }
     }
+}
+
+/// Distinct picture sizes, keeping Integer before Original Ratio and
+/// Original Ratio before Stretch. Compare actual dimensions, not a 1%
+/// aspect-ratio tolerance. Do not rewrite a saved mode just by showing it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModeChoices {
+    pub integer_ratio: bool,
+    pub ratio_stretch: bool,
+}
+impl ModeChoices {
+    pub fn canonical(self, mode: VideoMode) -> VideoMode {
+        match mode {
+            VideoMode::Stretch if self.ratio_stretch => self.canonical(VideoMode::Aspect),
+            VideoMode::Aspect if self.integer_ratio => VideoMode::Actual,
+            _ => mode,
+        }
+    }
+    pub fn offered(self) -> bool { !(self.integer_ratio && self.ratio_stretch) }
+    pub fn step(self, mode: VideoMode, bigger: bool) -> VideoMode {
+        let now = self.canonical(mode);
+        let all = [VideoMode::Actual, VideoMode::Aspect, VideoMode::Stretch];
+        let at = all.iter().position(|&m| m == now).unwrap_or(0);
+        if bigger {
+            all[at+1..].iter().copied().find(|&m| self.canonical(m) == m).unwrap_or(now)
+        } else {
+            all[..at].iter().rev().copied().find(|&m| self.canonical(m) == m).unwrap_or(now)
+        }
+    }
+}
+pub fn mode_choices(platform: Platform, panel: (u32, u32)) -> ModeChoices {
+    if home_console(platform) {
+        let square = square_pixels(platform, panel);
+        return home_mode_choices(platform, 4.0 / 3.0, default_frame(platform, square), square, panel);
+    }
+    let a = picture_rect(platform, VideoMode::Actual, panel);
+    let b = picture_rect(platform, VideoMode::Aspect, panel);
+    let c = picture_rect(platform, VideoMode::Stretch, panel);
+    ModeChoices {
+        integer_ratio: same_size((a[2], a[3]), (b[2], b[3])),
+        ratio_stretch: same_size((b[2], b[3]), (c[2], c[3])),
+    }
+}
+fn same_size(a: (f32, f32), b: (f32, f32)) -> bool {
+    (a.0 - b.0).abs() < 0.5 && (a.1 - b.1).abs() < 0.5
 }
 
 /// Whether Integer and Original Ratio show the very same picture on this
@@ -92,13 +138,7 @@ impl VideoMode {
 /// console by its usual gameplay picture (Settings > Systems); in a game,
 /// home_same_picture with the game's own.
 pub fn integer_is_ratio(platform: Platform, panel: (u32, u32)) -> bool {
-    if home_console(platform) {
-        let square = square_pixels(platform, panel);
-        return home_same_picture(platform, 4.0 / 3.0, default_frame(platform, square), square, panel);
-    }
-    let a = picture_rect(platform, VideoMode::Actual, panel);
-    let b = picture_rect(platform, VideoMode::Aspect, panel);
-    (a[2] - b[2]).abs() < 0.5 && (a[3] - b[3]).abs() < 0.5
+    mode_choices(platform, panel).integer_ratio
 }
 
 /// The official Slot bezel's window is cut for integer scale only, the
@@ -192,7 +232,7 @@ pub fn screen_fits(platform: Platform, panel: (u32, u32)) -> bool {
 /// Integer is 6x with its edges cut, Original Ratio the whole screen, so
 /// both are offered (issue #140, Siham 2026-11-29).
 pub fn sizes_offered(platform: Platform, panel: (u32, u32)) -> bool {
-    !(screen_fits(platform, panel) && integer_is_ratio(platform, panel))
+    mode_choices(platform, panel).offered()
 }
 
 /// PokeMini's own LCD scale (1x..6x of 96x64) for this panel: the largest
@@ -212,6 +252,12 @@ pub fn pokemini_scale(panel: (u32, u32)) -> u32 {
 pub fn home_same_picture(platform: Platform, aspect: f32, frame: (u32, u32), square: bool,
     panel: (u32, u32)) -> bool
 {
+    home_mode_choices(platform, aspect, frame, square, panel).integer_ratio
+}
+
+pub fn home_mode_choices(platform: Platform, aspect: f32, frame: (u32, u32), square: bool,
+    panel: (u32, u32)) -> ModeChoices
+{
     let out = (panel.0.max(1) as f32, panel.1.max(1) as f32);
     let size = |fit: slot_gfx::Fit| match fit {
         slot_gfx::Fit::SmartInteger(a, logical, crop) => slot_gfx::smart_integer_size(logical, a, out, crop),
@@ -220,7 +266,7 @@ pub fn home_same_picture(platform: Platform, aspect: f32, frame: (u32, u32), squ
     };
     let a = size(home_fit(platform, VideoMode::Actual, aspect, frame, square));
     let b = size(home_fit(platform, VideoMode::Aspect, aspect, frame, square));
-    (a.0 - b.0).abs() < 0.5 && (a.1 - b.1).abs() < 0.5
+    ModeChoices { integer_ratio: same_size(a, b), ratio_stretch: same_size(b, out) }
 }
 
 /// The consoles a television showed: the Neo Geo as the Mega Drive, the
@@ -1109,7 +1155,7 @@ mod tests {
         // Integer and Original Ratio merge in the menus while they are the
         // same picture, but a game starts in its own mode (it may differ).
         assert!(integer_is_ratio(Platform::Nes, (640, 480)));
-        assert_eq!(VideoMode::Actual.bigger_on(Platform::Nes, (640, 480)), S);
+        assert_eq!(VideoMode::Actual.bigger_on(Platform::Nes, (640, 480)), I);
         assert_eq!(A.at_launch(Platform::Nes, (640, 480)), A);
         assert_eq!(VideoMode::Actual.bigger_when(false), A);
         assert!(!integer_is_ratio(Platform::Snes, (960, 640)));
@@ -1339,6 +1385,31 @@ mod tests {
         // PICO-8 on the KONKR keeps Integer, its sizes offered as before.
         assert!(sizes_offered(Platform::Pico8, (960, 640)));
         assert_eq!(default_mode(Platform::Pico8, (960, 640)), VideoMode::Actual);
+    }
+
+    #[test]
+    fn screen_ratio_choices_are_distinct_and_keep_the_preferred_name() {
+        use VideoMode::{Actual as I, Aspect as A, Stretch as S};
+        let rotate = mode_choices(Platform::Pico8, (720, 720));
+        assert_eq!(rotate, ModeChoices { integer_ratio: false, ratio_stretch: true });
+        assert_eq!(rotate.canonical(S), A);
+        assert_eq!(rotate.step(I, true), A);
+        assert_eq!(rotate.step(A, true), A);
+        assert_eq!(rotate.step(S, false), I);
+        let gba = mode_choices(Platform::Gba, (960, 640));
+        assert!(!gba.offered());
+        assert_eq!(gba.canonical(S), I);
+        assert_eq!(gba.step(I, true), I);
+        let lynx = mode_choices(Platform::Lynx, (960, 640));
+        assert_eq!(lynx.step(I, true), S);
+        assert_eq!(lynx.step(S, false), I);
+        let gb = mode_choices(Platform::Gb, (960, 640));
+        assert_eq!(gb.step(I, true), A);
+        assert_eq!(gb.step(A, true), S);
+        // A 4:3 title can fill the panel in Ratio but not Integer.
+        let neo = home_mode_choices(Platform::NeoGeo, 4.0/3.0, (320,224), false, (1024,768));
+        assert!(neo.ratio_stretch);
+        assert_ne!(neo.step(I, true), S);
     }
 
     #[test]

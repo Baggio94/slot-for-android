@@ -672,7 +672,7 @@ pub enum ShoulderRole { ScreenSize, States, TurboAB, AB, Palette, Shader, Off }
 impl ShoulderRole {
     pub fn label(self) -> &'static str {
         match self {
-            ShoulderRole::ScreenSize => "Screen Size",
+            ShoulderRole::ScreenSize => "Screen Ratio",
             ShoulderRole::States => "Load / Save",
             ShoulderRole::TurboAB => "Turbo A / B",
             ShoulderRole::AB => "A / B",
@@ -705,7 +705,7 @@ pub fn spare_xy(system: &str) -> bool {
     matches!(system, "gba" | "gb" | "gbc" | "nes" | "sms" | "gg" | "ngp" | "lynx" | "pokemini" | "pico8" | "pce")
 }
 pub fn spare_shoulders(system: &str) -> bool {
-    matches!(system, "gb" | "gbc" | "nes" | "sms" | "gg" | "ngp" | "neogeo" | "pce")
+    matches!(system, "gb" | "gbc" | "nes" | "sms" | "gg" | "ngp" | "neogeo" | "pce" | "pico8")
 }
 /// C / Z row: every system but the Mega Drive, whose pad has them.
 pub fn spare_cz(system: &str) -> bool { system != "md" }
@@ -1679,6 +1679,15 @@ mod tests {
         assert_eq!(controls.xy(&NES, 0, XyRole::BA), (XyRole::Off, true));
         let layout = controls.resolve("nes", None, 0, XyRole::BA);
         assert_eq!(layout.apply(bit::X | bit::Y, 0), 0, "X and Y do nothing now");
+    }
+
+    #[test]
+    fn pico8_shoulders_are_screen_ratio_shortcuts() {
+        let controls = Controls::default();
+        let layout = controls.resolve("pico8", None, 0, XyRole::TurboAB);
+        assert_eq!(layout.shoulders, Some(ShoulderRole::ScreenSize));
+        assert!(layout_rows("pico8", false).contains(&LayoutRow::Shoulders));
+        assert!(!spare_shoulders("pce6"));
     }
 
     #[test]

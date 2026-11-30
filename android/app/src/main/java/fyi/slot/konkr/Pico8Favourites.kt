@@ -53,6 +53,16 @@ internal object Pico8Favourites {
         return (words.ifEmpty { fav.id }.take(80)) + ".p8.png"
     }
 
+    /** Unimported favourites, without changing their history or downloading
+     * anything. A read-only ROM folder can warn only when a cart is waiting. */
+    fun pendingCount(context: Context): Int {
+        val list = File(home(context), LIST)
+        if (!list.isFile) return 0
+        val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getStringSet(SAVED, emptySet())!!
+        return parse(list.readText()).count { it.id !in saved }
+    }
+
     /** Watches favourites.txt; [changed] runs on the observer's thread. */
     fun watch(context: Context, changed: () -> Unit): FileObserver {
         val dir = home(context).apply { mkdirs() }
@@ -69,10 +79,15 @@ internal object Pico8Favourites {
      */
     fun sync(context: Context, tree: Uri, onSaved: (String) -> Unit = {}): List<RomLibrary.SavedFile> {
         val list = File(home(context), LIST)
-        if (!list.isFile) return emptyList()
+        if (!list.isFile) {
+            Log.i(TAG, "PICO-8 favourites: no list yet")
+            return emptyList()
+        }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val saved = prefs.getStringSet(SAVED, emptySet())!!.toMutableSet()
-        val wanted = parse(list.readText()).filter { it.id !in saved }
+        val favourites = parse(list.readText())
+        val wanted = favourites.filter { it.id !in saved }
+        Log.i(TAG, "PICO-8 favourites: ${favourites.size} listed, ${wanted.size} pending, ${saved.size} previously imported")
         if (wanted.isEmpty()) return emptyList()
         val (folder, folderName) = folder(context, tree)
         val existing = children(context, tree, folder)
