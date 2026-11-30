@@ -241,6 +241,31 @@ fn active_state_generation(root: &Path, id: &str, which: Core) -> Result<Option<
     Ok(Some(key))
 }
 
+/// Preserve a rejected FBNeo state and start a new private generation.
+/// Android's existing export guard also backs up the original RetroArch
+/// auto-state before any new export can replace it.
+fn protect_rejected_fbneo_state(root: &Path, id: &str, bytes: &[u8]) -> Result<String, String> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)
+        .map_err(|e| format!("Invalid state backup clock: {e}"))?.as_nanos();
+    let key = format!("{id}.{}.gen-{nonce}", Core::FbNeo.as_str());
+    let backups = root.join("RetroArchBackups");
+    std::fs::create_dir_all(&backups).map_err(|e| e.to_string())?;
+    atomic_write(&backups.join(format!("{key}.rejected.state")), bytes)
+        .map_err(|e| format!("Cannot preserve rejected FBNeo state: {e}"))?;
+    atomic_write(&root.join(format!("{id}.{}.state-export-protected", Core::FbNeo.as_str())),
+        b"preserve rejected FBNeo auto-state").map_err(|e| e.to_string())?;
+    atomic_write(&root.join(format!("{id}.{}.state-generation.active", Core::FbNeo.as_str())),
+        key.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(key)
+}
+
+/// FBNeo's unserialize writes memory progressively before reporting a
+/// short scan. A size mismatch must never reach that callback.
+fn fbneo_resume_size_matches(fresh: &[u8], incoming: &[u8]) -> bool {
+    !fresh.is_empty() && fresh.len() == incoming.len()
+}
+
 /// RetroArch's own manual states, staged by Android as <stamp>.rastate and
 /// <stamp>.png, become Polaroids. One that is already a Polaroid (a copy slot.
 /// sent to RetroArch before the two were linked) takes the new stamp rather
@@ -319,6 +344,8 @@ fn battery_hash(ram: &[u8]) -> u64 {
 }
 
 pub struct GameSession {
+    /// An incompatible FBNeo auto-state was kept aside; notify on CRT-on.
+    resume_refused: bool,
     // Wrapped with the native softcore evaluator for opted-in GBA sessions.
     core: Box<dyn RetroCore>,
     // Optional: only used after the real network handshake, never in solo play.
@@ -1197,6 +1224,7 @@ impl GameSession {
         // What the launch line says came back, for a save that "didn't load".
         let mut sram_note = String::from("none");
         let mut state_note = String::from(if resume_state { "none" } else { "off" });
+        let mut resume_refused = false;
         if let Ok(ram) = ram {
             sram_note = format!("{} bytes", ram.len());
             if let Err(error) = core.load_save_ram(&ram) {
@@ -1364,7 +1392,62 @@ impl GameSession {
             } else { (external.or_else(local), false) };
             let source = if from_retroarch && !used_private { "RetroArch" } else { "slot." };
             if let Some(bytes) = chosen {
-                match core.unserialize(&bytes) {
+                // Keep all other cores' existing resume policy. FBNeo's raw
+                // scan has no self-describing layout and may partially mutate
+                // the freshly loaded game before refusing an older state.
+                if which == Core::FbNeo {
+                    let fresh = core.serialize().map_err(|e| format!("Cannot verify FBNeo state size: {e}"))?;
+                    log_launch_timing(&format!("FBNeo resume: incoming {} bytes, expected {} bytes",
+                        bytes.len(), fresh.len()));
+                    if !fbneo_resume_size_matches(&fresh, &bytes) {
+                        let key = protect_rejected_fbneo_state(&root, id, &bytes)?;
+                        state = root.join(format!("{key}.state"));
+                        retroarch_export = root.join(format!("{key}.retroarch-export.state.auto"));
+                        resume_refused = true;
+                        state_note = format!("{source}'s refused ({} bytes; expected {})", bytes.len(), fresh.len());
+                        crate::log_warn("FBNeo state size mismatch; original preserved, no memory restored");
+                    } else {
+                        // FBNeo writes these files when its core unloads.
+                        // Preserve the on-disk battery and memory card before
+                        // attempting a restore, so a failed scan cannot replace
+                        // them during the clean reload.
+                        let persistent = ["fs", "memcard"].into_iter().map(|ext| {
+                            let path = save_dir.join("fbneo").join(format!("{rom_stem}.{ext}"));
+                            let bytes = match std::fs::read(&path) {
+                                Ok(bytes) => Some(bytes),
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                                Err(e) => return Err(format!("Cannot protect FBNeo save: {e}")),
+                            };
+                            Ok((path, bytes))
+                        }).collect::<Result<Vec<_>, String>>()?;
+                        match core.unserialize(&bytes) {
+                            Ok(()) => state_note = format!("{source}'s, {} bytes", bytes.len()),
+                            Err(error) => {
+                                protect_rejected_fbneo_state(&root, id, &bytes)?;
+                                crate::log_warn(&format!("FBNeo resume refused; reopening clean: {error}"));
+                                // Best effort to restore the known fresh core
+                                // before its destructor; never run it again.
+                                let _ = core.unserialize(&fresh);
+                                drop(core);
+                                for (path, data) in persistent {
+                                    match data {
+                                        Some(bytes) => atomic_write(&path, &bytes).map_err(|e| e.to_string())?,
+                                        None => match std::fs::remove_file(&path) {
+                                            Ok(()) => (),
+                                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                                            Err(e) => return Err(e.to_string()),
+                                        },
+                                    }
+                                }
+                                let mut session = Self::open_internal(rom, core_file, storage, which,
+                                    platform, false, rom_stem, gb_palette, colour_correction, achievements,
+                                    linked_boot, gpsp_serial, linked_resume, peer_rom, peer_bios)?;
+                                session.resume_refused = true;
+                                return Ok(session);
+                            }
+                        }
+                    }
+                } else { match core.unserialize(&bytes) {
                     Ok(()) if used_private => {
                         std::fs::remove_file(&marker).map_err(|e|
                             format!("Cannot clear one-shot solo-state guard: {e}"))?;
@@ -1375,7 +1458,7 @@ impl GameSession {
                         crate::log_warn(&format!("{} state resume skipped: {error}", which.text()));
                         state_note = format!("{source}'s refused ({error}, {} bytes)", bytes.len());
                     }
-                }
+                } }
             }
         }
         log_launch_timing(&format!(
@@ -1408,6 +1491,7 @@ impl GameSession {
         } else { None };
         let opening_battery = core.save_ram_verified().ok().flatten().map(|ram| battery_hash(&ram));
         let mut session = Self {
+            resume_refused,
             stale_state: linked_boot.is_none().then_some(stale_state), opening_battery,
             core, link: None, game_link: None, link_touched: false, home_netplay: None,
             link_peer_bios: peer_bios_option.is_some(), linked_boot, gpsp_serial,
@@ -1777,6 +1861,7 @@ impl GameSession {
     }
 
     pub fn core_kind(&self) -> Core { self.core_kind }
+    pub fn resume_refused(&self) -> bool { self.resume_refused }
     pub fn loaded_serial(&self) -> &'static str { self.gpsp_serial }
     pub fn rom_path(&self) -> &Path { &self.rom_path }
     pub fn rom_stem(&self) -> &str { &self.rom_stem }
@@ -3218,6 +3303,32 @@ mod solo_recovery_tests {
         fn av_info(&self) -> AvInfo {
             AvInfo { fps: 59.7275, sample_rate: 32768.0 }
         }
+    }
+
+    #[test]
+    fn fbneo_old_state_size_is_refused_before_deserialize() {
+        let fresh = vec![0; 415_819];
+        assert!(!fbneo_resume_size_matches(&fresh, &vec![0; 414_123]));
+        assert!(!fbneo_resume_size_matches(&fresh, &vec![0; 350_215]));
+        assert!(fbneo_resume_size_matches(&fresh, &vec![0; 415_819]));
+        assert!(!fbneo_resume_size_matches(&[], &[]));
+    }
+
+    #[test]
+    fn rejected_fbneo_state_gets_a_new_generation_without_overwriting_old_state() {
+        let root = std::env::temp_dir().join(format!("slot-fbneo-rejected-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let id = "test";
+        let old = root.join(format!("{id}.{}.state", Core::FbNeo.as_str()));
+        std::fs::write(&old, b"old").unwrap();
+        let key = protect_rejected_fbneo_state(&root, id, b"rejected").unwrap();
+        assert_eq!(std::fs::read(old).unwrap(), b"old");
+        assert_eq!(active_state_generation(&root, id, Core::FbNeo).unwrap(), Some(key.clone()));
+        assert_eq!(std::fs::read(root.join("RetroArchBackups").join(format!("{key}.rejected.state"))).unwrap(), b"rejected");
+        assert!(root.join(format!("{id}.{}.state-export-protected", Core::FbNeo.as_str())).is_file());
+        assert!(!root.join(format!("{key}.state")).exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

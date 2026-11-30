@@ -2223,6 +2223,24 @@ pub fn frame_debt_mgba_cable(prev: f64, elapsed: f64, period: f64) -> f64 {
     (prev + elapsed.max(0.0)).min(period * 2.5)
 }
 
+/// Home multiplayer follows the core's native clock, retaining a short
+/// network stall without allowing an unbounded catch-up burst.
+pub fn frame_debt_home_netplay(prev: f64, elapsed: f64, period: f64) -> f64 {
+    (prev + elapsed.max(0.0)).clamp(0.0, period * 3.0)
+}
+
+#[cfg(test)]
+mod home_netplay_pacing_tests {
+    use super::*;
+    #[test]
+    fn home_netplay_retains_short_debt_but_caps_long_stalls() {
+        let p = 1.0 / 59.1856;
+        assert!((frame_debt_home_netplay(p, p, p) - 2.0 * p).abs() < 1e-10);
+        assert_eq!(frame_debt_home_netplay(p, 1.0, p), 3.0 * p);
+        assert_eq!(frame_debt_home_netplay(0.0, -p, p), 0.0);
+    }
+}
+
 #[cfg(test)]
 mod device_tests {
     use super::*;
