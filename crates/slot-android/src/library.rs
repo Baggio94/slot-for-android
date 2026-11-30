@@ -395,7 +395,7 @@ pub fn carts_by_platform(entries: &[RomEntry]) -> [Vec<Cart>; Platform::ALL.len(
     for shelf in &mut groups {
         // Unicode casefold keys are allocated once per cart instead of on
         // every comparator call (thousands of extra allocations at startup).
-        shelf.sort_by_cached_key(|cart| sort_key(&cart.title));
+        shelf.sort_by_cached_key(|cart| sort_key(cart.navigation_title()));
     }
     groups
 }

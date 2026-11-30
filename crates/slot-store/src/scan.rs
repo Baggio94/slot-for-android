@@ -18,6 +18,15 @@ pub struct Cart {
     pub battery: bool,
 }
 
+impl Cart {
+    /// Android's library sorts by the public game title, not the ROM's
+    /// short set name. A cart without metadata still uses its filename.
+    pub fn navigation_title(&self) -> &str {
+        let title = self.title.trim();
+        if title.is_empty() { self.stem.trim() } else { title }
+    }
+}
+
 #[derive(Debug)]
 pub enum StoreError {
     Io(std::io::Error),

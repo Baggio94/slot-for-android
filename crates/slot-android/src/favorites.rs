@@ -68,10 +68,7 @@ pub fn carts(ids: &[String], sources: &[&[Cart]]) -> Vec<Cart> {
     let mut rows: Vec<Cart> = ids.iter()
         .filter_map(|uri| carts.get(uri.as_str()).map(|cart| (*cart).clone()))
         .collect();
-    rows.sort_by(|a,b| {
-        (slot_store::sort_key(&a.stem),a.platform as u8)
-            .cmp(&(slot_store::sort_key(&b.stem),b.platform as u8))
-    });
+    rows.sort_by_cached_key(|cart| (slot_store::sort_key(cart.navigation_title()), cart.platform as u8));
     rows
 }
 #[cfg(test)]

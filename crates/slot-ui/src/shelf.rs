@@ -100,6 +100,7 @@ pub struct Shelf {
     pub carts: Vec<Cart>,
     pub index: usize,
     pub scroll: f32,
+    letters_by_title: bool,
     faces: Vec<Option<TexId>>,
     shadow: Option<TexId>,
     gb_shadow: Option<TexId>,
@@ -137,6 +138,7 @@ impl Shelf {
             carts,
             index: 0,
             scroll: 0.0,
+            letters_by_title: false,
             shadow: None,
             gb_shadow: None,
             gbc_shadow: None,
@@ -148,6 +150,24 @@ impl Shelf {
             motion: Motion::Spring,
             carried: 0.0,
         }
+    }
+
+    /// Use the same alphabetic keys as Android's title-sorted library.
+    /// Keep the original desktop/filename navigation for ordinary shelves.
+    pub fn new_by_title(carts: Vec<Cart>) -> Self {
+        let mut shelf = Self::new(carts);
+        shelf.letters_by_title = true;
+        shelf
+    }
+
+    fn letter_of(&self, cart: &Cart) -> char {
+        slot_store::initial(if self.letters_by_title {
+            cart.navigation_title()
+        } else { &cart.stem })
+    }
+
+    pub fn selected_letter(&self) -> Option<char> {
+        self.carts.get(self.index).map(|cart| self.letter_of(cart))
     }
 
     /// Takes cart `i` out: the cart on its right becomes the selected one
@@ -315,11 +335,11 @@ impl Shelf {
 
     fn start_of_letter(&self, from: usize) -> usize {
         let n = self.carts.len();
-        let letter = slot_store::initial(&self.carts[from].stem);
+        let letter = self.letter_of(&self.carts[from]);
         let mut at = from;
         for _ in 0..n {
             let before = (at as i32 - 1).rem_euclid(n as i32) as usize;
-            if slot_store::initial(&self.carts[before].stem) != letter {
+            if self.letter_of(&self.carts[before]) != letter {
                 break;
             }
             at = before;
@@ -333,11 +353,11 @@ impl Shelf {
             return;
         }
         let wrap = |i: i32| i.rem_euclid(n as i32) as usize;
-        let here = slot_store::initial(&self.carts[self.index].stem);
+        let here = self.letter_of(&self.carts[self.index]);
         if self
             .carts
             .iter()
-            .all(|c| slot_store::initial(&c.stem) == here)
+            .all(|c| self.letter_of(c) == here)
         {
             return;
         }
@@ -346,7 +366,7 @@ impl Shelf {
                 let mut at = self.index;
                 for _ in 0..n {
                     at = wrap(at as i32 + 1);
-                    if slot_store::initial(&self.carts[at].stem) != here {
+                    if self.letter_of(&self.carts[at]) != here {
                         break;
                     }
                 }
@@ -879,6 +899,38 @@ mod konkr_navigation_tests {
             rom: std::path::PathBuf::from(format!("{name}.gba")),
             label: None, shell: None, battery: false,
         }
+    }
+
+    #[test]
+    fn title_sorted_neo_geo_jumps_ignore_short_set_names() {
+        let named = |stem: &str, title: &str| {
+            let mut c = cart(stem);
+            c.platform = slot_store::Platform::NeoGeo;
+            c.title = title.into();
+            c
+        };
+        let mut shelf = Shelf::new_by_title(vec![
+            named("aof", "Art of Fighting"),
+            named("crsword", "Crossed Swords"),
+            named("kof97", "King of Fighters '97"),
+            named("mslug", "Metal Slug"),
+            named("mslug2", "Metal Slug 2"),
+            named("ssideki4", "The Ultimate 11"),
+            named("twinspri", "Twinkle Star Sprites"),
+            named("wh1", "World Heroes"),
+        ]);
+        assert_eq!(shelf.selected_letter(), Some('A'));
+        for letter in ['C', 'K', 'M', 'T', 'W', 'A'] {
+            shelf.jump_next_letter();
+            assert_eq!(shelf.selected_letter(), Some(letter));
+        }
+        for letter in ['W', 'T', 'M', 'K', 'C', 'A'] {
+            shelf.jump_prev_letter();
+            assert_eq!(shelf.selected_letter(), Some(letter));
+        }
+        let mut fallback = Shelf::new_by_title(vec![cart("Apple"), cart("Zelda")]);
+        fallback.jump_next_letter();
+        assert_eq!(fallback.selected_letter(), Some('Z'));
     }
 
     #[test]

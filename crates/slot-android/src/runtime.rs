@@ -2251,7 +2251,7 @@ impl Engine {
 
         // First-run empty shelf: never synthesize fake demo cartridges.
         let (systems, video_carts) = library_carts(library, visuals_root.as_deref());
-        for carts in systems { shelves.push(Shelf::new(carts)); }
+        for carts in systems { shelves.push(Shelf::new_by_title(carts)); }
         // The rack following all supported systems mirrors ten recent ROMs.
         // Do not modify the system shelves or their ROM roots.
         let recent_ids=visuals_root.as_deref().map(crate::recents::load)
@@ -2271,9 +2271,9 @@ impl Engine {
             .take(Platform::ALL.len()).map(|shelf| shelf.carts.as_slice())
             .chain(std::iter::once(video_carts.as_slice())).collect();
         let favorite_carts=crate::favorites::carts(&favorite_ids, &system_carts);
-        shelves.push(Shelf::new(favorite_carts));
+        shelves.push(Shelf::new_by_title(favorite_carts));
         debug_assert_eq!(shelves.len(), VIDEO_RACK);
-        shelves.push(Shelf::new(video_carts));
+        shelves.push(Shelf::new_by_title(video_carts));
         // Library > RomM's page has its rack but no shelf: an empty one
         // keeps the 3.0 test shelf at its own rack (3.0.0-cartes1).
         shelves.push(Shelf::new(Vec::new()));
@@ -8255,9 +8255,8 @@ impl Engine {
     /// Rasterise only when the selected game changes; no repeated label
     /// processing on 60/120Hz draw callbacks.
     fn show_selected_letter(&mut self) {
-        let Some(cart)=self.shelves.get(self.active)
-            .and_then(|shelf|shelf.carts.get(shelf.index)) else {return};
-        let letter=slot_store::initial(&cart.stem);
+        let Some(letter) = self.shelves.get(self.active)
+            .and_then(Shelf::selected_letter) else { return };
         let face=slot_ui::word_ink(&letter.to_string(),[255,255,255]);
         let tex=match self.letter_texture {
             Some(tex)=>{self.gpu.update_face(tex, &face);tex},

@@ -129,7 +129,7 @@ impl CartLibrary {
 fn letter_target(carts: &[&Cart], index: usize, dir: i32) -> usize {
     let n = carts.len();
     if n < 2 || index >= n { return index; }
-    let initial = |i: usize| slot_store::initial(&carts[i].stem);
+    let initial = |i: usize| slot_store::initial(carts[i].navigation_title());
     let here = initial(index);
     if (0..n).all(|i| initial(i) == here) { return index; }
     let wrap = |i: i32| i.rem_euclid(n as i32) as usize;
@@ -167,7 +167,7 @@ fn view_in(shelves: &[Shelf], system: usize) -> Vec<(usize, usize)> {
         .filter_map(|rack| shelves.get(rack).map(|shelf| (rack, shelf.carts.len())))
         .flat_map(|(rack, n)| (0..n).map(move |i| (rack, i))).collect();
     if view.iter().any(|&(rack, _)| rack != system) {
-        view.sort_by_cached_key(|&(rack, i)| slot_store::sort_key(&shelves[rack].carts[i].stem));
+        view.sort_by_cached_key(|&(rack, i)| slot_store::sort_key(shelves[rack].carts[i].navigation_title()));
     }
     view
 }
@@ -338,7 +338,7 @@ impl Engine {
                 let carts: Vec<&Cart> = library.view.iter().map(|&(rack, i)| &self.shelves[rack].carts[i]).collect();
                 if carts.is_empty() { return; }
                 library.cursor = letter_target(&carts, library.cursor, if code == 105 { 1 } else { -1 });
-                let letter = slot_store::initial(&carts[library.cursor].stem);
+                let letter = slot_store::initial(carts[library.cursor].navigation_title());
                 self.show_library_letter(letter);
             }
             100 => {
@@ -678,6 +678,18 @@ mod tests {
             platform: Platform::Gb, stem: (*stem).into(), title: (*stem).into(), code: String::new(),
             rom: std::path::PathBuf::from(*stem), label: None, shell: None, battery: false,
         }).collect()
+    }
+
+    #[test]
+    fn cart_studio_groups_by_title_not_set_name() {
+        let mut owned = shelf(&["aof", "mslug", "ssideki4", "twinspri", "wh1"]);
+        for (cart, title) in owned.iter_mut().zip(["Art of Fighting", "Metal Slug", "The Ultimate 11", "Twinkle Star Sprites", "World Heroes"]) {
+            cart.title = title.into();
+        }
+        let carts: Vec<&Cart> = owned.iter().collect();
+        assert_eq!(letter_target(&carts, 1, 1), 2);
+        assert_eq!(letter_target(&carts, 2, 1), 4);
+        assert_eq!(letter_target(&carts, 4, -1), 2);
     }
 
     #[test]
