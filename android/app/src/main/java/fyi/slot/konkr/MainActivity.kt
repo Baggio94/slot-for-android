@@ -1813,6 +1813,8 @@ class MainActivity : Activity() {
         taskIndicators = SlotShelfTaskIndicators(this, frame)
         libraryRefreshIndicator = taskIndicators.library
         autoLabelIndicator = taskIndicators.labels
+        // A game now unzipped shows its .zip's label at once (3.2.2).
+        CartLabelPaths.carried = { uri -> autoLabelUpdates.add(uri) }
         // There is no Android status view: the native Slot renderer owns all
         // shelf messages and controller hints, even during ROM rescanning.
         performanceHud = TextView(this).apply {

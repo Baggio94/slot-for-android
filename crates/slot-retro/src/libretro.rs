@@ -72,6 +72,8 @@ struct Host {
     options: std::collections::HashMap<String, std::ffi::CString>,
     options_dirty: bool,
     declared: std::collections::HashMap<String, Vec<String>>,
+    /// Each declared option's description, as the core named it.
+    declared_desc: std::collections::HashMap<String, String>,
     /// PokeDaisy's own commands and slot.'s to it, answered for it alone.
     pd: PdHost,
     /// The core ended the game (SHUTDOWN).
@@ -368,6 +370,7 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
                 return with_host(|h| h.declared.clear()).is_some();
             }
             let mut list = std::collections::HashMap::new();
+            let mut descs = std::collections::HashMap::new();
             let mut p = data as *const Variable;
             for _ in 0..4096 {
                 let var = &*p;
@@ -377,6 +380,12 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
                 let Ok(key) = std::ffi::CStr::from_ptr(var.key).to_str() else {
                     break;
                 };
+                if !var.value.is_null() {
+                    if let Some((desc, _)) = std::ffi::CStr::from_ptr(var.value).to_str().ok()
+                        .and_then(|v| v.split_once(';')) {
+                        descs.insert(key.to_string(), desc.trim().to_string());
+                    }
+                }
                 let values = if var.value.is_null() {
                     Vec::new()
                 } else {
@@ -396,7 +405,7 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
                 list.insert(key.to_string(), values);
                 p = p.add(1);
             }
-            with_host(|h| h.declared = list).is_some()
+            with_host(|h| { h.declared = list; h.declared_desc = descs; }).is_some()
         }
         GET_RUMBLE_INTERFACE => {
             if data.is_null() {
@@ -768,6 +777,28 @@ struct AudioSidecar {
     captured: bool,
 }
 
+/// FinalBurn Neo's cheats are core options named so, one per cheat.
+pub const OPTION_CHEAT_PREFIX: &str = "fbneo-cheat-";
+/// A cheat code that sets a core option: "option:<key>=<value>".
+pub const OPTION_CHEAT: &str = "option:";
+
+/// "[Cheat][mslug] Infinite Lives" -> "Infinite Lives".
+fn option_cheat_name(desc: &str) -> String {
+    let mut rest = desc.trim();
+    while let Some(after) = rest.strip_prefix('[').and_then(|r| r.split_once(']')).map(|(_, a)| a) {
+        rest = after.trim_start();
+    }
+    if rest.is_empty() { desc.trim().to_owned() } else { rest.to_owned() }
+}
+
+/// "fbneo-cheat-12-mslug-..." -> 12.
+fn option_cheat_number(key: &str) -> u32 {
+    key.strip_prefix(OPTION_CHEAT_PREFIX)
+        .and_then(|rest| rest.split('-').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(u32::MAX)
+}
+
 pub struct LibretroCore {
     api: Api,
     is_gpsp: bool,
@@ -911,6 +942,10 @@ impl LibretroCore {
             .collect()
     }
 
+    pub fn declared_desc(&self, key: &str) -> Option<&str> {
+        self.host.declared_desc.get(key).map(String::as_str)
+    }
+
     pub fn declared_options(&self) -> &std::collections::HashMap<String, Vec<String>> {
         &self.host.declared
     }
@@ -1014,6 +1049,7 @@ impl LibretroCore {
                 .collect(),
             options_dirty: false,
             declared: std::collections::HashMap::new(),
+            declared_desc: std::collections::HashMap::new(),
             pd: PdHost { enabled: is_pokedaisy, ..PdHost::default() },
         });
         unsafe {
@@ -1319,8 +1355,38 @@ impl RetroCore for LibretroCore {
     fn set_option(&mut self, key: &str, value: &str) {
         LibretroCore::set_option(self, key, value);
     }
+    fn option_cheats(&self) -> Vec<(String, String, Vec<String>)> {
+        let mut cheats: Vec<(String, String, Vec<String>)> = self.host.declared.iter()
+            .filter(|(key, values)| key.starts_with(OPTION_CHEAT_PREFIX) && values.len() > 1)
+            .map(|(key, values)| {
+                let desc = self.host.declared_desc.get(key).map(String::as_str).unwrap_or(key);
+                (key.clone(), option_cheat_name(desc), values.clone())
+            })
+            .collect();
+        // In the file's order: the key carries the cheat's number.
+        cheats.sort_by_key(|(key, _, _)| option_cheat_number(key));
+        cheats
+    }
     fn set_cheats(&mut self, codes: &[String]) {
         if !self.loaded { return; }
+        // A core whose cheats are its own options (FinalBurn Neo): every
+        // one back to its default, then those turned on to their value.
+        let option_keys: Vec<String> = self.host.declared.keys()
+            .filter(|key| key.starts_with(OPTION_CHEAT_PREFIX)).cloned().collect();
+        if !option_keys.is_empty() {
+            for key in &option_keys {
+                if let Some(default) = self.host.declared.get(key).and_then(|v| v.first()).cloned() {
+                    self.set_option(key, &default);
+                }
+            }
+            for code in codes {
+                if let Some((key, value)) = code.strip_prefix(OPTION_CHEAT)
+                    .and_then(|rest| rest.split_once('=')) {
+                    if option_keys.iter().any(|k| k == key) { self.set_option(key, value); }
+                }
+            }
+        }
+        let codes: Vec<&String> = codes.iter().filter(|c| !c.starts_with(OPTION_CHEAT)).collect();
         let (Some(reset), Some(set)) = (self.api.cheat_reset, self.api.cheat_set) else { return };
         unsafe { reset() };
         for (index, code) in codes.iter().enumerate() {
@@ -1766,6 +1832,14 @@ mod tests {
     use std::collections::HashMap;
     use std::ffi::CStr;
 
+    #[test]
+    fn final_burn_neo_cheat_options_read_as_cheats() {
+        assert_eq!(option_cheat_name("[Cheat][mslug] Infinite Time"), "Infinite Time");
+        assert_eq!(option_cheat_name("Infinite Time"), "Infinite Time");
+        assert_eq!(option_cheat_number("fbneo-cheat-12-mslug-Infinite_Time"), 12);
+        assert_eq!(option_cheat_number("fbneo-cheat-x"), u32::MAX);
+    }
+
     fn host_with(options: HashMap<String, CString>, options_dirty: bool) -> Box<Host> {
         Box::new(Host {
             video: vec![0; VIDEO_BYTES],
@@ -1795,6 +1869,7 @@ mod tests {
             options,
             options_dirty,
             declared: HashMap::new(),
+            declared_desc: HashMap::new(),
             pd: PdHost::default(),
         })
     }

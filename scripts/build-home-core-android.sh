@@ -57,7 +57,10 @@ case "$CORE" in
   geolith)         REPO=geolith-libretro;      PIN=f91bfdee1e821c4078cea68187f72d7ee0f59d1b; JNI=libretro/jni; LICENCE=LICENSE
                    EXTRA_CFLAGS='-O3' ;;
   # PC Engine (3.2): Beetle PCE FAST (2026-11-20), Beetle PCE (2026-11-22).
-  mednafen_pce_fast) REPO=beetle-pce-fast-libretro; PIN=4cf066e22533186d0cfad85a0fec2aced93e4e29; JNI=jni; LICENCE=COPYING ;;
+  # Its jni build leaves out the Makefile's USE_CHEATS: without it the core
+  # takes every cheat and applies none (3.2.2).
+  mednafen_pce_fast) REPO=beetle-pce-fast-libretro; PIN=4cf066e22533186d0cfad85a0fec2aced93e4e29; JNI=jni; LICENCE=COPYING
+                   EXTRA_CFLAGS='-DUSE_CHEATS' ;;
   mednafen_pce)    REPO=beetle-pce-libretro;   PIN=974fe085a9842be2069afc95beaf469a90e9ae44; JNI=jni;          LICENCE=COPYING ;;
   *) echo "Unknown home console core: $CORE" >&2; exit 1 ;;
 esac

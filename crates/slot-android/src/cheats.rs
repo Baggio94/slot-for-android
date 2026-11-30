@@ -40,8 +40,12 @@ fn pack(platform: Platform) -> &'static [u8] {
         Platform::Ngp => &[],
         // Handy, Beetle Lynx, PokeMini and fake-08 apply none either.
         Platform::Lynx | Platform::Pokemini | Platform::Pico8 => &[],
-        // No cheat pack yet for the Neo Geo and the PC Engine (3.2.0).
-        Platform::NeoGeo | Platform::Pce => &[],
+        // PC Engine: Beetle PCE Fast's codes (Beetle PCE, the SuperGrafx
+        // games' core, applies none).
+        Platform::Pce => include_bytes!("../cheats/pce.cht.z"),
+        // FinalBurn Neo and Geolith apply no libretro cheats (FinalBurn Neo
+        // reads its own cheat files as core options).
+        Platform::NeoGeo => &[],
     }
 }
 
@@ -103,7 +107,7 @@ fn file_safe(name: &str) -> String {
 }
 
 /// The checksums the game may have in No-Intro: the whole file, and
-/// without a NES (iNES) or SNES copier header.
+/// without a NES (iNES), SNES or PC Engine copier header.
 pub fn rom_checksums(platform: Platform, rom: &[u8]) -> Vec<u32> {
     let crc = |data: &[u8]| { let mut c = flate2::Crc::new(); c.update(data); c.sum() };
     let mut sums = vec![crc(rom)];
@@ -111,6 +115,9 @@ pub fn rom_checksums(platform: Platform, rom: &[u8]) -> Vec<u32> {
         sums.push(crc(&rom[16..]));
     }
     if platform == Platform::Snes && rom.len() > 512 && rom.len() % 1024 == 512 {
+        sums.push(crc(&rom[512..]));
+    }
+    if platform == Platform::Pce && rom.len() > 512 && rom.len() % 8192 == 512 {
         sums.push(crc(&rom[512..]));
     }
     sums
@@ -179,6 +186,65 @@ pub fn lookup(platform: Platform, checksums: &[u32], rom_stem: &str) -> Vec<Sour
     // The game's own codes first, then the devices, as named.
     sources.sort_by_key(|(_, s)| (s.label != "Codes", s.label.clone()));
     sources.into_iter().map(|(_, s)| s).filter(|s| !s.cheats.is_empty()).collect()
+}
+
+/// FinalBurn Neo's own cheat file for a Neo Geo set (<set>.ini, as in
+/// finalburnneo/FBNeo-cheats, packed by tools/cheats/pack_fbneo.py).
+pub fn fbneo_ini(set: &str) -> Option<String> {
+    let mut text = String::new();
+    flate2::read::ZlibDecoder::new(FBNEO_PACK)
+        .read_to_string(&mut text).ok()?;
+    let set = set.to_ascii_lowercase();
+    let mut lines = text.lines();
+    if lines.next() != Some("slot-fbneo-cheats 1") { return None; }
+    let mut ini: Option<String> = None;
+    for line in lines {
+        if let Some(name) = line.strip_prefix("S ") {
+            if ini.is_some() { break; }
+            if name == set { ini = Some(String::new()); }
+        } else if let (Some(ini), Some(body)) = (ini.as_mut(), line.strip_prefix("L ").or((line == "L").then_some(""))) {
+            ini.push_str(body);
+            ini.push('\n');
+        }
+    }
+    ini
+}
+
+/// "3 - Mission 4" -> "Mission 4" (FinalBurn Neo numbers its values).
+pub fn option_value_label(value: &str) -> &str {
+    value.split_once(" - ").filter(|(n, _)| n.trim().parse::<u32>().is_ok())
+        .map(|(_, label)| label.trim()).unwrap_or(value)
+}
+
+/// The option a FinalBurn Neo cheat sets ("option:<key>=<value>"), if it is one.
+pub fn option_key(code: &str) -> Option<&str> {
+    code.strip_prefix("option:")?.split_once('=').map(|(key, _)| key)
+}
+
+const FBNEO_PACK: &[u8] = include_bytes!("../cheats/neogeo-fbneo.cht.z");
+
+/// Write the set's cheat file where FinalBurn Neo reads it
+/// (<system>/fbneo/cheats/<set>.ini) before the game starts. A file
+/// already there (the player's own) is kept. A set the pack has no cheats
+/// for is noted (.<set>.none-<pack size>), so its next launches don't
+/// unpack the whole pack again; another pack notes again.
+pub fn stage_fbneo(system_dir: &Path, set: &str) -> std::io::Result<bool> {
+    let dir = system_dir.join("fbneo").join("cheats");
+    let set = set.to_ascii_lowercase();
+    let file = dir.join(format!("{set}.ini"));
+    if file.exists() { return Ok(false); }
+    let none = dir.join(format!(".{set}.none-{}", FBNEO_PACK.len()));
+    if none.exists() { return Ok(false); }
+    let Some(ini) = fbneo_ini(&set) else {
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(&none, [])?;
+        return Ok(false);
+    };
+    std::fs::create_dir_all(&dir)?;
+    let partial = dir.join(format!(".{}.ini.part", set.to_ascii_lowercase()));
+    std::fs::write(&partial, ini)?;
+    std::fs::rename(&partial, &file)?;
+    Ok(true)
 }
 
 /// The player's own cheat file for a game (slot. 2.5): put in the slot.
@@ -256,6 +322,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn neo_geo_sets_have_final_burn_neos_own_cheats() {
+        let ini = fbneo_ini("mslug").expect("mslug");
+        assert!(ini.contains("cheat \"Infinite Time\""));
+        assert!(fbneo_ini("MSLUG").is_some());
+        assert!(fbneo_ini("not-a-set").is_none());
+        assert_eq!(option_value_label("3 - Mission 4"), "Mission 4");
+        assert_eq!(option_key("option:fbneo-cheat-0-mslug-Infinite_Time=1 - Enabled"),
+            Some("fbneo-cheat-0-mslug-Infinite_Time"));
+        assert_eq!(option_key("010F-3C"), None);
+        let dir = std::env::temp_dir().join(format!("slot-fbneo-cheats-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(stage_fbneo(&dir, "mslug").unwrap());
+        let file = dir.join("fbneo/cheats/mslug.ini");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), ini);
+        // The player's own file is kept.
+        std::fs::write(&file, "mine").unwrap();
+        assert!(!stage_fbneo(&dir, "mslug").unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+        // A set with no cheats is noted once, and nothing else is written.
+        assert!(!stage_fbneo(&dir, "not-a-set").unwrap());
+        let none = dir.join(format!("fbneo/cheats/.not-a-set.none-{}", FBNEO_PACK.len()));
+        assert!(none.is_file());
+        assert!(!dir.join("fbneo/cheats/not-a-set.ini").exists());
+        assert!(!stage_fbneo(&dir, "not-a-set").unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_players_own_cheat_file_comes_first_by_rom_name() {
         let root = std::env::temp_dir().join(format!("slot-custom-cheats-{}", std::process::id()));
         let dir = root.join("CustomCheats").join(Platform::Gba.dir_name());
@@ -279,12 +373,27 @@ mod tests {
         assert!(pack(Platform::Lynx).is_empty() && pack(Platform::Pokemini).is_empty());
         for platform in Platform::ALL.into_iter()
             .filter(|p| !matches!(p, Platform::Ngp | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-                | Platform::NeoGeo | Platform::Pce)) {
+                | Platform::NeoGeo)) {
             let mut text = String::new();
             flate2::read::ZlibDecoder::new(pack(platform)).read_to_string(&mut text).unwrap();
             assert!(text.starts_with("slot-cheats 1\n"), "{platform:?}");
             assert!(text.lines().any(|l| l.starts_with("R ")), "{platform:?}");
         }
+    }
+
+    #[test]
+    fn pc_engine_cheats_by_checksum_with_or_without_a_header() {
+        // Beetle PCE Fast's raw RAM codes (1Fxxxx:xx), found for a HuCard
+        // by its No-Intro checksum, a copier header taken off.
+        let mut text = String::new();
+        flate2::read::ZlibDecoder::new(pack(Platform::Pce)).read_to_string(&mut text).unwrap();
+        let crc = text.lines().find_map(|l| l.strip_prefix("R "))
+            .and_then(|l| l.split(' ').next()).map(|c| u32::from_str_radix(c, 16).unwrap()).unwrap();
+        let sources = lookup(Platform::Pce, &[crc], "No Such Name");
+        assert!(!sources.is_empty() && sources.iter().all(|s| !s.cheats.is_empty()));
+        let rom = vec![7u8; 8192 * 2 + 512];
+        assert_eq!(rom_checksums(Platform::Pce, &rom).len(), 2);
+        assert_eq!(rom_checksums(Platform::Pce, &rom[512..]).len(), 1);
     }
 
     #[test]

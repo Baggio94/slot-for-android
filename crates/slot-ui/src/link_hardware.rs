@@ -2,7 +2,7 @@
 use crate::{bitmaps, density, native_assets, CartFace, Face};
 
 /// The cable moulds. Master System shares Sega's DE-9 plug with Mega Drive.
-const CABLES: [&[u8]; 7] = [
+const CABLES: [&[u8]; 9] = [
     include_bytes!("../assets/link/fc.png"),
     include_bytes!("../assets/link/nes.png"),
     include_bytes!("../assets/link/snes.png"),
@@ -10,11 +10,27 @@ const CABLES: [&[u8]; 7] = [
     include_bytes!("../assets/link/gb.png"),
     include_bytes!("../assets/link/gbc.png"),
     include_bytes!("../assets/link/gba.png"),
+    // 3.2.2: the Neo Geo AES's 15-pin pad plug and the PC Engine's round
+    // mini-DIN one (validated preview v3, 2026-11-27).
+    include_bytes!("../assets/link/neogeo.png"),
+    include_bytes!("../assets/link/pce.png"),
 ];
 /// The Master System's bar family (bitmaps::home_slot_family), and the Mega
 /// Drive's, whose DE-9 connector and cable it shares.
 const SMS_FAMILY: usize = 11;
 const MD_FAMILY: usize = 3;
+/// The Neo Geo AES's and the PC Engine's bars (3.2.2 Multiplayer), and the
+/// cable moulds of their own pad ports.
+const NEOGEO_FAMILY: usize = 15;
+const PCE_FAMILY: usize = 16;
+const NEOGEO_CABLE: usize = 7;
+const PCE_CABLE: usize = 8;
+fn shares_md_cable(family: usize) -> bool {
+    family == SMS_FAMILY
+}
+fn own_port(family: usize) -> bool {
+    matches!(family, NEOGEO_FAMILY | PCE_FAMILY)
+}
 const RFU: &[u8] = include_bytes!("../assets/link/rfu.png");
 pub const BAR_Y: f32 = slot_gfx::OUT_H as f32 - bitmaps::SLOT_H as f32;
 const SOCKET_H: u32 = 18;
@@ -31,7 +47,7 @@ impl Hardware {
     pub fn new(family: usize, theme: usize, wireless: bool) -> Self {
         // Keep the Master System's own fascia and palette. Only its physical
         // connector geometry and cable artwork are shared with Mega Drive.
-        let family = if family < CABLES.len() || family == SMS_FAMILY {
+        let family = if family <= 6 || shares_md_cable(family) || own_port(family) {
             family
         } else {
             6
@@ -45,13 +61,14 @@ impl Hardware {
     }
 
     pub fn dual(self) -> bool {
-        matches!(self.family, 1..=3 | SMS_FAMILY)
+        matches!(self.family, 1..=3) || shares_md_cable(self.family) || own_port(self.family)
     }
     fn connector_family(self) -> usize {
-        if self.family == SMS_FAMILY {
-            MD_FAMILY
-        } else {
-            self.family
+        match self.family {
+            SMS_FAMILY => MD_FAMILY,
+            NEOGEO_FAMILY => NEOGEO_CABLE,
+            PCE_FAMILY => PCE_CABLE,
+            family => family,
         }
     }
     pub fn side_exit(self) -> bool {
@@ -62,13 +79,13 @@ impl Hardware {
     }
     /// Translate both endpoints by the old recess depth, preserving the travel.
     pub fn travel_offset(self) -> f32 {
-        17.0 + [10.3, 10.0, 7.4, 10.0, 7.3, 6.0, 7.7][self.connector_family()] + 8.5
+        17.0 + [10.3, 10.0, 7.4, 10.0, 7.3, 6.0, 7.7, 10.0, 10.0][self.connector_family()] + 8.5
     }
     pub fn shoulder(self) -> f32 {
         if self.wireless {
             127.0
         } else {
-            [218., 218., 218., 218., 220., 220., 219.][self.connector_family()]
+            [218., 218., 218., 218., 220., 220., 219., 218., 218.][self.connector_family()]
         }
     }
     pub fn offset(self, join: bool) -> f32 {
@@ -81,10 +98,10 @@ impl Hardware {
         }
     }
     fn half_width(self) -> f32 {
-        [39.85, 28.35, 38.85, 29.65, 23.45, 14.50, 19.45][self.connector_family()]
+        [39.85, 28.35, 38.85, 29.65, 23.45, 14.50, 19.45, 36.0, 13.2][self.connector_family()]
     }
     fn floor(self) -> f32 {
-        [15.6, 15.6, 12.8, 14.7, 12.4, 11.2, 13.4][self.connector_family()]
+        [15.6, 15.6, 12.8, 14.7, 12.4, 11.2, 13.4, 15.0, 15.0][self.connector_family()]
     }
 }
 
@@ -402,6 +419,38 @@ fn bar(key: Hardware) -> CartFace {
     face
 }
 
+/// The Neo Geo's and the PC Engine's drawn ports (socket, opening mask,
+/// rim), 3x masters of 100x18 per bar theme.
+fn own_port_faces(key: Hardware) -> Option<(CartFace, CartFace, CartFace)> {
+    macro_rules! port {
+        ($sys:literal) => {[
+            [include_bytes!(concat!("../assets/link/", $sys, "/socket_original.png")).as_slice(),
+             include_bytes!(concat!("../assets/link/", $sys, "/aperture_original.png")).as_slice(),
+             include_bytes!(concat!("../assets/link/", $sys, "/rim_original.png")).as_slice()],
+            [include_bytes!(concat!("../assets/link/", $sys, "/socket_dark.png")).as_slice(),
+             include_bytes!(concat!("../assets/link/", $sys, "/aperture_dark.png")).as_slice(),
+             include_bytes!(concat!("../assets/link/", $sys, "/rim_dark.png")).as_slice()],
+            [include_bytes!(concat!("../assets/link/", $sys, "/socket_light.png")).as_slice(),
+             include_bytes!(concat!("../assets/link/", $sys, "/aperture_light.png")).as_slice(),
+             include_bytes!(concat!("../assets/link/", $sys, "/rim_light.png")).as_slice()],
+        ]};
+    }
+    const NEOGEO: [[&[u8]; 3]; 3] = port!("neogeo");
+    const PCE: [[&[u8]; 3]; 3] = port!("pce");
+    let set = match key.family {
+        NEOGEO_FAMILY => &NEOGEO,
+        PCE_FAMILY => &PCE,
+        _ => return None,
+    };
+    let load = |bytes: &[u8]| {
+        let (px, w, h) = crate::decode_png(bytes).expect("bundled port artwork");
+        let (lw, lh) = (w / 3, h / 3);
+        CartFace { w: lw, h: lh, rgba: native_assets::resample(&px, w, h, density::px(lw), density::px(lh)) }
+    };
+    let [socket, aperture, rim] = set[key.theme.min(2)].map(load);
+    Some((socket, aperture, rim))
+}
+
 pub fn hardware_art(key: Hardware) -> HardwareArt {
     let (bytes, w, h) = if key.wireless {
         (RFU, 240, 151)
@@ -425,7 +474,7 @@ pub fn hardware_art(key: Hardware) -> HardwareArt {
         }
     };
     let wall = bar(key);
-    let (socket, aperture, rim) = socket_faces(key, &wall);
+    let (socket, aperture, rim) = own_port_faces(key).unwrap_or_else(|| socket_faces(key, &wall));
     let front = perforated_front(&wall, &aperture, key);
     let contact = contact_shadow(key, w);
     let grips = [cell(0, 0, w, h), cell(w, 0, w, h)].map(|mut grip| {

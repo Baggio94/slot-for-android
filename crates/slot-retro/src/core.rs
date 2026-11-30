@@ -154,6 +154,10 @@ pub trait RetroCore: Send {
     /// cheat files give it ("+" between the lines of a multi-line code).
     /// An empty list turns every cheat off.
     fn set_cheats(&mut self, _codes: &[String]) {}
+    /// Cheats a core offers as its own options (FinalBurn Neo): key, name
+    /// and values, the first value being off. `set_cheats` takes one on as
+    /// `option:<key>=<value>`.
+    fn option_cheats(&self) -> Vec<(String, String, Vec<String>)> { Vec::new() }
     /// A solar cartridge's light, 0..=255 (mGBA's own levels stop at 205).
     fn set_sun(&mut self, _luminance: u8) {}
     fn set_frame_skip(&mut self, _skip: bool) {}

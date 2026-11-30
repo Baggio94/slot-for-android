@@ -53,6 +53,28 @@ internal object GameKeys {
         return file
     }
 
+    /**
+     * A game now in another form (Aladdin (USA).md where Aladdin (USA).zip
+     * was, or the other way round; 3.2.2) keeps what its twin had: the
+     * first twin's file found is copied, never moved, as the twin may still
+     * be on the shelf. True when copied.
+     */
+    fun copyFromTwin(dir: File, uri: String, suffix: String, new: File): Boolean {
+        if (new.exists()) return false
+        val twin = CartLabelTwins.twins(name(uri)).asSequence()
+            .map { File(dir, fnv(it) + suffix) }
+            .firstOrNull { it.isFile && it.length() > 0 } ?: return false
+        return try {
+            new.parentFile?.mkdirs()
+            val temp = File(new.parentFile, new.name + ".carry.tmp")
+            twin.copyTo(temp, overwrite = true)
+            temp.renameTo(new).also { if (!it) temp.delete() }
+        } catch (error: Exception) {
+            warn("Couldn't take ${twin.name} over", error)
+            false
+        }
+    }
+
     /** Copies `old` to `new` when only the old one exists, then keeps the
      *  old one as `<name>.carried` (never deleted, never carried twice). */
     fun carry(old: File, new: File) {

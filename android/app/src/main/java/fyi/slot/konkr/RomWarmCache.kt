@@ -143,9 +143,13 @@ internal object RomWarmCache {
     }
 
     private fun trim(dir: File, selected: File) {
-        val files = dir.listFiles()?.filter {
+        val all = dir.listFiles() ?: return
+        // The source stamps of 3.2.2-beta3/beta4 (<digest>.src), no longer
+        // read: Neo Geo sets are matched by their files since beta4.
+        all.forEach { if (it.isFile && (it.name.endsWith(".src") || it.name.endsWith(".src.tmp"))) it.delete() }
+        val files = all.filter {
             it.isFile && CACHE_NAME.matches(it.name)
-        }?.sortedByDescending { it.lastModified() } ?: return
+        }.sortedByDescending { it.lastModified() }
         var kept = 0L
         for (file in files) {
             if (file == selected) { kept += file.length(); continue }

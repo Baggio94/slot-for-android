@@ -1753,6 +1753,10 @@ struct Engine {
     requested_uri: Option<String>,
     prepared_rom: Option<String>,
     game_accum: f64,
+    /// Frames a home console's link held back while the other console's
+    /// input was late (RETROARCH clock): run on the next refreshes, at most
+    /// two, so a short wait costs no game time and no sound (3.2.2-beta3).
+    link_owed: u8,
     ra_clock: crate::ra_clock_lab::Clock,
     ra_sync_steps: crate::ra_sync::VsyncSteps,
     ra_resampler: crate::ra_sync::Resampler,
@@ -2169,6 +2173,7 @@ impl Engine {
             .unwrap_or_else(|| Settings::first_install_defaults_for_device(device));
         settings.own_bezels_by_room(size);
         settings.bezels_3_2_by_room(size);
+        settings.bezels_3_2_2_by_room(size);
         crate::settings::CoreExtras::store(&settings);
         // General's wallpaper too (a blur takes a moment): Default's mosaic
         // follows the shelf on screen, not known yet, and is made once the
@@ -2678,6 +2683,7 @@ impl Engine {
             requested_uri: None,
             prepared_rom: None,
             game_accum: 0.0,
+            link_owed: 0,
             ra_clock: crate::ra_clock_lab::Clock::default(),
             ra_sync_steps: crate::ra_sync::VsyncSteps::default(),
             ra_resampler: crate::ra_sync::Resampler::default(),
@@ -3969,6 +3975,19 @@ impl Engine {
             backend,
             mode: self.link_mode,
             trusted_dir: storage.join("TrustedLinkDevices"),
+            home_bios: match kind {
+                Core::FbNeo => vec![storage.join("BIOS/neogeo.zip"), storage.join("BIOS/aes.zip")],
+                _ => Vec::new(),
+            },
+            home_options: {
+                let extras = crate::settings::CoreExtras::current();
+                match kind {
+                    Core::FbNeo => format!("neogeo bios={} region={}",
+                        extras.neogeo_bios, extras.neogeo_region),
+                    Core::BeetlePceFast | Core::BeetlePce => format!("pce six={}", extras.pce_six_buttons),
+                    _ => String::new(),
+                }
+            },
         })
     }
 
@@ -4268,8 +4287,11 @@ impl Engine {
                         crate::multiplayer::Failure::PeerVanished => LinkFail::PeerVanished,
                         crate::multiplayer::Failure::WrongCode => LinkFail::WrongCode,
                         crate::multiplayer::Failure::NoRelay => LinkFail::Radio,
+                        crate::multiplayer::Failure::OtherFile => LinkFail::NobodyCame,
                     };
-                    let details = if reason == crate::multiplayer::Failure::IncompatiblePeer {
+                    let details = if reason == crate::multiplayer::Failure::OtherFile {
+                        "A host is waiting with another file of a game. Use the very same file on both consoles."
+                    } else if reason == crate::multiplayer::Failure::IncompatiblePeer {
                         "The other console refused. Use the same game, core and slot. version."
                     } else if internet {
                         match reason {
@@ -6397,7 +6419,7 @@ impl Engine {
         let linked = self.game.as_ref().is_some_and(GameSession::linked);
         let relaunch = self.game.as_ref().is_some_and(GameSession::requires_relaunch);
         pause_rows_with(linked, relaunch, self.multiplayer_offered(),
-            cheats_offered(self.current_cart_platform()))
+            self.game.as_ref().map_or(false, |g| core_cheats_offered(self.current_cart_platform(), g.core_kind())))
     }
 
     /// The cart played is an American release: (USA) or (U) in its name,
@@ -6866,8 +6888,9 @@ impl Engine {
     fn screen_rows_on(platform: Platform, panel: (u32,u32))-> &'static [usize] {
         let bezel=video_mode::bezel_offered(platform,panel);
         // A system whose shape the panel already has offers no Screen Size,
-        // in game as on its Settings page (Siham 2026-11-21).
-        let fits=video_mode::screen_fits(platform,panel);
+        // in game as on its Settings page (Siham 2026-11-21), when Integer
+        // is that whole screen too (issue #140, 2026-11-29).
+        let fits=!video_mode::sizes_offered(platform,panel);
         match (platform,bezel) {
             (Platform::Snes|Platform::Md|Platform::Ws|Platform::Lynx,false) if fits=>&[124],
             (Platform::Snes|Platform::Md|Platform::Ws|Platform::Lynx,true) if fits=>&[124,90],
@@ -6916,7 +6939,7 @@ impl Engine {
     }
     fn screen_keys_on(platform: Platform, panel: (u32,u32))-> &'static [usize] {
         let bezel=video_mode::bezel_offered(platform,panel);
-        let fits=video_mode::screen_fits(platform,panel);
+        let fits=!video_mode::sizes_offered(platform,panel);
         match (platform,bezel) {
             (Platform::Snes,false) if fits=>&[48],
             (Platform::Md,false) if fits=>&[49],
@@ -7163,7 +7186,7 @@ impl Engine {
         Self::system_rows_on(platform,panel_size())
     }
     fn system_rows_on(platform: Platform, panel: (u32,u32))-> &'static [usize] {
-        let fits=video_mode::screen_fits(platform,panel);
+        let fits=!video_mode::sizes_offered(platform,panel);
         let bezel=video_mode::bezel_offered(platform,panel);
         match (platform,fits,bezel) {
             (Platform::Gba,true,_)=>&[118,34,29],
@@ -7210,7 +7233,7 @@ impl Engine {
         Self::system_keys_on(platform,panel_size())
     }
     fn system_keys_on(platform: Platform, panel: (u32,u32))-> &'static [usize] {
-        let fits=video_mode::screen_fits(platform,panel);
+        let fits=!video_mode::sizes_offered(platform,panel);
         let bezel=video_mode::bezel_offered(platform,panel);
         match (platform,fits,bezel) {
             (Platform::Gba,true,_)=>&[29,0,22],
@@ -9181,7 +9204,7 @@ impl Engine {
                 | SHADER_NEOGEO_KEY | SHADER_PCE_KEY)
     }
     fn screen_page_sizes(&self) -> bool {
-        !video_mode::screen_fits(self.current_cart_platform(), panel_size())
+        video_mode::sizes_offered(self.current_cart_platform(), panel_size())
     }
 
     fn screen_panel(&self) -> bool {
@@ -10714,7 +10737,9 @@ impl Engine {
                     } else {
                         self.ra_sync_steps.steps(vsync_frame_ns, display_hz)
                     };
-                    self.game_accum = period * refreshes as f64;
+                    let owed = if session.linked() && !fast && session.core_kind().netplay() { self.link_owed } else { 0 };
+                    self.link_owed = 0;
+                    self.game_accum = period * (refreshes as f64 + f64::from(owed));
                 } else if mgba_cable_pacing {
                     self.ra_sync_steps.reset();
                     self.game_accum = crate::settings::frame_debt_mgba_cable(
@@ -10759,6 +10784,13 @@ impl Engine {
                     frame_phases.periodic_battery_us = frame_phases.periodic_battery_us
                         .saturating_add(timing.periodic_battery_us);
                     if !advanced {
+                        // A home console's held frames are owed, not lost:
+                        // both consoles run them once the input is in.
+                        if ra_display_clocked && session.linked() && !fast
+                            && session.core_kind().netplay()
+                            && session.link_fault().is_none() {
+                            self.link_owed = (self.game_accum / period).floor().clamp(0.0, 2.0) as u8;
+                        }
                         // A waiting mGBA Cable frame is NOT an emulated frame.
                         // Retain at most two frames of debt; only real remote
                         // inputs can advance them later. Never preserve debt
@@ -10830,7 +10862,13 @@ impl Engine {
                     session.recycle_audio(samples);
                 }
                 // RETROARCH never carries fractional time between refreshes;
-                // MAX starts each refresh afresh.
+                // MAX starts each refresh afresh. A linked home console keeps
+                // the whole frames it still owes (at most two) for the next.
+                if ra_display_clocked && session.linked() && !fast
+                    && session.core_kind().netplay() && session.link_fault().is_none() {
+                    let left = (self.game_accum / period).floor().clamp(0.0, 2.0) as u8;
+                    self.link_owed = self.link_owed.max(left);
+                }
                 if ra_display_clocked || ff_max { self.game_accum = 0.0; }
             }
             if stepped > 0 && !self.rewind_held && !self.ff_held && !self.ff_latched
@@ -11577,11 +11615,22 @@ fn core_has_multiplayer(core: Core) -> bool {
 }
 /// Whether the paused game offers Cheats: not where its cores apply none
 /// (NeoPop, RACE, Handy, Beetle Lynx, PokeMini, fake-08, PICO-8: their
-/// retro_cheat_set does nothing), nor the Neo Geo and the PC Engine, which
-/// have no cheat pack yet.
+/// retro_cheat_set does nothing), nor the Neo Geo (FinalBurn Neo and
+/// Geolith apply none). The PC Engine's are Beetle PCE Fast's: a game on
+/// Beetle PCE (SuperGrafx) offers none.
 fn cheats_offered(platform: Platform) -> bool {
     !matches!(platform, Platform::Ngp | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-        | Platform::NeoGeo | Platform::Pce)
+        | Platform::NeoGeo)
+}
+/// Cheats for this game's core: its system's, but none with Beetle PCE
+/// (retro_cheat_set does nothing), and on the Neo Geo only FinalBurn Neo's
+/// own (Geolith has none).
+fn core_cheats_offered(platform: Platform, core: Core) -> bool {
+    match core {
+        Core::BeetlePce => false,
+        Core::FbNeo => true,
+        _ => cheats_offered(platform),
+    }
 }
 /// A system one of whose cores makes the handheld rumble (mGBA, gpSP,
 /// Gambatte, PokeDaisy, PokeMini ask for rumble; the others never do).

@@ -610,6 +610,7 @@ struct DeviceSettings {
     #[serde(default="bezel_pico8_default")] bezel_pico8: Bezel,
     #[serde(default)] own_bezels_room: bool,
     #[serde(default)] bezels_3_2: bool,
+    #[serde(default)] bezels_3_2_2: bool,
     home_bezel_three_two: bool,
     responsive_loop: bool, run_ahead_frames: u8,
     rotate_game_cover: u8, rotate_shelf_cover: u8, rotate_dim: u8, rotate_sleep: u8,
@@ -625,7 +626,7 @@ impl DeviceSettings {
             bezel_sms: s.bezel_sms, bezel_gg: s.bezel_gg, bezel_ngp: s.bezel_ngp,
             bezel_ws: s.bezel_ws, bezel_lynx: s.bezel_lynx, bezel_pokemini: s.bezel_pokemini,
             bezel_neogeo: s.bezel_neogeo, bezel_pce: s.bezel_pce, bezel_pico8: s.bezel_pico8,
-            own_bezels_room: s.own_bezels_room, bezels_3_2: s.bezels_3_2,
+            own_bezels_room: s.own_bezels_room, bezels_3_2: s.bezels_3_2, bezels_3_2_2: s.bezels_3_2_2,
             home_bezel_three_two: s.home_bezel_three_two,
             responsive_loop: s.responsive_loop, run_ahead_frames: s.run_ahead_frames,
             rotate_game_cover: s.rotate_game_cover, rotate_shelf_cover: s.rotate_shelf_cover,
@@ -927,6 +928,10 @@ pub struct Settings {
     /// thin bars on this screen were started OFF (Siham 2026-11-27, 3.2).
     #[serde(default)]
     pub bezels_3_2: bool,
+    /// Set once the 3.0 systems whose overlay fits only an Integer picture
+    /// on this screen (the NGP on the RG Rotate) got it back ON (3.2.2).
+    #[serde(default)]
+    pub bezels_3_2_2: bool,
     /// Set once 3.2.1's defaults were given (Siham 2026-11-29): the Game
     /// Boy Pocket overlay in place of the Game Boy one, Vignette +5 on NES,
     /// SNES, Mega Drive, Master System and PC Engine where it was off.
@@ -1058,7 +1063,7 @@ impl Default for Settings {
             nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false,
             gb_palette_twb64: false, gb_overlays_watomsk: false,
             simpletex_gba_colour: false, lcd_3_0: false, lcd3x_3_0: false, side_bars_3_0: false,
-            own_bezels_room: false, bezels_3_2: false, defaults_3_2_1: false,
+            own_bezels_room: false, bezels_3_2: false, bezels_3_2_2: false, defaults_3_2_1: false,
             blending_gba: Blending::Off, blending_gbc: Blending::Off, blending_gb: Blending::Off,
             blending_nes: Blending::Off, blending_snes: Blending::Off, blending_md: Blending::Off,
             blending_sms: Blending::Off, blending_gg: Blending::Off,
@@ -1721,6 +1726,23 @@ impl Settings {
         }
         self.bezels_3_2 = true;
     }
+    /// Once per handheld (3.2.2): the overlay rule now holds for the
+    /// picture shown, so a 3.0 system whose overlay fitted no Original Ratio
+    /// picture here (its row was hidden, own_bezels_by_room turned it OFF)
+    /// but fits its Integer one takes its default overlay back.
+    pub fn bezels_3_2_2_by_room(&mut self, panel: (u32, u32)) {
+        if self.bezels_3_2_2 { return; }
+        use slot_store::Platform as P;
+        let defaults = Settings::default();
+        for platform in [P::Gg, P::Ngp, P::Ws, P::Lynx, P::Pokemini] {
+            if self.bezel_for(platform) == Bezel::None
+                && !crate::video_mode::own_fits_original_ratio(platform, panel)
+                && crate::video_mode::own_room_shown(platform, panel) >= crate::video_mode::OWN_ROOM_ON {
+                self.set_bezel_for(platform, defaults.bezel_for(platform));
+            }
+        }
+        self.bezels_3_2_2 = true;
+    }
     /// The system a Bezel row's key belongs to.
     pub fn bezel_platform(key:usize)->Option<slot_store::Platform> {
         slot_store::Platform::ALL.into_iter().find(|p| Self::bezel_key(*p)==key)
@@ -2306,6 +2328,24 @@ mod tests {
         // Every Watomsk variant is a choice.
         assert_eq!(Bezel::list(P::Pce), &[Bezel::None, Bezel::PceAuto, Bezel::PcEngine, Bezel::TurboGrafx]);
         assert_eq!(Bezel::list(P::Sms), &[Bezel::None, Bezel::WatomskMasterSystem, Bezel::MasterSystem]);
+    }
+
+    #[test]
+    fn integer_only_overlays_come_back_once() {
+        let mut rotate = Settings::default();
+        rotate.own_bezels_by_room((720, 720));
+        assert_eq!(rotate.bezel_ngp, Bezel::None);
+        rotate.bezels_3_2_2_by_room((720, 720));
+        assert_eq!(rotate.bezel_ngp, Bezel::NgpAuto);
+        // Once: OFF by the player stays OFF.
+        rotate.bezel_ngp = Bezel::None;
+        rotate.bezels_3_2_2_by_room((720, 720));
+        assert_eq!(rotate.bezel_ngp, Bezel::None);
+        // An overlay turned OFF where it fitted Original Ratio stays OFF.
+        let mut kpa = Settings::default();
+        kpa.bezel_gg = Bezel::None;
+        kpa.bezels_3_2_2_by_room((960, 640));
+        assert_eq!(kpa.bezel_gg, Bezel::None);
     }
 
     #[test]
