@@ -605,7 +605,11 @@ fn named_rom_alias(storage: &Path, rom: &Path, rom_stem: &str, fbneo: bool) -> R
     std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot prepare ROM name: {e}"))?;
     let ext = rom.extension().and_then(|e| e.to_str()).unwrap_or("sfc");
     let alias = dir.join(format!("{rom_stem}.{ext}"));
-    let _ = std::fs::remove_file(&alias);
+    match std::fs::remove_file(&alias) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(format!("Cannot replace ROM alias: {e}")),
+    }
     // FBNeo identifies the set by the supplied filename and opens the ZIP
     // itself. Android can deny hard links (SELinux); a private symlink
     // preserves that filename without copying a second large archive.
@@ -613,7 +617,7 @@ fn named_rom_alias(storage: &Path, rom: &Path, rom_stem: &str, fbneo: bool) -> R
         if let Ok(target) = std::fs::canonicalize(rom) {
             if std::os::unix::fs::symlink(&target, &alias).is_ok() {
                 if std::fs::File::open(&alias).is_ok() { return Ok(alias); }
-                let _ = std::fs::remove_file(&alias);
+                std::fs::remove_file(&alias).map_err(|e| format!("Cannot remove unreadable ROM alias: {e}"))?;
             }
         }
     }
@@ -1203,7 +1207,7 @@ impl GameSession {
         let core_load_at = Instant::now();
         core.load(named_rom.as_deref().unwrap_or(rom)).map_err(|e| e.to_string())?;
         if which == Core::FbNeo {
-            log_launch_timing(&format!("FBNeo launch: open={core_open_ms}ms, ROM alias={alias_ms}ms, cheats={cheat_stage_ms}ms, load ROM={}",
+            log_launch_timing(&format!("FBNeo launch: open={core_open_ms}ms, ROM alias={alias_ms}ms, cheats={cheat_stage_ms}ms, load ROM={}ms",
                 core_load_at.elapsed().as_millis()));
         }
         let load_ms = opening_at.elapsed().as_millis();
@@ -1418,7 +1422,10 @@ impl GameSession {
                 // scan has no self-describing layout and may partially mutate
                 // the freshly loaded game before refusing an older state.
                 if which == Core::FbNeo {
-                    let fresh = core.serialize().map_err(|e| format!("Cannot verify FBNeo state size: {e}"))?;
+                    let fresh = core.serialize().unwrap_or_else(|e| {
+                        crate::log_warn(&format!("Cannot verify FBNeo state size: {e}"));
+                        Vec::new()
+                    });
                     log_launch_timing(&format!("FBNeo resume: incoming {} bytes, expected {} bytes",
                         bytes.len(), fresh.len()));
                     if !fbneo_resume_size_matches(&fresh, &bytes) {

@@ -170,11 +170,6 @@ pub fn lookup(platform: Platform, checksums: &[u32], rom_stem: &str) -> Vec<Sour
             file += 1;
         } else if let (Some(rest), Some(at)) = (line.strip_prefix("C "), current) {
             if let Some((desc, code)) = rest.split_once('\t') {
-                let code = if platform == Platform::Pce && sources[at].0 == "Air Zonk (USA)"
-                    && desc == "Invincibility" && code == "1f1a82:00+1f1a81:01" {
-                    // Correct the upstream code in existing packs too (verified on KONKR).
-                    "1f1a82:01+1f1a81:02"
-                } else { code };
                 sources[at].1.cheats.push(Cheat { desc: desc.to_owned(), code: code.to_owned() });
             }
         }
@@ -277,7 +272,21 @@ pub fn saved_path(storage: &Path, platform: Platform, rom_stem: &str) -> PathBuf
 /// The cheats turned on for a game (a RetroArch .cht: only enabled ones).
 pub fn read_saved(path: &Path) -> Vec<Cheat> {
     let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
-    parse_cht(&text).into_iter().filter(|(_, on)| *on).map(|(cheat, _)| cheat).collect()
+    let mut cheats: Vec<Cheat> = parse_cht(&text).into_iter().filter(|(_, on)| *on)
+        .map(|(cheat, _)| cheat).collect();
+    // An enabled code saved before beta8 must match the corrected built-in
+    // entry. Do not edit the player's CustomCheats or other games.
+    if path.file_name().and_then(|n| n.to_str()) == Some("Air Zonk (USA).cht")
+        && path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) == Some("PCE")
+        && path.parent().and_then(|p| p.parent()).and_then(|p| p.file_name())
+            .and_then(|n| n.to_str()) == Some("Cheats") {
+        for cheat in &mut cheats {
+            if cheat.desc == "Invincibility" && cheat.code == "1f1a82:00+1f1a81:01" {
+                cheat.code = "1f1a82:01+1f1a81:02".into();
+            }
+        }
+    }
+    cheats
 }
 
 fn parse_cht(text: &str) -> Vec<(Cheat, bool)> {
@@ -395,6 +404,14 @@ mod tests {
             && cheat.code == "1f1a82:01+1f1a81:02"));
         assert!(codes.iter().any(|cheat| cheat.desc == "Infinite Lives"
             && cheat.code == "1f00b2:0a"));
+        let root = std::env::temp_dir().join(format!("slot-air-zonk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let path = saved_path(&root, Platform::Pce, "Air Zonk (USA)");
+        write_saved(&path, &[Cheat { desc: "Invincibility".into(),
+            code: "1f1a82:00+1f1a81:01".into() }]).unwrap();
+        assert_eq!(read_saved(&path)[0].code, "1f1a82:01+1f1a81:02");
+        assert!(std::fs::read_to_string(&path).unwrap().contains("1f1a82:00+1f1a81:01"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
