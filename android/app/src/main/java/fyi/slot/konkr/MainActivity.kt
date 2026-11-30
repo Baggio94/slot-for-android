@@ -367,12 +367,9 @@ class MainActivity : Activity() {
     private fun publishTaskPill() {
         if (!::taskIndicators.isInitialized) return
         val tasks = ArrayList<TaskPill.Task>()
-        slotFolder.copyPercent()?.let {
-            tasks.add(when (it) {
-                101 -> TaskPill.Task(TaskPill.COPY, "PREPARING", -1f)
-                100 -> TaskPill.Task(TaskPill.COPY, "FINALIZING", -1f)
-                else -> TaskPill.Task(TaskPill.COPY, "COPYING $it%", it / 100f)
-            })
+        slotFolder.copyPercent()?.takeIf { it != 101 }?.let {
+            tasks.add(if (it == 100) TaskPill.Task(TaskPill.COPY, "FINALIZING", -1f)
+                else TaskPill.Task(TaskPill.COPY, "COPYING $it%", it / 100f))
         }
         slotFolder.syncProgress()?.let { (done, total) ->
             // Files coming in from the folder, counted as they arrive; a

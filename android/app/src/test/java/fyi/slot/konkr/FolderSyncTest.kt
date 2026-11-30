@@ -67,6 +67,63 @@ class FolderSyncTest {
         override fun alias(path: String, listed: String) { aliases[path] = listed }
     }
 
+    @Test fun migrationBacksUpOnlyReplacedFilesAndKeepsParallelArtworkChecks() {
+        val (mine, folder) = dirs()
+        val backups = Files.createTempDirectory("slot-delta-backups").toFile()
+        try {
+            val path = "Saves/mGBA/Test.srm"
+            put(mine, path, "mine")
+            put(folder, path, "card")
+            put(mine, "Labels/same.png", "same")
+            put(folder, "Labels/same.png", "same")
+            put(folder, "Labels/new.png", "new")
+            val backup = FolderBackup.Differential(mine, backups)
+            val side = object : FolderSync.PrivateSide(mine) {
+                override fun write(path: String, bytes: ByteArray): FolderSync.Meta {
+                    backup.protect(path, bytes)
+                    return super.write(path, bytes)
+                }
+                override fun delete(path: String) {
+                    backup.protect(path)
+                    super.delete(path)
+                }
+            }
+            val report = FolderSync.sync(side, Card(folder), FolderSync.Base(), FolderSync.Start.FOLDER_WINS,
+                copyProgress = { _, _ -> }, parallelArtwork = true)
+            assertTrue(report.failures.toString(), report.failures.isEmpty())
+            assertEquals(1, report.parallelArtworkMatches)
+            assertEquals(1, backup.count)
+            assertEquals(2, report.toPrivate)
+            backup.complete()
+            backup.close()
+            assertEquals("mine", File(backups.listFiles()!!.single(), path).readText())
+            assertEquals("card", File(mine, path).readText())
+            assertEquals("new", File(mine, "Labels/new.png").readText())
+        } finally { mine.deleteRecursively(); folder.deleteRecursively(); backups.deleteRecursively() }
+    }
+
+    @Test fun backupFailureAbortsMigrationBeforeFurtherWrites() {
+        val (mine, folder) = dirs()
+        try {
+            put(mine, "Saves/mGBA/A.srm", "mine")
+            put(folder, "Saves/mGBA/A.srm", "card")
+            put(mine, "Saves/mGBA/B.srm", "mine")
+            put(folder, "Saves/mGBA/B.srm", "card")
+            val side = object : FolderSync.PrivateSide(mine) {
+                override fun write(path: String, bytes: ByteArray): FolderSync.Meta {
+                    if (path.endsWith("A.srm")) throw FolderBackup.Failure(path, java.io.IOException("ENOSPC"))
+                    return super.write(path, bytes)
+                }
+            }
+            try {
+                FolderSync.sync(side, Card(folder), FolderSync.Base(), FolderSync.Start.FOLDER_WINS)
+                org.junit.Assert.fail("A failed backup must stop the migration")
+            } catch (_: FolderBackup.Failure) { }
+            assertEquals("mine", File(mine, "Saves/mGBA/A.srm").readText())
+            assertEquals("mine", File(mine, "Saves/mGBA/B.srm").readText())
+        } finally { mine.deleteRecursively(); folder.deleteRecursively() }
+    }
+
     @Test fun parallelArtworkComparisonChecksBytesAndKeepsOriginalMergeRules() {
         val (mine, folder) = dirs()
         put(mine, "Labels/unchanged.png", "same")

@@ -341,6 +341,10 @@ internal object FolderSync {
                 } else step(path, mine[path], theirs[path], base, private, folder, start, pull, now, report,
                     tombs, restore)
                 if (report.toFolder + report.toPrivate + report.removed + report.deletedHere.size > before) changed()
+            } catch (error: FolderBackup.Failure) {
+                // A failed migration journal must stop the copy immediately,
+                // before any further private files can be replaced.
+                throw error
             } catch (error: Exception) {
                 report.failures.add("$path: ${SlotStorageProblem.describe(error)}")
             } finally {
@@ -663,12 +667,14 @@ internal object FolderSync {
             val file = File(root, path)
             file.parentFile?.mkdirs()
             val temp = File(file.parentFile, file.name + ".sync.tmp")
-            temp.writeBytes(bytes)
-            if (!temp.renameTo(file)) {
+            try {
+                temp.writeBytes(bytes)
+                if (!temp.renameTo(file)) throw java.io.IOException("couldn't replace $path")
+                return Meta(file.length(), file.lastModified())
+            } finally {
+                // ENOSPC must not leave a partial private temporary file.
                 temp.delete()
-                throw java.io.IOException("couldn't replace $path")
             }
-            return Meta(file.length(), file.lastModified())
         }
         override fun delete(path: String) { File(root, path).delete() }
     }

@@ -86,6 +86,26 @@ internal class SlotFolder(private val activity: MainActivity) {
 
     private val prefs get() = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val worker = Executors.newSingleThreadExecutor()
+    private val backupRoot get() = File(activity.filesDir, "SlotFolder/Backups")
+
+    init {
+        // Before the first sync or migration, reclaim obsolete snapshots.
+        // Never traverse saves, states or the selected external slot folder.
+        worker.execute {
+            try {
+                logBackupCleanup(FolderBackup.cleanup(backupRoot))
+            } catch (error: Exception) {
+                SlotLog.w(TAG, "Slot folder backup cleanup failed", error)
+            }
+        }
+    }
+
+    private fun logBackupCleanup(result: FolderBackup.Cleanup) {
+        SlotLog.i(TAG, "Slot folder backup cleanup: removed=${result.removed} " +
+            "reclaimed_bytes=${result.reclaimedBytes} kept=${result.kept ?: "none"} " +
+            "interrupted=${result.interrupted} failures=${result.failures}")
+    }
+
     private val baseFile get() = File(File(activity.filesDir, "SlotFolder"), "base.json")
     /** Saves and states removed from the folder by hand, held back until
      *  the player says at the game's launch (SaveDeletes). */
@@ -261,11 +281,8 @@ internal class SlotFolder(private val activity: MainActivity) {
         copyPercent()?.let { percent ->
             // One copy at a time: the row shows how far it is.
             activity.nativeExternalReturn()
-            toast(when (percent) {
-                101 -> "Preparing your slot. folder…"
-                100 -> "Finalizing your slot. folder…"
-                else -> "Copying to your slot. folder… $percent%"
-            })
+            if (percent != 101) toast(if (percent == 100) "Finalizing your slot. folder…"
+                else "Copying to your slot. folder… $percent%")
             return
         }
         val volumes = removableVolume()
@@ -349,7 +366,6 @@ internal class SlotFolder(private val activity: MainActivity) {
         // owns the worker. Never begin a second migration in the meantime.
         copyStatus(101)
         activity.nativeExternalReturn()
-        toast("Preparing…")
         prepareWork(uri) { look(uri, DocumentsContract.getTreeDocumentId(uri)) }
     }
 
@@ -382,22 +398,22 @@ internal class SlotFolder(private val activity: MainActivity) {
                 }
                 val ours = prefs.getString(ENV, null) == json.optString("env")
                 when {
-                    ours || !hasData() -> use(tree, doc, json, FolderSync.Start.FOLDER_WINS, backup = hasData())
+                    ours || !hasData() -> use(tree, doc, json, FolderSync.Start.FOLDER_WINS)
                     else -> ui {
                         // Scenario A5: this handheld has its own too.
                         val dialog = SlotModalDialog(activity, "SLOT. FOLDER",
                             "This slot. folder comes from another handheld, and this one has its own saves " +
-                                "and settings. Keep only the folder's, or merge both? This handheld's are " +
-                                "backed up first.",
+                                "and settings. Keep only the folder's, or merge both? Files that would be " +
+                                "replaced or deleted on this handheld are backed up first.",
                             onDismiss = { if (!chosen) { clearPreparation(); activity.nativeExternalReturn() } })
                         dialog.addButton("CANCEL") { dialog.dismiss() }
                         dialog.addButton("FOLDER ONLY") {
                             chosen = true; dialog.dismiss()
-                            prepareWork(tree) { use(tree, doc, json, FolderSync.Start.FOLDER_WINS, backup = true) }
+                            prepareWork(tree) { use(tree, doc, json, FolderSync.Start.FOLDER_WINS) }
                         }
                         dialog.addButton("MERGE BOTH") {
                             chosen = true; dialog.dismiss()
-                            prepareWork(tree) { use(tree, doc, json, FolderSync.Start.MERGE, backup = true) }
+                            prepareWork(tree) { use(tree, doc, json, FolderSync.Start.MERGE) }
                         }
                         chosen = false
                         dialog.show()
@@ -405,7 +421,7 @@ internal class SlotFolder(private val activity: MainActivity) {
                 }
             }
             children.isEmpty() || folderName.equals("slot", ignoreCase = true) ->
-                use(tree, doc, null, FolderSync.Start.MERGE, backup = false)
+                use(tree, doc, null, FolderSync.Start.MERGE)
             else -> ui {
                 // Scenario A6: a folder with other things in it.
                 val dialog = SlotModalDialog(activity, "SLOT. FOLDER",
@@ -443,7 +459,7 @@ internal class SlotFolder(private val activity: MainActivity) {
     }
 
     /** Starts using a folder: the first copy, then slot.json. */
-    private fun use(tree: Uri, doc: String, json: JSONObject?, start: FolderSync.Start, backup: Boolean) {
+    private fun use(tree: Uri, doc: String, json: JSONObject?, start: FolderSync.Start) {
         val old = tree() to rootDoc()
         val first = old.first != tree || old.second != doc
         val prepareStarted = SystemClock.elapsedRealtime()
@@ -462,20 +478,7 @@ internal class SlotFolder(private val activity: MainActivity) {
             return
         }
         val probeMs = SystemClock.elapsedRealtime() - prepareStarted
-        if (backup) {
-            try {
-                backupPrivate()
-            } catch (error: Exception) {
-                SlotLog.w(TAG, "Slot folder backup failed; migration stopped before replacing data", error)
-                clearPreparation()
-                ui {
-                    activity.nativeExternalReturn()
-                    TaskPill.problem(storageProblem(tree, listOf(SlotStorageProblem.describe(error))))
-                    toast("Couldn't back up this handheld. Folder unchanged.")
-                }
-                return
-            }
-        }
+        val backup = FolderBackup.Differential(activity.filesDir, backupRoot)
         val base = if (first) FolderSync.Base() else FolderSync.Base.parse(baseFile.takeIf { it.isFile }?.readText())
         SlotLog.i(TAG, "Slot folder preparation: write probe=${probeMs}ms total=${SystemClock.elapsedRealtime() - prepareStarted}ms")
         // The copy can take minutes (labels): Library shows how far it is,
@@ -490,7 +493,7 @@ internal class SlotFolder(private val activity: MainActivity) {
             side.ensureNoMedia()
             val report = try {
                 val tombs = readTombs(side)
-                FolderSync.sync(privateSide(), FolderSync.OwnFilesInFolder(side), base, if (first) start else FolderSync.Start.SYNC,
+                FolderSync.sync(privateSide(backup), FolderSync.OwnFilesInFolder(side), base, if (first) start else FolderSync.Start.SYNC,
                     tombs = tombs, restore = paths(restoreFile), copyProgress = progress(),
                     parallelArtwork = tree.authority == EXTERNAL).also {
                     copyStatus(100)
@@ -499,6 +502,17 @@ internal class SlotFolder(private val activity: MainActivity) {
                     keepTwoSaves(it)
                     if (it.failures.isEmpty()) side.makeCheatFolders()?.let { error -> it.failures.add(error) }
                 }
+            } catch (error: FolderBackup.Failure) {
+                SlotLog.w(TAG, "Slot folder backup failed; unsafe replacement prevented", error)
+                val problem = SlotStorageProblem.message(listOf(SlotStorageProblem.describe(error)))
+                ui {
+                    activity.nativeExternalReturn()
+                    TaskPill.problem(problem)
+                    toast(if (problem == "NOT ENOUGH SPACE")
+                        "Not enough internal storage to protect your data. Migration stopped."
+                        else "Couldn't protect this handheld's data. Migration stopped.")
+                }
+                return
             } catch (error: Exception) {
                 SlotLog.w(TAG, "First copy into the slot folder failed", error)
                 ui { TaskPill.problem(storageProblem(tree, listOf(SlotStorageProblem.describe(error)))) }
@@ -515,7 +529,10 @@ internal class SlotFolder(private val activity: MainActivity) {
             if (report.failures.isNotEmpty()) {
                 SlotLog.w(TAG, "Slot folder copy: " + report.failures.joinToString(" | "))
                 ui { TaskPill.problem(storageProblem(tree, report.failures)) }
-                ui { activity.nativeExternalReturn(); toast("Some files couldn't be copied. Check the storage and try again.") }
+                ui { activity.nativeExternalReturn()
+                    toast(if (SlotStorageProblem.message(report.failures) == "NOT ENOUGH SPACE")
+                        "Not enough storage. Migration stopped."
+                        else "Some files couldn't be copied. Check the storage and try again.") }
                 return
             }
             val env = json?.optString("env")?.takeIf { it.isNotBlank() }
@@ -531,6 +548,15 @@ internal class SlotFolder(private val activity: MainActivity) {
             }
             retryAt = 0L
             prefs.edit().putString(TREE, tree.toString()).putString(ROOT, doc).putString(ENV, env).apply()
+            try {
+                val cleanup = backup.complete()
+                SlotLog.i(TAG, "Slot folder differential backup: files=${backup.count} bytes=${backup.bytes}")
+                if (cleanup != null) logBackupCleanup(cleanup)
+            } catch (error: Exception) {
+                // All originals were journaled before replacement. If the
+                // journal cannot be published, retain it and the old backup.
+                SlotLog.w(TAG, "Slot folder backup journal retained", error)
+            }
             artworkArrived()
             SlotLog.i(TAG, "Slot folder initial copy complete: ${SystemClock.elapsedRealtime() - copyStarted} ms")
             ui {
@@ -555,18 +581,9 @@ internal class SlotFolder(private val activity: MainActivity) {
                 }
             }
         } finally {
+            backup.close()
             copyStatus(-1)
         }
-    }
-
-    /** Before the folder's files replace the handheld's: a dated copy. */
-    private fun backupPrivate() {
-        val started = SystemClock.elapsedRealtime()
-        val root = File(activity.filesDir, "SlotFolder/Backups")
-        val side = FolderSync.PrivateSide(activity.filesDir)
-        val result = FolderBackup.snapshot(activity.filesDir, root, side.list().keys)
-        SlotLog.i(TAG, "Slot folder private backup: copied=${result.copied} reused=${result.reused} " +
-            "in ${SystemClock.elapsedRealtime() - started} ms")
     }
 
     private fun writeJson(side: SafSide, doc: String, env: String, old: JSONObject?) {
@@ -827,10 +844,15 @@ internal class SlotFolder(private val activity: MainActivity) {
     /** slot.'s files, whose saves and states deleted because another
      *  handheld deleted them are kept in a backup, and their RetroArch
      *  copies deleted at the game's next launch. */
-    private fun privateSide(): FolderSync.PrivateSide {
+    private fun privateSide(backup: FolderBackup.Differential? = null): FolderSync.PrivateSide {
         val files = activity.filesDir
         return object : FolderSync.PrivateSide(files) {
+            override fun write(path: String, bytes: ByteArray): FolderSync.Meta {
+                backup?.protect(path, bytes)
+                return super.write(path, bytes)
+            }
             override fun delete(path: String) {
+                backup?.protect(path)
                 if (SaveDeletes.kindOf(path) != null) {
                     SaveDeletes.retire(files, File(files, path), SaveDeletes.coreOf(path), System.currentTimeMillis())
                     SaveDeletes.markRetroArch(files, path)
