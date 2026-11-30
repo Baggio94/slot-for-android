@@ -802,6 +802,7 @@ fn option_cheat_number(key: &str) -> u32 {
 pub struct LibretroCore {
     api: Api,
     is_gpsp: bool,
+    is_fbneo: bool,
     gpsp_audio: Option<AudioSidecar>,
     gpsp_backend: Option<GpspBackendFn>,
     gpsp_last_backend: i32,
@@ -1065,6 +1066,7 @@ impl LibretroCore {
         Ok(LibretroCore {
             api,
             is_gpsp,
+            is_fbneo: name == Some("libfbneo_libretro.so"),
             gpsp_audio,
             gpsp_backend,
             gpsp_last_backend: -1,
@@ -1397,12 +1399,11 @@ impl RetroCore for LibretroCore {
 
     fn load(&mut self, rom: &Path) -> Result<(), CoreError> {
         self.unload();
-        // A core that reads the file itself gets only its path when the
-        // file is bigger than any cart before the Neo Geo (64 MiB): a Neo
-        // Geo set is up to a hundred MB, never held twice. Smaller files
-        // still come with their data, as every core had them until 3.2.
+        // FBNeo always opens its ZIP by path, so avoid reading a redundant
+        // archive into memory even for sets below 64 MiB. Other cores retain
+        // their existing small-ROM data path.
         let big = std::fs::metadata(rom).is_ok_and(|m| m.len() > 64 << 20);
-        let fullpath = big && self.api.get_system_info.is_some_and(|info| {
+        let fullpath = (self.is_fbneo || big) && self.api.get_system_info.is_some_and(|info| {
             let mut out = SystemInfo {
                 library_name: ptr::null(), library_version: ptr::null(),
                 valid_extensions: ptr::null(), need_fullpath: false, block_extract: false,

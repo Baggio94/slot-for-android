@@ -227,7 +227,7 @@ internal class SlotFolder(private val activity: MainActivity) {
         copyPercent()?.let { percent ->
             // One copy at a time: the row shows how far it is.
             activity.nativeExternalReturn()
-            toast("Copying to your slot. folder… $percent%")
+            toast(if (percent == 100) "Finalizing your slot. folder…" else "Copying to your slot. folder… $percent%")
             return
         }
         val volumes = removableVolume()
@@ -415,67 +415,77 @@ internal class SlotFolder(private val activity: MainActivity) {
         // and the menus are free meanwhile (beta38: A did nothing until the
         // copy ended).
         copyAt = 0
+        activity.nativeSetSlotFolderCopy(0)
+        val copyStarted = SystemClock.elapsedRealtime()
         ui { activity.nativeExternalReturn(); toast("Copying to your slot. folder…") }
         try {
-        val report = try {
-            val tombs = readTombs(side)
-            FolderSync.sync(privateSide(), FolderSync.OwnFilesInFolder(side), base, if (first) start else FolderSync.Start.SYNC,
-                tombs = tombs, restore = paths(restoreFile), copyProgress = progress()).also {
-                if (it.tombsChanged) writeTombs(side, tombs)?.let { error -> it.failures.add(error) }
-                keepGone(it)
-                keepTwoSaves(it)
-                if (it.failures.isEmpty()) side.makeCheatFolders()?.let { error -> it.failures.add(error) }
+            // This is slot.'s data folder, not a media library. A .nomedia marker
+            // avoids unnecessary gallery indexing on providers that honor it.
+            side.ensureNoMedia()
+            val report = try {
+                val tombs = readTombs(side)
+                FolderSync.sync(privateSide(), FolderSync.OwnFilesInFolder(side), base, if (first) start else FolderSync.Start.SYNC,
+                    tombs = tombs, restore = paths(restoreFile), copyProgress = progress()).also {
+                    copyAt = 100
+                    activity.nativeSetSlotFolderCopy(100)
+                    if (it.tombsChanged) writeTombs(side, tombs)?.let { error -> it.failures.add(error) }
+                    keepGone(it)
+                    keepTwoSaves(it)
+                    if (it.failures.isEmpty()) side.makeCheatFolders()?.let { error -> it.failures.add(error) }
+                }
+            } catch (error: Exception) {
+                SlotLog.w(TAG, "First copy into the slot folder failed", error)
+                ui { TaskPill.problem(storageProblem(tree, listOf(SlotStorageProblem.describe(error)))) }
+                ui { activity.nativeSetSlotFolderCopy(-1); activity.nativeExternalReturn()
+                    toast("Couldn't copy into this folder: ${error.message}") }
+                return
             }
-        } catch (error: Exception) {
-            SlotLog.w(TAG, "First copy into the slot folder failed", error)
-            ui { TaskPill.problem(storageProblem(tree, listOf(SlotStorageProblem.describe(error)))) }
-            ui { activity.nativeSetSlotFolderCopy(-1); activity.nativeExternalReturn()
-                toast("Couldn't copy into this folder: ${error.message}") }
-            return
-        }
-        SlotLog.i(TAG, "Slot folder copy: ${report.toFolder} out, ${report.toPrivate} in")
-        // Scenario A13: the folder only counts once the copy is complete.
-        if (report.failures.isNotEmpty()) {
-            SlotLog.w(TAG, "Slot folder copy: " + report.failures.joinToString(" | "))
-            ui { TaskPill.problem(storageProblem(tree, report.failures)) }
-            ui { activity.nativeExternalReturn(); toast("Some files couldn't be copied. Check the storage and try again.") }
-            return
-        }
-        val env = json?.optString("env")?.takeIf { it.isNotBlank() }
-            ?: prefs.getString(ENV, null) ?: UUID.randomUUID().toString()
-        try {
-            writeJson(SafSide(activity, tree, doc), doc, env, json)
-            saveBase(base)
-        } catch (error: Exception) {
-            SlotLog.w(TAG, "Slot folder metadata not written", error)
-            ui { activity.nativeExternalReturn()
-                TaskPill.problem(storageProblem(tree, listOf(SlotStorageProblem.describe(error)))) }
-            return
-        }
-        retryAt = 0L
-        prefs.edit().putString(TREE, tree.toString()).putString(ROOT, doc).putString(ENV, env).apply()
-        artworkArrived()
-        ui {
-            activity.nativeSetSlotFolder(place())
-            // Files came in (labels, favourites, settings): the shelf shows
-            // them. Nothing new: Library stays on its row (Siham 2026-11-16).
-            if (report.changedPrivate) activity.nativeExternalClose() else activity.nativeExternalReturn()
-            toast(if (report.changedPrivate) "slot. folder ready: your saves and settings are back."
-                else "slot. folder ready.")
-            // The rest never over a game (beta38): the player may have
-            // left Library during the copy.
-            whenFree {
-                if (report.changedPrivate) activity.nativeReloadAll()
-                // Scenario D1: the ROM folder next to it, if this handheld has
-                // none, then its BIOS folder (3.0.1-beta12).
-                val roms = json?.optString("roms")?.takeIf { it.isNotBlank() }
-                val bios = json?.optString("bios")?.takeIf { it.isNotBlank() }
-                if (roms != null || bios != null) activity.suggestRomFolder(roms, bios)
-                // Scenario A10: the old folder, once the new one is complete.
-                val (oldTree, oldDoc) = old
-                if (first && oldTree != null && oldDoc != null && oldDoc != doc) offerToClear(oldTree, oldDoc)
+            SlotLog.i(TAG, "Slot folder copy: ${report.toFolder} out, ${report.toPrivate} in")
+            SlotLog.i(TAG, "Slot folder copy by category (ms): " +
+                report.copyNanosByDirectory.entries.joinToString { "${it.key}=${it.value / 1_000_000L}" })
+            // Scenario A13: the folder only counts once the copy is complete.
+            if (report.failures.isNotEmpty()) {
+                SlotLog.w(TAG, "Slot folder copy: " + report.failures.joinToString(" | "))
+                ui { TaskPill.problem(storageProblem(tree, report.failures)) }
+                ui { activity.nativeExternalReturn(); toast("Some files couldn't be copied. Check the storage and try again.") }
+                return
             }
-        }
+            val env = json?.optString("env")?.takeIf { it.isNotBlank() }
+                ?: prefs.getString(ENV, null) ?: UUID.randomUUID().toString()
+            try {
+                writeJson(SafSide(activity, tree, doc), doc, env, json)
+                saveBase(base)
+            } catch (error: Exception) {
+                SlotLog.w(TAG, "Slot folder metadata not written", error)
+                ui { activity.nativeExternalReturn()
+                    TaskPill.problem(storageProblem(tree, listOf(SlotStorageProblem.describe(error)))) }
+                return
+            }
+            retryAt = 0L
+            prefs.edit().putString(TREE, tree.toString()).putString(ROOT, doc).putString(ENV, env).apply()
+            artworkArrived()
+            SlotLog.i(TAG, "Slot folder initial copy complete: ${SystemClock.elapsedRealtime() - copyStarted} ms")
+            ui {
+                activity.nativeSetSlotFolder(place())
+                // Files came in (labels, favourites, settings): the shelf shows
+                // them. Nothing new: Library stays on its row (Siham 2026-11-16).
+                if (report.changedPrivate) activity.nativeExternalClose() else activity.nativeExternalReturn()
+                toast(if (report.changedPrivate) "slot. folder ready: your saves and settings are back."
+                    else "slot. folder ready.")
+                // The rest never over a game (beta38): the player may have
+                // left Library during the copy.
+                whenFree {
+                    if (report.changedPrivate) activity.nativeReloadAll()
+                    // Scenario D1: the ROM folder next to it, if this handheld has
+                    // none, then its BIOS folder (3.0.1-beta12).
+                    val roms = json?.optString("roms")?.takeIf { it.isNotBlank() }
+                    val bios = json?.optString("bios")?.takeIf { it.isNotBlank() }
+                    if (roms != null || bios != null) activity.suggestRomFolder(roms, bios)
+                    // Scenario A10: the old folder, once the new one is complete.
+                    val (oldTree, oldDoc) = old
+                    if (first && oldTree != null && oldDoc != null && oldDoc != doc) offerToClear(oldTree, oldDoc)
+                }
+            }
         } finally {
             copyAt = -1
             ui { activity.nativeSetSlotFolderCopy(-1) }
@@ -949,6 +959,21 @@ internal class SlotFolder(private val activity: MainActivity) {
         }
 
         fun reachable(): Boolean = try { children(root); true } catch (_: Exception) { false }
+
+        fun ensureNoMedia() {
+            try {
+                if (children(root).any { it.name == ".nomedia" }) return
+                val parent = DocumentsContract.buildDocumentUriUsingTree(tree, root)
+                val made = DocumentsContract.createDocument(resolver, parent,
+                    "application/octet-stream", ".nomedia") ?: return
+                // Some document providers append an extension. Do not leave
+                // an unexpected marker if the provider cannot name it exactly.
+                if (name(DocumentsContract.getDocumentId(made)) != ".nomedia")
+                    DocumentsContract.deleteDocument(resolver, made)
+            } catch (error: Exception) {
+                SlotLog.i(TAG, "Optional .nomedia marker unavailable: ${error.message}")
+            }
+        }
 
         fun name(doc: String): String =
             resolver.query(DocumentsContract.buildDocumentUriUsingTree(tree, doc),

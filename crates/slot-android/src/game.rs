@@ -600,12 +600,23 @@ fn fbneo_save_dir(storage: &Path, core_root: &Path) -> std::io::Result<PathBuf> 
     Ok(dir)
 }
 
-fn named_rom_alias(storage: &Path, rom: &Path, rom_stem: &str) -> Result<PathBuf, String> {
+fn named_rom_alias(storage: &Path, rom: &Path, rom_stem: &str, fbneo: bool) -> Result<PathBuf, String> {
     let dir = storage.join("RomNames");
     std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot prepare ROM name: {e}"))?;
     let ext = rom.extension().and_then(|e| e.to_str()).unwrap_or("sfc");
     let alias = dir.join(format!("{rom_stem}.{ext}"));
     let _ = std::fs::remove_file(&alias);
+    // FBNeo identifies the set by the supplied filename and opens the ZIP
+    // itself. Android can deny hard links (SELinux); a private symlink
+    // preserves that filename without copying a second large archive.
+    if fbneo {
+        if let Ok(target) = std::fs::canonicalize(rom) {
+            if std::os::unix::fs::symlink(&target, &alias).is_ok() {
+                if std::fs::File::open(&alias).is_ok() { return Ok(alias); }
+                let _ = std::fs::remove_file(&alias);
+            }
+        }
+    }
     std::fs::hard_link(rom, &alias)
         .or_else(|_| std::fs::copy(rom, &alias).map(|_| ()))
         .map_err(|e| format!("Cannot prepare ROM name: {e}"))?;
@@ -876,8 +887,10 @@ impl GameSession {
         let save_dir = if which == Core::FbNeo && linked_boot.is_none() {
             fbneo_save_dir(storage, &core_root).unwrap_or_else(|_| core_root.clone())
         } else { core_root.clone() };
+        let core_open_at = Instant::now();
         let mut core = LibretroCore::open_with_options(core_file, &system_dir, &save_dir, &init_options)
             .map_err(|e| e.to_string())?;
+        let core_open_ms = core_open_at.elapsed().as_millis();
         // Home consoles hand over frames of varying size (SNES hi-res, MD
         // H32/H40): keep each as it is instead of the GBA canvas.
         // PokeDaisy's canvas is the panel's shape at a whole game scale.
@@ -1151,11 +1164,13 @@ impl GameSession {
         // FinalBurn Neo knows a Neo Geo game by its set's file name
         // (mslug.zip), Geolith names its saves after the file: both get the
         // cart's own name too.
+        let alias_at = Instant::now();
         let named_rom = if matches!(which, Core::Bsnes | Core::Handy | Core::PokeMini
                 | Core::Neopop | Core::Race | Core::Fake08 | Core::FbNeo | Core::Geolith)
             && linked_boot.is_none() {
-            Some(named_rom_alias(storage, rom, rom_stem)?)
+            Some(named_rom_alias(storage, rom, rom_stem, which == Core::FbNeo)?)
         } else { None };
+        let alias_ms = alias_at.elapsed().as_millis();
         // The player's own PICO-8 plays the game's save: fake-08's with Share
         // Core Saves, else its own (Saves/PICO-8).
         let pico8_saves = (which == Core::Pico8 && linked_boot.is_none() && !crate::pico8::splore())
@@ -1173,6 +1188,7 @@ impl GameSession {
                 false
             }
         };
+        let cheat_stage_at = Instant::now();
         // FinalBurn Neo turns <system>/fbneo/cheats/<set>.ini into options
         // as the game loads: the set's cheats are written there first.
         if which == Core::FbNeo {
@@ -1183,7 +1199,13 @@ impl GameSession {
                 }
             }
         }
+        let cheat_stage_ms = cheat_stage_at.elapsed().as_millis();
+        let core_load_at = Instant::now();
         core.load(named_rom.as_deref().unwrap_or(rom)).map_err(|e| e.to_string())?;
+        if which == Core::FbNeo {
+            log_launch_timing(&format!("FBNeo launch: open={core_open_ms}ms, ROM alias={alias_ms}ms, cheats={cheat_stage_ms}ms, load ROM={}",
+                core_load_at.elapsed().as_millis()));
+        }
         let load_ms = opening_at.elapsed().as_millis();
         let restore_started = Instant::now();
         // With Share Saves, a GB/GBC cart switched between mGBA and Gambatte
@@ -3403,6 +3425,24 @@ mod xy_mapping_tests {
 
 #[cfg(test)]
 mod neogeo_bios_tests {
+    #[test]
+    fn fbneo_named_alias_keeps_set_name_and_tracks_the_current_cache() {
+        let root = std::env::temp_dir().join(format!("slot-fbneo-alias-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let first = root.join("first-hash.zip");
+        let second = root.join("second-hash.zip");
+        std::fs::write(&first, b"first").unwrap();
+        std::fs::write(&second, b"second").unwrap();
+        let alias = super::named_rom_alias(&root, &first, "mslug", true).unwrap();
+        assert_eq!(alias.file_name().unwrap().to_str(), Some("mslug.zip"));
+        assert_eq!(std::fs::read(&alias).unwrap(), b"first");
+        assert_eq!(super::named_rom_alias(&root, &second, "mslug", true).unwrap(), alias);
+        assert_eq!(std::fs::read(&alias).unwrap(), b"second");
+        assert_eq!(std::fs::read(&first).unwrap(), b"first");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn fbneo_saves_land_in_its_own_saves_folder() {
         let storage = std::env::temp_dir().join(format!("slot-fbneo-saves-{}", std::process::id()));

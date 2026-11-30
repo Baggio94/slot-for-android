@@ -3267,11 +3267,13 @@ impl Engine {
         if percent < 0 { return; }
         // "COPYING n%", or just "n%" where it would reach the row's own
         // label (a square screen like the Pocket Classic's, beta38).
-        let long = quick_value_face(&format!("COPYING {percent}%"), true);
+        let long = quick_value_face(&if percent == 100 { "FINALIZING".to_owned() }
+            else { format!("COPYING {percent}%") }, true);
         let label = self.menu_textures[LIBRARY_ROWS[LIBRARY_SLOT_ROW]].1 as f32 * 0.79;
         let room = out_w() as f32 - 34.0 - 37.0 - label - 24.0;
         let face = if long.w as f32 * 0.79 <= room { long }
-            else { quick_value_face(&format!("{percent}%"), true) };
+            else { quick_value_face(&if percent == 100 { "FINISHING".to_owned() }
+                else { format!("{percent}%") }, true) };
         self.gpu.update_face(self.slot_copy_face.0, &face);
         self.slot_copy_face = (self.slot_copy_face.0, face.w, face.h);
     }

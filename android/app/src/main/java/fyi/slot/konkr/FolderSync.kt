@@ -206,6 +206,7 @@ internal object FolderSync {
     class Report {
         var toFolder = 0
         var toPrivate = 0
+        val copyNanosByDirectory = LinkedHashMap<String, Long>()
         var conflicts = 0
         var removed = 0
         val failures = ArrayList<String>()
@@ -283,6 +284,7 @@ internal object FolderSync {
         var processed = 0
         copyProgress?.invoke(0, paths.size)
         fun copy(path: String) {
+            val started = if (copyProgress != null) System.nanoTime() else 0L
             try {
                 if (path.startsWith("Conflicts/")) return
                 val before = report.toFolder + report.toPrivate + report.removed + report.deletedHere.size
@@ -297,7 +299,12 @@ internal object FolderSync {
                     progress(inboundDone, inbound.size)
                 }
                 processed++
-                copyProgress?.invoke(processed, paths.size)
+                if (copyProgress != null) {
+                    val directory = path.substringBefore('/')
+                    report.copyNanosByDirectory[directory] =
+                        (report.copyNanosByDirectory[directory] ?: 0L) + (System.nanoTime() - started)
+                    copyProgress(processed, paths.size)
+                }
             }
         }
         // A launch's own files go first, by the same steps (conflicts,
