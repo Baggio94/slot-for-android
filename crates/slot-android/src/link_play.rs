@@ -96,6 +96,10 @@ struct LinkPacing {
     stall_started: Option<Instant>,
     stall_events: u64,
     max_stall_ms: u64,
+    delay_min: Option<u64>,
+    delay_max: u64,
+    delay_changes: u64,
+    last_delay: Option<u64>,
 }
 impl LinkPacing {
     fn new() -> Self {
@@ -103,7 +107,8 @@ impl LinkPacing {
             paused: 0, seeding: 0, waiting_input: 0,
             long_calls_16ms: 0, long_calls_33ms: 0, max_call_us: 0,
             core_total_us: 0, core_max_us: 0, core_calls: 0, packets: 0,
-            stall_started: None, stall_events: 0, max_stall_ms: 0 }
+            stall_started: None, stall_events: 0, max_stall_ms: 0,
+            delay_min: None, delay_max: 0, delay_changes: 0, last_delay: None }
     }
 }
 
@@ -303,6 +308,13 @@ impl LinkPlay {
         let result = self.advance_core_frame(core, buttons);
         let micros = started.elapsed().as_micros().min(u64::MAX as u128) as u64;
         let pacing = &mut self.pacing;
+        if let Some(delay) = self.cable.as_ref().map(Cable::delay) {
+            pacing.delay_min = Some(pacing.delay_min.map_or(delay, |old| old.min(delay)));
+            pacing.delay_max = pacing.delay_max.max(delay);
+            if pacing.last_delay.replace(delay).is_some_and(|old| old != delay) {
+                pacing.delay_changes += 1;
+            }
+        }
         pacing.attempts += 1;
         pacing.max_call_us = pacing.max_call_us.max(micros);
         if micros > 16_667 { pacing.long_calls_16ms += 1; }
@@ -329,14 +341,15 @@ impl LinkPlay {
             let avg_core_us = if pacing.core_calls == 0 { 0 }
                 else { pacing.core_total_us / pacing.core_calls };
             let report = format!(
-                "Link pacing: mode={:?} input_delay={} callbacks={} advanced={} effective_emu_fps={:.1} wait_peer={} wait_setup={} wait_paused={} stall_events={} max_stall_ms={} rx_pkts={} core_us_avg={} core_us_max={} link_call_us_max={} calls_over_16ms={} calls_over_33ms={}",
+                "Link pacing: mode={:?} input_delay={} callbacks={} advanced={} effective_emu_fps={:.1} wait_peer={} wait_setup={} wait_paused={} stall_events={} max_stall_ms={} rx_pkts={} core_us_avg={} core_us_max={} link_call_us_max={} calls_over_16ms={} calls_over_33ms={} delay_min={} delay_max={} delay_changes={}",
                 self.mode, self.cable.as_ref().map_or(0, Cable::delay),
                 pacing.attempts, pacing.advanced,
                 pacing.advanced as f64 / seconds,
                 pacing.waiting_input, pacing.seeding, pacing.paused,
                 pacing.stall_events, pacing.max_stall_ms, pacing.packets,
                 avg_core_us, pacing.core_max_us, pacing.max_call_us,
-                pacing.long_calls_16ms, pacing.long_calls_33ms);
+                pacing.long_calls_16ms, pacing.long_calls_33ms,
+                pacing.delay_min.unwrap_or(0), pacing.delay_max, pacing.delay_changes);
             #[cfg(target_os = "android")]
             crate::game::log_launch_timing(&report);
             #[cfg(not(target_os = "android"))]

@@ -386,6 +386,7 @@ static SHELF_INDICATOR_FLAGS: AtomicI32 = AtomicI32::new(0);
 static LINK_NEEDS_MULTICAST: AtomicBool = AtomicBool::new(false);
 // Set while a Link session plays, so Kotlin holds Wi-Fi out of power save.
 static LINK_ACTIVE: AtomicBool = AtomicBool::new(false);
+static HOME_NETPLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 // Authenticated peer key fingerprint, never a user-supplied device name.
 static LINK_PEER_LABEL: Mutex<Option<String>> = Mutex::new(None);
 // Internet Multiplayer: the message Kotlin's share sheet sends (UI action 23).
@@ -10064,8 +10065,10 @@ impl Engine {
         let unpaused = self.game.is_some() && matches!(self.overlay, ShelfOverlay::None)
             && self.polaroids.is_none() && !self.exiting_screen && !self.lid_covered;
         GAME_UNPAUSED.store(unpaused, Ordering::Release);
-        let home_pcm = unpaused && self.game.as_ref().is_some_and(|game|
+        let home_link = self.game.as_ref().is_some_and(|game|
             game.linked() && game.home_netplay());
+        HOME_NETPLAY_ACTIVE.store(home_link, Ordering::Release);
+        let home_pcm = unpaused && home_link;
         if self.home_pcm_active != home_pcm {
             self.home_pcm_resampler.reset();
             self.home_pcm_active = home_pcm;

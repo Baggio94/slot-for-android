@@ -255,6 +255,7 @@ class MainActivity : Activity() {
     external fun nativeLinkNetworkError(reason: String)
     external fun nativeLinkNeedsMulticast(): Boolean
     external fun nativeLinkActive(): Boolean
+    external fun nativeHomeNetplayActive(): Boolean
 
     private var pendingCartLabelUri: String? = null
     private lateinit var cartSounds: CartSounds
@@ -3185,6 +3186,8 @@ class MainActivity : Activity() {
             // Android's fast mixer (low-latency output) cannot time-stretch,
             // so Fast Forward runs on an ordinary track instead.
             var playerLowLatency = false
+            var playerHomeNetplay = false
+            var preloadTargetFrames = 0
             // The Fast Forward speed the track's buffer was sized for.
             var playerSpeedRoom = 1000
             // Diagnostic only: how fast AudioTrack's own playback-head clock
@@ -3215,7 +3218,9 @@ class MainActivity : Activity() {
                     }
                     val speedNow = nativeAudioSpeedPermille().coerceIn(1000, 6000)
                     val lowLatency = speedNow <= 1000
+                    val homeNetplay = lowLatency && nativeHomeNetplayActive()
                     if (player == null || rate != wanted || lowLatency != playerLowLatency ||
+                        homeNetplay != playerHomeNetplay ||
                         (!lowLatency && speedNow > playerSpeedRoom)) {
                         player?.release()
                         val minBytes = AudioTrack.getMinBufferSize(
@@ -3260,9 +3265,15 @@ class MainActivity : Activity() {
                             audioBufferBytes = capacityFrames * 4
                             nativeSetAudioOutputDepth(0, capacityFrames)
                         }
+                        playerHomeNetplay = homeNetplay
+                        val writableFrames = player.bufferSizeInFrames.takeIf { it > 0 }
+                            ?: (audioBufferBytes / 4)
+                        preloadTargetFrames = if (homeNetplay) AudioWritePolicy.homePreloadFrames(
+                            wanted, minOf(writableFrames, audioBufferBytes / 4)) else 0
                         SlotLog.i(TAG, "Audio output: low_latency_requested=$lowLatency " +
                             "performance_mode=${player.performanceMode} " +
-                            "capacity_frames=$capacityFrames")
+                            "capacity_frames=$capacityFrames home_netplay=$homeNetplay " +
+                            "preload_target_frames=$preloadTargetFrames")
                         rate = wanted
                         requestedSpeed = 0
                         observedUnderruns = 0
@@ -3358,7 +3369,9 @@ class MainActivity : Activity() {
                     // interleaved shorts (~15.6ms at 65,536Hz stereo) are
                     // preloaded; remaining samples are drained AFTER play().
                     val firstLength = if (awaitingFirstPcm) {
-                        minOf(sampleCount, 2048)
+                        if (preloadTargetFrames > 0) AudioWritePolicy.homePreloadShorts(
+                            sampleCount, submittedFramesSinceTrackCreate, preloadTargetFrames)
+                        else minOf(sampleCount, 2048)
                     } else sampleCount
                     val firstWritten = AudioWritePolicy.writeComplete(
                         samples, start = 0, length = firstLength
@@ -3366,14 +3379,18 @@ class MainActivity : Activity() {
                         track.write(samples, offset, remaining, AudioTrack.WRITE_BLOCKING)
                             .also { if (it < 0) throw IllegalStateException("AudioTrack write failed: $it") }
                     }
-                    if (awaitingFirstPcm && firstWritten > 0) {
+                    if (awaitingFirstPcm && firstWritten > 0 &&
+                        (preloadTargetFrames == 0 ||
+                            submittedFramesSinceTrackCreate + firstWritten / 2L >= preloadTargetFrames)) {
                         track.play()
                         awaitingFirstPcm = false
+                        if (preloadTargetFrames > 0) SlotLog.i(TAG,
+                            "Home netplay audio preloaded: ${submittedFramesSinceTrackCreate + firstWritten / 2L} frames")
                         audioProbeAt = SystemClock.elapsedRealtime()
                         playbackHeadAtProbe =
                             track.playbackHeadPosition.toLong() and 0xffffffffL
                     }
-                    val written = if (firstWritten == firstLength &&
+                    val written = if (!awaitingFirstPcm && firstWritten == firstLength &&
                         sampleCount > firstLength && audioRunning.get()) {
                         firstWritten + AudioWritePolicy.writeComplete(
                             samples, start = firstLength,

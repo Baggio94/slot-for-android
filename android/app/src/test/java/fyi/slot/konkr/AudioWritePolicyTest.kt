@@ -4,6 +4,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class AudioWritePolicyTest {
+    @Test fun homePreloadIsBoundedByActualTrackAndPreservesTheTail() {
+        assertEquals(1440, AudioWritePolicy.homePreloadFrames(48000, 4096))
+        assertEquals(512, AudioWritePolicy.homePreloadFrames(48000, 1024))
+        assertEquals(0, AudioWritePolicy.homePreloadFrames(48000, 0))
+        assertEquals(1600, AudioWritePolicy.homePreloadShorts(1600, 0, 1440))
+        assertEquals(1280, AudioWritePolicy.homePreloadShorts(1600, 800, 1440))
+        assertEquals(0, AudioWritePolicy.homePreloadShorts(1600, 1440, 1440))
+    }
+
     @Test fun fullWriteUsesSingleCall() {
         var calls = 0
         val written = AudioWritePolicy.writeComplete(ShortArray(8)) { offset, remaining ->
