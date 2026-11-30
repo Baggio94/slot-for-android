@@ -257,7 +257,8 @@ internal object FolderSync {
              progress: (Int, Int) -> Unit = { _, _ -> },
              launchFilesDone: () -> Unit = {}, scope: Scope = Scope.ALL,
              changed: () -> Unit = {}, shouldYield: () -> Boolean = { false },
-             priority: () -> Priority? = { null }): Report {
+             priority: () -> Priority? = { null },
+             copyProgress: ((Int, Int) -> Unit)? = null): Report {
         val report = Report()
         // What no longer travels is forgotten, never taken for a deletion
         // (beta39: the RetroAchievements cache left the folder).
@@ -279,19 +280,24 @@ internal object FolderSync {
         var inboundDone = 0
         progress(0, inbound.size)
         var launchDone = false
+        var processed = 0
+        copyProgress?.invoke(0, paths.size)
         fun copy(path: String) {
-            if (path in inbound) {
-                inboundDone++
-                progress(inboundDone, inbound.size)
-            }
-            if (path.startsWith("Conflicts/")) return
             try {
+                if (path.startsWith("Conflicts/")) return
                 val before = report.toFolder + report.toPrivate + report.removed + report.deletedHere.size
                 step(path, mine[path], theirs[path], base, private, folder, start, pull, now, report,
                     tombs, restore)
                 if (report.toFolder + report.toPrivate + report.removed + report.deletedHere.size > before) changed()
             } catch (error: Exception) {
                 report.failures.add("$path: ${SlotStorageProblem.describe(error)}")
+            } finally {
+                if (path in inbound) {
+                    inboundDone++
+                    progress(inboundDone, inbound.size)
+                }
+                processed++
+                copyProgress?.invoke(processed, paths.size)
             }
         }
         // A launch's own files go first, by the same steps (conflicts,

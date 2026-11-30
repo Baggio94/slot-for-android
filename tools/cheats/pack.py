@@ -123,6 +123,11 @@ def pack(db, out, system, folders):
             if not entry.endswith(".cht") or entry.endswith("(Rumbles).cht"):
                 continue
             cheats = read_cht(os.path.join(cht_dir, entry))
+            # Verified on KONKR: replace only the known broken US Air Zonk code.
+            if system == "pce" and entry == "Air Zonk (USA).cht":
+                cheats = [(desc, "1f1a82:01+1f1a81:02"
+                           if desc == "Invincibility" and code == "1f1a82:00+1f1a81:01"
+                           else code) for desc, code in cheats]
             if cheats:
                 files.append((entry[:-4], cheats))
     by_game, by_title = {}, {}

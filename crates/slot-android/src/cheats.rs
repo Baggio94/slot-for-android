@@ -170,6 +170,11 @@ pub fn lookup(platform: Platform, checksums: &[u32], rom_stem: &str) -> Vec<Sour
             file += 1;
         } else if let (Some(rest), Some(at)) = (line.strip_prefix("C "), current) {
             if let Some((desc, code)) = rest.split_once('\t') {
+                let code = if platform == Platform::Pce && sources[at].0 == "Air Zonk (USA)"
+                    && desc == "Invincibility" && code == "1f1a82:00+1f1a81:01" {
+                    // Correct the upstream code in existing packs too (verified on KONKR).
+                    "1f1a82:01+1f1a81:02"
+                } else { code };
                 sources[at].1.cheats.push(Cheat { desc: desc.to_owned(), code: code.to_owned() });
             }
         }
@@ -379,6 +384,17 @@ mod tests {
             assert!(text.starts_with("slot-cheats 1\n"), "{platform:?}");
             assert!(text.lines().any(|l| l.starts_with("R ")), "{platform:?}");
         }
+    }
+
+    #[test]
+    fn air_zonk_invincibility_uses_the_verified_code() {
+        let sources = lookup(Platform::Pce, &[], "Air Zonk (USA)");
+        let codes: Vec<_> = sources.iter().flat_map(|source| &source.cheats).collect();
+        assert_eq!(codes.iter().filter(|cheat| cheat.desc == "Invincibility").count(), 1);
+        assert!(codes.iter().any(|cheat| cheat.desc == "Invincibility"
+            && cheat.code == "1f1a82:01+1f1a81:02"));
+        assert!(codes.iter().any(|cheat| cheat.desc == "Infinite Lives"
+            && cheat.code == "1f00b2:0a"));
     }
 
     #[test]

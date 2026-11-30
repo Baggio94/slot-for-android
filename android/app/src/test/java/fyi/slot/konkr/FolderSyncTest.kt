@@ -67,6 +67,22 @@ class FolderSyncTest {
         override fun alias(path: String, listed: String) { aliases[path] = listed }
     }
 
+    @Test fun initialCopyCountsOutgoingAndIncomingFilesAfterProcessing() {
+        val (mine, folder) = dirs()
+        put(mine, "Cheats/PCE/One.cht", "one")
+        put(mine, "CustomCheats/PCE/Two.cht", "two")
+        put(folder, "CustomCheats/PCE/Three.cht", "three")
+        val progress = mutableListOf<Pair<Int, Int>>()
+        val result = FolderSync.sync(FolderSync.PrivateSide(mine), Card(folder),
+            FolderSync.Base(), FolderSync.Start.MERGE,
+            copyProgress = { done, total -> progress.add(done to total) })
+        assertTrue(result.failures.toString(), result.failures.isEmpty())
+        assertEquals(2, result.toFolder)
+        assertEquals(1, result.toPrivate)
+        assertEquals(listOf(0 to 3, 1 to 3, 2 to 3, 3 to 3), progress)
+        assertEquals("three", File(mine, "CustomCheats/PCE/Three.cht").readText())
+    }
+
     @Test fun foldersNamedAlikeButForLetterCaseAreOneFolderOnACard() {
         val (mine, _) = dirs()
         put(mine, "States/PokeMini/Pinball.state.auto", "ra")

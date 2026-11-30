@@ -1334,6 +1334,10 @@ class MainActivity : Activity() {
             }
             if (resumed) holdLinkLowLatency(nativeLinkActive())
             val nowPerf = android.os.SystemClock.uptimeMillis()
+            if (resumed && slotFolderPullDeferred && nativeCanRefreshLibrary()) {
+                slotFolderPullDeferred = false
+                slotFolder.sync(pull = true)
+            }
             if (nowPerf - lastLibraryStatePoll >= 2_000L) {
                 // Library's values: RomM's sync and the slot. folder's place.
                 lastLibraryStatePoll = nowPerf
@@ -5145,6 +5149,8 @@ class MainActivity : Activity() {
         nativeResetInput()
     }
 
+    private var slotFolderPullDeferred = false
+
     override fun onResume() {
         super.onResume()
         reportTouchscreen()
@@ -5170,7 +5176,9 @@ class MainActivity : Activity() {
         // The slot. folder: what another handheld changed comes in (B2),
         // out of a game only.
         uiHandler.removeCallbacks(slotFolderPush)
-        slotFolder.sync(pull = nativeCanRefreshLibrary())
+        val canPullFolder = nativeCanRefreshLibrary()
+        slotFolderPullDeferred = !canPullFolder
+        slotFolder.sync(pull = canPullFolder)
         bench.maybeStart()
         // Controllers may have come or gone while slot. was away.
         pushControllers()

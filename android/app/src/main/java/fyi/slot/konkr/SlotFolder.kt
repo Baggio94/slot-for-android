@@ -416,10 +416,11 @@ internal class SlotFolder(private val activity: MainActivity) {
         // copy ended).
         copyAt = 0
         ui { activity.nativeExternalReturn(); toast("Copying to your slot. folder…") }
+        try {
         val report = try {
             val tombs = readTombs(side)
             FolderSync.sync(privateSide(), FolderSync.OwnFilesInFolder(side), base, if (first) start else FolderSync.Start.SYNC,
-                tombs = tombs, restore = paths(restoreFile), progress = progress()).also {
+                tombs = tombs, restore = paths(restoreFile), copyProgress = progress()).also {
                 if (it.tombsChanged) writeTombs(side, tombs)?.let { error -> it.failures.add(error) }
                 keepGone(it)
                 keepTwoSaves(it)
@@ -431,9 +432,6 @@ internal class SlotFolder(private val activity: MainActivity) {
             ui { activity.nativeSetSlotFolderCopy(-1); activity.nativeExternalReturn()
                 toast("Couldn't copy into this folder: ${error.message}") }
             return
-        } finally {
-            copyAt = -1
-            ui { activity.nativeSetSlotFolderCopy(-1) }
         }
         SlotLog.i(TAG, "Slot folder copy: ${report.toFolder} out, ${report.toPrivate} in")
         // Scenario A13: the folder only counts once the copy is complete.
@@ -477,6 +475,10 @@ internal class SlotFolder(private val activity: MainActivity) {
                 val (oldTree, oldDoc) = old
                 if (first && oldTree != null && oldDoc != null && oldDoc != doc) offerToClear(oldTree, oldDoc)
             }
+        }
+        } finally {
+            copyAt = -1
+            ui { activity.nativeSetSlotFolderCopy(-1) }
         }
     }
 
@@ -860,12 +862,12 @@ internal class SlotFolder(private val activity: MainActivity) {
         var shown = -1
         var at = 0L
         return { done, all ->
-            val percent = if (all == 0) 100 else done * 100 / all
+            val percent = if (all == 0) 99 else (done.toLong() * 100 / all).toInt().coerceAtMost(99)
             val now = android.os.SystemClock.elapsedRealtime()
-            if (percent != shown && (now - at >= 250 || percent == 100)) {
+            if (percent != shown && (now - at >= 250 || percent == 99)) {
                 shown = percent
                 at = now
-                copyAt = percent.coerceAtMost(99)
+                copyAt = percent
                 activity.nativeSetSlotFolderCopy(percent)
             }
         }
