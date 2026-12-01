@@ -1,4 +1,5 @@
 mod art;
+mod drop_shadow;
 mod wallpaper_scale;
 pub mod bitmaps;
 pub mod fit_overlay;
@@ -69,6 +70,8 @@ pub use cart::{
 pub use home::{board_cores, cart_opens, home_mould_of, home_shell, is_test_cart, title_key, HomeMould, TEST_CART_SCHEME, HOME_CART_W};
 pub use clock::{clock_label, date_time_text, hhmm, set_clock_hint_face, ClockPicker, Field};
 pub use density::Face;
+pub use drop_shadow::{soft_shadow, soft_shadow_of, DropShadow, SoftShadow};
+pub use shelf::DROP_DY;
 pub use draw::{Draw, TexId, OUT_H, out_w};
 pub use footer::{draw_footer, draw_footer_with_ink, draw_status_clock, draw_status_clock_grown, footer_ink, Printed};
 pub use hud::{

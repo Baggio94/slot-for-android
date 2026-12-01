@@ -50,18 +50,39 @@ pub struct CastShadow {
     pad_y: f32,
     width: f32,
     height: f32,
+    drop: f32,
+    opacity: f32,
 }
 
 impl CastShadow {
+    /// Convert the contributor's compact blurred silhouette into the shared
+    /// drawing geometry, including its original displacement and strength.
+    pub fn from_drop(shadow: crate::DropShadow, strength: f32) -> Self {
+        Self { tex: shadow.tex, pad_x: shadow.pad_x, pad_y: shadow.pad_y,
+            width: 1.0 + 2.0 * shadow.pad_x, height: 1.0 + 2.0 * shadow.pad_y,
+            drop: crate::DROP_DY, opacity: strength }
+    }
+
+    pub fn shifted(mut self, extra: f32) -> Self {
+        self.drop += extra;
+        self
+    }
+
     pub fn draw(self, x: f32, y: f32, w: f32, h: f32, alpha: f32) -> Draw {
         Draw::Tex {
             x: x - w * self.pad_x,
-            y: y - h * self.pad_y,
+            y: y - h * self.pad_y + h * self.drop,
             w: w * self.width,
             h: h * self.height,
             tex: self.tex,
-            alpha,
+            alpha: alpha * self.opacity,
         }
+    }
+
+    pub fn draw_turned(self, x: f32, y: f32, w: f32, h: f32, alpha: f32, turn: f32) -> Draw {
+        Draw::Turned { x: x - w * self.pad_x, y: y - h * self.pad_y + h * self.drop,
+            w: w * self.width, h: h * self.height, tex: self.tex,
+            alpha: alpha * self.opacity, turn }
     }
 }
 
@@ -83,6 +104,8 @@ impl CastPixels {
             pad_y: self.pad as f32 / self.mask_h as f32,
             width: self.w as f32 / self.mask_w as f32,
             height: self.h as f32 / self.mask_h as f32,
+            drop: 0.0,
+            opacity: 1.0,
         }
     }
 }

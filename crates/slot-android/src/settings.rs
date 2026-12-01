@@ -1,7 +1,26 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::{fs, io, path::Path};
 use slot_gfx::ScreenEffect;
 use slot_store::GbPalette;
+
+/// Interface > Cart Shadow's levels: OFF, SOFT, MEDIUM, STRONG.
+pub const CART_SHADOW_LEVELS: u8 = 4;
+/// The menu's historical intensity values. SOFT uses the V6.5 cast instead.
+const CART_SHADOW_STRENGTH: [f32; CART_SHADOW_LEVELS as usize] = [0.0, 0.5, 0.75, 1.0];
+
+/// SOFT, for a settings file that has no Cart Shadow yet.
+fn default_cart_shadow() -> u8 { 1 }
+
+/// A level in range; an earlier ON/OFF file's true is SOFT and false is OFF.
+fn cart_shadow_level<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw { Level(u8), Flag(bool) }
+    Ok(match Raw::deserialize(d)? {
+        Raw::Level(n) => n.min(CART_SHADOW_LEVELS - 1),
+        Raw::Flag(on) => u8::from(on),
+    })
+}
 
 /// Matches Slot v1.7.0's canonical WallpaperPick semantics, while storing
 /// the user's choice in the existing Android JSON settings file.
@@ -830,6 +849,10 @@ pub struct Settings {
     /// on a shelf of their own, to put in and take out without a game.
     #[serde(default)]
     pub test_shelf: bool,
+    /// Interface > Cart Shadow: how strong the soft shadow under each cart
+    /// is, 0 (OFF), 1 (SOFT, the default), 2 (MEDIUM) or 3 (STRONG).
+    #[serde(default = "default_cart_shadow", deserialize_with = "cart_shadow_level")]
+    pub cart_shadow: u8,
     /// Touch on the shelf (runtime/touch.rs): on by default (Siham 2026-11-17).
     pub touchscreen: bool,
     /// Pokemon mini's LCD Filter, PokeMini's own: Dot Matrix, Scanlines,
@@ -1053,7 +1076,7 @@ impl Default for Settings {
             wallpaper_look: WallpaperLook::default(),
             wallpaper_shelf_looks: Default::default(),
             wallpaper_tint: WallpaperTint::Off, appearance: Appearance::Dark,
-            show_recents: false, show_titles: false, shelves_grid: false, shelves_off: false, test_shelf: false, touchscreen: true, home_bezel_three_two: false,
+            show_recents: false, show_titles: false, shelves_grid: false, shelves_off: false, test_shelf: false, cart_shadow: 1, touchscreen: true, home_bezel_three_two: false,
             pokemini_lcd_filter: 0,
             no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
             ws_palette: 0, pokemini_palette: 0, pokemini_lcd_mode: 0,
@@ -1080,6 +1103,10 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    /// How strong the cart shadow is: 0.0 for OFF up to 1.0 for STRONG.
+    pub fn cart_shadow_strength(&self) -> f32 {
+        CART_SHADOW_STRENGTH[usize::from(self.cart_shadow.min(CART_SHADOW_LEVELS - 1))]
+    }
     /// Defaults for a truly fresh KONKR install only. The serde Default above
     /// is intentionally the legacy baseline for existing, sometimes partial,
     /// settings JSON. Changing it would silently reset old users' choices.
@@ -2442,6 +2469,25 @@ mod tests {
         settings.save(&root).unwrap();
         assert_eq!(Settings::load(&root),settings);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cart_shadow_defaults_to_soft_persists_and_old_files_still_load() {
+        assert_eq!(Settings::default().cart_shadow, 1, "SOFT");
+        let mut s = Settings::default();
+        s.cart_shadow = 3;
+        let copy: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert_eq!(copy.cart_shadow, 3);
+        // A settings file from before Cart Shadow keeps everything else and
+        // gets the default; one from its ON/OFF days maps to SOFT / OFF.
+        let old: Settings = serde_json::from_str(r#"{"ff_speed":4,"show_titles":true}"#).unwrap();
+        assert!(old.cart_shadow == 1 && old.show_titles);
+        for (json, level) in [("true", 1), ("false", 0), ("2", 2), ("9", 3)] {
+            let s: Settings = serde_json::from_str(&format!(r#"{{"cart_shadow":{json}}}"#)).unwrap();
+            assert_eq!(s.cart_shadow, level, "{json}");
+        }
+        let strengths: Vec<f32> = (0..4).map(|n| Settings { cart_shadow: n, ..Settings::default() }.cart_shadow_strength()).collect();
+        assert_eq!(strengths, [0.0, 0.5, 0.75, 1.0]);
     }
 
     #[test]
