@@ -1650,6 +1650,7 @@ struct Engine {
     /// new games in place, with no 5 s rebuild (RomM's first games).
     has_library: bool,
     texture_cache: VecDeque<(usize, usize, slot_gfx::TexId)>,
+    cast_shadows: std::collections::HashMap<slot_ui::cartridge_shadow::CastKey, slot_ui::cartridge_shadow::CastShadow>,
     /// Labels that arrived (the label search, RomM), each redrawn on its
     /// cart one per frame when the shelf isn't moving: no wait for a still
     /// carousel or a closed menu (RetroPup's video, 2026-11-16).
@@ -2612,6 +2613,7 @@ impl Engine {
             library_version,
             has_library: library.is_some(),
             texture_cache: VecDeque::new(),
+            cast_shadows: std::collections::HashMap::new(),
             relabel: VecDeque::new(),
             relabelled: Vec::new(),
             last_cart_navigation: now,
@@ -6044,7 +6046,7 @@ impl Engine {
         let mut uploads=0u32;
         for _ in 0..limit {
             if upload_started.elapsed()>=CART_GPU_UPLOAD_BUDGET {break}
-            let Some(((shelf_id,index),face,layers))=self.cart_render.ready() else {break};
+            let Some(((shelf_id,index),face,layers,cast))=self.cart_render.ready() else {break};
             crate::frame_watch::did(crate::frame_watch::WORK_LABEL);
             uploads+=1;
             // Library > RomM's carts live on its page, not on a shelf.
@@ -6056,7 +6058,16 @@ impl Engine {
                     self.upload_clear_material((shelf_id,index),layers);
                 }
             }
+            let cast = cast.map(|(key, pixels)| {
+                if let Some(&cached) = self.cast_shadows.get(&key) { cached }
+                else {
+                    let shadow = pixels.upload(&mut self.gpu);
+                    self.cast_shadows.insert(key, shadow);
+                    shadow
+                }
+            });
             if let Some(tex) = self.shelves[shelf_id].face(index) {
+                if let Some(shadow) = cast { self.shelves[shelf_id].set_cast_shadow(index, shadow); }
                 // A new label's face over the old one.
                 if let Some(at) = self.relabelled.iter().position(|k| *k == (shelf_id, index)) {
                     self.relabelled.swap_remove(at);
@@ -6090,6 +6101,7 @@ impl Engine {
                 self.gpu.create_face(&face)
             };
             self.shelves[shelf_id].set_face(index, texture);
+            if let Some(shadow) = cast { self.shelves[shelf_id].set_cast_shadow(index, shadow); }
             self.texture_cache.push_back((shelf_id, index, texture));
         }
         let shelf_id = self.active;
@@ -8359,9 +8371,9 @@ impl Engine {
                     seat: self.progress, alert: None, dim: 0.0,
                     screen: self.screen_power, game: true, over: false,
                     slot_faces: pick_slot_faces(self.slot_faces, self.home_slot_faces, Some(cart)),
-                }.draw_with_closer(commands,self.clear_layers().0,self.clear_layers().1,
+                }.draw_with_cast_shadow(commands,self.clear_layers().0,self.clear_layers().1,
                     pick_closer(self.slot_faces, self.home_closers, Some(cart)),
-                    !self.inserted && self.progress > 0.0);
+                    !self.inserted && self.progress > 0.0, shelf.cast_shadow(shelf.index));
             } else {
                 commands.push(Draw::Game);
             }
@@ -8716,8 +8728,8 @@ impl Engine {
             seat: 1.0, alert: None, dim: 0.0,
             screen: 0.0, game: true, over: false,
             slot_faces: pick_slot_faces(self.slot_faces, self.home_slot_faces, Some(cart)),
-        }.draw_with_closer(commands, self.clear_layers().0, self.clear_layers().1,
-            pick_closer(self.slot_faces, self.home_closers, Some(cart)), false);
+        }.draw_with_cast_shadow(commands, self.clear_layers().0, self.clear_layers().1,
+            pick_closer(self.slot_faces, self.home_closers, Some(cart)), false, shelf.cast_shadow(shelf.index));
     }
 
     fn refresh_selected_title(&mut self) {
@@ -9270,8 +9282,8 @@ impl Engine {
             cart, face: shelf.face(shelf.index), rest, scale,
             seat: 1.0, alert: None, dim: 0.0, screen: 0.0, game: false, over: true,
             slot_faces: pick_slot_faces(self.slot_faces, self.home_slot_faces, Some(cart)),
-        }.draw_with_closer(out, [None, None], None,
-            pick_closer(self.slot_faces, self.home_closers, Some(cart)), false);
+        }.draw_with_cast_shadow(out, [None, None], None,
+            pick_closer(self.slot_faces, self.home_closers, Some(cart)), false, shelf.cast_shadow(shelf.index));
         shift_down(&mut out[start..], self.footer_dy());
     }
 
@@ -11015,9 +11027,9 @@ impl Engine {
                         seat: self.progress, alert: None, dim: 0.0,
                         screen: self.screen_power, game: true, over: false,
                         slot_faces: pick_slot_faces(self.slot_faces, self.home_slot_faces, Some(cart)),
-                    }.draw_with_closer(&mut commands, transition_back, transition_front,
+                    }.draw_with_cast_shadow(&mut commands, transition_back, transition_front,
                     pick_closer(self.slot_faces, self.home_closers, Some(cart)),
-                    !self.inserted && self.progress > 0.0);
+                    !self.inserted && self.progress > 0.0, shelf.cast_shadow(shelf.index));
                 } else {
                     commands.push(Draw::Game);
                 }
@@ -11318,9 +11330,9 @@ impl Engine {
                 over: true,
                 slot_faces: pick_slot_faces(self.slot_faces, self.home_slot_faces, Some(cart)),
             }
-            .draw_with_closer(&mut commands,selected_clear_back,selected_clear_front,
+            .draw_with_cast_shadow(&mut commands,selected_clear_back,selected_clear_front,
                 pick_closer(self.slot_faces, self.home_closers, Some(cart)),
-                !self.inserted && self.progress > 0.0);
+                !self.inserted && self.progress > 0.0, shelf.cast_shadow(shelf.index));
         }
         // The onboarding keycap belongs to Slot's own rendering lifecycle,
         // never the Android overlay. No hint is drawn behind an open menu.

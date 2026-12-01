@@ -211,6 +211,15 @@ impl SlotChrome<'_> {
         behind: [Option<TexId>; 2], transparent_front: Option<TexId>,
         closer: Option<SlotCloser>, ejecting: bool,
     ) {
+        self.draw_with_cast_shadow(out, behind, transparent_front, closer, ejecting, None)
+    }
+
+    pub fn draw_with_cast_shadow(
+        &self, out: &mut Vec<Draw>,
+        behind: [Option<TexId>; 2], transparent_front: Option<TexId>,
+        closer: Option<SlotCloser>, ejecting: bool,
+        shadow: Option<crate::cartridge_shadow::CastShadow>,
+    ) {
         let seat = self.seat.clamp(0.0, 1.0);
         let dim = self.dim.clamp(0.0, 1.0);
         if dim > 0.0 {
@@ -255,6 +264,13 @@ impl SlotChrome<'_> {
             closer.draw(closer_opening(y + ch), slot_alpha, out);
         }
         let cart_alpha = if seat >= 1.0 && !held { chrome } else { 1.0 };
+        // It is the same padded shadow as on the shelf at seat=0.
+        // Fade continuously as the cart enters the recess (k reaches 1
+        // at the catch); ejection runs this same geometry backwards.
+        if let Some(shadow) = shadow {
+            let alpha = cart_alpha * (1.0 - ease(k));
+            if alpha > 0.0 { out.push(shadow.draw(x, y, cw, ch, alpha)); }
+        }
         for tex in behind.into_iter().flatten() {
             out.push(Draw::Tex { x, y, w: cw, h: ch, tex, alpha: cart_alpha });
         }

@@ -2,7 +2,8 @@
 //! V5 is retained as a comparison reference, not a runtime default.
 //! Keep the silhouette fallback separate from these padded cast textures.
 use slot_gfx::{Compositor, Draw, TexId};
-use crate::{Body, CartFace, Face};
+use crate::{Body, CartFace, Face, GbShell};
+use slot_store::{Cart, Outline, Platform, ShellChoice, ShellFinish};
 
 fn smooth(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 
@@ -64,9 +65,84 @@ impl CastShadow {
     }
 }
 
-// This work happens once per mould/material, before drawing any frame. The GPU only
-// draws one extra cached texture per visible cartridge, including neighbours.
+/// The CPU result is prepared by the cartridge raster workers, not GLES.
+pub struct CastPixels {
+    rgba: Vec<u8>,
+    w: u32,
+    h: u32,
+    pad: usize,
+    mask_w: u32,
+    mask_h: u32,
+}
+
+impl CastPixels {
+    pub fn upload(&self, gpu: &mut Compositor) -> CastShadow {
+        CastShadow {
+            tex: gpu.create_texture(self.w, self.h, &self.rgba),
+            pad_x: self.pad as f32 / self.mask_w as f32,
+            pad_y: self.pad as f32 / self.mask_h as f32,
+            width: self.w as f32 / self.mask_w as f32,
+            height: self.h as f32 / self.mask_h as f32,
+        }
+    }
+}
+
+/// One shared shadow per mould; clear GB/GBC need their own contour blend.
+pub type CastKey = (Body, bool);
+
+pub fn key(cart: &Cart) -> CastKey {
+    let body = crate::body_of(cart);
+    (body, matches!(body, Body::Gb(_)) && crate::is_clear(cart))
+}
+
+/// The exact opaque GB/GBC bitmap contour used in the approved V6.5 test.
+pub fn cast_mask(body: Body) -> CartFace {
+    match body {
+        Body::Gba => crate::cart_shadow(),
+        Body::Home(mould) => crate::home_cart_shadow(mould),
+        Body::Gb(shell) => {
+            let cart = Cart {
+                platform: if shell == GbShell::Notched { Platform::Gb } else { Platform::Gbc },
+                stem: "gb-outline".into(), title: "GB".into(), code: String::new(),
+                rom: format!("{}gb-outline", crate::TEST_CART_SCHEME).into(),
+                label: None, battery: false,
+                shell: Some(ShellChoice {
+                    outline: if shell == GbShell::Notched { Outline::Notched } else { Outline::Rounded },
+                    colour: [91, 162, 191], finish: ShellFinish::Solid,
+                }),
+            };
+            let mut mask = crate::cart_face_with(&cart, None);
+            for p in mask.rgba.chunks_exact_mut(4) { p[..3].fill(0); }
+            mask
+        }
+    }
+}
+
+/// Draw at the same resting size the carousel uses, then transform the
+/// padded quad with the face for every animation. Do not blur per frame.
+pub fn for_cart(cart: &Cart, face: &CartFace, key: CastKey) -> Option<CastPixels> {
+    let (body, clear) = key;
+    let mut mask = cast_mask(body);
+    if mask.texels() != face.texels() {
+        // At the renderer's 1x fallback the worker may already have
+        // filtered a face to native texture density. Match its coverage.
+        let (w, h) = mask.texels();
+        let (fw, fh) = face.texels();
+        let rgba = crate::native_assets::resample(&mask.rgba, w, h, fw, fh);
+        mask = CartFace { rgba, w: fw, h: fh };
+    }
+    if mask.texels() != face.texels() { return None; }
+    let scale = crate::shelf::fit() * crate::shelf_box_for(cart).0 / mask.texels().0 as f32;
+    if !scale.is_finite() || scale <= 0.0 { return None; }
+    Some(cast_pixels(&mask, scale, v65_style(body, clear), Some(face)))
+}
+
+/// Historical preview entry point: use the same generator as production.
 pub fn cast_shadow(gpu: &mut Compositor, mask: &CartFace, scale: f32, style: CastStyle, face: Option<&CartFace>) -> CastShadow {
+    cast_pixels(mask, scale, style, face).upload(gpu)
+}
+
+pub fn cast_pixels(mask: &CartFace, scale: f32, style: CastStyle, face: Option<&CartFace>) -> CastPixels {
     let (mw, mh) = mask.texels();
     if matches!(style.edge, EdgeMode::Clear) {
         assert_eq!(face.expect("clear shadow needs the rendered face alpha").texels(), (mw, mh));
@@ -178,12 +254,6 @@ pub fn cast_shadow(gpu: &mut Compositor, mask: &CartFace, scale: f32, style: Cas
     // Leave a transparent perimeter so GL's clamped texture edge cannot streak.
     assert!((0..w).all(|x| rgba[x * 4 + 3] == 0 && rgba[((h - 1) * w + x) * 4 + 3] == 0));
     assert!((0..h).all(|y| rgba[(y * w) * 4 + 3] == 0 && rgba[(y * w + w - 1) * 4 + 3] == 0));
-    CastShadow {
-        tex: gpu.create_texture(w as u32, h as u32, &rgba),
-        pad_x: pad as f32 / mw as f32,
-        pad_y: pad as f32 / mh as f32,
-        width: w as f32 / mw as f32,
-        height: h as f32 / mh as f32,
-    }
+    CastPixels { rgba, w: w as u32, h: h as u32, pad, mask_w: mw, mask_h: mh }
 }
 

@@ -68,18 +68,7 @@ fn gb_fixture(shell: GbShell, finish: ShellFinish) -> Cart {
 }
 
 fn preview_cast_mask(body: Body) -> CartFace {
-    match body {
-        Body::Gba => slot_ui::cart_shadow(),
-        Body::Gb(shell) => {
-            // Both GB and GBC use their real opaque bitmap's coverage,
-            // including the curved corners, rather than an approximate SVG.
-            // Keep the application assets and the V4/V5 references unchanged.
-            let mut mask = slot_ui::cart_face_with(&gb_fixture(shell, ShellFinish::Solid), None);
-            for p in mask.rgba.chunks_exact_mut(4) { p[..3].fill(0); }
-            mask
-        }
-        Body::Home(mould) => slot_ui::home_cart_shadow(mould),
-    }
+    slot_ui::cartridge_shadow::cast_mask(body)
 }
 
 // V4: retain V3 exactly for flat-base carts; soften the rounded GB/GBC/PICO-8 bases.
@@ -321,12 +310,14 @@ fn audit_all_moulds(surface: &TestEgl, dir: &Path) {
             assert_eq!(slot_ui::body_of(&shelf.carts[1]), expected_body, "audit must use requested mould");
             let face = slot_ui::cart_face_with_material(&shelf.carts[1], None);
             let tex = upload(&mut gpu, &face);
-            let scale = shelf.selected_rect().unwrap().2 / mask.texels().0 as f32;
-            let style = preview_style(expected_body, slot_ui::is_clear(&shelf.carts[1]));
             let shadow = if matches!(expected_body, Body::Gb(_)) {
-                cast_shadow(&mut gpu, &mask, scale, style, Some(&face))
+                let key = slot_ui::cartridge_shadow::key(&shelf.carts[1]);
+                slot_ui::cartridge_shadow::for_cart(&shelf.carts[1], &face, key).unwrap().upload(&mut gpu)
             } else {
-                *cast.get_or_insert_with(|| cast_shadow(&mut gpu, &mask, scale, style, None))
+                *cast.get_or_insert_with(|| {
+                    let key = slot_ui::cartridge_shadow::key(&shelf.carts[1]);
+                    slot_ui::cartridge_shadow::for_cart(&shelf.carts[1], &face, key).unwrap().upload(&mut gpu)
+                })
             };
             shelf.set_faces(vec![tex; 3]);
             let mut row = Vec::new();
@@ -362,13 +353,13 @@ fn audit_all_moulds(surface: &TestEgl, dir: &Path) {
                 for enabled in [false, true] {
                     let mut list = Vec::new();
                     slot_ui::draw_ground_tinted(Some(wall), 0.0, &mut list);
-                    for draw in &row {
-                        if enabled {
-                            if let Draw::Tex { x, y, w, h, tex: t, alpha } = *draw {
-                                if t == tex { list.push(shadow.draw(x, y, w, h, alpha)); }
-                            }
-                        }
-                        list.push(*draw);
+                    if enabled {
+                        for i in 0..shelf.carts.len() { shelf.set_cast_shadow(i, shadow); }
+                        shelf.draw_row(None, 0.0, 0.0, 1.0, &mut list);
+                    } else {
+                        // set_faces also resets cast handles, like an unloaded face.
+                        shelf.set_faces(vec![tex; 3]);
+                        list.extend_from_slice(&row);
                     }
                     gpu.begin_frame();
                     gpu.draw_list(&list);

@@ -102,6 +102,7 @@ pub struct Shelf {
     pub scroll: f32,
     letters_by_title: bool,
     faces: Vec<Option<TexId>>,
+    cast_shadows: Vec<Option<crate::cartridge_shadow::CastShadow>>,
     shadow: Option<TexId>,
     gb_shadow: Option<TexId>,
     gbc_shadow: Option<TexId>,
@@ -135,6 +136,7 @@ impl Shelf {
             shells: carts.iter().map(body_of).collect(),
             home_shadows: [None; HomeMould::ALL.len()],
             faces: vec![None; carts.len()],
+            cast_shadows: vec![None; carts.len()],
             carts,
             index: 0,
             scroll: 0.0,
@@ -177,6 +179,7 @@ impl Shelf {
         if i >= self.carts.len() { return (0..self.carts.len()).map(|k| (k, k)).collect(); }
         self.carts.remove(i);
         self.faces.remove(i);
+        self.cast_shadows.remove(i);
         self.shells.remove(i);
         if i < self.starred.len() { self.starred.remove(i); }
         let n = self.carts.len();
@@ -194,8 +197,10 @@ impl Shelf {
     pub fn replace_carts_preserving_visuals(&mut self, carts: Vec<Cart>) -> Vec<(usize, usize)> {
         let before = std::mem::replace(&mut self.carts, carts);
         let faces = std::mem::take(&mut self.faces);
+        let casts = std::mem::take(&mut self.cast_shadows);
         let previously_selected = before.get(self.index).map(|c| c.rom.clone());
         self.faces = vec![None; self.carts.len()];
+        self.cast_shadows = vec![None; self.carts.len()];
         self.shells = self.carts.iter().map(body_of).collect();
         self.starred = vec![false; self.carts.len()];
         let mut moves = Vec::new();
@@ -206,6 +211,7 @@ impl Shelf {
         for (old, cart) in before.iter().enumerate() {
             if let Some(&new) = places.get(cart.rom.as_path()) {
                 self.faces[new] = faces[old];
+                self.cast_shadows[new] = casts[old];
                 moves.push((old, new));
             }
         }
@@ -225,7 +231,7 @@ impl Shelf {
         let moves = self.replace_carts_preserving_visuals(carts);
         moves.into_iter().filter(|&(old, new)| {
             let same = before.get(old) == self.carts.get(new);
-            if !same { self.faces[new] = None; }
+            if !same { self.faces[new] = None; self.cast_shadows[new] = None; }
             same
         }).collect()
     }
@@ -265,6 +271,7 @@ impl Shelf {
     }
 
     pub fn set_faces(&mut self, faces: Vec<TexId>) {
+        self.cast_shadows.fill(None);
         let mut faces = faces.into_iter();
         for face in &mut self.faces {
             *face = faces.next();
@@ -287,11 +294,30 @@ impl Shelf {
     }
 
     pub fn set_face(&mut self, i: usize, tex: TexId) -> Option<TexId> {
+        if let Some(shadow) = self.cast_shadows.get_mut(i) { *shadow = None; }
         self.faces.get_mut(i).and_then(|f| f.replace(tex))
     }
 
     pub fn take_face(&mut self, i: usize) -> Option<TexId> {
+        if let Some(shadow) = self.cast_shadows.get_mut(i) { *shadow = None; }
         self.faces.get_mut(i).and_then(Option::take)
+    }
+
+    pub fn set_cast_shadow(&mut self, i: usize, shadow: crate::cartridge_shadow::CastShadow) {
+        if self.face(i).is_some() {
+            if let Some(at) = self.cast_shadows.get_mut(i) { *at = Some(shadow); }
+        }
+    }
+
+    pub fn cast_shadow(&self, i: usize) -> Option<crate::cartridge_shadow::CastShadow> {
+        self.face(i)?;
+        self.cast_shadows.get(i).copied().flatten()
+    }
+
+    fn draw_cast(&self, i: usize, x: f32, y: f32, w: f32, h: f32, alpha: f32, out: &mut Vec<Draw>) {
+        if let Some(shadow) = self.cast_shadow(i) {
+            if alpha > 0.0 { out.push(shadow.draw(x, y, w, h, alpha)); }
+        }
     }
 
     pub fn on_screen(&self) -> Vec<usize> {
@@ -742,6 +768,7 @@ impl Shelf {
             Body::Gb(GbShell::Rounded) => self.gbc_shadow,
             Body::Home(m) => self.home_shadows[m.index()],
         };
+        self.draw_cast(self.index, x, y, w, h, alpha, out);
         out.push(match self.face(self.index).or(backing) {
             Some(tex) => Draw::Tex { x, y, w, h, tex, alpha },
             None => Draw::Rect { x, y, w, h, colour: [0.14, 0.14, 0.16, alpha] },
@@ -759,6 +786,7 @@ impl Shelf {
             Body::Gb(GbShell::Rounded) => self.gbc_shadow,
             Body::Home(m) => self.home_shadows[m.index()],
         };
+        self.draw_cast(self.index, x, y, w, h, alpha, out);
         out.push(match self.face(self.index).or(backing) {
             Some(tex) => Draw::Tex { x, y, w, h, tex, alpha },
             None => Draw::Rect { x, y, w, h, colour: [0.14, 0.14, 0.16, alpha] },
@@ -836,6 +864,7 @@ impl Shelf {
                 Body::Gb(GbShell::Rounded) => self.gbc_shadow,
                 Body::Home(m) => self.home_shadows[m.index()],
             };
+            self.draw_cast(i, x, y, w, h, alpha * dim, out);
             if alpha < 1.0 && self.face(i).is_some() {
                 if let Some(tex) = backing {
                     out.push(Draw::Tex {
@@ -875,7 +904,7 @@ impl Shelf {
 
 /// Narrower screens than the KONKR's 3:2 (4:3, the Retroid Pocket Classic)
 /// show the rack a little smaller, so the side carts keep their room.
-fn fit() -> f32 {
+pub(crate) fn fit() -> f32 {
     (out_w() as f32 / slot_gfx::BASE_W as f32).clamp(0.85, 1.0)
 }
 

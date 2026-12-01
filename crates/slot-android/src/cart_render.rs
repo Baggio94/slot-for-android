@@ -1,7 +1,7 @@
 //! Cartridge PNG/embossing raster work, moved off the Android GL thread.
 //! Like upstream Slot's CartFaces, CPU raster happens in bounded workers,
 //! while texture creation and uploads remain on the GLES owner thread.
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use crate::cart_disk_cache::DiskCache;
 use std::sync::{mpsc::{self, Receiver, TryRecvError}, Arc, Condvar, Mutex};
@@ -30,7 +30,9 @@ type Job = (WorkKey, Cart, bool, bool);
 /// Three source-faithful clear-cart textures for a *selected* cartridge:
 /// original back, PCB, translucent front/label. Side carts keep one face.
 pub(crate) type Layers = [CartFace; 3];
-type ResultFace = (WorkKey, CartFace, Option<Layers>);
+use slot_ui::cartridge_shadow::{self, CastKey, CastPixels};
+pub(crate) type Shadow = (CastKey, Arc<CastPixels>);
+type ResultFace = (WorkKey, CartFace, Option<Layers>, Option<Shadow>);
 
 #[derive(Default)]
 struct WorkQueue {
@@ -81,7 +83,9 @@ impl CartRender {
                 }).ok().map(|_|tx)
         });
         let filling = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let shadows = Arc::new(Mutex::new(HashMap::<CastKey, Arc<CastPixels>>::new()));
         for index in 0..2 {
+            let shadows = Arc::clone(&shadows);
             let filling = Arc::clone(&filling);
             let source = Arc::clone(&work);
             let sink = ready.clone();
@@ -161,7 +165,19 @@ impl CartRender {
                                 })
                             })
                         } else {None};
-                        if sink.send((key,pixels,layers)).is_err() { break }
+                        let cast_key = cartridge_shadow::key(&cart);
+                        let cached = shadows.lock().unwrap_or_else(|e| e.into_inner())
+                            .get(&cast_key).cloned();
+                        // Work outside the lock. At worst both workers prepare
+                        // the same first mould once; later faces only share its
+                        // pixels. The cache is bounded by the mould enum and
+                        // the two GB/GBC contour materials, not library size.
+                        let cast = cached.or_else(|| {
+                            let pixels = Arc::new(cartridge_shadow::for_cart(&cart, &pixels, cast_key)?);
+                            Some(shadows.lock().unwrap_or_else(|e| e.into_inner())
+                                .entry(cast_key).or_insert(pixels).clone())
+                        }).map(|pixels| (cast_key, pixels));
+                        if sink.send((key,pixels,layers,cast)).is_err() { break }
                         if let Some((writer,name,face))=save {
                             let _=writer.try_send((name,face));
                         }
@@ -272,13 +288,13 @@ impl CartRender {
         self.filling.fetch_sub(before - queue.jobs.len(), Ordering::AcqRel);
     }
 
-    pub(crate) fn ready(&mut self) -> Option<(Key, CartFace, Option<Layers>)> {
+    pub(crate) fn ready(&mut self) -> Option<(Key, CartFace, Option<Layers>, Option<Shadow>)> {
         loop {
             match self.finished.try_recv() {
-                Ok(((key, epoch), face, layers))
+                Ok(((key, epoch), face, layers, cast))
                     if self.pending.remove(&(key, epoch)) &&
                         self.epochs.get(key.0).copied() == Some(epoch) =>
-                    return Some((key, face, layers)),
+                    return Some((key, face, layers, cast)),
                 Ok(_) => continue,
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => return None,
             }
@@ -329,8 +345,8 @@ mod tests {
         let ((new_key, new_epoch), _, _, _) = work.0.lock().unwrap().jobs.pop_front().expect("new FAVORITES job");
         assert_eq!((new_key,new_epoch), ((4,0),1));
         let face = || CartFace { rgba: vec![255; 4], w: 1, h: 1 };
-        completed.send((((4,0),0),face(),None)).unwrap();
-        completed.send((((4,0),1),face(),None)).unwrap();
+        completed.send((((4,0),0),face(),None,None)).unwrap();
+        completed.send((((4,0),1),face(),None,None)).unwrap();
         assert_eq!(renderer.ready().map(|result|result.0),Some((4,0)));
         assert!(renderer.ready().is_none());
         assert!(!renderer.queued((4,0)));
@@ -386,8 +402,8 @@ mod tests {
         assert!(!renderer.queued((3, 0)));
         renderer.pending.insert(((3, 0), 1));
         let face = || CartFace { rgba: vec![255; 4], w: 1, h: 1 };
-        completed.send((((3, 0), 0), face(), None)).unwrap();
-        completed.send((((3, 0), 1), face(), None)).unwrap();
+        completed.send((((3, 0), 0), face(), None, None)).unwrap();
+        completed.send((((3, 0), 1), face(), None, None)).unwrap();
         let accepted = renderer.ready().expect("fresh Recents face");
         assert_eq!(accepted.0, (3, 0));
         assert!(renderer.ready().is_none());
