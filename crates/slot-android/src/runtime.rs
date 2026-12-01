@@ -9741,7 +9741,11 @@ impl Engine {
         });
     }
 
-    fn draw_overlay(&self, out: &mut Vec<Draw>,shelf_row:Option<std::ops::Range<usize>>) {
+    fn draw_overlay(&self, out: &mut Vec<Draw>) {
+        self.draw_overlay_with_row(out,None);
+    }
+
+    fn draw_overlay_with_row(&self, out: &mut Vec<Draw>,shelf_row:Option<std::ops::Range<usize>>) {
         if self.draw_shelves_overlay(out,shelf_row) { return; }
         // Light and Original: the pages' text turns dark on their light grounds.
         let ink = self.menu_ink();
@@ -10780,7 +10784,7 @@ impl Engine {
             if let Some(session) = self.game.as_ref().filter(|s| s.core_kind() == Core::PokeDaisy) {
                 self.pokedaisy_hud.draw(self.gpu.game_rect(), session.frame_size(), &mut commands);
             }
-            self.draw_overlay(&mut commands,None);
+            self.draw_overlay(&mut commands);
             // The original Slot app draws the HUD AFTER draw_game_menu()
             // (app.rs), including during its Linked animation. The four
             // cyan/purple chain badges are already loaded into our Hud but
@@ -11578,7 +11582,7 @@ impl Engine {
         }
         crate::frame_watch::span(crate::frame_watch::SPAN_SHELF, shelf_at.elapsed());
         let overlay_at = Instant::now();
-        self.draw_overlay(&mut commands,(!lid && self.progress==0.0 && self.picker.is_none()
+        self.draw_overlay_with_row(&mut commands,(self.lid_t==0.0 && self.progress==0.0 && self.picker.is_none()
             && press_lift==0.0 && !flight_hides && missing_mix==0.0).then_some(lid_row.clone()));
         crate::frame_watch::span(crate::frame_watch::SPAN_OVERLAY, overlay_at.elapsed());
         let chrome_at = Instant::now();
