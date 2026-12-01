@@ -1318,24 +1318,6 @@ mod konkr_navigation_tests {
         assert!(shelf.tick(450));
         assert_eq!(shelf.carts[shelf.index].stem, "Apple");
     }
-}
-
-#[cfg(test)]
-mod home_fit_tests {
-    use super::*;
-    use crate::home::HomeMould;
-
-    /// The centre cart, at full size, keeps its top on screen: EA's tall
-    /// Mega Drive carts once ran off it (Siham 2026-11-04).
-    #[test]
-    fn every_home_cart_stands_inside_the_screen() {
-        for m in HomeMould::ALL {
-            let body = Body::Home(m);
-            let (_, h) = shelf_box(body);
-            let top = body_foot_y(body) - h;
-            assert!(top >= 0.0, "{m:?} top at {top}");
-        }
-    }
 
     #[test]
     fn showcase_follows_selected_identity_and_wraps() {
@@ -1369,6 +1351,24 @@ mod home_fit_tests {
         shelf.select(100);
         shelf.begin_visible_arrivals(true);
         assert!(shelf.arrivals.is_none());
+    }
+}
+
+#[cfg(test)]
+mod home_fit_tests {
+    use super::*;
+    use crate::home::HomeMould;
+
+    /// The centre cart, at full size, keeps its top on screen: EA's tall
+    /// Mega Drive carts once ran off it (Siham 2026-11-04).
+    #[test]
+    fn every_home_cart_stands_inside_the_screen() {
+        for m in HomeMould::ALL {
+            let body = Body::Home(m);
+            let (_, h) = shelf_box(body);
+            let top = body_foot_y(body) - h;
+            assert!(top >= 0.0, "{m:?} top at {top}");
+        }
     }
 
     #[test]
