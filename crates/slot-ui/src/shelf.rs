@@ -338,6 +338,15 @@ impl Shelf {
         }
     }
 
+    /// A shell edit updates both cached geometry and both shadow variants.
+    /// Keep the face handle: Cart Studio updates that texture in place.
+    pub fn refresh_cart_geometry(&mut self, i: usize) {
+        if let Some(cart) = self.carts.get(i) {
+            if let Some(body) = self.shells.get_mut(i) { *body = body_of(cart); }
+            if let Some(shadow) = self.cast_shadows.get_mut(i) { *shadow = [None; 2]; }
+        }
+    }
+
     pub fn set_face(&mut self, i: usize, tex: TexId) -> Option<TexId> {
         if let Some(shadow) = self.cast_shadows.get_mut(i) { *shadow = [None; 2]; }
         self.faces.get_mut(i).and_then(|f| f.replace(tex))

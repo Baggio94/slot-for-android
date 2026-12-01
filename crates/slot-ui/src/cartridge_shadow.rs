@@ -142,7 +142,7 @@ pub type RenderShadowKey = (Body, bool, ShadowKind);
 pub fn render_key(cart: &Cart, kind: ShadowKind) -> RenderShadowKey {
     let (body, clear) = match kind {
         ShadowKind::Soft => key(cart),
-        ShadowKind::Drop => (crate::body_of(cart), false),
+        ShadowKind::Drop => (crate::body_of(cart), crate::is_clear(cart)),
     };
     (body, clear, kind)
 }
@@ -150,12 +150,15 @@ pub fn render_key(cart: &Cart, kind: ShadowKind) -> RenderShadowKey {
 pub enum RenderShadowPixels {
     Soft(CastPixels),
     Drop(crate::SoftShadow),
+    // Clear plastics need the original blurred outline with its interior
+    // removed at native contour resolution; opaque carts keep PR #151 verbatim.
+    ProtectedDrop(CastPixels),
 }
 
 impl RenderShadowPixels {
     pub fn upload(&self, gpu: &mut Compositor) -> CastShadow {
         match self {
-            Self::Soft(pixels) => pixels.upload(gpu),
+            Self::Soft(pixels) | Self::ProtectedDrop(pixels) => pixels.upload(gpu),
             Self::Drop(pixels) => {
                 let tex = gpu.create_texture(pixels.w, pixels.h, &pixels.rgba);
                 CastShadow::from_drop(crate::DropShadow::new(tex, pixels), 1.0)
@@ -165,12 +168,73 @@ impl RenderShadowPixels {
 }
 
 /// Both algorithms run in the existing cartridge workers, never in the
-/// carousel draw loop. The original PR's compact mask is unchanged.
+/// carousel draw loop. The original PR's compact mask stays unchanged for
+/// solid carts; clear shells cannot darken themselves through their plastic.
 pub fn render_pixels(cart: &Cart, face: &CartFace, key: RenderShadowKey) -> Option<RenderShadowPixels> {
     let (body, clear, kind) = key;
     match kind {
         ShadowKind::Soft => for_cart(cart, face, (body, clear)).map(RenderShadowPixels::Soft),
+        ShadowKind::Drop if clear => Some(RenderShadowPixels::ProtectedDrop(protected_drop(body))),
         ShadowKind::Drop => Some(RenderShadowPixels::Drop(crate::soft_shadow(body))),
+    }
+}
+
+/// Preserve the contributor's blur and offset, but remove the unshifted
+/// shell silhouette from the shadow. This only applies to clear material,
+/// for which the opaque original PR's full interior would show through.
+pub fn protected_drop(body: Body) -> CastPixels {
+    protect_drop_contour(&cast_mask(body), &crate::soft_shadow(body))
+}
+
+fn protect_drop_contour(mask: &CartFace, drop: &crate::SoftShadow) -> CastPixels {
+    let (mw, mh) = mask.texels();
+    let pad = ((drop.pad_x * mw as f32).max((drop.pad_y + crate::DROP_DY) * mh as f32)).ceil() as usize + 2;
+    let (w,h) = (mw as usize + 2*pad, mh as usize + 2*pad);
+    let mut rgba = vec![0u8; w*h*4];
+    // Bake the original normalized downward offset into the pixels so
+    // the knockout remains aligned with the actual cart at every size.
+    let sample = |u: f32, v: f32| {
+        let sx = (u + drop.pad_x) / (1.0 + 2.0 * drop.pad_x) * drop.w as f32 - 0.5;
+        let sy = (v - crate::DROP_DY + drop.pad_y) / (1.0 + 2.0 * drop.pad_y) * drop.h as f32 - 0.5;
+        let (x0,y0) = (sx.floor() as i32,sy.floor() as i32);
+        let (fx,fy) = (sx-x0 as f32,sy-y0 as f32);
+        let at = |x: i32,y: i32| {
+            if x < 0 || y < 0 || x >= drop.w as i32 || y >= drop.h as i32 { 0.0 }
+            else { drop.rgba[(y as usize*drop.w as usize+x as usize)*4+3] as f32 }
+        };
+        (at(x0,y0)*(1.0-fx)+at(x0+1,y0)*fx)*(1.0-fy)
+            +(at(x0,y0+1)*(1.0-fx)+at(x0+1,y0+1)*fx)*fy
+    };
+    for y in 1..h-1 {
+        for x in 1..w-1 {
+            let inside = (pad..pad+mw as usize).contains(&x) && (pad..pad+mh as usize).contains(&y);
+            let cover = if inside { mask.rgba[((y-pad)*mw as usize+x-pad)*4+3] } else { 0 };
+            let outside = if cover >= 250 { 0.0 } else { 1.0-cover as f32/255.0 };
+            let (u,v) = ((x as f32+0.5-pad as f32)/mw as f32,
+                         (y as f32+0.5-pad as f32)/mh as f32);
+            rgba[(y*w+x)*4+3] = (sample(u,v)*outside).round().clamp(0.0,255.0) as u8;
+        }
+    }
+    CastPixels { rgba, w:w as u32,h:h as u32,pad,mask_w:mw,mask_h:mh }
+}
+
+#[cfg(test)]
+mod protected_drop_tests {
+    use super::*;
+    #[test]
+    fn original_drop_keeps_its_outer_shadow_without_darkening_clear_plastic() {
+        let (w,h) = (128u32,96u32);
+        let mask = CartFace { rgba: vec![255; (w*h*4) as usize],w,h };
+        let original = crate::soft_shadow_of(&vec![255;(w*h) as usize],w,h);
+        let protected = protect_drop_contour(&mask,&original);
+        let p = protected.pad;
+        let at = |x:usize,y:usize| protected.rgba[(y*protected.w as usize+x)*4+3];
+        for y in p..p+h as usize {
+            for x in p..p+w as usize { assert_eq!(at(x,y),0,"clear plastic interior"); }
+        }
+        assert!(at(p+w as usize/2,p+h as usize+2)>0,"the bottom still casts a shadow");
+        assert!((0..protected.w as usize).all(|x| at(x,0)==0 && at(x,protected.h as usize-1)==0));
+        assert!((0..protected.h as usize).all(|y| at(0,y)==0 && at(protected.w as usize-1,y)==0));
     }
 }
 

@@ -120,10 +120,15 @@ fn export_integrated_shadow_modes() {
             // Expected V6.5 uses the exact approved generator/geometry.
             let expected_soft = cast_shadow(&mut gpu,&mask,scale,
                 v65_style(body,slot_ui::is_clear(cart)),Some(&face));
-            // Expected medium/strong use the original PR mask and geometry.
+            // Expected medium/strong preserve the original PR for opaque
+            // shells and the intentional contour knockout for clear shells.
             let original_drop = slot_ui::soft_shadow(body);
             let drop_tex = gpu.create_texture(original_drop.w, original_drop.h, &original_drop.rgba);
-            let expected_drop = slot_ui::DropShadow::new(drop_tex,&original_drop);
+            let expected_drop = if slot_ui::is_clear(cart) {
+                cartridge_shadow::protected_drop(body).upload(&mut gpu)
+            } else {
+                cartridge_shadow::CastShadow::from_drop(slot_ui::DropShadow::new(drop_tex,&original_drop),1.0)
+            };
             let soft = cartridge_shadow::render_pixels(cart,&face,
                 cartridge_shadow::render_key(cart,ShadowKind::Soft)).unwrap().upload(&mut gpu);
             let drop = cartridge_shadow::render_pixels(cart,&face,
@@ -161,7 +166,7 @@ fn export_integrated_shadow_modes() {
                 for draw in &bare {
                     if let Draw::Tex{x,y,w,h,tex,alpha}=*draw {
                         if let Some((_,_,shadow))=references.iter().find(|p|p.0==tex) {
-                            expected.push(shadow.draw(x,y,w,h,slot_ui::DROP_DY,alpha*strength));
+                            expected.push(shadow.draw(x,y,w,h,alpha*strength));
                         }
                     }
                 }
@@ -192,6 +197,6 @@ fn export_integrated_shadow_modes() {
             for capture in &captures { combined.extend_from_slice(&capture[start..end]); }
         }
         png(&dir.join(format!("{}-off-soft-medium-strong.png",scene.name)),w*4,h,&combined);
-        println!("{}: production shelf modes match both reference generators",scene.name);
+        println!("{}: production shelf modes match their reference generators (clear shells protected)",scene.name);
     }
 }

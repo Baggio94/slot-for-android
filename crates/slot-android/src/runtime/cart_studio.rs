@@ -1112,6 +1112,7 @@ impl Engine {
             }
             // A face rendered with the old shell or label is never shown.
             self.cart_render.invalidate((sid, index));
+            self.shelves[sid].refresh_cart_geometry(index);
             let shelf = &self.shelves[sid];
             if let Some(tex) = shelf.face(index) {
                 let face = cart_face_with_material(&shelf.carts[index], None);

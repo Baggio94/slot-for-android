@@ -6068,6 +6068,11 @@ impl Engine {
             crate::frame_watch::did(crate::frame_watch::WORK_LABEL);
             uploads+=1;
             let cast = cast.and_then(|(key, pixels)| {
+                if shelf_id != romm::ROMM_RACK &&
+                    self.shelves.get(shelf_id).and_then(|s| s.carts.get(index))
+                        .is_none_or(|cart| slot_ui::cartridge_shadow::render_key(cart,key.2) != key) {
+                    return None;
+                }
                 if slot_ui::cartridge_shadow::ShadowKind::from_level(self.settings.cart_shadow) != Some(key.2) {
                     return None;
                 }

@@ -20,7 +20,9 @@ jobs:
       - name: Install Mesa EGL
         run: bash .github/scripts/apt-install.sh libegl-dev libgl1-mesa-dri
       - name: Shadow algorithm tests
-        run: cargo test --locked -p slot-ui --lib drop_shadow::tests
+        run: |
+          cargo test --locked -p slot-ui --lib drop_shadow::tests
+          cargo test --locked -p slot-ui --lib protected_drop_tests
       - name: Shadow modes and transition draw-list regressions
         run: cargo test --locked -p slot-ui --test cart_drop_shadow
       - name: Android runtime regression suite
