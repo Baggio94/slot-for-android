@@ -1,0 +1,189 @@
+//! Cached cartridge cast shadows. V6.5 matches the approved preview;
+//! V5 is retained as a comparison reference, not a runtime default.
+//! Keep the silhouette fallback separate from these padded cast textures.
+use slot_gfx::{Compositor, Draw, TexId};
+use crate::{Body, CartFace, Face};
+
+fn smooth(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+
+// V5: the paired screenshots in #142 suggest ~63% opacity, a 15 px downward
+// offset and an 8 px Gaussian sigma on the 720 px panel. Convert that to the
+// 480-high logical canvas. These are visual estimates, not the mockup's source
+// settings. Keep V4 and V5 unchanged as visual references.
+const CAST_OFFSET: f32 = 10.3;
+const CAST_SIGMA: f32 = 5.4;
+// GB/GBC: keep the side background unchanged until the lower corner region.
+// Fade into the existing shadow over 24 logical pixels, instead of clipping
+// its quad at the base (V6.3) or darkening the entire side edge (V6.4).
+pub const SIDE_FADE_ABOVE: f32 = 20.0;
+pub const SIDE_FADE_BELOW: f32 = 4.0;
+
+#[derive(Clone, Copy)]
+enum EdgeMode { Legacy, Opaque, Clear }
+
+#[derive(Clone, Copy)]
+pub struct CastStyle {
+    opacity: f32,
+    side_sigma: f32,
+    solid_knockout: bool,
+    edge: EdgeMode,
+}
+
+pub const V5: CastStyle = CastStyle { opacity: 0.63, side_sigma: CAST_SIGMA, solid_knockout: false, edge: EdgeMode::Legacy };
+// V6: 15% less opacity overall, with a narrower horizontal falloff to quiet
+// the side halo. Preserve the silhouette, downward offset and vertical blur.
+const V6: CastStyle = CastStyle { opacity: 0.63 * 0.85, side_sigma: 4.2, solid_knockout: true, edge: EdgeMode::Legacy };
+
+pub fn v65_style(body: Body, clear: bool) -> CastStyle {
+    // V6.5 keeps V6.4 contour blending and smoothly suppresses the upper side
+    // halo on GB/GBC. Other moulds retain their approved render.
+    let edge = if !matches!(body, Body::Gb(_)) { EdgeMode::Legacy }
+        else if clear { EdgeMode::Clear } else { EdgeMode::Opaque };
+    CastStyle { edge, ..V6 }
+}
+
+#[derive(Clone, Copy)]
+pub struct CastShadow {
+    tex: TexId,
+    pad_x: f32,
+    pad_y: f32,
+    width: f32,
+    height: f32,
+}
+
+impl CastShadow {
+    pub fn draw(self, x: f32, y: f32, w: f32, h: f32, alpha: f32) -> Draw {
+        Draw::Tex {
+            x: x - w * self.pad_x,
+            y: y - h * self.pad_y,
+            w: w * self.width,
+            h: h * self.height,
+            tex: self.tex,
+            alpha,
+        }
+    }
+}
+
+// This work happens once per mould/material, before drawing any frame. The GPU only
+// draws one extra cached texture per visible cartridge, including neighbours.
+pub fn cast_shadow(gpu: &mut Compositor, mask: &CartFace, scale: f32, style: CastStyle, face: Option<&CartFace>) -> CastShadow {
+    let (mw, mh) = mask.texels();
+    if matches!(style.edge, EdgeMode::Clear) {
+        assert_eq!(face.expect("clear shadow needs the rendered face alpha").texels(), (mw, mh));
+    }
+    let sigma = CAST_SIGMA / scale;
+    let side_sigma = style.side_sigma / scale;
+    let offset = CAST_OFFSET / scale;
+    let radius = (3.0 * sigma).ceil() as i32;
+    let pad = radius as usize + offset.ceil() as usize + 1;
+    let (w, h) = (mw as usize + 2 * pad, mh as usize + 2 * pad);
+    let mut shape = vec![0.0f32; w * h];
+    for y in 0..mh as usize {
+        for x in 0..mw as usize {
+            shape[(y + pad) * w + x + pad] =
+                mask.rgba[(y * mw as usize + x) * 4 + 3] as f32 / 255.0;
+        }
+    }
+    let kernel = |sigma: f32| {
+        let mut taps: Vec<f32> = (-radius..=radius)
+            .map(|i| (-0.5 * (i as f32 / sigma).powi(2)).exp()).collect();
+        let sum: f32 = taps.iter().sum();
+        for weight in &mut taps { *weight /= sum; }
+        taps
+    };
+    let horizontal = kernel(side_sigma);
+    let vertical = kernel(sigma);
+    let mut across = vec![0.0f32; w * h];
+    let mut blurred = vec![0.0f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            for (tap, &weight) in horizontal.iter().enumerate() {
+                let sx = x as i32 + tap as i32 - radius;
+                if (0..w as i32).contains(&sx) {
+                    across[y * w + x] += shape[y * w + sx as usize] * weight;
+                }
+            }
+        }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            for (tap, &weight) in vertical.iter().enumerate() {
+                let sy = y as i32 + tap as i32 - radius;
+                if (0..h as i32).contains(&sy) {
+                    blurred[y * w + x] += across[sy as usize * w + x] * weight;
+                }
+            }
+        }
+    }
+    let mut rgba = vec![0u8; w * h * 4];
+    let bottom = (0..mh as usize).rfind(|&y| {
+        (0..mw as usize).any(|x| mask.rgba[(y * mw as usize + x) * 4 + 3] > 127)
+    }).expect("shadow mask must have a body") + 1;
+    for y in 0..h {
+        let sy = y as f32 - offset;
+        let y0 = sy.floor() as i32;
+        let f = sy - y0 as f32;
+        // A continuous zero-slope fade retains the soft lower shadow without
+        // the side contrast that made the bitmap's light rim stand out. The
+        // padded quad stays intact, including its rounded lower-corner falloff.
+        let side_fade = if matches!(style.edge, EdgeMode::Legacy) { 1.0 } else {
+            let from_base = (y as f32 + 0.5 - (pad + bottom) as f32) * scale;
+            smooth((from_base + SIDE_FADE_ABOVE) / (SIDE_FADE_ABOVE + SIDE_FADE_BELOW))
+        };
+        for x in 0..w {
+            let sample = |row: i32| {
+                if (0..h as i32).contains(&row) { blurred[row as usize * w + x] }
+                else { 0.0 }
+            };
+            let shifted = sample(y0) * (1.0 - f) + sample(y0 + 1) * f;
+            // Knock out the unshifted silhouette: clear Cart Studio plastics
+            // and their labels must not be darkened by their own cast shadow.
+            // Some imported masks (Neo Geo) have 252-254 alpha throughout
+            // their solid interior. Treat near-opaque coverage as solid for
+            // the knockout, so it cannot leak a faint shadow through a shell.
+            // Keep the V5 reference's original calculation unchanged.
+            let cover = shape[y * w + x];
+            let outside = match style.edge {
+                EdgeMode::Legacy => {
+                    if style.solid_knockout && cover >= 250.0 / 255.0 { 0.0 }
+                    else { 1.0 - cover }
+                }
+                // Opaque plastic already hides the shadow. Knocking it out
+                // again applies its antialiasing twice, leaving a light rim.
+                EdgeMode::Opaque => 1.0,
+                EdgeMode::Clear => {
+                    // The face quad stops at its texture bounds; the padded
+                    // shadow quad does not. Leave a one-texel guard at those
+                    // bounds so linear filtering cannot carry the knockout
+                    // beyond the face and create a bright line below its base.
+                    let at_quad_edge = x <= pad || x >= pad + mw as usize - 1
+                        || y <= pad || y >= pad + mh as usize - 1;
+                    let a = if (pad..pad + mw as usize).contains(&x)
+                        && (pad..pad + mh as usize).contains(&y) {
+                        face.unwrap().rgba[((y - pad) * mw as usize + x - pad) * 4 + 3] as f32 / 255.0
+                    } else { 0.0 };
+                    // The final face blend contributes another (1-a). Account
+                    // for it once, while keeping the clear shell's interior
+                    // free of its own shadow. Labels stay protected as well.
+                    let coverage = cover.max(a);
+                    if at_quad_edge { 1.0 }
+                    else if coverage >= 250.0 / 255.0 { 0.0 }
+                    else { ((1.0 - coverage) / (1.0 - a)).clamp(0.0, 1.0) }
+                }
+            };
+            rgba[(y * w + x) * 4 + 3] =
+                (255.0 * style.opacity * shifted * outside * side_fade).round() as u8;
+        }
+    }
+    // Leave a transparent perimeter so GL's clamped texture edge cannot streak.
+    assert!((0..w).all(|x| rgba[x * 4 + 3] == 0 && rgba[((h - 1) * w + x) * 4 + 3] == 0));
+    assert!((0..h).all(|y| rgba[(y * w) * 4 + 3] == 0 && rgba[(y * w + w - 1) * 4 + 3] == 0));
+    CastShadow {
+        tex: gpu.create_texture(w as u32, h as u32, &rgba),
+        pad_x: pad as f32 / mw as f32,
+        pad_y: pad as f32 / mh as f32,
+        width: w as f32 / mw as f32,
+        height: h as f32 / mh as f32,
+    }
+}
+

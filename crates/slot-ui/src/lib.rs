@@ -15,6 +15,7 @@ mod barcode;
 mod battery;
 mod board;
 mod cart;
+pub mod cartridge_shadow;
 pub mod hand;
 mod clock;
 mod lid_clock;
