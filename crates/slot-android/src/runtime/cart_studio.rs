@@ -1115,8 +1115,10 @@ impl Engine {
             self.shelves[sid].refresh_cart_geometry(index);
             let shelf = &self.shelves[sid];
             if let Some(tex) = shelf.face(index) {
-                let face = cart_face_with_material(&shelf.carts[index], None);
+                let cart = &shelf.carts[index];
+                let face = cart_face_with_material(cart, None);
                 self.gpu.update_face(tex, &face);
+                self.gpu.set_texture_continuous(tex,matches!(slot_ui::body_of(cart),slot_ui::Body::Gb(_)) || slot_ui::is_clear(cart));
             }
         }
     }

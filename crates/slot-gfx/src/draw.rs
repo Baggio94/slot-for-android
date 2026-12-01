@@ -88,6 +88,7 @@ pub struct Sprites {
     sizes: Vec<(u32, u32)>,
     // Cast shadows are physical black coverage, never palette-remapped ink.
     shadow_textures: Vec<bool>,
+    continuous_textures: Vec<bool>,
     grid: [f32; 2],
     recovery: Option<Vec<TexturePixels>>,
     u_rect: gl::types::GLint,
@@ -127,6 +128,7 @@ impl Sprites {
                 .map_err(GfxError::Context)?;
         }
         target.shadow_textures.clone_from(&self.shadow_textures);
+        target.continuous_textures.clone_from(&self.continuous_textures);
         target.recovery = Some(pixels.clone());
         Ok(())
     }
@@ -137,6 +139,7 @@ impl Sprites {
         use std::hash::Hash;
         self.recovery.is_some().hash(hash);
         self.shadow_textures.hash(hash);
+        self.continuous_textures.hash(hash);
         if let Some(pixels) = &self.recovery {
             pixels.len().hash(hash);
             for p in pixels {
@@ -189,6 +192,7 @@ impl Sprites {
             textures: Vec::new(),
             sizes: Vec::new(),
             shadow_textures: Vec::new(),
+            continuous_textures: Vec::new(),
             grid: [1.0, 1.0],
             recovery: None,
             u_rect,
@@ -210,7 +214,14 @@ impl Sprites {
     pub fn create_shadow_texture(&mut self, w: u32, h: u32, rgba: &[u8]) -> TexId {
         let id = self.create_texture(w, h, rgba);
         self.shadow_textures[id.0] = true;
+        self.continuous_textures[id.0] = true;
         id
+    }
+
+    /// A paired face and cast texture must share the exact same continuous
+    /// transform. Snapping only the face at its native size opens a seam.
+    pub fn set_texture_continuous(&mut self, id: TexId, continuous: bool) {
+        if let Some(flag) = self.continuous_textures.get_mut(id.0) { *flag = continuous; }
     }
 
     pub fn create_texture_nearest(&mut self, w: u32, h: u32, rgba: &[u8]) -> TexId {
@@ -222,6 +233,7 @@ impl Sprites {
         self.textures.push(tex);
         self.sizes.push((w, h));
         self.shadow_textures.push(false);
+        self.continuous_textures.push(false);
         if let Some(pixels) = &mut self.recovery {
             pixels.push(TexturePixels {
                 w,
@@ -318,7 +330,9 @@ impl Sprites {
                 } => match self.textures.get(tex.0) {
                     Some(t) => {
                         let size = self.sizes.get(tex.0).copied().unwrap_or((0, 0));
-                        let (x, y, w, h) = on_grid([x, y, w, h], size, self.grid);
+                        let (x, y, w, h) = if self.continuous_textures.get(tex.0).copied().unwrap_or(false) {
+                            (x,y,w,h)
+                        } else { on_grid([x, y, w, h], size, self.grid) };
                         (x, y, w, h, *t, [1.0, 1.0, 1.0, alpha], 0.0)
                     }
                     None => continue,

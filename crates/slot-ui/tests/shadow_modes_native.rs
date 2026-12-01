@@ -116,9 +116,10 @@ fn export_integrated_shadow_modes() {
             let face = slot_ui::cart_face_with_material(cart,None);
             let tex = upload(&mut gpu,&face);
             let body = slot_ui::body_of(cart);
+            gpu.set_texture_continuous(tex,matches!(body,slot_ui::Body::Gb(_)) || slot_ui::is_clear(cart));
             // Expected medium/strong preserve the original PR for opaque
             // shells and the intentional contour knockout for clear shells.
-            let original_drop = slot_ui::soft_shadow(body);
+            let original_drop = cartridge_shadow::cartridge_drop(body);
             let drop_tex = gpu.create_shadow_texture(original_drop.w, original_drop.h, &original_drop.rgba);
             let expected_drop = if slot_ui::is_clear(cart) {
                 cartridge_shadow::protected_drop(body).upload(&mut gpu)

@@ -939,7 +939,12 @@ impl Shelf {
                 Body::Gb(GbShell::Rounded) => self.gbc_shadow,
                 Body::Home(m) => self.home_shadows[m.index()],
             };
-            if alpha < 1.0 && self.face(i).is_some() {
+            // The old silhouette backing is a loading placeholder, not a
+            // second GB/GBC shell. During picker recession its slightly
+            // different contour showed as a black outline. Clear plastic
+            // must also fade as one composed face, never over a black mask.
+            if alpha < 1.0 && self.face(i).is_some()
+                && !matches!(body, Body::Gb(_)) && !crate::is_clear(cart) {
                 if let Some(tex) = backing {
                     out.push(Draw::Tex {
                         x, y, w, h, tex, alpha: recede_alpha(alpha),

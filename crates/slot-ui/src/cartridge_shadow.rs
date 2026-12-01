@@ -181,27 +181,45 @@ pub fn render_pixels(_cart: &Cart, _face: &CartFace, key: RenderShadowKey) -> Op
     if clear {
         Some(RenderShadowPixels::ProtectedDrop(protected_drop(body), strength))
     } else {
-        Some(RenderShadowPixels::Drop(crate::soft_shadow(body), strength))
+        Some(RenderShadowPixels::Drop(cartridge_drop(body), strength))
     }
 }
 
 /// Preserve the contributor's blur and offset, but remove the unshifted
 /// shell silhouette from the shadow. This only applies to clear material,
 /// for which the opaque original PR's full interior would show through.
-pub fn protected_drop(body: Body) -> CastPixels {
-    protect_drop_contour(&cast_mask(body), &crate::soft_shadow(body))
+/// Use the actual opaque bitmap contour for GB/GBC, rather than a second
+/// approximate silhouette. The contributor's blur itself stays unchanged.
+pub fn cartridge_drop(body: Body) -> crate::SoftShadow {
+    if matches!(body, Body::Gb(_)) {
+        let mask = cast_mask(body);
+        let (w,h) = mask.texels();
+        let coverage: Vec<u8> = mask.rgba.chunks_exact(4).map(|p| p[3]).collect();
+        crate::soft_shadow_of(&coverage,w,h)
+    } else { crate::soft_shadow(body) }
 }
 
-fn protect_drop_contour(mask: &CartFace, drop: &crate::SoftShadow) -> CastPixels {
+pub fn protected_drop(body: Body) -> CastPixels {
+    protect_drop_contour(&cast_mask(body), &cartridge_drop(body), crate::DROP_DY)
+}
+
+/// A lifted transparent front needs a more distant projection, but the
+/// unshifted knockout must still rotate with the plastic. Bake the extra
+/// offset into the mask, rather than translating the entire knockout.
+pub fn protected_lid_drop(body: Body) -> CastPixels {
+    protect_drop_contour(&cast_mask(body), &cartridge_drop(body), crate::DROP_DY + 0.10)
+}
+
+fn protect_drop_contour(mask: &CartFace, drop: &crate::SoftShadow, offset: f32) -> CastPixels {
     let (mw, mh) = mask.texels();
-    let pad = ((drop.pad_x * mw as f32).max((drop.pad_y + crate::DROP_DY) * mh as f32)).ceil() as usize + 2;
+    let pad = ((drop.pad_x * mw as f32).max((drop.pad_y + offset) * mh as f32)).ceil() as usize + 2;
     let (w,h) = (mw as usize + 2*pad, mh as usize + 2*pad);
     let mut rgba = vec![0u8; w*h*4];
     // Bake the original normalized downward offset into the pixels so
     // the knockout remains aligned with the actual cart at every size.
     let sample = |u: f32, v: f32| {
         let sx = (u + drop.pad_x) / (1.0 + 2.0 * drop.pad_x) * drop.w as f32 - 0.5;
-        let sy = (v - crate::DROP_DY + drop.pad_y) / (1.0 + 2.0 * drop.pad_y) * drop.h as f32 - 0.5;
+        let sy = (v - offset + drop.pad_y) / (1.0 + 2.0 * drop.pad_y) * drop.h as f32 - 0.5;
         let (x0,y0) = (sx.floor() as i32,sy.floor() as i32);
         let (fx,fy) = (sx-x0 as f32,sy-y0 as f32);
         let at = |x: i32,y: i32| {
@@ -232,13 +250,19 @@ mod protected_drop_tests {
         let (w,h) = (128u32,96u32);
         let mask = CartFace { rgba: vec![255; (w*h*4) as usize],w,h };
         let original = crate::soft_shadow_of(&vec![255;(w*h) as usize],w,h);
-        let protected = protect_drop_contour(&mask,&original);
+        let protected = protect_drop_contour(&mask,&original,crate::DROP_DY);
         let p = protected.pad;
         let at = |x:usize,y:usize| protected.rgba[(y*protected.w as usize+x)*4+3];
         for y in p..p+h as usize {
             for x in p..p+w as usize { assert_eq!(at(x,y),0,"clear plastic interior"); }
         }
         assert!(at(p+w as usize/2,p+h as usize+2)>0,"the bottom still casts a shadow");
+        let lifted=protect_drop_contour(&mask,&original,crate::DROP_DY+0.10);
+        let p2=lifted.pad;
+        let a2=|x:usize,y:usize| lifted.rgba[(y*lifted.w as usize+x)*4+3];
+        assert_eq!(a2(p2+w as usize/2,p2+h as usize/2),0,"the lifted lid stays clear");
+        assert!(a2(p2+w as usize/2,p2+h as usize+9)>at(p+w as usize/2,p+h as usize+9),
+            "a lifted lid casts a more visible shadow below its foot");
         assert!((0..protected.w as usize).all(|x| at(x,0)==0 && at(x,protected.h as usize-1)==0));
         assert!((0..protected.h as usize).all(|y| at(0,y)==0 && at(protected.w as usize-1,y)==0));
     }

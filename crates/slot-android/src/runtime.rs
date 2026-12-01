@@ -1986,6 +1986,7 @@ struct Engine {
     /// The front that lifts off a cart that leaves its contacts on the board
     /// (the Lynx), and whether the open picker's cart has one.
     picker_lid: (Option<slot_gfx::TexId>, bool),
+    picker_clear_shadows: std::collections::HashMap<slot_ui::Body, slot_ui::cartridge_shadow::CastShadow>,
     picker: Option<CorePicker>,
     /// A finger chose a core: A once the chip has hopped there (ms, born).
     picker_auto_seat: Option<u64>,
@@ -2836,6 +2837,7 @@ impl Engine {
             picker_mould_chips: None,
             picker_mould_cores: None,
             picker_lid: (None, false),
+            picker_clear_shadows: std::collections::HashMap::new(),
             picker: None,
             picker_auto_seat: None,
             socket_textures,
@@ -5889,6 +5891,15 @@ impl Engine {
         } else {
             self.board_texture = Some(self.gpu.create_face(&face));
         }
+        // Only one cached lifted-lid shadow per mould; no work per frame.
+        // Generate it on opening, not while the animation is already moving.
+        if self.settings.cart_shadow != 0 && slot_ui::is_clear(selected) {
+            let shape = slot_ui::body_of(selected);
+            if !self.picker_clear_shadows.contains_key(&shape) {
+                let shadow = slot_ui::cartridge_shadow::protected_lid_drop(shape).upload(&mut self.gpu);
+                self.picker_clear_shadows.insert(shape, shadow);
+            }
+        }
         let lid = slot_ui::lid_face(selected);
         self.picker_lid.1 = lid.is_some();
         if let Some(lid) = lid {
@@ -6127,6 +6138,10 @@ impl Engine {
             } else {
                 self.gpu.create_face(&face)
             };
+            // GB/GBC and transparent plastic use continuous transforms:
+            // a native-size snap on only the face causes a one-frame seam.
+            let cart = &self.shelves[shelf_id].carts[index];
+            self.gpu.set_texture_continuous(texture, matches!(slot_ui::body_of(cart),slot_ui::Body::Gb(_)) || slot_ui::is_clear(cart));
             self.shelves[shelf_id].set_face(index, texture);
             if let Some((kind, shadow)) = cast { self.shelves[shelf_id].set_render_shadow(index, kind, shadow); }
             self.texture_cache.push_back((shelf_id, index, texture));
@@ -10014,9 +10029,22 @@ impl Engine {
         // the actual lid. A half-angle rotation or extra displacement exposes
         // the shadow through the front, creating a false edge.
         if let Some(drop) = drop {
-            let shadow_turn = if drop.contour_locked() { turn } else { turn * 0.5 };
-            out.push(drop.shifted(LID_DROP * lift).draw_turned(lid.x, lid.y, lid.w, lid.h,
-                LID_SHADOW * lift, shadow_turn));
+            if drop.contour_locked() {
+                // A separate projection for the lifted clear front. Crossfade
+                // from the resting projection as the lid separates.
+                let strength = self.settings.cart_shadow_strength();
+                if let Some(lifted) = self.picker_clear_shadows.get(&shape).copied() {
+                    out.push(drop.draw_turned(lid.x,lid.y,lid.w,lid.h,
+                        LID_SHADOW * lift * (1.0-lift),turn));
+                    out.push(lifted.draw_turned(lid.x,lid.y,lid.w,lid.h,
+                        strength * 0.85 * lift * lift,turn));
+                } else {
+                    out.push(drop.draw_turned(lid.x,lid.y,lid.w,lid.h,LID_SHADOW*lift,turn));
+                }
+            } else {
+                out.push(drop.shifted(LID_DROP * lift).draw_turned(lid.x,lid.y,lid.w,lid.h,
+                    LID_SHADOW * lift, turn * 0.5));
+            }
         }
         // OFF removes the lid's cast shadow, not the chip's own small shadow.
         let (mut behind,front)=self.clear_layers();

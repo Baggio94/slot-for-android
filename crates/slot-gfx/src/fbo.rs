@@ -247,6 +247,10 @@ impl Compositor {
         self.sprites.create_shadow_texture(w, h, rgba)
     }
 
+    pub fn set_texture_continuous(&mut self, id: TexId, continuous: bool) {
+        self.sprites.set_texture_continuous(id, continuous);
+    }
+
     pub fn create_texture_nearest(&mut self, w: u32, h: u32, rgba: &[u8]) -> TexId {
         self.sprites.create_texture_nearest(w, h, rgba)
     }
