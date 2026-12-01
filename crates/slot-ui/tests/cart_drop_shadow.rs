@@ -166,3 +166,24 @@ fn levels_select_exactly_one_shadow_and_keep_the_original_medium_and_strong() {
         assert_eq!(count, usize::from(level != 0));
     }
 }
+
+#[test]
+fn game_boy_neighbours_do_not_draw_a_second_silhouette_during_picker_recession() {
+    use slot_store::{Outline,ShellChoice,ShellFinish};
+    for finish in [ShellFinish::Solid,ShellFinish::Clear] {
+        let mut carts=shelf(5).carts;
+        for cart in &mut carts {
+            cart.platform=Platform::Gb;
+            cart.shell=Some(ShellChoice{outline:Outline::Notched,colour:[91,162,191],finish});
+        }
+        let mut s=Shelf::new(carts);
+        let backing=TexId::from_raw(20);
+        s.set_gb_shadow(slot_ui::GbShell::Notched,backing);
+        s.set_faces(vec![TexId::from_raw(21);5]);
+        s.set_cart_shadow_level(0);
+        let drawn=row(&s,None,0.26);
+        assert!(drawn.iter().any(|d|matches!(d,Draw::Tex{tex,..} if *tex==TexId::from_raw(21))));
+        assert!(!drawn.iter().any(|d|matches!(d,Draw::Tex{tex,..} if *tex==backing)),
+            "a ready GB face must fade without a second contour");
+    }
+}
