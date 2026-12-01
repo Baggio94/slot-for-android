@@ -23,6 +23,8 @@ jobs:
         run: |
           cargo test --locked -p slot-ui --lib drop_shadow::tests
           cargo test --locked -p slot-ui --lib protected_drop_tests
+          cargo test --locked -p slot-ui --lib mouth_tests
+          cargo test --locked -p slot-ui --lib shelf_proportion
       - name: Shadow modes and transition draw-list regressions
         run: cargo test --locked -p slot-ui --test cart_drop_shadow
       - name: Android runtime regression suite
@@ -38,4 +40,5 @@ jobs:
             ${{ runner.temp }}/cartridge-shadows/**/*.png
             ${{ runner.temp }}/cartridge-shadows/audit.txt
             ${{ runner.temp }}/cartridge-shadows/integrated/material-contours/material-audit.txt
+            ${{ runner.temp }}/cartridge-shadows/integrated/slot-geometry/slot-geometry.txt
           if-no-files-found: error

@@ -237,7 +237,7 @@ fn export_integrated_shadow_modes() {
         }
       }
     }
-    if !focus_gb { audit_material_edges(&surface,&dir); }
+    if !focus_gb { audit_material_edges(&surface,&dir); audit_slot_geometry(&surface,&dir); }
     slot_ui::density::set_scale(1.0);
     slot_gfx::set_canvas_for_panel((720,720));
 }
@@ -336,5 +336,85 @@ fn audit_material_edges(surface:&TestEgl,dir:&Path) {
     }
     assert_eq!(cases,29*2*2);
     fs::write(output.join("material-audit.txt"),&report).unwrap();
+    println!("{report}");
+}
+
+
+// Compare the actual production bar assets in every theme. Keep each bar's
+// original front/back layering and measure the connected open span around
+// the centre at several depths (a decorative recess need not be rectangular).
+fn audit_slot_geometry(surface:&TestEgl,dir:&Path) {
+    use slot_ui::{Body,HomeMould,SlotChrome};
+    let output=dir.join("slot-geometry");
+    fs::create_dir_all(&output).unwrap();
+    slot_ui::density::set_scale(4.0/3.0);
+    slot_gfx::set_canvas_for_panel((960,640));
+    let mut report=String::from("Slot geometry, 17 bar families / three themes.\nWidths are logical design targets; measured centre transparent spans vary by depth and artwork.\n");
+    for family in 0..slot_ui::bitmaps::CONSOLE_SLOTS {
+        for theme in 0..3 {
+            let (back,front)=slot_ui::bitmaps::home_slot_png(family,theme);
+            let (b,bw,bh)=slot_ui::native_png(back,720,58);
+            let (f,fw,fh)=slot_ui::native_png(front,720,58);
+            let fitted=slot_ui::refit_console_mouth(&f,fw,fh,family);
+            assert_eq!(fitted.len(),f.len());
+            if family!=16 {assert_eq!(fitted,f);}
+            let span=|pixels:&[u8],row:u32| {
+                let centre=fw/2;
+                let alpha=|x:u32| pixels[((row*fw+x)*4+3) as usize];
+                if alpha(centre)>=128 {return 0.0;}
+                let (mut l,mut r)=(centre,centre);
+                while l>0 && alpha(l-1)<128 {l-=1;}
+                while r+1<fw && alpha(r+1)<128 {r+=1;}
+                (r-l+1) as f32*720.0/fw as f32
+            };
+            let rows:[u32;6]=[4,8,12,16,20,24].map(|y| (y as f32*fh as f32/58.0).round() as u32);
+            report.push_str(&format!("family {family:02}, theme {theme}, target {:.0}, front spans before {:?}, after {:?}\n",
+                slot_ui::slot_mouth_width(family),rows.map(|y|span(&f,y)),rows.map(|y|span(&fitted,y))));
+            if !matches!(family,15|16) {continue;}
+            let mould=if family==15 {HomeMould::NeoGeo} else {HomeMould::Pce};
+            let cart=Cart{platform:mould.platform(),stem:mould.name().into(),title:mould.name().into(),
+                code:String::new(),rom:format!("{}{}/geometry",slot_ui::TEST_CART_SCHEME,mould.name()).into(),
+                label:None,battery:false,shell:slot_ui::home_shell(mould.platform(),"","","")};
+            assert_eq!(slot_ui::body_of(&cart),Body::Home(mould));
+            assert!(!slot_ui::is_clear(&cart));
+            let face=slot_ui::cart_face_with_material(&cart,None);
+            let mask=slot_ui::home_cart_shadow(mould);
+            let mut opaque=0usize;
+            for (p,m) in face.rgba.chunks_exact(4).zip(mask.rgba.chunks_exact(4)) {
+                if m[3]==255 && p[3]>=250 {assert_eq!(p[3],255);opaque+=1;}
+            }
+            assert!(opaque>0);
+            let mut gpu=Compositor::new(surface).unwrap();
+            let face_tex=upload(&mut gpu,&face);
+            let back_tex=gpu.create_texture(bw,bh,&slot_ui::refit_console_mouth(&b,bw,bh,family));
+            let front_tex=gpu.create_texture(fw,fh,&fitted);
+            let shelf=Shelf::new(vec![cart.clone()]);
+            let (rest,scale)=shelf.selected_at();
+            let shadow=cartridge_shadow::render_pixels(&cart,&face,
+                cartridge_shadow::render_key(&cart,ShadowKind::Soft)).unwrap().upload(&mut gpu);
+            let (w,h)=(out_w(),OUT_H);
+            let mut frames=Vec::new();
+            for seat in [0.0,0.2,0.42,0.7,1.0] {
+                let mut list=vec![Draw::Rect{x:0.0,y:0.0,w:w as f32,h:h as f32,colour:[0.22,0.25,0.30,1.0]}];
+                SlotChrome{cart:&cart,face:Some(face_tex),rest,scale,seat,alert:None,dim:0.0,screen:0.0,
+                    game:false,over:false,slot_faces:Some((back_tex,front_tex))}
+                    .draw_with_cast_shadow(&mut list,[None,None],None,None,false,Some(shadow));
+                let at=list.iter().position(|d|matches!(d,Draw::Tex{tex,..} if *tex==face_tex)).unwrap();
+                assert!(matches!(list[at],Draw::Tex{alpha,..} if alpha==1.0));
+                assert!(list[at+1..].iter().any(|d|matches!(d,Draw::Tex{tex,..} if *tex==front_tex)),
+                    "housing must occlude the seated cart");
+                gpu.begin_frame();
+                gpu.draw_list(&list);
+                frames.push(gpu.read_frame());
+            }
+            let mut strip=Vec::with_capacity((w*h*20) as usize);
+            for y in 0..h as usize {
+                let lo=y*w as usize*4; let hi=lo+w as usize*4;
+                for frame in &frames {strip.extend_from_slice(&frame[lo..hi]);}
+            }
+            png(&output.join(format!("{}-theme-{theme}-insertion.png",mould.name())),w*5,h,&strip);
+        }
+    }
+    fs::write(output.join("slot-geometry.txt"),&report).unwrap();
     println!("{report}");
 }
