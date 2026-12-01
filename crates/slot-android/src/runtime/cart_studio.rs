@@ -8,6 +8,7 @@
 use super::*;
 use slot_store::{Cart, Outline, ShellChoice};
 use slot_ui::{Finish, Shell};
+use slot_ui::cartridge_shadow::{self, RenderShadowKey, RenderShadowPixels, ShadowKind};
 
 const LABELS: [&str; 6] = ["Current", "Real Label", "Logo Only", "slot. label", "Search game…", "Picture…"];
 const SEARCH_LABEL: usize = 4;
@@ -115,19 +116,20 @@ impl StudioFlight {
         out.push(Draw::Tex { x: rect[0], y: rect[1], w: rect[2], h: rect[3], tex: self.tex, alpha: 1.0 });
     }
 
-    /// How much of the cart's shelf shadow shows (Interface > Cart Shadow):
-    /// a long press has already taken it to half; it goes on fading as the
-    /// cart lifts and flies to Cart Studio, until none is left there, and
-    /// fades back in as the cart lands on the shelf.
+    /// A lifted cart casts a softer shadow. Both resting endpoints now
+    /// display the same shadow, so there is no flash when the flight hands
+    /// over to the editor preview or the shelf.
     pub(super) fn shadow_shown(&self) -> f32 {
         if !self.opening {
-            return self.eased();
+            let t = self.eased();
+            return 1.0 - 2.0 * t * (1.0 - t);
         }
         if self.lead > 0.0 && self.elapsed() < self.lead {
             let t = (self.elapsed() / self.lead).clamp(0.0, 1.0);
             return 1.0 - 0.5 * t * t * (3.0 - 2.0 * t);
         }
-        0.5 * (1.0 - self.eased())
+        let t = self.eased();
+        0.5 + 0.5 * t * t * (3.0 - 2.0 * t)
     }
 }
 
@@ -254,7 +256,13 @@ pub(super) struct Studio {
     preview: Option<(slot_gfx::TexId, u32, u32)>,
     /// The cart as it stands, being drawn on a worker (50 to 110 ms on the
     /// RG Rotate): the preview on screen stays until it is ready.
-    preview_rx: Option<std::sync::mpsc::Receiver<(slot_ui::CartFace, (u32, u32))>>,
+    preview_rx: Option<std::sync::mpsc::Receiver<(slot_ui::CartFace, (u32, u32), Cart)>>,
+    // The metadata belongs to the displayed face, not the next draft still
+    // being rendered. Never put a new mould's shadow behind an old face.
+    preview_cart: Option<Cart>,
+    // At most one shadow worker, plus the newest waiting face.
+    shadow_rx: Option<std::sync::mpsc::Receiver<(RenderShadowKey, Option<RenderShadowPixels>)>>,
+    pending_shadow: Option<(Cart, slot_ui::CartFace)>,
     /// The last page's preview texture, reused for this cart's first one:
     /// never shown with the other cart on it (a flash of its label).
     spare: Option<slot_gfx::TexId>,
@@ -518,7 +526,8 @@ impl Studio {
             uri, original: cart, auto, stored, row: 0, label: 0, background: 0,
             colour: start.0, finish: start.1, outline: start.2, start, colours, fun_start, pending_label,
             real_png: None, real: None, logo: None, waiting: true, alt: None, picture: None, search: None,
-            chart: None, preview: None, preview_rx: None, spare: None, minis: Minis::default(), stale: true, from_library,
+            chart: None, preview: None, preview_rx: None, preview_cart: None, shadow_rx: None,
+            pending_shadow: None, spare: None, minis: Minis::default(), stale: true, from_library,
         }
     }
 
@@ -1135,6 +1144,7 @@ impl Engine {
     /// Before drawing: the faces of the page and the cart as it stands.
     pub(super) fn prepare_cart_studio(&mut self) {
         if !matches!(self.overlay, ShelfOverlay::CartStudio) { return; }
+        self.prepare_studio_shadow();
         let Some(studio) = self.studio.as_ref() else { return };
         let mut texts = vec![("CART STUDIO".to_owned(), true)];
         for line in self.studio_name_lines(studio).0 { texts.push((line, true)); }
@@ -1189,7 +1199,7 @@ impl Engine {
             // The first one at once: the page never opens without its cart.
             // Then each change on a worker, the newest winning.
             let first = studio.preview.is_none() || cfg!(test);
-            let make = move || (slot_ui::cart_face_with_material(&cart, art), slot_ui::cart_box_for(&cart));
+            let make = move || (slot_ui::cart_face_with_material(&cart, art), slot_ui::cart_box_for(&cart), cart);
             if first {
                 studio.preview_rx = None;
                 let made = make();
@@ -1212,12 +1222,52 @@ impl Engine {
         self.show_studio_preview(made);
     }
 
-    fn show_studio_preview(&mut self, (face, (w, h)): (slot_ui::CartFace, (u32, u32))) {
+    fn show_studio_preview(&mut self, (face, (w, h), cart): (slot_ui::CartFace, (u32, u32), Cart)) {
+        let missing = self.settings.cart_shadow != 0 && self.cached_cart_shadow(&cart).is_none();
         let Some(studio) = self.studio.as_mut() else { return };
         studio.preview = Some(match studio.preview.map(|(tex, _, _)| tex).or(studio.spare.take()) {
             Some(tex) => { self.gpu.update_face(tex, &face); (tex, w, h) }
             None => (self.gpu.create_face(&face), w, h),
         });
+        studio.preview_cart = Some(cart.clone());
+        studio.pending_shadow = missing.then_some((cart, face));
+        self.prepare_studio_shadow();
+    }
+
+    /// The editor can preview a mould that is absent from the library.
+    /// Raster its shadow off GL, keep only the latest waiting preview, and
+    /// upload through the same shared shape cache as the carousel.
+    fn prepare_studio_shadow(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let kind = ShadowKind::from_level(self.settings.cart_shadow);
+        let Some(studio) = self.studio.as_mut() else { return };
+        if let Some(rx) = &studio.shadow_rx {
+            match rx.try_recv() {
+                Ok((key, pixels)) => {
+                    studio.shadow_rx = None;
+                    if Some(key.2) == kind && !self.cast_shadows.contains_key(&key) {
+                        if let Some(pixels) = pixels {
+                            let shadow = pixels.upload(&mut self.gpu);
+                            self.cast_shadows.insert(key, shadow);
+                        }
+                    }
+                }
+                Err(TryRecvError::Disconnected) => studio.shadow_rx = None,
+                Err(TryRecvError::Empty) => return,
+            }
+        }
+        let Some(kind) = kind else { studio.pending_shadow = None; return };
+        let Some((cart, face)) = studio.pending_shadow.take() else { return };
+        let key = cartridge_shadow::render_key(&cart, kind);
+        if self.cast_shadows.contains_key(&key) { return; }
+        let (tx, rx) = std::sync::mpsc::channel();
+        if std::thread::Builder::new().name("slot-studio-shadow".into())
+            .spawn(move || {
+                let pixels = cartridge_shadow::render_pixels(&cart, &face, key);
+                let _ = tx.send((key, pixels));
+            }).is_ok() {
+            studio.shadow_rx = Some(rx);
+        }
     }
 
     /// The tiles: keep the ones still right, draw the missing ones.
@@ -1291,7 +1341,12 @@ impl Engine {
             let (dw, dh) = (layout.cart_w, layout.cart_h);
             let (x, y) = (left + (layout.cart_room - dw) / 2.0, layout.cart_y);
             cart_top = y;
-            self.without_ink(out, |out| out.push(Draw::Tex { x, y, w: dw, h: dh, tex, alpha: fade }));
+            self.without_ink(out, |out| {
+                if let Some(shadow) = studio.preview_cart.as_ref().and_then(|cart| self.cached_cart_shadow(cart)) {
+                    out.push(shadow.draw(x, y, dw, dh, fade));
+                }
+                out.push(Draw::Tex { x, y, w: dw, h: dh, tex, alpha: fade });
+            });
             below = y + dh + 12.0;
         }
         let centre = (left + right_edge) / 2.0;
@@ -1704,17 +1759,18 @@ mod shadow_fade_tests {
     }
 
     #[test]
-    fn the_shelf_shadow_fades_out_on_the_way_to_cart_studio_and_back_in_on_the_way_home() {
-        // From a long press (already half faded): half, then none by the studio.
+    fn the_shelf_shadow_softens_in_flight_and_matches_both_resting_endpoints() {
+        // From a long press (already half faded): half, then full by the studio.
         let (start, end) = (flight(true, 0.0, 0.0).shadow_shown(), flight(true, 0.0, 1.0).shadow_shown());
-        assert!((start - 0.5).abs() < 0.01 && end.abs() < 1e-4, "{start} {end}");
-        // From X: whole, lifted to half over the lead, then none.
+        assert!((start - 0.5).abs() < 0.01 && (end - 1.0).abs() < 1e-4, "{start} {end}");
+        // From X: whole, lifted to half over the lead, then full at rest.
         assert!((flight(true, LEAD_S, 0.0).shadow_shown() - 1.0).abs() < 0.01);
         assert!((flight(true, LEAD_S, LEAD_S + 0.001).shadow_shown() - 0.5).abs() < 0.02);
-        let steps: Vec<f32> = (0..=10).map(|i| flight(true, LEAD_S, i as f32 * (LEAD_S + FLIGHT_S) / 10.0).shadow_shown()).collect();
-        assert!(steps.windows(2).all(|w| w[1] <= w[0] + 1e-4), "never comes back: {steps:?}");
-        // Home: none, then all of it as it lands, where the shelf's own takes over.
-        assert!(flight(false, 0.0, 0.0).shadow_shown() < 0.01);
+        let steps: Vec<f32> = (0..=10).map(|i| flight(true, 0.0, i as f32 * FLIGHT_S / 10.0).shadow_shown()).collect();
+        assert!(steps.windows(2).all(|w| w[1] + 1e-4 >= w[0]), "settles into place: {steps:?}");
+        // Home: full at both endpoints, softer during movement.
+        assert!((flight(false, 0.0, 0.0).shadow_shown() - 1.0).abs() < 0.01);
+        assert!(flight(false, 0.0, 0.05).shadow_shown() < 0.9);
         assert!((flight(false, 0.0, 1.0).shadow_shown() - 1.0).abs() < 1e-4);
     }
 }
