@@ -205,7 +205,8 @@ pub fn cart_box_for(cart: &Cart) -> (u32, u32) {
 /// to the height the EA cart is shown at, the tall 3.0 moulds to the Game
 /// Gear cart's.
 pub fn shelf_grow(body: Body) -> f32 {
-    match body {
+    // Relative to the approved beta6 shelf, never the inserted geometry.
+    let previous = match body {
         // Keep all NES-family moulds at the same relative scale so their
         // shared shelf baseline remains valid. Do not change their recess.
         Body::Home(m) if m.system() == home::HomeSystem::Nes => 0.90,
@@ -226,6 +227,11 @@ pub fn shelf_grow(body: Body) -> f32 {
         // The upright PICO-8 cart stands as tall as an NES cart.
         Body::Home(HomeMould::Pico8) => HomeMould::Nes.size().1 as f32 / HomeMould::Pico8.size().1 as f32,
         _ => seat_grow(body),
+    };
+    previous * match body {
+        Body::Home(m) if matches!(m.platform(), Platform::Nes | Platform::Sms | Platform::Ws) => 1.05,
+        Body::Home(HomeMould::Pico8) => 0.95,
+        _ => 1.0,
     }
 }
 
@@ -1190,16 +1196,27 @@ mod dense_tests {
 
     #[test]
     fn nes_and_neo_geo_shelf_sizes_leave_seated_geometry_intact() {
-        for (m, factor) in [(HomeMould::Nes, 0.90), (HomeMould::Famicom, 0.90),
+        for (m, factor) in [(HomeMould::Nes, 0.90*1.05), (HomeMould::Famicom, 0.90*1.05),
                             (HomeMould::NeoGeo, 1.15), (HomeMould::NeoGeoPocket, 1.0)] {
             let body = Body::Home(m);
             let (w, h) = body_box(body);
             assert_eq!(shelf_box(body), (w as f32 * factor, h as f32 * factor));
             assert_eq!(body_seated_box(body), (SEATED_W, (SEATED_W * h + w / 2) / w));
         }
-        // PICO-8 keeps the same original reference height.
+        // All variants retain their previous relative geometry.
+        for mould in [HomeMould::MasterSystem,HomeMould::MasterSystemJp,HomeMould::MasterSystemCard,
+            HomeMould::WonderSwan,HomeMould::WonderSwanColor] {
+            let previous=match mould {
+                HomeMould::MasterSystemJp|HomeMould::MasterSystemCard =>
+                    (HomeMould::GameGear.size().1 as f32/mould.size().1 as f32).min(1.0),
+                _=>1.0,
+            };
+            assert_eq!(shelf_grow(Body::Home(mould)),previous*1.05);
+            assert_eq!(body_seated_box(Body::Home(mould)).0,SEATED_W);
+        }
+        // Independent of the NES scale, PICO-8 shrinks by 5%.
         assert_eq!(shelf_grow(Body::Home(HomeMould::Pico8)),
-            HomeMould::Nes.size().1 as f32 / HomeMould::Pico8.size().1 as f32);
+            (HomeMould::Nes.size().1 as f32 / HomeMould::Pico8.size().1 as f32)*0.95);
     }
 
     /// Every shell is coloured at the panel's own density, from its master.
