@@ -71,6 +71,8 @@ const FLIGHT_S: f32 = 0.25;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct StudioFlight {
     pub(super) opening: bool,
+    pub(super) from_library: bool,
+    library_shadow: Option<slot_ui::cartridge_shadow::CastShadow>,
     started: Instant,
     from: [f32; 4],
     /// Where the cart takes off from: `from` lifted. X lifts it first, over
@@ -796,6 +798,8 @@ impl Engine {
             };
             StudioFlight {
                 opening: true,
+                from_library:false,
+                library_shadow:None,
                 started: Instant::now(),
                 from,
                 lifted,
@@ -807,6 +811,50 @@ impl Engine {
         self.studio_when_settled = false;
         self.open_cart_studio_on(cart, None, false);
         self.studio_flight = flight;
+    }
+
+    /// A from the library: use X's exact lift/flight curve, but the
+    /// selected grid cell owns the texture and its shadow.
+    pub(super) fn open_cart_studio_from_library(&mut self,cart:Cart,pending:Option<Vec<u8>>) {
+        let uri=cart.rom.to_string_lossy();
+        let returning=self.studio_flight.filter(|f|f.from_library&&!f.opening&&f.flying());
+        let flight=self.library_flight_endpoint(&uri).map(|(from,tex,shadow)| {
+            let from=returning.map_or(from,|f|f.at());
+            StudioFlight{opening:true,from_library:true,library_shadow:shadow,started:Instant::now(),
+                from,lifted:if returning.is_some(){from}else{super::touch::lifted_fully(from)},
+                lead:if returning.is_some(){0.0}else{LEAD_S},to:studio_cart_rect(slot_ui::cart_box_for(&cart)),tex}
+        });
+        self.open_cart_studio_on(cart,pending,true);
+        self.studio_flight=flight;
+    }
+
+    fn fly_back_to_library(&mut self) {
+        let Some(studio)=self.studio.as_ref() else {self.studio_flight=None;return;};
+        let from=self.studio_flight.filter(|f|f.from_library&&f.opening)
+            .map(|f|f.at())
+            .or_else(||studio.preview.map(|(_,w,h)|studio_cart_rect((w,h))));
+        self.studio_flight=from.zip(self.library_flight_endpoint(&studio.uri))
+            .map(|(from,(to,tex,shadow))|StudioFlight{opening:false,from_library:true,
+                library_shadow:shadow,started:Instant::now(),from,lifted:from,lead:0.0,to,tex});
+    }
+
+    fn draw_library_flight(&self,flight:StudioFlight,out:&mut Vec<Draw>) {
+        let rect=flight.at();
+        self.without_ink(out,|out| {
+            let shown=flight.shadow_shown();
+            if let Some(shadow)=flight.library_shadow {
+                out.push(shadow.shifted(0.10*(1.0-shown)).draw(rect[0],rect[1],rect[2],rect[3],shown));
+            }
+            flight.draw(rect,out);
+        });
+    }
+
+    pub(super) fn draw_library_studio_return(&self,out:&mut Vec<Draw>) {
+        let Some(flight)=self.studio_flight.filter(|f|f.from_library&&!f.opening&&f.flying()) else {return;};
+        let mut ground=menu_ground();
+        ground[3]*=1.0-flight.eased();
+        out.push(Draw::Rect{x:0.0,y:0.0,w:out_w() as f32,h:OUT_H as f32,colour:ground});
+        self.draw_library_flight(flight,out);
     }
 
     /// Back to the shelf: the cart flies to its place, as saved, or as the
@@ -824,6 +872,8 @@ impl Engine {
             .and_then(|(rect, preview)| if saved { Some((rect, preview)) } else { shelf_face.map(|f| (rect, f)) });
         self.studio_flight = to.zip(from).map(|((x, y, w, h), (from, tex))| StudioFlight {
             opening: false,
+            from_library:false,
+            library_shadow:None,
             started: Instant::now(),
             from,
             lifted: from,
@@ -846,12 +896,12 @@ impl Engine {
 
     /// The selected cart hides from the shelf while it flies.
     pub(super) fn studio_flight_hides_cart(&self) -> bool {
-        self.studio_flight.is_some_and(|f| f.flying() || f.opening)
+        self.studio_flight.is_some_and(|f| !f.from_library && (f.flying() || f.opening))
     }
 
     /// Closing: the page fades off the shelf as the cart lands.
     pub(super) fn draw_studio_return(&self, out: &mut Vec<Draw>) {
-        let Some(flight) = self.studio_flight.filter(|f| !f.opening && f.flying()) else { return };
+        let Some(flight) = self.studio_flight.filter(|f| !f.from_library && !f.opening && f.flying()) else { return };
         let mut ground = menu_ground();
         ground[3] *= 1.0 - flight.eased();
         out.push(Draw::Rect { x: 0.0, y: 0.0, w: out_w() as f32, h: OUT_H as f32, colour: ground });
@@ -1039,6 +1089,7 @@ impl Engine {
                 let face = slot_ui::cart_face_with_material(&cart, art);
                 self.keep_library_draft(cart, outcome, &face);
             }
+            self.fly_back_to_library();
             self.return_to_cart_library();
             return;
         }
@@ -1314,6 +1365,7 @@ impl Engine {
         let opening = self.studio_flight.filter(|f| f.opening);
         let flying = opening.filter(|f| f.flying());
         if let Some(flight) = flying {
+            if flight.from_library { self.draw_cart_library_inner(out,true,true); }
             let mut ground = menu_ground();
             ground[3] *= flight.eased();
             out.push(Draw::Rect { x: 0.0, y: 0.0, w: out_w() as f32, h: OUT_H as f32, colour: ground });
@@ -1334,10 +1386,13 @@ impl Engine {
         if let Some(flight) = opening.filter(|_| flying.is_some() || studio.preview.is_none()) {
             // In flight, then in its place until the page's preview is ready.
             let rect = flight.at();
-            self.with_cart_ink(out, |out| {
-                self.shelves[self.active].draw_selected_shadow(rect, flight.shadow_shown(), 1.0, out);
-                flight.draw(rect, out);
-            });
+            if flight.from_library {self.draw_library_flight(flight,out);}
+            else {
+                self.with_cart_ink(out, |out| {
+                    self.shelves[self.active].draw_selected_shadow(rect, flight.shadow_shown(), 1.0, out);
+                    flight.draw(rect, out);
+                });
+            }
             cart_top = rect[1];
             below = rect[1] + rect[3] + 12.0;
         } else if let Some((tex, _, _)) = studio.preview {

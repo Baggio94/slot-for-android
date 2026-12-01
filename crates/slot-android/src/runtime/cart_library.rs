@@ -79,6 +79,17 @@ fn name_place(g: &Grid, cy: f32, shown: &Cart) -> (f32, f32) {
     (name_y, cy + g.cell_h - name_y)
 }
 
+/// The same geometry for the grid and the Studio flight, including the
+/// live selection growth and custom moulds.
+fn library_cart_rect(g:&Grid, cx:f32, cy:f32, shown:&Cart, size:f32)->[f32;4] {
+    let (name_y,_) = name_place(g,cy,shown);
+    let room_h=cy+g.cell_h-NAME_H-4.0-NAME_GAP-(cy+4.0);
+    let (bw,bh)=slot_ui::cart_box_for(shown);
+    let fit=((g.cell_w-12.0)/bw as f32).min(room_h/bh as f32);
+    let (w,h)=(bw as f32*fit*size,bh as f32*fit*size);
+    [cx+(g.cell_w-w)/2.0,name_y-NAME_GAP-h,w,h]
+}
+
 /// A game's name under its cart, at the RomM page's size.
 const LIB_NAME_SCALE: f32 = 0.42;
 
@@ -257,13 +268,33 @@ impl Engine {
 
     /// The carts the page shows, for the face loader to bring first.
     pub(super) fn cart_library_cells(&self) -> Vec<(usize, usize)> {
-        if !matches!(self.overlay, ShelfOverlay::CartLibrary) { return Vec::new(); }
+        if !matches!(self.overlay, ShelfOverlay::CartLibrary)
+            && !self.studio_flight.is_some_and(|f| f.from_library && f.flying()) { return Vec::new(); }
         let Some(library) = self.cart_library.as_ref() else { return Vec::new() };
         let g = library.grid();
         let n = library.view.len();
         let first = library.first_row * g.cols;
         // The page, then the next row down.
         (first..(first + g.cols * (g.rows + 1)).min(n)).map(|i| library.view[i]).collect()
+    }
+
+    /// Current grid endpoint. Resolve by the editor's URI rather than
+    /// borrowing the active carousel cart or a different draft.
+    pub(super) fn library_flight_endpoint(&self,uri:&str)->Option<([f32;4],slot_gfx::TexId,Option<slot_ui::cartridge_shadow::CastShadow>)> {
+        let l=self.cart_library.as_ref()?;
+        let i=l.cursor;
+        let &(rack,index)=l.view.get(i)?;
+        let shelf=self.shelves.get(rack)?;
+        let cart=shelf.carts.get(index)?;
+        if cart.rom.to_string_lossy()!=uri {return None;}
+        let draft=l.drafts.get(uri);
+        let shown=draft.map_or(cart,|d|&d.cart);
+        let tex=draft.map(|d|d.face).or_else(||shelf.face(index))?;
+        let g=l.grid();let first=l.first_row*g.cols;
+        let cell=i.checked_sub(first)?;
+        if cell>=g.cols*g.rows {return None;}
+        let (cx,cy)=(g.x+(cell%g.cols) as f32*g.cell_w,GRID_TOP+(cell/g.cols) as f32*g.cell_h);
+        Some((library_cart_rect(&g,cx,cy,shown,cart_size(l,i)),tex,self.cached_cart_shadow(shown)))
     }
 
     /// Y: every change of the session saved, the carts redrawn in place.
@@ -295,6 +326,11 @@ impl Engine {
     }
 
     pub(super) fn cart_library_key(&mut self, code: i32) {
+        // Navigation or leaving during a return lands the cart first; A
+        // reverses the flight directly from its current interpolated pose.
+        if code!=96 && self.studio_flight.is_some_and(|f|f.from_library&&!f.opening) {
+            self.studio_flight=None;
+        }
         let Some(library) = self.cart_library.as_mut() else {
             self.overlay = ShelfOverlay::None;
             return;
@@ -364,7 +400,7 @@ impl Engine {
                     Some(draft) => (draft.cart.clone(), draft.outcome.label.clone()),
                     None => (saved.clone(), None),
                 };
-                self.open_cart_studio_on(cart, pending, true);
+                self.open_cart_studio_from_library(cart, pending);
                 return;
             }
             97 | 108 if !library.drafts.is_empty() => library.confirm = true,
@@ -443,11 +479,17 @@ impl Engine {
         super::romm::caption_lines(&slot_ui::label_text(cart), g.cell_w - 14.0, LIB_NAME_SCALE, most, chosen)
     }
 
-    pub(super) fn draw_cart_library(&self, out: &mut Vec<Draw>) {
+    pub(super) fn draw_cart_library(&self,out:&mut Vec<Draw>) {
+        let returning=self.studio_flight.is_some_and(|f|f.from_library&&!f.opening&&f.flying());
+        self.draw_cart_library_inner(out,returning,returning);
+        if returning {self.draw_library_studio_return(out);}
+    }
+
+    pub(super) fn draw_cart_library_inner(&self,out:&mut Vec<Draw>,hide_selected:bool,steady:bool) {
         let Some(library) = self.cart_library.as_ref() else { return };
         self.draw_menu_ground(0.0, out);
         let width = out_w() as f32;
-        let fade = slot_ui::ease((self.menu_opened.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0));
+        let fade = if steady {1.0} else {slot_ui::ease((self.menu_opened.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0))};
         let face = |text: &str, lit: bool| self.controls_faces.get(&Self::face_key(text, lit)).copied();
         let tint = |a: f32| { let mut c = menu_style::highlight(); c[3] *= a * fade; c };
         self.draw_page_title(out, "CART STUDIO", fade);
@@ -481,12 +523,8 @@ impl Engine {
             let (col, row) = ((i - first) % g.cols, (i - first) / g.cols);
             let (cx, cy) = (g.x + col as f32 * g.cell_w, GRID_TOP + row as f32 * g.cell_h);
             let (name_y, _) = name_place(&g, cy, shown);
-            let room_h = cy + g.cell_h - NAME_H - 4.0 - NAME_GAP - (cy + 4.0);
-            let (bw, bh) = slot_ui::cart_box_for(shown);
-            let fit = ((g.cell_w - 12.0) / bw as f32).min(room_h / bh as f32);
-            let s = fit * cart_size(library, i);
-            let (dw, dh) = (bw as f32 * s, bh as f32 * s);
-            let (ix, iy) = (cx + (g.cell_w - dw) / 2.0, name_y - NAME_GAP - dh);
+            if hide_selected && i==library.cursor {continue;}
+            let [ix,iy,dw,dh]=library_cart_rect(&g,cx,cy,shown,cart_size(library,i));
             match draft.map(|d| d.face).or_else(|| shelf.face(index)) {
                 Some(tex) => self.without_ink(out, |out| {
                     if let Some(shadow) = self.cached_cart_shadow(shown) {
