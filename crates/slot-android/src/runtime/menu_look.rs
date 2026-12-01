@@ -454,7 +454,12 @@ impl Engine {
         let (title_h, system_h) = (title.2 as f32 * title_scale, system.2 as f32 * system_scale);
         let block = h + 10.0 + title_h + system_h;
         let y = (top + shown as f32 * QUICK_PITCH / 2.0 - block / 2.0).round();
-        self.without_ink(out, |out| out.push(Draw::Tex { x: centre - w / 2.0, y, w, h, tex, alpha: fade }));
+        self.without_ink(out, |out| {
+            if let Some(shadow) = self.cached_cart_shadow(cart) {
+                out.push(shadow.draw(centre - w / 2.0, y, w, h, fade));
+            }
+            out.push(Draw::Tex { x: centre - w / 2.0, y, w, h, tex, alpha: fade });
+        });
         let title_w = title.1 as f32 * title_scale;
         out.push(Draw::Tex { x: (centre - title_w / 2.0).round(), y: y + h + 10.0,
             w: title_w, h: title_h, tex: title.0, alpha: 0.92 * fade });

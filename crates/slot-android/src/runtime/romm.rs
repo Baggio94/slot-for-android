@@ -540,7 +540,10 @@ impl Engine {
         let Some(system) = page.systems.get(page.system) else { return Vec::new() };
         self.romm_cells().into_iter().filter_map(|i| {
             let version = system.version[i];
-            if page.faces.get(&i).is_some_and(|&(_, v)| v == version) { return None; }
+            let face_ready = page.faces.get(&i).is_some_and(|&(_, v)| v == version);
+            let shadow_ready = self.settings.cart_shadow == 0 ||
+                self.cached_cart_shadow(&system.carts[i]).is_some();
+            if face_ready && shadow_ready { return None; }
             Some(((ROMM_RACK, i | (version << VERSION_SHIFT)), system.carts[i].clone()))
         }).collect()
     }
@@ -773,7 +776,12 @@ impl Engine {
                 out.push(Draw::Rect { x: cx + 3.0, y: cy, w: g.cell_w - 6.0, h: name_y - cy - 2.0, colour: tint(0.55) });
             }
             match page.faces.get(&i) {
-                Some(&(tex, _)) => self.without_ink(out, |out| out.push(Draw::Tex { x: ix, y: iy, w: dw, h: dh, tex, alpha })),
+                Some(&(tex, _)) => self.without_ink(out, |out| {
+                    if let Some(shadow) = self.cached_cart_shadow(cart) {
+                        out.push(shadow.draw(ix, iy, dw, dh, alpha));
+                    }
+                    out.push(Draw::Tex { x: ix, y: iy, w: dw, h: dh, tex, alpha });
+                }),
                 None => out.push(Draw::Rect { x: ix, y: iy, w: dw, h: dh, colour: tint(0.5) }),
             }
             let badge = if picked { Some("SELECTED") } else if system.on_shelf[i] { Some("ON SHELF") } else { None };

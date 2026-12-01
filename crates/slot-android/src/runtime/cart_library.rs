@@ -488,7 +488,12 @@ impl Engine {
             let (dw, dh) = (bw as f32 * s, bh as f32 * s);
             let (ix, iy) = (cx + (g.cell_w - dw) / 2.0, name_y - NAME_GAP - dh);
             match draft.map(|d| d.face).or_else(|| shelf.face(index)) {
-                Some(tex) => self.without_ink(out, |out| out.push(Draw::Tex { x: ix, y: iy, w: dw, h: dh, tex, alpha: fade })),
+                Some(tex) => self.without_ink(out, |out| {
+                    if let Some(shadow) = self.cached_cart_shadow(shown) {
+                        out.push(shadow.draw(ix, iy, dw, dh, fade));
+                    }
+                    out.push(Draw::Tex { x: ix, y: iy, w: dw, h: dh, tex, alpha: fade });
+                }),
                 None => out.push(Draw::Rect { x: ix, y: iy, w: dw, h: dh, colour: tint(0.5) }),
             }
             let badge = if draft.is_some() { Some("EDITED") }

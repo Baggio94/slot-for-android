@@ -6067,15 +6067,6 @@ impl Engine {
             let Some(((shelf_id,index),face,layers,cast))=self.cart_render.ready() else {break};
             crate::frame_watch::did(crate::frame_watch::WORK_LABEL);
             uploads+=1;
-            // Library > RomM's carts live on its page, not on a shelf.
-            if shelf_id==romm::ROMM_RACK { self.romm_face(index,&face); continue; }
-            let Some(shelf)=self.shelves.get(shelf_id) else {continue};
-            if index>=shelf.carts.len(){continue}
-            if let Some(layers)=layers {
-                if shelf_id==self.active && index==shelf.index {
-                    self.upload_clear_material((shelf_id,index),layers);
-                }
-            }
             let cast = cast.and_then(|(key, pixels)| {
                 if slot_ui::cartridge_shadow::ShadowKind::from_level(self.settings.cart_shadow) != Some(key.2) {
                     return None;
@@ -6088,6 +6079,15 @@ impl Engine {
                 };
                 Some((key.2, shadow))
             });
+            // Library > RomM's carts live on its page, not on a shelf.
+            if shelf_id==romm::ROMM_RACK { self.romm_face(index,&face); continue; }
+            let Some(shelf)=self.shelves.get(shelf_id) else {continue};
+            if index>=shelf.carts.len(){continue}
+            if let Some(layers)=layers {
+                if shelf_id==self.active && index==shelf.index {
+                    self.upload_clear_material((shelf_id,index),layers);
+                }
+            }
             if let Some(tex) = self.shelves[shelf_id].face(index) {
                 if let Some((kind, shadow)) = cast { self.shelves[shelf_id].set_render_shadow(index, kind, shadow); }
                 // A new label's face over the old one.
@@ -8298,6 +8298,19 @@ impl Engine {
             _ => {}
         }
     }
+    /// One lookup for every non-carousel cart surface. No new raster work
+    /// occurs in a draw function, and a changed mould never uses a stale key.
+    fn cached_cart_shadow(&self, cart: &slot_store::Cart) -> Option<slot_ui::cartridge_shadow::CastShadow> {
+        use slot_ui::cartridge_shadow::{self, ShadowKind};
+        let kind = ShadowKind::from_level(self.settings.cart_shadow)?;
+        let key = cartridge_shadow::render_key(cart, kind);
+        let shadow = *self.cast_shadows.get(&key)?;
+        Some(shadow.scaled_alpha(match kind {
+            ShadowKind::Soft => 1.0,
+            ShadowKind::Drop => self.settings.cart_shadow_strength(),
+        }))
+    }
+
     /// Change the drawing mode and worker policy together; cached faces and
     /// textures stay valid. Returning to a level reuses its original handles.
     fn apply_cart_shadow(&mut self) {

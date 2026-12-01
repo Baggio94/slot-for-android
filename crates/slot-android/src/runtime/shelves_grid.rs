@@ -54,9 +54,8 @@ struct Glider {
 #[derive(Default)]
 pub(super) struct GridState {
     /// White quarter discs (top-left, top-right, bottom-left, bottom-right)
-    /// for rounded panels, and a soft round shadow.
+    /// for rounded panels.
     corners: Option<[slot_gfx::TexId; 4]>,
-    blob: Option<slot_gfx::TexId>,
     /// "128", by rack, and the count it says.
     counts: Vec<Option<(usize, Face)>>,
     labels: Vec<Face>,
@@ -562,21 +561,6 @@ fn quarter_discs(gpu: &mut Compositor) -> [slot_gfx::TexId; 4] {
     [disc(false, false), disc(true, false), disc(false, true), disc(true, true)]
 }
 
-fn soft_blob(gpu: &mut Compositor) -> slot_gfx::TexId {
-    const W: u32 = 128;
-    const H: u32 = 32;
-    let mut rgba = vec![255u8; (W * H * 4) as usize];
-    for y in 0..H {
-        for x in 0..W {
-            let (u, v) = ((x as f32 + 0.5) / W as f32 * 2.0 - 1.0, (y as f32 + 0.5) / H as f32 * 2.0 - 1.0);
-            let d = (u * u + v * v).sqrt();
-            let a = (1.0 - d).clamp(0.0, 1.0).powf(1.6);
-            rgba[((y * W + x) * 4 + 3) as usize] = (a * 255.0).round() as u8;
-        }
-    }
-    gpu.create_texture(W, H, &rgba)
-}
-
 /// How the page moves when the tiles don't all fit.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(super) enum Scroll { Still, Across, Down }
@@ -707,7 +691,7 @@ impl Engine {
     /// system its chosen one, then the one before and after it, as the
     /// shelf shows them; Recents and Favorites their first three (face, or
     /// silhouette while it is drawn), and their shape.
-    fn showcase_carts(&self, rack: usize) -> Vec<(slot_gfx::TexId, f32)> {
+    fn showcase_carts(&self, rack: usize) -> Vec<(slot_gfx::TexId, f32, Option<slot_ui::cartridge_shadow::CastShadow>)> {
         let Some(shelf) = self.shelves.get(rack) else { return Vec::new() };
         let len = shelf.carts.len();
         if len == 0 { return Vec::new(); }
@@ -724,14 +708,14 @@ impl Engine {
         picks.into_iter().filter_map(|i| {
             let tex = shelf.face(i).or_else(|| shelf.silhouette(i))?;
             let (w, h) = slot_ui::shelf_box_for(&shelf.carts[i]);
-            Some((tex, w / h))
+            let shadow = shelf.face(i).and_then(|_| self.cached_cart_shadow(&shelf.carts[i]));
+            Some((tex, w / h, shadow))
         }).collect()
     }
 
     pub(super) fn prepare_showcase(&mut self) {
         if self.shelves_grid.corners.is_none() {
             self.shelves_grid.corners = Some(quarter_discs(&mut self.gpu));
-            self.shelves_grid.blob = Some(soft_blob(&mut self.gpu));
         }
         let racks = self.shelves.len();
         if self.shelves_grid.counts.len() < racks { self.shelves_grid.counts.resize(racks, None); }
@@ -834,13 +818,6 @@ impl Engine {
             } else {
                 room_h.min(inner / widest) * rest
             };
-            let front_w = front_h * carts.first().map_or(1.0, |c| c.1);
-            if let Some(blob) = self.shelves_grid.blob {
-                out.push(Draw::Ink(Some(slot_gfx::InkMap { paper: [0.0; 3], ink: [0.0; 3] })));
-                let bw = front_w * if carts.len() > 1 { 1.5 } else { 1.05 };
-                out.push(Draw::Tex { x: cx - bw / 2.0, y: base - 7.0 + if chosen { 5.0 } else { 0.0 }, w: bw, h: 16.0,
-                    tex: blob, alpha: alpha * if light { 0.22 } else { 0.55 } });
-            }
             let draw_order: &[(usize, f32)] = match carts.len() {
                 3 => &[(1, -1.0), (2, 1.0), (0, 0.0)],
                 2 => &[(1, 1.0), (0, 0.0)],
@@ -850,12 +827,21 @@ impl Engine {
             // The carts in their own colours, whatever the theme.
             out.push(Draw::Ink(None));
             for &(slot, side) in draw_order {
-                let (tex, aspect) = carts[slot];
+                let (tex, aspect, shadow) = carts[slot];
                 let ch = if side == 0.0 { front_h } else { front_h * back };
                 let cw = ch * aspect;
                 let dx = side * front_h * widest * spread;
                 let dy = if side == 0.0 { 0.0 } else { 0.5 * cw * turn.sin() };
                 let (left, y0) = (cx + dx - cw / 2.0, base - ch - dy);
+                // The old fan-wide ellipse is replaced by each cartridge's
+                // real shadow. Match the face transform and page fade exactly.
+                if let Some(shadow) = shadow {
+                    out.push(if side == 0.0 {
+                        shadow.draw(left, y0, cw, ch, alpha)
+                    } else {
+                        shadow.draw_turned(left, y0, cw, ch, alpha, side * turn)
+                    });
+                }
                 // Opaque, chosen or not: a see-through cart muddies its label.
                 if side == 0.0 {
                     out.push(Draw::Tex { x: left, y: y0, w: cw, h: ch, tex, alpha });
