@@ -78,6 +78,9 @@ pub(super) struct GridState {
     opened: Option<Instant>,
     closing: Option<(usize, Instant)>,
     blend_start: f32,
+    // Input can arrive before face uploads and GPU preparation. Start the
+    // 280ms morph when its first frame is prepared, not during that work.
+    first_frame: bool,
     closing_highlight: Option<usize>,
     closing_scroll: Option<f32>,
     pending_close: Option<(usize,bool)>,
@@ -89,10 +92,28 @@ pub(super) struct GridState {
 }
 
 impl GridState {
+    fn blend(&self, to: f32, at: Instant) -> f32 {
+        if self.first_frame { self.blend_start }
+        else { morph_blend(self.blend_start, to, at.elapsed().as_secs_f32()*1000.0) }
+    }
+
+    pub(super) fn animating(&self) -> bool {
+        self.first_frame || self.closing.is_some_and(|(_, at)| self.blend(0.0, at) > 0.0)
+            || self.opened.is_some_and(|at| self.closing.is_none() && self.blend(1.0, at) < 1.0)
+    }
+
+    fn presented(&mut self) {
+        if !std::mem::take(&mut self.first_frame) { return; }
+        let now = Instant::now();
+        if let Some((rack, _)) = self.closing { self.closing = Some((rack, now)); }
+        else if self.opened.is_some() { self.opened = Some(now); }
+    }
+
     pub(super) fn reset(&mut self) {
         self.opened = None;
         self.closing = None;
         self.blend_start = 0.0;
+        self.first_frame = false;
         self.closing_highlight = None;
         self.closing_scroll = None;
         self.pending_close = None;
@@ -174,7 +195,7 @@ fn rect(out: &mut Vec<Draw>, [x,y,w,h]: [f32;4], colour: [f32;4]) {
 }
 
 impl Engine {
-    fn shelf_grid_order(&self) -> Vec<usize> {
+    pub(super) fn shelf_grid_order(&self) -> Vec<usize> {
         let mut order = shelf_order(|rack| self.shelves.get(rack).is_some_and(|s| !s.carts.is_empty()),
             self.settings.show_recents);
         let lead = order.iter().take_while(|&&r| r == RECENTS_RACK || r == FAVORITES_RACK).count();
@@ -213,7 +234,7 @@ impl Engine {
         self.menu_held = None;
         let reverse = self.shelves_grid.closing
             .filter(|(target,_)|*target==self.active)
-            .map(|(_,at)|morph_blend(self.shelves_grid.blend_start,0.0,at.elapsed().as_secs_f32()*1000.0))
+            .map(|(_,at)|self.shelves_grid.blend(0.0,at))
             .filter(|&t|t>0.0);
         let highlight=if reverse.is_some(){self.shelves_grid.closing_highlight.unwrap_or(rack)}else{rack};
         let scroll=self.shelves_grid.closing_scroll;
@@ -232,6 +253,8 @@ impl Engine {
             }
         } else {self.shelves_grid.reset();}
         self.shelves_grid.opened = Some(Instant::now());
+        self.shelves_grid.first_frame = true;
+        self.last_cart_navigation = Instant::now();
         self.overlay = ShelfOverlay::Shelves { rack:highlight };
     }
 
@@ -239,7 +262,7 @@ impl Engine {
         let order = self.shelf_grid_order();
         let target=if select&&order.contains(&rack){rack}else{self.active};
         let alpha=self.shelves_grid.opened.map_or(1.0,|at|
-            morph_blend(self.shelves_grid.blend_start,1.0,at.elapsed().as_secs_f32()*1000.0));
+            self.shelves_grid.blend(1.0,at));
         // Switching to another system mid-opening would replace the flying
         // identities. Finish the short opening first, then close to it.
         if target!=self.active && alpha<0.999 {
@@ -255,6 +278,8 @@ impl Engine {
         self.shelves_grid.pending_close=None;
         self.shelves_grid.touch = None;
         self.shelves_grid.closing = Some((target, Instant::now()));
+        self.shelves_grid.first_frame = true;
+        self.last_cart_navigation = Instant::now();
         self.menu_held = None;
         self.overlay = ShelfOverlay::None;
         if select && order.contains(&rack) && (rack == VIDEO_RACK || rack == 0) {
@@ -515,12 +540,21 @@ impl Engine {
     }
 
     pub(super) fn prepare_shelves_grid(&mut self) {
-        if self.game.is_some() || self.inserted || self.progress > 0.0 { return; }
+        if self.game.is_some() || self.inserted || self.progress > 0.0 {
+            if self.shelves_grid.animating() { self.shelves_grid.reset(); }
+            return;
+        }
         let open = matches!(self.overlay, ShelfOverlay::Shelves { .. });
-        if !open { return; }
+        if !open {
+            if self.shelves_grid.closing.is_some() && self.shelves_grid.animating() {
+                self.prepare_showcase();
+                self.shelves_grid.presented();
+            }
+            return;
+        }
         if let Some((rack,select))=self.shelves_grid.pending_close {
             let done=self.shelves_grid.opened.is_none_or(|at|
-                morph_blend(self.shelves_grid.blend_start,1.0,at.elapsed().as_secs_f32()*1000.0)>=0.999);
+                self.shelves_grid.blend(1.0,at)>=0.999);
             if done { self.close_shelves(rack,select); return; }
         }
         if self.shelf_grid_order().is_empty() {
@@ -542,15 +576,16 @@ impl Engine {
             ]);
         }
         self.prepare_showcase();
+        self.shelves_grid.presented();
     }
 
     pub(super) fn draw_shelves_overlay(&self, out: &mut Vec<Draw>,row:Option<std::ops::Range<usize>>) -> bool {
         let (rack,target,alpha,scroll) = if let ShelfOverlay::Shelves { rack } = self.overlay {
-            let a=self.shelves_grid.opened.map_or(1.0, |at|morph_blend(self.shelves_grid.blend_start,1.0,at.elapsed().as_secs_f32()*1000.0));
+            let a=self.shelves_grid.opened.map_or(1.0, |at|self.shelves_grid.blend(1.0,at));
             (rack,self.active,a,None)
         } else if matches!(self.overlay, ShelfOverlay::None) && !self.inserted && self.progress==0.0 {
             let Some((target,at)) = self.shelves_grid.closing else { return false; };
-            let a=morph_blend(self.shelves_grid.blend_start,0.0,at.elapsed().as_secs_f32()*1000.0);
+            let a=self.shelves_grid.blend(0.0,at);
             if a<=0.0 { return false; }
             (self.shelves_grid.closing_highlight.unwrap_or(target),target,a,self.shelves_grid.closing_scroll)
         } else { return false; };
@@ -1227,6 +1262,24 @@ mod tests {
 #[cfg(test)]
 mod morph_tests {
     use super::*;
+    #[test]
+    fn delayed_first_frame_does_not_consume_a_morph() {
+        let old = Instant::now() - Duration::from_secs(2);
+        let mut state = GridState { opened: Some(old), first_frame: true, ..Default::default() };
+        assert_eq!(state.blend(1.0, old), 0.0);
+        assert!(state.animating());
+        state.presented();
+        assert!(!state.first_frame);
+        assert!(state.opened.unwrap() > old);
+        state.blend_start = 1.0;
+        state.closing = Some((0, old));
+        state.first_frame = true;
+        assert_eq!(state.blend(0.0, old), 1.0);
+        state.presented();
+        assert!(state.closing.unwrap().1 > old);
+        assert!(state.animating());
+    }
+
     #[test]
     fn morph_hits_both_real_rectangles_and_reverses_without_resetting() {
         let a=[20.0,70.0,300.0,160.0];let b=[410.0,220.0,90.0,48.0];

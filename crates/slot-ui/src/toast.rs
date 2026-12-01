@@ -222,13 +222,33 @@ impl Toast {
 
 // Common atlas cell: the visible pill itself has a content-sized width.
 // Keeping a common cell avoids layout work and texture allocations in game.
-const TOAST_W: u32 = 360;
-const TOAST_H: u32 = 26;
+const TOAST_W: u32 = 400;
+const TOAST_H: u32 = 32;
 
 pub fn toast_rect() -> (f32, f32, f32, f32) {
     let (w, h) = toast_box();
     let (w, h) = (w as f32, h as f32);
     ((out_w() as f32 - w) / 2.0, (PLATE_H - h) / 2.0, w, h)
+}
+
+/// Put the atlas inside the visible game image, including a cropped or
+/// letterboxed image. The transparent cell may be wider than its pill.
+/// Never move or resize the emulator's picture to accommodate feedback.
+pub fn toast_rect_in(game: Option<[f32; 4]>) -> (f32, f32, f32, f32) {
+    let Some([x, y, w, h]) = game else { return toast_rect() };
+    let left = x.max(0.0);
+    let top = y.max(0.0);
+    let right = (x + w).min(out_w() as f32);
+    let bottom = (y + h).min(slot_gfx::OUT_H as f32);
+    let width = right - left;
+    let height = bottom - top;
+    if width <= 0.0 || height <= 0.0 { return toast_rect(); }
+    let margin = 12.0f32.min(width * 0.04).min(height * 0.04);
+    let scale = ((width - 2.0 * margin) / TOAST_W as f32)
+        .min((height - 2.0 * margin) / TOAST_H as f32).min(1.0);
+    let w = TOAST_W as f32 * scale;
+    let h = TOAST_H as f32 * scale;
+    (left + (width-w)/2.0, top + margin, w, h)
 }
 
 pub fn toast_box() -> (u32, u32) { (TOAST_W, TOAST_H) }
@@ -261,6 +281,17 @@ pub fn toast_face(toast: Toast) -> CartFace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn toast_stays_inside_letterboxed_or_cropped_game() {
+        for [x,y,w,h] in [[100.0,40.0,240.0,300.0],[-100.0,-50.0,800.0,600.0],[40.0,80.0,300.0,200.0]] {
+            let (tx,ty,tw,th) = toast_rect_in(Some([x,y,w,h]));
+            assert!(tx >= x.max(0.0) && ty >= y.max(0.0));
+            assert!(tx+tw <= (x+w).min(out_w() as f32)+0.01);
+            assert!(ty+th <= (y+h).min(slot_gfx::OUT_H as f32)+0.01);
+            assert!(tw > 0.0 && th > 0.0);
+        }
+    }
+
     #[test]
     fn every_toast_keeps_its_atlas_cell_but_only_its_pill_is_visible() {
         for (i, t) in Toast::all().into_iter().enumerate() {

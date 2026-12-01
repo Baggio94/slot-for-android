@@ -141,12 +141,13 @@ internal class RaAchievementOverlay(
         }
     }
     private val texts = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-    private val heading = label(8.5f, accent)
-    private val title = label(12f, ink).apply {
+    private val heading = label(8f, accent).apply { letterSpacing = .05f }
+    private val title = label(11f, ink).apply {
+        letterSpacing = .05f
         setSingleLine(true)
         ellipsize = android.text.TextUtils.TruncateAt.END
     }
-    private val modeLabel = label(9.5f, accent).apply {
+    private val modeLabel = label(8.5f, accent).apply {
         setSingleLine(true)
         visibility = View.GONE
         letterSpacing = .05f
@@ -155,7 +156,7 @@ internal class RaAchievementOverlay(
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
     }
-    private val subtitle = label(9f, secondary).apply { maxLines = 1 }
+    private val subtitle = label(8.5f, secondary).apply { maxLines = 1; letterSpacing = .05f }
     private val syncMark = label(13f, secondary).apply {
         typeface = Typeface.DEFAULT
         gravity = Gravity.CENTER
@@ -199,8 +200,8 @@ internal class RaAchievementOverlay(
         gameLine.addView(modeLabel, LinearLayout.LayoutParams(-2, -2).apply {
             leftMargin = dp(8)
         })
-        texts.addView(gameLine)
-        texts.addView(subtitle)
+        texts.addView(gameLine, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(1) })
+        texts.addView(subtitle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(1) })
         card.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
         card.addView(syncMark, LinearLayout.LayoutParams(dp(22), dp(38)))
         indicatorLayer.addView(progressRow, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(4) })
@@ -452,7 +453,7 @@ internal class RaAchievementOverlay(
         )
         val otherContent = dp(5 + 7 + (if (notice.badge != null || notice.earned) 48 else 0) +
             (if (notice.earned || notice.syncSummary) 22 else 0))
-        val desired = (textPixels + otherContent).toInt()
+        val desired = (textPixels + otherContent).toInt() + dp(4)
         (card.layoutParams as? FrameLayout.LayoutParams)?.let {
             it.width = desired.coerceIn(minWidth, maxWidth)
             card.layoutParams = it
@@ -461,7 +462,7 @@ internal class RaAchievementOverlay(
                 else 0
             // Long titles ellipsize while the ON/OFFLINE MODE label remains
             // fully visible on its own single line.
-            title.maxWidth = (it.width - otherContent - modeWidth).coerceAtLeast(dp(95))
+            title.maxWidth = (it.width - otherContent - modeWidth).coerceAtLeast(1)
         }
         card.visibility = View.VISIBLE
         card.animate().cancel()

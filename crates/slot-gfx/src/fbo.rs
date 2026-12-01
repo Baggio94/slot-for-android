@@ -207,6 +207,10 @@ impl Compositor {
         self.game.game_rect()
     }
 
+    pub fn hud_game_rect(&self) -> Option<[f32; 4]> {
+        self.game.hud_game_rect()
+    }
+
     pub fn set_game_top(&mut self, top: bool) {
         self.game.set_top(top);
     }

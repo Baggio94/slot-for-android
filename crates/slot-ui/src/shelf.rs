@@ -747,8 +747,13 @@ impl Shelf {
         let ((wa, gba_a), (wb, gba_b)) =
             (self.slot_width(a), self.slot_width(a + 1));
         let (sa, sb) = (shrink(a as f32 - u), shrink((a + 1) as f32 - u));
-        let gap_of = if gba_a || gba_b { CART_W as f32 } else { wa };
-        fit() * (wa * sa / 2.0 + gap_of * (1.0 - (sa + sb) / 2.0) + wb * sb / 2.0)
+        // Keep the original resting centre-to-neighbour gap, but use it
+        // for every pair. The old gap doubled between two side carts.
+        // Average the native widths for mixed collections, so swapping a
+        // narrow and a wide cart cannot change their shared gap.
+        let reference = if gba_a || gba_b { CART_W as f32 } else { (wa + wb) / 2.0 };
+        let gap = reference * (1.0 - SIDE_SCALE) / 2.0;
+        fit() * (wa * sa / 2.0 + gap + wb * sb / 2.0)
     }
 
     fn centre(&self, slot: i32) -> f32 {
@@ -1220,6 +1225,26 @@ fn recede_alpha(face_alpha: f32) -> f32 {
 #[cfg(test)]
 mod konkr_navigation_tests {
     use super::*;
+
+    #[test]
+    fn resting_and_moving_gaps_are_uniform_for_equal_width_carts() {
+        for platform in [Platform::Gba, Platform::Pce, Platform::Gb, Platform::Nes] {
+            let shelf = Shelf::new((0..7).map(|i| {
+                let mut cart = cart(&format!("game{i}"));
+                cart.platform = platform;
+                cart
+            }).collect());
+            let native = shelf.slot_width(0).0;
+            let reference = fit() * native * (1.0 - SIDE_SCALE) / 2.0;
+            for u in [-0.75f32, 0.0, 0.4, 1.0] {
+                for a in -3..3 {
+                    let left = fit() * native * shrink(a as f32-u) / 2.0;
+                    let right = fit() * native * shrink((a+1) as f32-u) / 2.0;
+                    assert!((shelf.pitch(a,u) - left - right - reference).abs() < 0.001);
+                }
+            }
+        }
+    }
 
     fn cart(name: &str) -> Cart {
         Cart {

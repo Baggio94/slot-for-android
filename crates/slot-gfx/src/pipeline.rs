@@ -683,6 +683,15 @@ impl GamePass {
         Some([-wx / ww * cw, -wy / wh * ch, cw / ww, ch / wh])
     }
 
+    /// Picture rectangle for UI placement, also for the handheld canvas.
+    /// Keep the older game_rect contract unchanged for PokéDaisy.
+    pub fn hud_game_rect(&self) -> Option<[f32; 4]> {
+        self.game_rect().or_else(|| {
+            let [x,y,w,h] = self.area;
+            (w > 0.0 && h > 0.0).then_some([x,y,w,h])
+        })
+    }
+
     /// What the live game draws with: source rect, texture size, picture
     /// and canvas rects.
     fn live(&self) -> ([f32; 4], (u32, u32), [f32; 4], [f32; 4]) {

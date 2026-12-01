@@ -8204,6 +8204,7 @@ impl Engine {
     }
 
     fn rebuild_collections(&mut self, next: crate::organizer::Data) {
+        let previous_order = self.shelf_grid_order();
         let carts = next.racks(&self.system_carts());
         let favorite_ids = Self::recents_root().as_deref().map(crate::favorites::load).unwrap_or_default();
         for (slot, carts) in carts.into_iter().enumerate() {
@@ -8237,12 +8238,21 @@ impl Engine {
                 }
             }
         }
-        let changed = self.organization != next;
         self.organization = next;
-        if changed {
-            self.shelves_grid.reset();
-            // The currently highlighted collection might have vanished.
-            if matches!(self.overlay, ShelfOverlay::Shelves { .. }) { self.overlay = ShelfOverlay::None; }
+        let order = self.shelf_grid_order();
+        if previous_order != order {
+            // Preserve a valid open page and all no-op refresh transitions.
+            // If a tile really vanished, rebase selection rather than
+            // closing the entire page without animation.
+            if let ShelfOverlay::Shelves { rack } = self.overlay {
+                if let Some(&next) = order.iter().find(|&&r| r == rack).or_else(|| order.first()) {
+                    self.overlay = ShelfOverlay::Shelves { rack: next };
+                    if next != rack { self.shelves_grid.reset(); }
+                } else {
+                    self.overlay = ShelfOverlay::None;
+                    self.shelves_grid.reset();
+                }
+            }
         }
         if self.shelves[self.active].carts.is_empty() {
             self.active = next_nonempty_shelf(&self.shelves, self.active, 1);
@@ -9069,9 +9079,9 @@ impl Engine {
     // text, width or palette changes; retain one texture between messages.
     fn prepare_shelf_toast(&mut self) -> (f32, Option<Draw>) {
         let eligible = self.game.is_none() && !self.inserted && self.progress == 0.0
-            && matches!(self.overlay, ShelfOverlay::None)
+            && matches!(self.overlay, ShelfOverlay::None | ShelfOverlay::Core)
             && !self.external_pending && !self.lid_covered && self.lid_t == 0.0
-            && self.picker.is_none() && self.triggers.hold.is_none()
+            && !self.shelves_grid.animating() && self.triggers.hold.is_none()
             && self.triggers.ejecting.is_none()
             && self.shelves.iter().any(|s| !s.carts.is_empty())
             && !self.studio_flight_hides_cart();
@@ -9104,11 +9114,11 @@ impl Engine {
         let (title, opacity) = slot_ui::shelf_feedback_mix(elapsed, hold_ms);
         let light = self.shelf_ink().is_some();
         let tone = if light { slot_ui::FeedbackTone::ShelfLight } else { slot_ui::FeedbackTone::ShelfDark };
-        let max_w = out_w().saturating_sub(40).min(500);
+        let max_w = out_w().saturating_sub(24).min(620);
         let key = format!("{words}|{long}|{light}|{max_w}");
         if key != self.shelf_toast_key || self.shelf_toast_face.is_none() {
             let glyph = if *long { slot_ui::FeedbackGlyph::Warning } else { slot_ui::FeedbackGlyph::Info };
-            let face = slot_ui::feedback_pill_face(words, max_w, 22, tone, glyph);
+            let face = slot_ui::feedback_pill_face(words, max_w, 17, tone, glyph);
             let tex = match self.shelf_toast_face {
                 Some((tex, _, _)) => { self.gpu.update_face(tex, &face); tex }
                 None => self.gpu.create_face(&face),
@@ -9118,7 +9128,8 @@ impl Engine {
         }
         let draw = self.shelf_toast_face.filter(|_| opacity > 0.0).map(|(tex, w, h)| Draw::Tex {
             x: (out_w() as f32 - w as f32) / 2.0,
-            y: slot_ui::shelf_feedback_y(h as f32),
+            y: if self.picker.is_some() { 386.0 + (HINT_H as f32 - h as f32) / 2.0 }
+                else { slot_ui::shelf_feedback_y(h as f32) },
             w: w as f32, h: h as f32, tex, alpha: opacity,
         });
         (title, draw)
@@ -10385,6 +10396,10 @@ impl Engine {
         let positions = crate::core_legend::positions(widths);
         // A chip that can't move (a Neo Geo file's core, Splore): no Swap.
         let fixed = self.picker.is_some_and(|picker| picker.fixed());
+        let hint_alpha = self.shelf_toast.as_ref().map_or(1.0, |(_, long, at)| {
+            slot_ui::shelf_feedback_mix(at.elapsed().as_millis() as u64,
+                if *long { 3500 } else { 2000 }).0
+        });
         for (at, ((tex, w), (x, scale))) in legends.into_iter().zip(positions).enumerate() {
             if fixed && at == 1 { continue; }
             let height = HINT_H as f32 * scale;
@@ -10394,7 +10409,7 @@ impl Engine {
                 w: w as f32 * scale,
                 h: height,
                 tex,
-                alpha: lift,
+                alpha: lift * hint_alpha,
             });
         }
     }
@@ -10518,7 +10533,7 @@ impl Engine {
         let unpaused = self.game.is_some() && matches!(self.overlay, ShelfOverlay::None)
             && self.polaroids.is_none() && !self.exiting_screen && !self.lid_covered;
         GAME_UNPAUSED.store(unpaused, Ordering::Release);
-        if self.game.is_some() || self.inserted || !matches!(self.overlay, ShelfOverlay::None) {
+        if self.game.is_some() || self.inserted || !matches!(self.overlay, ShelfOverlay::None | ShelfOverlay::Core) {
             SHELF_TOAST_ALLOWED.store(false, Ordering::Release);
             self.shelf_toast = None;
         }
@@ -11481,7 +11496,7 @@ impl Engine {
             }
             commands.extend_from_slice(&footer_draws);
             commands.append(&mut low_battery);
-            self.hud.draw(self.born.elapsed().as_millis() as u64, &mut commands);
+            self.hud.draw_in(self.born.elapsed().as_millis() as u64, self.gpu.hud_game_rect(), &mut commands);
             frame_phases.submit_build_us = build_started.elapsed().as_micros() as u64;
             let draw_started = Instant::now();
             self.gpu.draw_list(&commands);
@@ -11559,7 +11574,7 @@ impl Engine {
         self.prepare_visible();
         self.prepare_shelves_grid();
         let carousel_visible = !self.inserted && self.progress == 0.0
-            && matches!(self.overlay, ShelfOverlay::None);
+            && matches!(self.overlay, ShelfOverlay::None) && !self.shelves_grid.animating();
         self.shelves[self.active].begin_visible_arrivals(carousel_visible);
         crate::frame_watch::part(crate::frame_watch::PART_UPLOAD, upload_at.elapsed());
         self.start_waiting_picker();
@@ -11755,7 +11770,9 @@ impl Engine {
                     slot_ui::draw_slot_title_scrolled(self.selected_title_face,alpha,title_shift,&mut commands);
                 }
                 if shelf_ink.is_some() { commands.push(Draw::Ink(None)); }
-                if let Some(draw) = feedback_draw { commands.push(draw); }
+                if self.picker.is_none() {
+                    if let Some(draw) = feedback_draw { commands.push(draw); }
+                }
                 commands.append(&mut studio_return);
             }
         } else {
@@ -11863,6 +11880,9 @@ impl Engine {
         self.draw_overlay_with_row(&mut commands,(self.lid_t==0.0 && self.progress==0.0 && self.picker.is_none()
             && press_lift==0.0 && !flight_hides && missing_mix==0.0
             && self.refusal.is_none() && ejecting_stem.is_none()).then_some(lid_row.clone()));
+        if self.picker.is_some() {
+            if let Some(draw) = feedback_draw { commands.push(draw); }
+        }
         crate::frame_watch::span(crate::frame_watch::SPAN_OVERLAY, overlay_at.elapsed());
         let chrome_at = Instant::now();
         self.draw_menu_task_pill(&mut commands);
@@ -11955,6 +11975,7 @@ impl Engine {
             && !self.awaiting_game && !self.external_pending
             && self.progress <= 0.0
             && matches!(self.overlay, ShelfOverlay::None)
+            && !self.shelves_grid.animating()
             && !status_has_bar(self.shelf_status) // scan and download progress stay animated
             && self.last_cart_navigation.elapsed() >= Duration::from_millis(3200)
             && self.menu_opened.elapsed() >= Duration::from_millis(1200)

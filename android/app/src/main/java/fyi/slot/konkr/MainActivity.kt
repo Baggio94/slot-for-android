@@ -4223,8 +4223,8 @@ class MainActivity : Activity() {
         }
         nativeSetShareSaves(enabled)
         SlotToast.makeText(this,
-            if (enabled) "mGBA, gpSP and Gambatte share saves."
-            else "Each core now keeps its own saves.",
+            if (enabled) "Compatible cores share saves."
+            else "Each core keeps its own saves.",
             Toast.LENGTH_LONG).show()
     }
 

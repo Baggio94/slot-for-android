@@ -52,7 +52,7 @@ internal object SlotToast {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 if (raCompact) setPadding(dp(11), dp(6), dp(13), dp(6))
-                else setPadding(dp(14), dp(6), dp(14), dp(6))
+                else setPadding(dp(14), dp(4), dp(14), dp(4))
                 this.background = background
                 elevation = 0f
             }
@@ -94,7 +94,8 @@ internal object SlotToast {
                 if (raCompact) {
                     setGravity(Gravity.TOP or Gravity.START, dp(16), dp(16))
                 } else {
-                    setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, dp(60))
+                    setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0,
+                        (context.resources.displayMetrics.heightPixels * .085f).toInt().coerceAtLeast(dp(24)))
                 }
                 view = row
             }
