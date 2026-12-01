@@ -87,9 +87,12 @@ fn export_integrated_shadow_modes() {
     slot_ui::density::set_scale(1.0);
     slot_gfx::set_canvas_for_panel((720,720));
     let focus_gb = std::env::var("SHADOW_PREVIEW_FOCUS").is_ok_and(|value| value == "gb");
-    for scene in scenes.into_iter().filter(|s| !focus_gb || matches!(s.platform, Platform::Gb | Platform::Gbc)) {
-        // Square logical canvas like the RG Rotate in the issue.
-        slot_gfx::set_canvas_for_panel((720,720));
+    for (panel,density,prefix) in [((720,720),1.0,""),((960,640),4.0/3.0,"kpa-")] {
+      slot_ui::density::set_scale(density);
+      for scene in scenes.iter().filter(|s| !focus_gb || matches!(s.platform, Platform::Gb | Platform::Gbc))
+          .filter(|s| prefix.is_empty() || matches!(s.platform,Platform::Gba|Platform::Snes|Platform::Gbc)) {
+        // The second pass exercises the KPA's 3:2 panel and native density.
+        slot_gfx::set_canvas_for_panel(panel);
         let mut gpu = Compositor::new(&surface).unwrap();
         let (w,h) = (out_w(),OUT_H);
         let wallpaper = slot_ui::mosaic::mosaic(scene.shelf,scene.theme,
@@ -139,6 +142,12 @@ fn export_integrated_shadow_modes() {
                 let ground = Draw::Rect{x:0.0,y:0.0,w:w as f32,h:h as f32,colour:[0.36,0.40,0.48,1.0]};
                 let shadow = if turn == 0.0 { handle.draw(100.0+offset,100.0,140.0,120.0,0.8) }
                     else { handle.draw_turned(100.0+offset,100.0,140.0,120.0,0.8,turn) };
+                if handle.contour_locked() {
+                    assert_eq!(shadow, if turn == 0.0 {
+                        handle.shifted(0.1).draw(100.0+offset,100.0,140.0,120.0,0.8)
+                    } else { handle.shifted(0.1).draw_turned(100.0+offset,100.0,140.0,120.0,0.8,turn) },
+                        "clear-shell contour must not detach during lift");
+                }
                 gpu.begin_frame();
                 gpu.draw_list(&[ground,shadow]);
                 let plain=gpu.read_frame();
@@ -168,7 +177,7 @@ fn export_integrated_shadow_modes() {
             gpu.begin_frame();
             gpu.draw_list(&list);
             let actual=gpu.read_frame();
-            png(&dir.join(format!("{}-{}.png",scene.name,name)),w,h,&actual);
+            png(&dir.join(format!("{prefix}{}-{}.png",scene.name,name)),w,h,&actual);
             // Independently assemble the historical draw order and compare RGB.
             let mut expected=Vec::new();
             slot_ui::draw_ground_tinted(Some(wall),0.0,&mut expected);
@@ -198,7 +207,35 @@ fn export_integrated_shadow_modes() {
             let end=start+w as usize*4;
             for capture in &captures { combined.extend_from_slice(&capture[start..end]); }
         }
-        png(&dir.join(format!("{}-off-soft-medium-strong.png",scene.name)),w*4,h,&combined);
-        println!("{}: production shelf modes match their reference generators (clear shells protected)",scene.name);
+        png(&dir.join(format!("{prefix}{}-off-soft-medium-strong.png",scene.name)),w*4,h,&combined);
+        println!("{prefix}{}: production shelf modes match their reference generators (clear shells protected)",scene.name);
+        // Recreate the actual fractional cart poses in motion, comparing
+        // every shadow level against OFF at the same pose and palette.
+        for position in [0.0,0.37,0.71] {
+            shelf.scroll=shelf.scroll_target()+position;
+            for ink in [None,Some(slot_gfx::InkMap{paper:[0.85;3],ink:[0.25;3]})] {
+                let mut baseline: Option<Vec<u8>>=None;
+                for level in 0..=3 {
+                    shelf.set_cart_shadow_level(level);
+                    let mut list=Vec::new();
+                    slot_ui::draw_ground_tinted(Some(wall),0.0,&mut list);
+                    list.push(Draw::Ink(ink));
+                    shelf.draw_row(None,0.0,0.0,1.0,&mut list);
+                    list.push(Draw::Ink(None));
+                    gpu.begin_frame();
+                    gpu.draw_list(&list);
+                    let frame=gpu.read_frame();
+                    if let Some(off)=&baseline {
+                        for (i,(a,b)) in off.chunks_exact(4).zip(frame.chunks_exact(4)).enumerate() {
+                            assert!((0..3).all(|ch| b[ch]<=a[ch].saturating_add(1)),
+                                "{prefix}{} mode {level} pos {position} brightens pixel {i}",scene.name);
+                        }
+                    } else { baseline=Some(frame); }
+                }
+            }
+        }
+      }
     }
+    slot_ui::density::set_scale(1.0);
+    slot_gfx::set_canvas_for_panel((720,720));
 }
