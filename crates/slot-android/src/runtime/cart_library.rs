@@ -509,6 +509,11 @@ impl Engine {
                 });
             }
             let chosen = i == library.cursor;
+            if !library.confirm {
+                let t=library.grown_at.map_or(1.0,|at|slot_ui::ease((at.elapsed().as_secs_f32()/GROW_S).clamp(0.0,1.0)));
+                let focus=grid_focus_weight(chosen,library.shrinking==Some((library.system,i)),t);
+                self.draw_grid_focus(out,[ix,iy,dw,dh],[cx,cy,g.cell_w,name_y-cy],focus*fade);
+            }
             let (lines, scale) = self.library_name_lines(&g, cy, shown, cart, chosen);
             self.draw_caption(out, &lines, cx + g.cell_w / 2.0, g.cell_w - 14.0, name_y, scale,
                 if chosen { fade } else { 0.7 * fade }, (usize::MAX - 4, i));
@@ -712,5 +717,54 @@ mod tests {
         // One letter only: nowhere to go.
         let one = shelf(&["Alpha", "Asteroids"]);
         assert_eq!(letter_target(&one.iter().collect::<Vec<_>>(), 1, 1), 1);
+    }
+}
+
+
+/// The same unobtrusive animated four-corner cursor in both libraries.
+pub(super) fn grid_focus_weight(chosen:bool,shrinking:bool,t:f32)->f32 {
+    if chosen {0.35+0.65*t.clamp(0.0,1.0)}
+    else if shrinking {(1.0-t.clamp(0.0,1.0))*0.65}
+    else {0.0}
+}
+
+fn focus_segments(cart:[f32;4],cell:[f32;4])->[[f32;4];8] {
+    let [x,y,w,h]=cart;
+    let [cx,cy,cw,ch]=cell;
+    let l=(x-4.0).max(cx+1.0);
+    let r=(x+w+4.0).min(cx+cw-1.0).max(l+1.0);
+    let t=(y-4.0).max(cy-2.0);
+    let b=(y+h+4.0).min(cy+ch-1.0).max(t+1.0);
+    let len=((r-l).min(b-t)*0.13).clamp(3.0,11.0);
+    let stroke=1.5;
+    [[l,t,len,stroke],[l,t,stroke,len],
+     [r-len,t,len,stroke],[r-stroke,t,stroke,len],
+     [l,b-stroke,len,stroke],[l,b-len,stroke,len],
+     [r-len,b-stroke,len,stroke],[r-stroke,b-len,stroke,len]]
+}
+
+impl Engine {
+    pub(super) fn draw_grid_focus(&self,out:&mut Vec<Draw>,cart:[f32;4],cell:[f32;4],alpha:f32) {
+        if alpha<=0.001{return;}
+        let rgb=self.menu_ink().map_or([0.95,0.95,0.97],|ink|ink.ink);
+        self.without_ink(out,|out| {
+            for [x,y,w,h] in focus_segments(cart,cell) {
+                out.push(Draw::Rect{x,y,w,h,colour:[rgb[0],rgb[1],rgb[2],0.92*alpha]});
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+    #[test]
+    fn cursor_corners_stay_inside_the_cell_and_crossfade() {
+        for [x,y,w,h] in focus_segments([1.0,5.0,100.0,90.0],[0.0,0.0,100.0,100.0]) {
+            assert!(x>=0.0 && y>=-2.0 && x+w<=100.0 && y+h<=100.0);
+        }
+        assert_eq!(grid_focus_weight(true,false,1.0),1.0);
+        assert_eq!(grid_focus_weight(false,true,1.0),0.0);
+        assert_eq!(grid_focus_weight(false,false,0.0),0.0);
     }
 }

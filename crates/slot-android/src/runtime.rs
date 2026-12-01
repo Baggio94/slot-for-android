@@ -833,6 +833,19 @@ const SYSTEM_ORDER: [Platform; 15] = [
     Platform::NeoGeo, Platform::Pce,
 ];
 const SYSTEM_TITLES: [usize; 15] = [91, 92, 93, 121, 122, 123, 157, 158, 159, 160, 161, 162, 180, 182, 183];
+
+fn populated_systems(nonempty:impl Fn(usize)->bool)->Vec<Platform> {
+    SYSTEM_ORDER.into_iter().filter(|p|nonempty(*p as usize)
+        || (*p==Platform::Gba&&nonempty(VIDEO_RACK))).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn populated_systems_ignore_special_racks_and_include_gba_video() {
+    assert_eq!(populated_systems(|_|false),Vec::<Platform>::new());
+    assert_eq!(populated_systems(|r|r==VIDEO_RACK||r==Platform::NeoGeo as usize||r==FAVORITES_RACK),
+        vec![Platform::Gba,Platform::NeoGeo]);
+}
 // Special racks follow the supported platforms, not hard-coded GB-era indices.
 const RECENTS_RACK: usize = Platform::ALL.len();
 const FAVORITES_RACK: usize = RECENTS_RACK + 1;
@@ -5603,13 +5616,15 @@ impl Engine {
                             },
                             ShelfOverlay::ScreenSettings { row } => match code {
                                 19 | 20 | 102 | 103 => self.overlay = ShelfOverlay::ScreenSettings {
-                                    row: move_menu_row(row, code, SYSTEM_ORDER.len(), self.menu_repeat_dispatch),
+                                    row: move_menu_row(row.min(self.shelf_systems().len().saturating_sub(1)), code,
+                                        self.shelf_systems().len(), self.menu_repeat_dispatch),
                                 },
                                 96 => {
-                                    self.load_default_cores();
-                                    self.overlay=ShelfOverlay::ScreenSystemSettings {
-                                        platform:Self::screen_submenu_platform(row),row:0,
-                                    };
+                                    let systems=self.shelf_systems();
+                                    if let Some(&platform)=systems.get(row.min(systems.len().saturating_sub(1))) {
+                                        self.load_default_cores();
+                                        self.overlay=ShelfOverlay::ScreenSystemSettings {platform,row:0};
+                                    }
                                 },
                                 97 => self.overlay = ShelfOverlay::Settings { row: 1 },
                                 108 => self.overlay = ShelfOverlay::None,
@@ -5626,7 +5641,7 @@ impl Engine {
                                     self.change_setting(key,code!=21);
                                 },
                                 97 => self.overlay=ShelfOverlay::ScreenSettings {
-                                    row:SYSTEM_ORDER.iter().position(|p| *p==platform).unwrap_or(0),
+                                    row:self.shelf_systems().iter().position(|p|*p==platform).unwrap_or(0),
                                 },
                                 108 => self.overlay=ShelfOverlay::None,
                                 _=>{}
@@ -7501,6 +7516,12 @@ impl Engine {
     }
     fn screen_submenu_platform(row:usize)->Platform {
         SYSTEM_ORDER.get(row).copied().unwrap_or(Platform::Gb)
+    }
+
+    /// Keep persisted per-system settings untouched. This is only the
+    /// menu's list of systems which currently have a populated shelf.
+    fn shelf_systems(&self)->Vec<Platform> {
+        populated_systems(|rack|self.shelves.get(rack).is_some_and(|s|!s.carts.is_empty()))
     }
 
     fn pause_screen_rows(&self) -> &'static [usize] {
@@ -9839,7 +9860,8 @@ impl Engine {
                 });
             }
             ShelfOverlay::ScreenSettings { row } => {
-                self.draw_original_style_menu(117, &SYSTEM_TITLES, row, out);
+                let rows:Vec<usize>=self.shelf_systems().into_iter().map(Self::screen_title).collect();
+                self.draw_original_style_menu(117,&rows,row.min(rows.len().saturating_sub(1)),out);
             }
             ShelfOverlay::ScreenSystemSettings {platform,row} => {
                 let rows=Self::system_page_rows(platform);
@@ -10529,7 +10551,10 @@ impl Engine {
             ShelfOverlay::EmulationSettings { row } => (8u8, row, 3usize),
             ShelfOverlay::PauseEmulationSettings { row } =>
                 (9u8, row, self.pause_emulation_rows().len()),
-            ShelfOverlay::ScreenSettings { row } => (5u8, row, SYSTEM_ORDER.len()),
+            ShelfOverlay::ScreenSettings { row } => {
+                let count=self.shelf_systems().len();
+                (5u8,row.min(count.saturating_sub(1)),count)
+            },
             ShelfOverlay::ScreenSystemSettings { platform,row } =>
                 (16u8,row,Self::system_page_rows(platform).len()),
             ShelfOverlay::GameplaySettings { row } => (6u8, row, GAMEPLAY_KEYS.len()),

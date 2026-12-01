@@ -796,6 +796,11 @@ impl Engine {
                 });
             }
             let chosen = i == page.cursor;
+            if page.info.is_none() {
+                let t=page.grown_at.map_or(1.0,|at|slot_ui::ease((at.elapsed().as_secs_f32()/GROW_S).clamp(0.0,1.0)));
+                let focus=cart_library::grid_focus_weight(chosen,page.shrinking==Some((page.system,i)),t);
+                self.draw_grid_focus(out,[ix,iy,dw,dh],[cx,cy,g.cell_w,name_y-cy],focus*fade);
+            }
             let (lines, scale) = caption_lines(&slot_ui::label_text(cart), g.cell_w - 14.0, NAME_SCALE, 2, chosen);
             self.draw_caption(out, &lines, cx + g.cell_w / 2.0, g.cell_w - 14.0, name_y, scale,
                 if chosen { fade } else { 0.7 * fade }, (usize::MAX - 2, i));
