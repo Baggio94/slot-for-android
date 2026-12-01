@@ -258,6 +258,8 @@ static MESSAGE: Mutex<Option<String>> = Mutex::new(None);
 // and forwards bounded, sanitized user-facing notices to Android's main thread.
 static RA_NOTICES: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 static RA_STATUS: Mutex<Option<String>> = Mutex::new(None);
+static RA_INDICATORS: Mutex<Option<String>> = Mutex::new(None);
+static RA_SURFACE_VISIBLE: AtomicBool = AtomicBool::new(false);
 // F10: do not allocate, stringify and lock a new RA JSON status on every
 // 60/120Hz GL draw. Only publish on actual status/progress changes.
 static RA_STATUS_KEY: AtomicU64 = AtomicU64::new(u64::MAX);
@@ -10281,6 +10283,9 @@ impl Engine {
         let unpaused = self.game.is_some() && matches!(self.overlay, ShelfOverlay::None)
             && self.polaroids.is_none() && !self.exiting_screen && !self.lid_covered;
         GAME_UNPAUSED.store(unpaused, Ordering::Release);
+        RA_SURFACE_VISIBLE.store(unpaused || (self.game.is_none() && !self.inserted
+            && !self.exiting_screen && !self.lid_covered && self.progress == 0.0
+            && matches!(self.overlay, ShelfOverlay::None | ShelfOverlay::Shelves { .. })), Ordering::Release);
         let home_link = self.game.as_ref().is_some_and(|game|
             game.linked() && game.home_netplay());
         HOME_NETPLAY_ACTIVE.store(home_link, Ordering::Release);
@@ -10333,14 +10338,25 @@ impl Engine {
                 }).to_string();
                 *RA_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(snapshot);
             }
+            if let Some(snapshot) = service.take_indicators() {
+                if let Ok(payload) = serde_json::to_string(&snapshot) {
+                    *RA_INDICATORS.lock().unwrap_or_else(|e| e.into_inner()) = Some(payload);
+                }
+            }
             // Bound per-frame overhead and pending Android UI messages.
             for _ in 0..4 {
                 let Some(notice) = service.take_notice() else { break };
-                let payload = ra_notice_payload(
-                    &notice.title, &notice.detail,
-                    notice.kind == slot_achievements::NoticeKind::Earned,
-                    notice.badge.as_deref(),
-                );
+                let payload = if let slot_achievements::NoticeKind::Synced { id, deferred } = notice.kind {
+                    serde_json::json!({"ack": id, "deferred": deferred}).to_string()
+                } else {
+                    let mut value: serde_json::Value = serde_json::from_str(&ra_notice_payload(
+                        &notice.title, &notice.detail,
+                        notice.kind == slot_achievements::NoticeKind::Earned,
+                        notice.badge.as_deref(),
+                    )).unwrap_or_default();
+                    if let Some(id) = notice.award_id { value["awardId"] = serde_json::json!(id); }
+                    value.to_string()
+                };
                 let mut queue = RA_NOTICES.lock().unwrap_or_else(|e| e.into_inner());
                 queue_ra_notice(&mut queue, payload);
             }

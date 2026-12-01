@@ -1,5 +1,16 @@
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::ptr::NonNull;
+use std::time::{Duration, Instant};
+
+#[repr(C)]
+#[derive(Default)]
+struct RawIndicators {
+    challenge_count: u32,
+    challenges: [u32; 6],
+    progress_id: u32,
+    progress: [u8; 32],
+    valid: u32,
+}
 
 unsafe extern "C" {
     fn rc_runtime_alloc() -> *mut c_void;
@@ -29,6 +40,7 @@ unsafe extern "C" {
         capacity: usize,
         presence: *mut c_char,
         presence_size: usize,
+        indicators: *mut RawIndicators,
     ) -> usize;
 }
 
@@ -37,6 +49,8 @@ pub(crate) struct Runtime {
     earned: Vec<u32>,
     presence: [u8; 1024],
     script: String,
+    indicators: RawIndicators,
+    progress: Option<(u32, String, Instant)>,
 }
 
 impl Runtime {
@@ -46,6 +60,8 @@ impl Runtime {
             earned: Vec::new(),
             presence: [0; 1024],
             script: String::new(),
+            indicators: RawIndicators::default(),
+            progress: None,
         })
     }
 
@@ -112,12 +128,30 @@ impl Runtime {
         unsafe {
             rc_runtime_deactivate_achievement(self.ptr.as_ptr(), id);
         }
+        for item in &mut self.indicators.challenges {
+            if *item == id { *item = 0; }
+        }
+        if self.progress.as_ref().is_some_and(|p| p.0 == id) { self.progress = None; }
+    }
+
+    pub fn clear_indicators(&mut self) {
+        self.indicators = RawIndicators::default();
+        self.progress = None;
     }
 
     pub fn reset(&mut self) {
-        unsafe {
-            rc_runtime_reset(self.ptr.as_ptr());
-        }
+        unsafe { rc_runtime_reset(self.ptr.as_ptr()); }
+        self.clear_indicators();
+    }
+
+    pub fn challenges(&self) -> impl Iterator<Item = u32> + '_ {
+        self.indicators.challenges[..(self.indicators.challenge_count as usize).min(6)]
+            .iter().copied().filter(|id| *id != 0)
+    }
+
+    pub fn measured(&self) -> Option<(u32, &str)> {
+        self.progress.as_ref().filter(|p| p.2.elapsed() < Duration::from_secs(2))
+            .map(|p| (p.0, p.1.as_str()))
     }
 
     pub fn frame(&mut self, ram: &[u8], valid: &[usize; 3], console: u32) -> &[u32] {
@@ -138,8 +172,22 @@ impl Runtime {
                 self.earned.len(),
                 self.presence.as_mut_ptr().cast(),
                 self.presence.len(),
+                &mut self.indicators,
             )
         };
+        if self.indicators.valid == 0 {
+            self.clear_indicators();
+        } else if self.indicators.progress_id != 0 {
+            let end = self.indicators.progress.iter().position(|&b| b == 0).unwrap_or(32);
+            if let Ok(value) = std::str::from_utf8(&self.indicators.progress[..end]) {
+                if !value.is_empty() {
+                    let id = self.indicators.progress_id;
+                    if !self.progress.as_ref().is_some_and(|p| p.0 == id && p.1 == value && p.2.elapsed() < Duration::from_secs(2)) {
+                        self.progress = Some((id, value.to_owned(), Instant::now()));
+                    }
+                }
+            }
+        }
         &self.earned[..count]
     }
 }

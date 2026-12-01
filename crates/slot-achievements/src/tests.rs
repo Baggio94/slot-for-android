@@ -761,6 +761,39 @@ fn frame(sequence: u64, timeline: u64, value: u8) -> Frame {
 }
 
 #[test]
+fn measured_progress_is_formatted_by_rcheevos() {
+    let mut runtime = runtime::Runtime::new().unwrap();
+    assert!(runtime.activate(7, "M:0xH000000=10"));
+    let mut ram = vec![0; RAM_SIZE + COVERAGE_SIZE];
+    let valid = [0x8000, 0x40000, 0];
+    assert!(runtime.frame(&ram, &valid, 5).is_empty());
+    ram[0] = 3;
+    assert!(runtime.frame(&ram, &valid, 5).is_empty());
+    ram[0] = 7;
+    assert!(runtime.frame(&ram, &valid, 5).is_empty());
+    assert_eq!(runtime.measured(), Some((7, "7/10")));
+    runtime.reset();
+    assert!(runtime.measured().is_none());
+}
+
+#[test]
+fn indicators_clear_on_reset_and_deactivation_without_awarding() {
+    let mut runtime = runtime::Runtime::new().unwrap();
+    assert!(runtime.activate(7, "0xH000000=1_T:0xH000001=1"));
+    let mut ram = vec![0; RAM_SIZE + COVERAGE_SIZE];
+    let valid = [0x8000, 0x40000, 0];
+    assert!(runtime.frame(&ram, &valid, 5).is_empty());
+    ram[0] = 1;
+    assert!(runtime.frame(&ram, &valid, 5).is_empty());
+    assert_eq!(runtime.challenges().collect::<Vec<_>>(), vec![7]);
+    runtime.reset();
+    assert!(runtime.challenges().next().is_none());
+    assert!(runtime.measured().is_none());
+    runtime.deactivate(7);
+    assert!(runtime.challenges().next().is_none());
+}
+
+#[test]
 fn dropped_frames_and_rewinds_reset_partial_hit_counts() {
     for timeline in [0, 1] {
         let root = tempfile::tempdir().unwrap();

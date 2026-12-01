@@ -1,6 +1,9 @@
 package fyi.slot.konkr
 
 import android.app.Activity
+import android.content.Context
+import android.os.SystemClock
+import org.json.JSONObject
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -28,6 +31,16 @@ import java.util.concurrent.Executors
  * cached achievement badge art, no SYSTEM_ALERT_WINDOW permission and no
  * changes to the EGL surface, input, emulation or award synchronisation.
  */
+internal object RaIndicatorPrefs {
+    private const val FILE = "slot-ra-indicators"
+    fun enabled(context: Context, key: String) =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(key, true)
+    fun toggle(context: Context, key: String) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+            .putBoolean(key, !enabled(context, key)).apply()
+    }
+}
+
 internal class RaAchievementOverlay(
     private val activity: Activity,
     parent: FrameLayout,
@@ -41,6 +54,10 @@ internal class RaAchievementOverlay(
         // For the launch notice, true/false is the Android-validated internet
         // snapshot, independent of whether RA data came from the local cache.
         val onlineMode: Boolean? = null,
+        val awardId: Long = 0L,
+        val offlineEarned: Boolean = false,
+        val syncSummary: Boolean = false,
+        val syncedCount: Int = 0,
     )
 
     private val handler = Handler(Looper.getMainLooper())
@@ -52,6 +69,19 @@ internal class RaAchievementOverlay(
     private var currentNotice: Notice? = null
     private var destroyed = false
     private var serial = 0
+    private val acknowledged = LinkedHashSet<Long>()
+    private val offlineEarned = LinkedHashSet<Long>()
+    private var deferredCount = 0
+    private var deferredAt = 0L
+    private var syncSurfaceVisible = false
+    private var gameplayVisible = false
+    private var lastProgress: Indicator? = null
+    private var challengeItems = emptyList<Indicator>()
+    private val indicatorLoader = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "slot-ra-indicators").apply { priority = Thread.MIN_PRIORITY }
+    }
+    private val indicatorCache = android.util.LruCache<String, Bitmap>(24)
+    private data class Indicator(val id: Long, val path: String, val text: String)
     private val ink = SlotUi.ink
     private val secondary = SlotUi.muted
     private val accent = SlotUi.accent
@@ -64,7 +94,7 @@ internal class RaAchievementOverlay(
     private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(126, 122, 132)
         style = Paint.Style.STROKE
-        strokeWidth = dp(2).toFloat()
+        strokeWidth = dp(1).toFloat()
     }
     private val card = object : LinearLayout(activity) {
         override fun onDrawForeground(canvas: Canvas) {
@@ -80,14 +110,14 @@ internal class RaAchievementOverlay(
     }.apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(12), dp(9), dp(14), dp(9))
+        setPadding(dp(5), 0, dp(7), 0)
         background = GradientDrawable().apply {
             // 92% opaque: subtly reveal gameplay under the popup, without
             // fading the achievement badge, text or crisp foreground border.
             setColor(Color.argb(235, 23, 22, 25))
-            cornerRadius = dp(4).toFloat()
+            cornerRadius = dp(6).toFloat()
         }
-        elevation = dp(3).toFloat()
+        elevation = 0f
         isClickable = false
         isFocusable = false
         visibility = View.GONE
@@ -111,8 +141,8 @@ internal class RaAchievementOverlay(
         }
     }
     private val texts = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-    private val heading = label(10f, accent)
-    private val title = label(14.2f, ink).apply {
+    private val heading = label(8.5f, accent)
+    private val title = label(12f, ink).apply {
         setSingleLine(true)
         ellipsize = android.text.TextUtils.TruncateAt.END
     }
@@ -125,14 +155,42 @@ internal class RaAchievementOverlay(
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
     }
-    private val subtitle = label(10.5f, secondary).apply { maxLines = 2 }
+    private val subtitle = label(9f, secondary).apply { maxLines = 1 }
+    private val syncMark = label(13f, secondary).apply {
+        typeface = Typeface.DEFAULT
+        gravity = Gravity.CENTER
+        visibility = View.GONE
+    }
+    private val indicatorLayer = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.END
+        visibility = View.GONE
+        isClickable = false
+        isFocusable = false
+    }
+    private val progressRow = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        visibility = View.GONE
+        setPadding(dp(2), dp(2), dp(7), dp(2))
+        background = GradientDrawable().apply {
+            setColor(Color.argb(220, 23, 22, 25))
+            cornerRadius = dp(6).toFloat()
+        }
+    }
+    private val progressText = label(12f, ink)
+    private val challengeRow = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.END
+        visibility = View.GONE
+    }
 
     init {
-        card.addView(badge, LinearLayout.LayoutParams(dp(46), dp(46)).apply {
-            rightMargin = dp(11)
+        card.addView(badge, LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+            rightMargin = dp(6)
         })
-        card.addView(badgeFallback, LinearLayout.LayoutParams(dp(46), dp(46)).apply {
-            rightMargin = dp(11)
+        card.addView(badgeFallback, LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+            rightMargin = dp(6)
         })
         texts.addView(heading)
         // WRAP_CONTENT keeps the mode directly after SHORT titles even when
@@ -144,6 +202,13 @@ internal class RaAchievementOverlay(
         texts.addView(gameLine)
         texts.addView(subtitle)
         card.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+        card.addView(syncMark, LinearLayout.LayoutParams(dp(22), dp(38)))
+        indicatorLayer.addView(progressRow, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(4) })
+        indicatorLayer.addView(challengeRow, LinearLayout.LayoutParams(-2, -2))
+        parent.addView(indicatorLayer, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
+            rightMargin = dp(10)
+            bottomMargin = dp(10)
+        })
         parent.addView(card, FrameLayout.LayoutParams(dp(358), -2, Gravity.TOP or Gravity.START).apply {
             leftMargin = dp(15)
             topMargin = dp(14)
@@ -161,9 +226,158 @@ internal class RaAchievementOverlay(
         ellipsize = android.text.TextUtils.TruncateAt.END
     }
 
+    private fun indicatorBadge(item: Indicator): FrameLayout {
+        val frame = FrameLayout(activity).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.argb(220, 23, 22, 25))
+                cornerRadius = dp(4).toFloat()
+            }
+        }
+        val fallback = label(13f, accent).apply {
+            typeface = Typeface.DEFAULT
+            text = "★"
+            gravity = Gravity.CENTER
+        }
+        frame.addView(fallback, FrameLayout.LayoutParams(-1, -1))
+        val image = ImageView(activity).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+        frame.addView(image, FrameLayout.LayoutParams(-1, -1))
+        if (item.path.isNotBlank()) {
+            indicatorCache.get(item.path)?.let {
+                image.setImageBitmap(it)
+                fallback.visibility = View.GONE
+            } ?: indicatorLoader.execute {
+                var bitmap: Bitmap? = null
+                for (attempt in 0 until 3) {
+                    if (Thread.currentThread().isInterrupted || destroyed) break
+                    bitmap = loadValidatedBadge(item.path)
+                    if (bitmap != null) break
+                    if (attempt < 2) try { Thread.sleep(150L) }
+                    catch (_: InterruptedException) { break }
+                }
+                bitmap?.let { loaded ->
+                    indicatorCache.put(item.path, loaded)
+                    handler.post {
+                        if (!destroyed && frame.isAttachedToWindow) {
+                            image.setImageBitmap(loaded)
+                            fallback.visibility = View.GONE
+                        }
+                    }
+                }
+            }
+        }
+        return frame
+    }
+
+    private fun updateIndicatorVisibility() {
+        val progress = gameplayVisible && lastProgress != null &&
+            RaIndicatorPrefs.enabled(activity, "progress")
+        val challenges = gameplayVisible && challengeItems.isNotEmpty() &&
+            RaIndicatorPrefs.enabled(activity, "challenges")
+        progressRow.visibility = if (progress) View.VISIBLE else View.GONE
+        challengeRow.visibility = if (challenges) View.VISIBLE else View.GONE
+        indicatorLayer.visibility = if (progress || challenges) View.VISIBLE else View.GONE
+    }
+
+    fun setGameplayVisible(visible: Boolean) {
+        gameplayVisible = visible
+        updateIndicatorVisibility()
+    }
+
+    fun clearIndicators() {
+        lastProgress = null
+        challengeItems = emptyList()
+        progressRow.removeAllViews()
+        challengeRow.removeAllViews()
+        updateIndicatorVisibility()
+    }
+
+    fun indicators(raw: String, gameActive: Boolean) {
+        if (destroyed || !gameActive) return
+        try {
+            val value = JSONObject(raw)
+            fun item(obj: JSONObject): Indicator = Indicator(
+                obj.optLong("id"), obj.optString("badge").takeUnless { it == "null" }.orEmpty(),
+                obj.optString("text").take(32))
+            val progress = value.optJSONObject("progress")?.let { item(it) }
+            if (progress != lastProgress) {
+                if (progress?.id != lastProgress?.id || progress?.path != lastProgress?.path) {
+                    progressRow.removeAllViews()
+                    progress?.let {
+                        progressRow.addView(indicatorBadge(it), LinearLayout.LayoutParams(dp(26), dp(26)))
+                        progressRow.addView(progressText, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+                    }
+                }
+                lastProgress = progress
+                progressText.text = progress?.text.orEmpty()
+            }
+            val items = value.optJSONArray("challenges")?.let { array ->
+                (0 until minOf(array.length(), 6)).mapNotNull { array.optJSONObject(it)?.let { obj -> item(obj) } }
+            }.orEmpty()
+            if (items != challengeItems) {
+                challengeItems = items
+                challengeRow.removeAllViews()
+                for (challenge in items) {
+                    challengeRow.addView(indicatorBadge(challenge), LinearLayout.LayoutParams(dp(26), dp(26)).apply {
+                        leftMargin = dp(3)
+                    })
+                }
+            }
+            updateIndicatorVisibility()
+        } catch (_: Exception) { clearIndicators() }
+    }
+
+    private fun updateSyncMark(notice: Notice) {
+        if (!notice.earned && !notice.syncSummary) {
+            syncMark.visibility = View.GONE
+            return
+        }
+        syncMark.visibility = View.VISIBLE
+        val synced = notice.syncSummary || notice.awardId in acknowledged
+        syncMark.text = if (synced) "✓" else if (notice.offlineEarned) "◷" else "↻"
+        syncMark.contentDescription = if (synced) "Synced" else "Sync pending"
+        syncMark.setTextColor(if (synced) Color.rgb(147, 205, 162) else secondary)
+    }
+
+    fun acknowledge(id: Long, deferred: Boolean) {
+        if (id <= 0L || !acknowledged.add(id)) return
+        while (acknowledged.size > 256) acknowledged.remove(acknowledged.first())
+        val wasOffline = offlineEarned.remove(id)
+        currentNotice?.takeIf { it.awardId == id }?.let { updateSyncMark(it) }
+        if (deferred || wasOffline) {
+            deferredCount++
+            deferredAt = SystemClock.elapsedRealtime()
+        }
+    }
+
+    fun setSyncSurfaceVisible(visible: Boolean) {
+        syncSurfaceVisible = visible
+        val current = currentNotice
+        if (!visible && current?.syncSummary == true) {
+            deferredCount += current.syncedCount
+            ++serial
+            card.animate().cancel()
+            card.visibility = View.GONE
+            currentNotice = null
+            showing = false
+            showNext()
+        }
+        if (visible && !showing && deferredCount > 0 &&
+            SystemClock.elapsedRealtime() - deferredAt >= 1800L) {
+            val count = deferredCount
+            deferredCount = 0
+            push(Notice(if (count == 1) "Achievement synced" else "$count achievements synced",
+                "", false, null, syncSummary = true, syncedCount = count))
+        }
+    }
+
     /** Only called on Activity's main thread. Never blocks gameplay. */
     fun push(notice: Notice) {
         if (destroyed) return
+        if (notice.earned && notice.offlineEarned && notice.awardId > 0L &&
+            notice.awardId !in acknowledged) {
+            offlineEarned.add(notice.awardId)
+            while (offlineEarned.size > 256) offlineEarned.remove(offlineEarned.first())
+        }
         // Keep real unlocked rewards over ordinary status updates if busy.
         if (queue.size >= 12) {
             val iterator = queue.iterator()
@@ -193,8 +407,9 @@ internal class RaAchievementOverlay(
         currentNotice = notice
         val seq = ++serial
         val status = notice.title.trim()
+        updateSyncMark(notice)
         if (notice.earned) {
-            heading.text = "ACHIEVEMENT EARNED  •  SYNC PENDING"
+            heading.text = "ACHIEVEMENT EARNED"
             title.text = status.uppercase(Locale.ROOT)
             modeLabel.visibility = View.GONE
             subtitle.text = notice.detail.uppercase(Locale.ROOT)
@@ -226,7 +441,7 @@ internal class RaAchievementOverlay(
         // allows. Exceptionally long titles ellipsize rather than wrapping or
         // shrinking the status mode out of view.
         val maxWidth = (activity.resources.displayMetrics.widthPixels * .85f).toInt()
-        val minWidth = minOf(dp(315), maxWidth)
+        val minWidth = minOf(dp(120), maxWidth)
         val textPixels = maxOf(
             title.paint.measureText(title.text.toString()) +
                 if (modeLabel.visibility == View.VISIBLE)
@@ -235,11 +450,12 @@ internal class RaAchievementOverlay(
             subtitle.paint.measureText(subtitle.text.toString()),
             heading.paint.measureText(heading.text.toString())
         )
-        val desired = (textPixels + dp(46 + 11 + 12 + 14)).toInt()
+        val otherContent = dp(5 + 7 + (if (notice.badge != null || notice.earned) 48 else 0) +
+            (if (notice.earned || notice.syncSummary) 22 else 0))
+        val desired = (textPixels + otherContent).toInt()
         (card.layoutParams as? FrameLayout.LayoutParams)?.let {
             it.width = desired.coerceIn(minWidth, maxWidth)
             card.layoutParams = it
-            val otherContent = dp(46 + 11 + 12 + 14)
             val modeWidth = if (modeLabel.visibility == View.VISIBLE)
                 modeLabel.paint.measureText(modeLabel.text.toString()).toInt() + dp(8)
                 else 0
@@ -336,5 +552,8 @@ internal class RaAchievementOverlay(
         card.animate().cancel()
         card.visibility = View.GONE
         loader.shutdownNow()
+        indicatorLoader.shutdownNow()
+        indicatorLayer.visibility = View.GONE
+        indicatorCache.evictAll()
     }
 }

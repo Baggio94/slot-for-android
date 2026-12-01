@@ -438,6 +438,8 @@ pub(crate) fn run(
     let mut delay = 30;
     let mut warned = false;
     let mut last_award = 0;
+    let mut deferred_awards: BTreeSet<u32> = store.lock().unwrap().unlocks.values()
+        .filter(|u| !u.synced).map(|u| u.id).collect();
     // Unlocks that already cut a wait short: each new one is sent at once,
     // even while the worker waits after an error, but only once.
     let mut hurried: BTreeSet<u32> = BTreeSet::new();
@@ -527,6 +529,10 @@ pub(crate) fn run(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         if shutdown.load(std::sync::atomic::Ordering::Acquire) { return; }
+        if status.get() == SyncStatus::Offline {
+            deferred_awards.extend(store.lock().unwrap().unlocks.values()
+                .filter(|u| !u.synced).map(|u| u.id));
+        }
         // Metadata preparation and badge downloads each occupy half of a cache refresh.
         status.pending.store(
             !library.is_empty()
@@ -623,9 +629,13 @@ pub(crate) fn run(
                     Ok(()) => {
                         let mut store = store.lock().unwrap();
                         store.ack(unlock.id).map_err(|_| Failure::Invalid)?;
-                        if store.unlocks.values().all(|u| u.synced) {
-                            let _ = notices.send(Notice::status(0, "Achievements synced"));
-                        }
+                        let deferred = deferred_awards.remove(&unlock.id);
+                        let _ = notices.send(Notice {
+                            badge: None, generation: 0, title: "Achievements synced".into(),
+                            detail: String::new(),
+                            kind: crate::NoticeKind::Synced { id: unlock.id, deferred },
+                            award_id: Some(unlock.id),
+                        });
                     }
                     Err(Failure::Network) => return Err(Failure::Network),
                     Err(error) => deferred_error = Some(error),
@@ -815,7 +825,11 @@ pub(crate) fn run(
             }
             Err(error) => {
                 match error {
-                    Failure::Network => status.explain(SyncStatus::Offline, SyncDetail::None),
+                    Failure::Network => {
+                        deferred_awards.extend(store.lock().unwrap().unlocks.values()
+                            .filter(|u| !u.synced).map(|u| u.id));
+                        status.explain(SyncStatus::Offline, SyncDetail::None);
+                    }
                     // A single ROM the server could not prepare: retried on the
                     // next library scan, after a fresh login.
                     _ if item_failed => status.explain(SyncStatus::Syncing, SyncDetail::Retrying),

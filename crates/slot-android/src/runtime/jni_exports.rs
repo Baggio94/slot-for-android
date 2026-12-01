@@ -60,6 +60,8 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSurfaceCreated(
         RA_STATUS_KEY.store(u64::MAX, Ordering::Release);
     *RA_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = None;
         RA_NOTICES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        *RA_INDICATORS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        RA_SURFACE_VISIBLE.store(false, Ordering::Release);
         PLAYING.store(false, Ordering::Release);
         CAROUSEL_QUIET.store(false, Ordering::Release);
         *WARM_ROM_URI.lock().unwrap_or_else(|e|e.into_inner()) = None;
@@ -714,6 +716,20 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativePollRaNotice(
     notice.and_then(|s| env.new_string(s).ok())
         .map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativePollRaIndicators(
+    env: JNIEnv<'_>, _this: JObject<'_>,
+) -> jstring {
+    let state = RA_INDICATORS.lock().unwrap_or_else(|e| e.into_inner()).take();
+    state.and_then(|s| env.new_string(s).ok())
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeRaSurfaceVisible(
+    _env: *mut c_void, _this: *mut c_void,
+) -> jboolean { RA_SURFACE_VISIBLE.load(Ordering::Acquire) as jboolean }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeRaStatus(

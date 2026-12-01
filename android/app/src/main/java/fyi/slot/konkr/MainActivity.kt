@@ -206,6 +206,8 @@ class MainActivity : Activity() {
     external fun nativeReadAudioInto(samples: ShortArray): Int
     external fun nativePollMessage(): String?
     external fun nativePollRaNotice(): String?
+    external fun nativePollRaIndicators(): String?
+    external fun nativeRaSurfaceVisible(): Boolean
     external fun nativeRaStatus(): String?
     external fun nativeRaNetworkAvailable()
     external fun nativeRaAccountConfigured()
@@ -1389,6 +1391,11 @@ class MainActivity : Activity() {
             // never a system Toast that Android may place at screen bottom.
             if (resumed) {
                 val gameActive = nativeIsPlaying()
+                val raVisible = nativeRaSurfaceVisible() && hasWindowFocus()
+                if (!gameActive && raWasPlaying) raAchievementOverlay.clearIndicators()
+                nativePollRaIndicators()?.let { raAchievementOverlay.indicators(it, gameActive) }
+                raAchievementOverlay.setGameplayVisible(gameActive && nativeGameUnpaused() && raVisible)
+                raAchievementOverlay.setSyncSurfaceVisible(raVisible)
                 // On a real game start, flush any cached early RA status.
                 // Only a PLAYING -> stopped edge means a game was ejected.
                 // Earlier Beta19 incorrectly treated loading as ejected.
@@ -1412,6 +1419,11 @@ class MainActivity : Activity() {
                     val raw = nativePollRaNotice() ?: return@repeat
                     try {
                         val notice = JSONObject(raw)
+                        if (notice.has("ack")) {
+                            raAchievementOverlay.acknowledge(notice.optLong("ack"),
+                                notice.optBoolean("deferred"))
+                            return@repeat
+                        }
                         val title = notice.optString("title", "").take(100)
                         val detail = notice.optString("detail", "").take(160)
                         if (title.isNotBlank()) {
@@ -1426,7 +1438,9 @@ class MainActivity : Activity() {
                                 detail = detail,
                                 earned = earned,
                                 badge = notice.optString("badge", "").takeIf { it.isNotBlank() },
-                                onlineMode = if (isGameReady) hasValidatedInternet() else null
+                                onlineMode = if (isGameReady) hasValidatedInternet() else null,
+                                awardId = notice.optLong("awardId", 0L),
+                                offlineEarned = earned && !hasValidatedInternet()
                             )
                             if (isGameReady && !gameActive) {
                                 // During the cartridge seating/CRT animation,
