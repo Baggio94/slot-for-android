@@ -11583,7 +11583,8 @@ impl Engine {
         crate::frame_watch::span(crate::frame_watch::SPAN_SHELF, shelf_at.elapsed());
         let overlay_at = Instant::now();
         self.draw_overlay_with_row(&mut commands,(self.lid_t==0.0 && self.progress==0.0 && self.picker.is_none()
-            && press_lift==0.0 && !flight_hides && missing_mix==0.0).then_some(lid_row.clone()));
+            && press_lift==0.0 && !flight_hides && missing_mix==0.0
+            && self.refusal.is_none() && ejecting_stem.is_none()).then_some(lid_row.clone()));
         crate::frame_watch::span(crate::frame_watch::SPAN_OVERLAY, overlay_at.elapsed());
         let chrome_at = Instant::now();
         self.draw_menu_task_pill(&mut commands);

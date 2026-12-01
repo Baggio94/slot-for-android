@@ -592,6 +592,7 @@ impl Engine {
             }
             out.push(if turn.abs()<0.0001 {Draw::Tex{x,y,w,h,tex:f.tex,alpha:a}}
                 else {Draw::Turned{x,y,w,h,tex:f.tex,alpha:a,turn}});
+            self.shelves[self.active].draw_transition_star(f.slot,[x,y,w,h],(1.0-alpha).powi(3),out);
         }
         true
     }
@@ -861,11 +862,14 @@ impl Engine {
                 Scroll::Down => y -= scroll,
                 Scroll::Still => {}
             }
-            if x + w < 0.0 || x > width { continue; }
+            // B may cancel from another column/row. Even a completely
+            // off-screen destination tile supplies its actual flight origin.
+            let owns_flight=flight.as_ref().is_some_and(|(target,_)|*target==id);
+            if (x + w < 0.0 || x > width) && !owns_flight { continue; }
             // Scrolling down, a row on its way in or out fades at the edge.
             let outside = (top - y).max(0.0) + (y + h - bottom).max(0.0);
-            if outside > h * 0.4 { continue; }
-            let alpha = alpha * (1.0 - outside / (h * 0.4));
+            if outside > h * 0.4 && !owns_flight { continue; }
+            let alpha = alpha * (1.0 - outside / (h * 0.4)).clamp(0.0,1.0);
             let chosen = index == selected;
             let special = id == RECENTS_RACK || id == FAVORITES_RACK;
             let a = alpha * if chosen { 1.0 } else { 0.86 };

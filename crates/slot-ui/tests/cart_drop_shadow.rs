@@ -187,3 +187,24 @@ fn game_boy_neighbours_do_not_draw_a_second_silhouette_during_picker_recession()
             "a ready GB face must fade without a second contour");
     }
 }
+
+
+#[test]
+fn shelf_morph_uses_exact_row_geometry_and_owns_face_and_shadow() {
+    let mut s=lit(5);
+    let faces:Vec<_>=(0..5).map(|i|TexId::from_raw(30+i)).collect();
+    s.set_faces(faces.clone());
+    s.select(2);
+    for position in [0.0,0.23,0.77] {
+        s.scroll=s.scroll_target()+position;
+        let poses=s.transition_poses();
+        let all=row(&s,None,0.0);
+        let (_,i,[x,y,w,h])=poses.iter().find(|(slot,_,_)|*slot==0).copied().unwrap();
+        let expected=Draw::Tex{x,y,w,h,tex:faces[i],alpha:1.0};
+        assert!(all.contains(&expected),"morph must begin at the real carousel rectangle");
+        let mut rest=Vec::new();
+        s.draw_row_except(&[0],1.0,&mut rest);
+        assert!(!rest.contains(&expected));
+        assert_eq!(all.iter().filter(|d|is_shadow(d)).count(),rest.iter().filter(|d|is_shadow(d)).count()+1);
+    }
+}

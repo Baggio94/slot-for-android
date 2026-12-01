@@ -902,6 +902,23 @@ impl Shelf {
         }).collect()
     }
 
+    /// A tile does not display a favorite star. Fade the original star
+    /// into its real carousel position during the handoff.
+    pub fn draw_transition_star(&self,slot:i32,[x,y,w,_]:[f32;4],alpha:f32,out:&mut Vec<Draw>) {
+        if alpha<=0.0 {return;}
+        let Some(i)=self.cart_at_offset(slot) else {return;};
+        let Some((tex,sw,sh))=self.star else {return;};
+        if self.starred.get(i)!=Some(&true) {return;}
+        let cart=&self.carts[i];
+        let (lx,ly,lw,_)=label_rect(cart);
+        let scale=w/crate::cart::body_box(body_of(cart)).0 as f32;
+        out.push(Draw::Tex {
+            x:(x+(lx+lw) as f32*scale-sw-STAR_INSET).round(),
+            y:(y+ly as f32*scale+STAR_INSET).round(),
+            w:sw,h:sh,tex,alpha,
+        });
+    }
+
     /// A morph owns the skipped copies and their cast shadows. Draw every
     /// other cart normally, including stars and loading silhouettes.
     pub fn draw_row_except(&self,skip:&[i32],dim:f32,out:&mut Vec<Draw>) {
