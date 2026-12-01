@@ -12147,7 +12147,7 @@ const GBA_SLOT: usize = 6;
 /// thread (beta41): the slot bars in both themes, every console's bars in
 /// the three bar themes, the GB and GBC bezels, the carts' shadows. In
 /// upload order.
-enum StartJob { Band(&'static [u8]), Bezel(bool), Shadow(Option<GbShell>), HomeShadow(slot_ui::HomeMould) }
+enum StartJob { Band(&'static [u8]), ConsoleBand(&'static [u8],usize), Bezel(bool), Shadow(Option<GbShell>), HomeShadow(slot_ui::HomeMould) }
 
 /// A StartJob's result, ready for the GPU.
 enum StartPicture { Texture(Vec<u8>, u32, u32), Face(slot_ui::CartFace) }
@@ -12163,7 +12163,7 @@ impl StartJob {
         for theme in 0..3 {
             for family in 0..slot_ui::bitmaps::CONSOLE_SLOTS {
                 let (back, front) = home_slot_png(family, theme);
-                jobs.extend([StartJob::Band(back), StartJob::Band(front)]);
+                jobs.extend([StartJob::ConsoleBand(back,family), StartJob::ConsoleBand(front,family)]);
             }
         }
         jobs.extend([StartJob::Bezel(false), StartJob::Bezel(true)]);
@@ -12175,9 +12175,13 @@ impl StartJob {
 
     fn make(&self) -> StartPicture {
         match *self {
-            StartJob::Band(png) => {
+            StartJob::Band(png) | StartJob::ConsoleBand(png,_) => {
                 let (rgba, w, h) = slot_ui::native_png(
                     png, slot_ui::bitmaps::SLOT_W, slot_ui::bitmaps::SLOT_H);
+                let rgba=match *self {
+                    StartJob::ConsoleBand(_,family) if family==16 => slot_ui::refit_console_mouth(&rgba,w,h,family),
+                    _=>rgba,
+                };
                 let wide = (w as f32 * out_w() as f32 / slot_ui::bitmaps::SLOT_W as f32)
                     .round() as u32;
                 StartPicture::Texture(slot_ui::refit_band(&rgba, w, h, wide), wide, h)

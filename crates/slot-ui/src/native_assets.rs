@@ -174,6 +174,68 @@ pub fn refit_band(src: &[u8], tw: u32, th: u32, out: u32) -> Vec<u8> {
     dst
 }
 
+/// Design clearance around the seated cart: the usual bars have 8 logical
+/// pixels per side. The slim HuCard receives a tighter 4 per side.
+/// Keep the original three themes and all outer housing details.
+pub fn slot_mouth_width(family: usize) -> f32 {
+    let seated = if matches!(family,2|3) {288.0} else {240.0};
+    seated + if family==16 {8.0} else {16.0}
+}
+
+/// The existing HuCard master was already brought to 256 by refit_hole.py.
+/// Refit just its central receiving area, before the screen-width refit.
+/// Nothing outside the 320-wide protected centre is changed.
+pub fn refit_console_mouth(src:&[u8],w:u32,h:u32,family:usize)->Vec<u8> {
+    if family!=16 || src.len()!=(w*h*4) as usize || w==0 || h==0 {return src.to_vec();}
+    let old=256.0f32;
+    let new=slot_mouth_width(family);
+    let scale=w as f32/720.0;
+    let mut dst=src.to_vec();
+    for x in 0..w {
+        let q=(x as f32+0.5-w as f32/2.0)/scale;
+        let a=q.abs();
+        if a>=160.0 {continue;}
+        let from=if a<=new/2.0 {a*old/new}
+            else {old/2.0+(a-new/2.0)*(160.0-old/2.0)/(160.0-new/2.0)};
+        let sx=(w as f32/2.0+q.signum()*from*scale-0.5).clamp(0.0,(w-1) as f32);
+        let x0=sx.floor() as u32; let x1=(x0+1).min(w-1); let f=sx-x0 as f32;
+        for y in 0..h {
+            let at=((y*w+x)*4) as usize;
+            let l=((y*w+x0)*4) as usize; let r=((y*w+x1)*4) as usize;
+            let al=src[l+3] as f32; let ar=src[r+3] as f32;
+            let alpha=al*(1.0-f)+ar*f;
+            dst[at+3]=alpha.round() as u8;
+            for k in 0..3 {
+                dst[at+k]=if alpha>0.0 {
+                    ((src[l+k] as f32*al*(1.0-f)+src[r+k] as f32*ar*f)/alpha).round().clamp(0.0,255.0) as u8
+                } else {0};
+            }
+        }
+    }
+    dst
+}
+
+#[cfg(test)]
+mod mouth_tests {
+    use super::*;
+    #[test]
+    fn hu_card_opening_is_tighter_and_outer_artwork_unchanged() {
+        let (w,h)=(720u32,2u32);
+        let src:Vec<u8>=(0..w*h).flat_map(|i| {
+            let x=i%w;
+            [19,37,59,if (232..488).contains(&x) {0} else {255}]
+        }).collect();
+        let pce=refit_console_mouth(&src,w,h,16);
+        let row=&pce[..w as usize*4];
+        let open:Vec<_>=row.chunks_exact(4).enumerate().filter(|(_,p)|p[3]<128).map(|(x,_)|x).collect();
+        assert_eq!((open[0],open[open.len()-1]+1),(236,484));
+        assert_eq!(&src[..200*4],&pce[..200*4]);
+        assert_eq!(&src[520*4..720*4],&pce[520*4..720*4]);
+        assert_eq!(slot_mouth_width(16),248.0);
+        for family in 0..16 {assert_eq!(refit_console_mouth(&src,w,h,family),src);}
+    }
+}
+
 #[cfg(test)]
 mod band_tests {
     use super::refit_band;

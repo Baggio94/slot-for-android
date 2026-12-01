@@ -33,6 +33,10 @@ impl DiskCache {
         // The revision invalidates old faces when rendering algorithms change.
         let mut input = format!("KONKR-cart-r102-v9-edge:{cart:?}").into_bytes();
         input.extend_from_slice(&self.theme);
+        // Only these two imported materials changed after Beta 4.
+        if matches!(cart.platform, slot_store::Platform::NeoGeo|slot_store::Platform::Pce) {
+            input.extend_from_slice(b"solid-scan-r1");
+        }
         // The 3.0 systems' carts are drawn anew once their materials change
         // (3.0.0-materials2); the other systems keep their faces.
         use slot_store::Platform::*;
