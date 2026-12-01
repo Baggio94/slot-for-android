@@ -27,6 +27,8 @@ jobs:
         run: cargo test --locked -p slot-android --features runtime-tests --lib
       - name: Native V6.5 preview and contour audit
         run: SHADOW_PREVIEW_DIR="$RUNNER_TEMP/cartridge-shadows" cargo test --locked -p slot-ui --test cartridge_shadow_preview -- --nocapture
+      - name: Native integrated four-mode comparison
+        run: INTEGRATED_SHADOW_DIR="$RUNNER_TEMP/cartridge-shadows/integrated" cargo test --locked -p slot-ui --test shadow_modes_native -- --nocapture
       - uses: actions/upload-artifact@v6
         with:
           name: integrated-v65-native
