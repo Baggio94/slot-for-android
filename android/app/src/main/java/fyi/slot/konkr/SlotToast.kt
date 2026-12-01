@@ -46,16 +46,15 @@ internal object SlotToast {
             val background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 setColor(SlotUi.background)
-                setStroke(dp(1), SlotUi.rule)
-                cornerRadius = dp(4).toFloat()
+                cornerRadius = dp(if (raCompact) 8 else 32).toFloat()
             }
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 if (raCompact) setPadding(dp(11), dp(6), dp(13), dp(6))
-                else setPadding(dp(17), dp(9), dp(19), dp(9))
+                else setPadding(dp(14), dp(6), dp(14), dp(6))
                 this.background = background
-                elevation = dp(3).toFloat()
+                elevation = 0f
             }
             val logo = ImageView(context).apply {
                 setImageResource(R.mipmap.ic_launcher)
@@ -63,12 +62,16 @@ internal object SlotToast {
                 scaleType = ImageView.ScaleType.FIT_CENTER
             }
             val logoSize = if (raCompact) 23 else 32
-            row.addView(logo, LinearLayout.LayoutParams(dp(logoSize), dp(logoSize)).apply {
-                rightMargin = dp(if (raCompact) 9 else 12)
+            // The compact carousel-style fallback needs no launcher logo.
+            if (raCompact) row.addView(logo, LinearLayout.LayoutParams(dp(logoSize), dp(logoSize)).apply {
+                rightMargin = dp(9)
             })
             val text = TextView(context).apply {
                 this.text = friendly.uppercase(java.util.Locale.ROOT)
-                textSize = 12.5f
+                textSize = if (raCompact) 12.5f else 11.5f
+                includeFontPadding = false
+                gravity = Gravity.CENTER
+                maxWidth = (context.resources.displayMetrics.widthPixels - dp(48)).coerceAtLeast(dp(100))
                 typeface = SlotUi.font(context)
                 letterSpacing = .09f
                 setTextColor(SlotUi.ink)
@@ -80,7 +83,13 @@ internal object SlotToast {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ))
             @Suppress("DEPRECATION")
-            Toast(context.applicationContext).apply {
+            object : Toast(context.applicationContext) {
+                override fun show() {
+                    if (!raCompact && context is MainActivity &&
+                        context.tryShelfToast(friendly, duration == LENGTH_LONG)) return
+                    super.show()
+                }
+            }.apply {
                 this.duration = duration
                 if (raCompact) {
                     setGravity(Gravity.TOP or Gravity.START, dp(16), dp(16))

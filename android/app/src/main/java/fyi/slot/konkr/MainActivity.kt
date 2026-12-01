@@ -205,6 +205,7 @@ class MainActivity : Activity() {
     external fun nativeFastAudioSupported(supported: Boolean)
     external fun nativeReadAudioInto(samples: ShortArray): Int
     external fun nativePollMessage(): String?
+    private external fun nativeTryShelfToast(text: String, long: Boolean): Boolean
     external fun nativePollRaNotice(): String?
     external fun nativePollRaIndicators(): String?
     external fun nativeRaSurfaceVisible(): Boolean
@@ -391,7 +392,10 @@ class MainActivity : Activity() {
         else if (manualArtworkRefresh.get() && autoLabelsRunning.get()) {
             tasks.add(TaskPill.Task(TaskPill.LABELS, "LABELS", -1f))
         }
-        TaskPill.spec(tasks, nativeIsPlaying())?.let { nativeSetTaskPill(it) }
+        TaskPill.spec(tasks, nativeIsPlaying())?.let {
+            nativeSetTaskPill(it)
+            if (!nativeIsPlaying()) wakeCarouselRender()
+        }
     }
 
     private fun rommLater(target: RetroArchStorage.Target, upload: Boolean, work: () -> String?) {
@@ -436,6 +440,7 @@ class MainActivity : Activity() {
     private val manualRefreshSerial = AtomicInteger(0)
     private val manualBiosFailed = AtomicBoolean(false)
     private val manualCatalogueFailed = AtomicBoolean(false)
+    private val manualScanPartial = AtomicBoolean(false)
     private val manualOfflineNotice = AtomicBoolean(false)
     private val autoLabelsNeedSync = AtomicBoolean(false)
     private val artworkCheckpointRunning = AtomicBoolean(false)
@@ -917,6 +922,16 @@ class MainActivity : Activity() {
         // cover animation then runs at full rate from its first frame.
         carouselAwakeUntil = maxOf(carouselAwakeUntil, SystemClock.uptimeMillis() + ms)
         wakeCarouselRender()
+    }
+
+    /** Route only the foreground carousel's feedback to the native title
+     *  region. Dialogs, games and Android pages retain the fallback toast. */
+    internal fun tryShelfToast(text: String, long: Boolean): Boolean {
+        if (!resumed || isDestroyed || !hasWindowFocus() || !::view.isInitialized ||
+            nativeIsPlaying() || android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) return false
+        if (!nativeTryShelfToast(text, long)) return false
+        wakeCarouselFor(if (long) 4300L else 2700L)
+        return true
     }
 
     private fun wakeCarouselRender() {
@@ -3794,13 +3809,15 @@ class MainActivity : Activity() {
                                         if (!isDestroyed && resumed && !manualArtworkRefresh.get() &&
                                             manualRefreshSerial.get() == serial) {
                                             val errors = report.networkError + report.otherError
-                                            val message = when {
-                                                !ok -> "Library scanned. Folder sync pending."
-                                                manualBiosFailed.get() -> "Scanned. BIOS folder unavailable."
-                                                manualCatalogueFailed.get() || errors > 0 -> "Library scanned. Some labels unchecked."
-                                                else -> "Library is up to date."
+                                            // The same task rail completes with a green check.
+                                            // A partial scan or failed sync must not show success.
+                                            when {
+                                                !ok -> TaskPill.problem("FOLDER SYNC PENDING")
+                                                manualScanPartial.get() -> TaskPill.problem("LIBRARY SCAN INCOMPLETE")
+                                                manualBiosFailed.get() -> TaskPill.problem("BIOS FOLDER UNAVAILABLE")
+                                                manualCatalogueFailed.get() || errors > 0 -> TaskPill.problem("SOME LABELS UNCHECKED")
+                                                else -> TaskPill.confirm("LIBRARY UPDATED", repeat = true)
                                             }
-                                            SlotToast.makeText(this, message, Toast.LENGTH_SHORT).show()
                                         }
                                     }
                                 }
@@ -4170,6 +4187,7 @@ class MainActivity : Activity() {
         manualRefreshSerial.incrementAndGet()
         manualBiosFailed.set(false)
         manualCatalogueFailed.set(false)
+        manualScanPartial.set(false)
         manualOfflineNotice.set(false)
         getSharedPreferences(PREFS, MODE_PRIVATE).getString(BIOS_ROOT, null)?.let { savedBios ->
             val bios = Uri.parse(savedBios)
@@ -4942,9 +4960,7 @@ class MainActivity : Activity() {
                 "Too many games: $count ready, rest skipped.",
                 Toast.LENGTH_LONG).show()
         } else if (!next.quiet && !next.refreshArtwork && count > 0) {
-            SlotToast.makeText(this,
-                if (count == 1) "1 cartridge ready." else "$count cartridges ready.",
-                Toast.LENGTH_SHORT).show()
+            TaskPill.confirm(if (count == 1) "1 CARTRIDGE READY" else "$count CARTRIDGES READY")
         }
         // Brief subtle spinner only for a changed library; never for
         // unchanged boot scans and never while a game is active.
@@ -4992,6 +5008,7 @@ class MainActivity : Activity() {
                 // over the bounds kept its empty shelf); with nothing new,
                 // the shelf stays as it is.
                 val partial = result.truncated
+                if (refreshArtwork && partial) manualScanPartial.set(true)
                 if (partial && (result.count == 0 ||
                         (previous != null && RomLibrary.sameIndex(previous, result.json)))) {
                     SlotLog.w(TAG, "Incomplete SAF ROM listing: retaining existing index")
@@ -5022,8 +5039,7 @@ class MainActivity : Activity() {
                         if (!isDestroyed && scanSerial.get() == serial && shown) {
                             libraryRefreshIndicator.hide()
                             nativeSetShelfStatus(if (result.count == 0) shelfEmpty else shelfNone)
-                            if (!quiet && !refreshArtwork) SlotToast.makeText(this, "Library is up to date.",
-                                Toast.LENGTH_SHORT).show()
+                            if (!quiet && !refreshArtwork) TaskPill.confirm("LIBRARY UP TO DATE")
                         }
                     }
                     return@execute

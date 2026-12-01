@@ -1,10 +1,9 @@
 use slot_gfx::out_w;
 use slot_store::GbPalette;
 
-use crate::hud::{HUD_INK, PLATE_H};
-use crate::icon::{haloed, HALO_PX};
-use crate::text;
-use crate::density::{self, Canvas};
+use crate::hud::PLATE_H;
+use crate::task_pill::{feedback_pill_face, FeedbackGlyph, FeedbackTone};
+use crate::density::Canvas;
 use crate::CartFace;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -221,12 +220,10 @@ impl Toast {
     }
 }
 
-// Wide enough for every banner at full size ("Shader: Sharp Bilinear",
-// "Shader: CRT Geom Deluxe" shrank to 15 px in 240); centred.
-const TOAST_W: u32 = 320;
-const TOAST_H: u32 = 22;
-const TOAST_PX: f32 = 16.0;
-const TOAST_MIN_PX: f32 = 12.0;
+// Common atlas cell: the visible pill itself has a content-sized width.
+// Keeping a common cell avoids layout work and texture allocations in game.
+const TOAST_W: u32 = 360;
+const TOAST_H: u32 = 26;
 
 pub fn toast_rect() -> (f32, f32, f32, f32) {
     let (w, h) = toast_box();
@@ -234,131 +231,46 @@ pub fn toast_rect() -> (f32, f32, f32, f32) {
     ((out_w() as f32 - w) / 2.0, (PLATE_H - h) / 2.0, w, h)
 }
 
-pub fn toast_box() -> (u32, u32) {
-    (TOAST_W + 2 * HALO_PX, TOAST_H + 2 * HALO_PX)
+pub fn toast_box() -> (u32, u32) { (TOAST_W, TOAST_H) }
+
+fn glyph(toast: Toast) -> FeedbackGlyph {
+    let name = toast.text();
+    match toast {
+        Toast::StateSaved | Toast::StateLoaded => FeedbackGlyph::Check,
+        Toast::NeedsGpsp | Toast::NoLink | Toast::BiosMismatch => FeedbackGlyph::Warning,
+        Toast::LinkEnded | Toast::PeerEnded => FeedbackGlyph::Link,
+        Toast::Palette(_) | Toast::OwnPalette(_) | Toast::ColourOn | Toast::ColourOff => FeedbackGlyph::Palette,
+        Toast::Sun(_) | Toast::SunSensor | Toast::SunAuto => FeedbackGlyph::Sun,
+        Toast::Motion(_) | Toast::RunAheadOff | Toast::RunAhead1 | Toast::RunAhead2 => FeedbackGlyph::Speed,
+        _ if name.starts_with("Shader:") => FeedbackGlyph::Grid,
+        _ if name.starts_with("Screen:") => FeedbackGlyph::Screen,
+        _ => FeedbackGlyph::Info,
+    }
 }
 
 pub fn toast_face(toast: Toast) -> CartFace {
-    let Some(font) = text::label_font() else {
-        return CartFace {
-            rgba: Vec::new(),
-            w: 0,
-            h: 0,
-        };
-    };
-    let layout = text::fit(
-        font,
-        toast.text(),
-        TOAST_W as f32,
-        1,
-        TOAST_PX,
-        TOAST_MIN_PX,
-    );
-    if !density::is_dense() {
-        let cov = text::coverage(TOAST_W, TOAST_H, &layout);
-        return haloed(&cov, TOAST_W, TOAST_H, HUD_INK);
-    }
-    let (tw, th) = (density::px(TOAST_W), density::px(TOAST_H));
-    let halo = haloed(&text::coverage(tw, th, &density::scaled(&layout)), tw, th, HUD_INK);
-    let (w, h) = toast_box();
-    let mut face = Canvas::new(w, h);
-    let x = (face.tw as i32 - halo.w as i32) / 2;
-    let y = (face.th as i32 - halo.h as i32) / 2;
-    face.blit_texels(&halo.rgba, halo.w, halo.h, x, y);
+    let words = if matches!(toast, Toast::Palette(_)) {
+        format!("Palette: {}", toast.text())
+    } else { toast.text().to_owned() };
+    let pill = feedback_pill_face(&words, TOAST_W, TOAST_H, FeedbackTone::Game, glyph(toast));
+    let mut face = Canvas::new(TOAST_W, TOAST_H);
+    face.blit_face(&pill, (TOAST_W - pill.w) / 2, 0);
     face.into_cart()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn ink_width(toast: Toast) -> u32 {
-        let font = text::label_font().expect("label font");
-        let layout = text::fit(
-            font,
-            toast.text(),
-            TOAST_W as f32,
-            1,
-            TOAST_PX,
-            TOAST_MIN_PX,
-        );
-        let cov = text::coverage(TOAST_W, TOAST_H, &layout);
-        let cols: Vec<u32> = (0..TOAST_W)
-            .filter(|x| (0..TOAST_H).any(|y| cov[(y * TOAST_W + x) as usize] > 0))
-            .collect();
-        match (cols.first(), cols.last()) {
-            (Some(a), Some(b)) => b - a + 1,
-            _ => 0,
-        }
-    }
-
-    fn ink_rows(face: &CartFace) -> (u32, u32) {
-        let mut first = None;
-        let mut last = 0;
-        for y in 0..face.h {
-            let inked = (0..face.w).any(|x| face.rgba[((y * face.w + x) * 4 + 3) as usize] > 0);
-            if inked {
-                first.get_or_insert(y);
-                last = y;
-            }
-        }
-        (first.unwrap_or(0), last)
-    }
-
-    fn ink_height_at(toast: Toast, px: f32) -> u32 {
-        let font = text::label_font().expect("label font");
-        let layout = text::fit(font, toast.text(), TOAST_W as f32, 1, px, px);
-        let cov = text::coverage(TOAST_W, TOAST_H, &layout);
-        let rows: Vec<u32> = (0..TOAST_H)
-            .filter(|y| (0..TOAST_W).any(|x| cov[(y * TOAST_W + x) as usize] > 0))
-            .collect();
-        match (rows.first(), rows.last()) {
-            (Some(a), Some(b)) => b - a + 1,
-            _ => 0,
-        }
-    }
-
     #[test]
-    fn the_ended_line_is_rastered_the_size_the_others_are() {
-        let ended = toast_face(Toast::LinkEnded);
-        let saved = toast_face(Toast::StateSaved);
-        assert_eq!(
-            (ended.w, ended.h),
-            (saved.w, saved.h),
-            "one box holds every banner"
-        );
-        let (top, bottom) = ink_rows(&ended);
-        assert!(bottom > top, "the line rastered to nothing at all");
-
-        let shipped = ink_height_at(Toast::LinkEnded, TOAST_PX);
-        let shrunk = ink_height_at(Toast::LinkEnded, TOAST_MIN_PX);
-        assert!(
-            shipped > shrunk,
-            "the shipped line is no taller than the {TOAST_MIN_PX} px fallback: {shipped} against {shrunk}"
-        );
-        let reference = ink_height_at(Toast::StateSaved, TOAST_PX);
-        assert!(
-            shipped.abs_diff(reference) <= 1,
-            "LINK ENDED is {shipped} px of ink where STATE SAVED is {reference}"
-        );
-    }
-
-    #[test]
-    fn every_toast_is_set_at_full_size() {
-        let font = text::label_font().expect("label font");
-        for t in Toast::all() {
-            let layout = text::fit(font, t.text(), TOAST_W as f32, 1, TOAST_PX, TOAST_MIN_PX);
-            assert_eq!(
-                layout.px,
-                TOAST_PX,
-                "{:?} ({:?}) was shrunk to {} px to fit {TOAST_W}",
-                t,
-                t.text(),
-                layout.px
-            );
-            assert_eq!(layout.lines.len(), 1, "{t:?} wrapped onto a second line");
-            let w = ink_width(t);
-            assert!(w <= TOAST_W, "{:?} is {w} px wide in a {TOAST_W} px box", t);
+    fn every_toast_keeps_its_atlas_cell_but_only_its_pill_is_visible() {
+        for (i, t) in Toast::all().into_iter().enumerate() {
+            assert_eq!(i, t.index());
+            let f = toast_face(t);
+            assert_eq!((f.w, f.h), toast_box());
+            assert!(f.rgba.chunks_exact(4).any(|p| p[3] > 200 && p[0] > 180));
+            assert_eq!(f.rgba[3], 0);
         }
+        let visible = |t| toast_face(t).rgba.chunks_exact(4).filter(|p| p[3] != 0).count();
+        assert!(visible(Toast::ShaderCrtGeomDeluxe) > visible(Toast::StateSaved));
     }
 }

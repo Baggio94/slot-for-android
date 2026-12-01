@@ -114,7 +114,7 @@ pub use net_switch::{
     NET_KNOB_Y, NET_SWITCH_H, NET_SWITCH_W,
 };
 pub use slot_chrome::{
-    draw_empty_slot, draw_empty_slot_closed, draw_empty_slot_with, draw_slot_name, draw_slot_title, draw_slot_title_scrolled, slot_title_travel, draw_platform_name, ease, edge, housing, opening, recess,
+    draw_empty_slot, draw_empty_slot_closed, draw_empty_slot_with, draw_slot_name, draw_slot_title, draw_slot_title_scrolled, slot_title_travel, shelf_feedback_y, draw_platform_name, ease, edge, housing, opening, recess,
     set_theme, CloserKind, SlotChrome, SlotCloser,
     ALERT_PX, LIP_H, MOUTH_H, MOUTH_W,
 };
@@ -124,5 +124,5 @@ pub use sticker::{
 };
 pub use button_art::{key_art, BUTTON_H};
 pub use hold_ring::{hold_ring_face, HOLD_RING};
-pub use task_pill::{task_pill_face, TASK_PILL_H};
+pub use task_pill::{task_pill_face, task_pill_success_face, feedback_pill_face, shelf_feedback_mix, FeedbackGlyph, FeedbackTone, TASK_PILL_H};
 pub use toast::{toast_box, toast_face, toast_rect, Toast};

@@ -218,13 +218,15 @@ impl Hud {
     pub fn draw(&self, now: Millis, out: &mut Vec<Draw>) {
         let alpha = self.alpha(now);
         let toast = self.toast_alpha(now);
-        if alpha > 0.0 || toast > 0.0 {
+        // A toast now carries its own compact translucent pill; only the
+        // volume/brightness/rewind HUD retains the full-width backing.
+        if alpha > 0.0 && toast <= 0.0 {
             out.push(Draw::Rect {
                 x: 0.0,
                 y: 0.0,
                 w: out_w() as f32,
                 h: PLATE_H,
-                colour: faded(PLATE, alpha.max(toast)),
+                colour: faded(PLATE, alpha),
             });
         }
         if toast > 0.0 {

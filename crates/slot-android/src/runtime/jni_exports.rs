@@ -62,6 +62,8 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSurfaceCreated(
         RA_NOTICES.lock().unwrap_or_else(|e| e.into_inner()).clear();
         *RA_INDICATORS.lock().unwrap_or_else(|e| e.into_inner()) = None;
         RA_SURFACE_VISIBLE.store(false, Ordering::Release);
+        SHELF_TOAST_ALLOWED.store(false, Ordering::Release);
+        *SHELF_TOAST_REQUEST.lock().unwrap_or_else(|e| e.into_inner()) = None;
         PLAYING.store(false, Ordering::Release);
         CAROUSEL_QUIET.store(false, Ordering::Release);
         *WARM_ROM_URI.lock().unwrap_or_else(|e|e.into_inner()) = None;
@@ -1120,6 +1122,20 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeReadAudioInto(
         return -1;
     }
     count as jint
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeTryShelfToast(
+    mut env: JNIEnv<'_>, _this: JObject<'_>, text: JString<'_>, long: jboolean,
+) -> jboolean {
+    if !SHELF_TOAST_ALLOWED.load(Ordering::Acquire) { return 0; }
+    let Ok(value) = env.get_string(&text) else { return 0; };
+    let words: String = value.to_string_lossy().chars()
+        .map(|c| if c.is_control() { ' ' } else { c }).take(180).collect();
+    if words.trim().is_empty() { return 0; }
+    let Ok(mut request) = SHELF_TOAST_REQUEST.try_lock() else { return 0; };
+    *request = Some((words, long != 0, Instant::now()));
+    1
 }
 
 #[unsafe(no_mangle)]

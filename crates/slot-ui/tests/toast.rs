@@ -44,9 +44,9 @@ fn the_banner_says_what_happened_and_never_what_is_on_screen() {
         ],
         "a banner was added or dropped: every face is uploaded by its place in this list"
     );
-    let motions = all.len() - 10;
-    let suns = motions - 11;
-    let palettes = suns - GbPalette::all().count();
+    let palettes = Toast::Palette(GbPalette::all().next().unwrap()).index();
+    let suns = Toast::Sun(0).index();
+    let motions = Toast::Motion(1).index();
     assert_eq!(
         all[palettes..suns],
         GbPalette::all().map(Toast::Palette).collect::<Vec<_>>()[..],
@@ -58,7 +58,7 @@ fn the_banner_says_what_happened_and_never_what_is_on_screen() {
         "the sun banners follow the palettes, 0 to 10"
     );
     assert_eq!(
-        all[motions..],
+        all[motions..motions + 10],
         (1..=10).map(Toast::Motion).collect::<Vec<_>>()[..],
         "the sensitivity banners close the list, 1 to 10"
     );
@@ -73,7 +73,7 @@ fn the_banner_says_what_happened_and_never_what_is_on_screen() {
 }
 
 #[test]
-fn no_toast_is_shrunk_to_fit_its_box() {
+fn every_toast_is_vertically_centred_in_its_atlas_cell() {
     let rows = |t: Toast| {
         let f = toast_face(t);
         let inked: Vec<usize> = (0..f.h as usize)
@@ -125,37 +125,25 @@ fn a_toast_is_centred() {
 }
 
 #[test]
-fn a_toast_carries_its_own_halo() {
+fn a_toast_carries_its_own_translucent_pill() {
     let f = toast_face(Toast::StateSaved);
     let dark = f
         .rgba
         .chunks(4)
         .any(|p| p[3] > 0 && p[0] < 0x40 && p[1] < 0x40 && p[2] < 0x40);
     assert!(dark, "there is nothing dark behind the type");
+    assert_eq!(f.rgba[3], 0, "outside the pill must remain transparent");
 }
 
 #[test]
-fn a_toast_sits_in_the_plate_band_and_is_backed_by_it() {
+fn a_toast_stays_in_the_top_band_without_a_full_width_plate() {
     let mut h = Hud::new();
     h.toast(Toast::StateSaved, 0);
     let mut out = Vec::new();
     h.draw(0, &mut out);
-
-    let plate = out
-        .iter()
-        .find(|d| matches!(d, Draw::Rect { w, .. } if *w == out_w() as f32))
-        .expect("the toast has nothing to be read against");
-    let Draw::Rect { colour, h: ph, .. } = plate else {
-        unreachable!()
-    };
-    assert!(colour[3] > 0.6, "the plate is too faint to give contrast");
-    assert!((*ph - PLATE_H).abs() < 0.01, "the plate is not the band");
-
+    assert!(!out.iter().any(|d| matches!(d, Draw::Rect { w, .. } if *w == out_w() as f32)));
     let (_, y, _, th) = toast_rect();
-    assert!(
-        y >= 0.0 && y + th <= PLATE_H,
-        "the toast at {y} is outside the band"
-    );
+    assert!(y >= 0.0 && y + th <= PLATE_H);
 }
 
 #[test]

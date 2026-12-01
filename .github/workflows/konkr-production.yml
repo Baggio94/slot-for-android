@@ -374,6 +374,9 @@ jobs:
       - name: Test interface graphics
         run: |
           cargo test -p slot-ui --lib onboarding_tests
+          cargo test -p slot-ui --lib task_pill::tests
+          cargo test -p slot-ui --lib toast::tests
+          cargo test -p slot-ui --test toast
           cargo test -p slot-ui --test cart_material --test new_cart_material --test upstream_v17_assets --test native_resolution --test insert_neighbour_motion --test mixed_shelf_parity --test chrome_crt_parity --test native_density --test link_hardware
       - name: Test Android library
         run: cargo test -p slot-android --lib

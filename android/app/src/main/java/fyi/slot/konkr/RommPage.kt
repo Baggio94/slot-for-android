@@ -106,9 +106,13 @@ internal class RommPage(private val activity: MainActivity, private val romRoot:
      *  the player must never wonder whether they were added). */
     private fun shelfToast(added: Int, failed: Int, note: String = "") {
         val games = if (added == 1) "1 game" else "$added games"
-        SlotToast.makeText(activity,
-            (if (failed == 0) "$games added to your shelf." else "$games added to your shelf, $failed failed.") + note,
-            Toast.LENGTH_SHORT).show()
+        if (failed == 0) {
+            TaskPill.confirm("$games added" + if (note.isBlank()) "" else " + BIOS", repeat = true)
+        } else {
+            // Keep the actionable failure count and any BIOS detail.
+            SlotToast.makeText(activity,
+                "$games added to your shelf, $failed failed." + note, Toast.LENGTH_LONG).show()
+        }
     }
 
     /** Downloads reach their shelves once the page is left, each game as it
@@ -595,7 +599,12 @@ internal class RommPage(private val activity: MainActivity, private val romRoot:
                     saved == 0 -> "Download failed. Check Wi-Fi and folder."
                     else -> "$saved downloaded, $failed failed."
                 } + biosNote
-                SlotToast.makeText(activity, text, Toast.LENGTH_SHORT).show()
+                if (failed == 0 && saved > 0) {
+                    val games = if (saved == 1) "1 GAME DOWNLOADED" else "$saved GAMES DOWNLOADED"
+                    TaskPill.confirm(games + if (biosNote.isBlank()) "" else " + BIOS", repeat = true)
+                } else {
+                    SlotToast.makeText(activity, text, Toast.LENGTH_LONG).show()
+                }
             }
         }
     }

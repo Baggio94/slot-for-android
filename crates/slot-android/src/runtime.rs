@@ -254,6 +254,10 @@ fn status_has_bar(status: u8) -> bool { matches!(status, 1 | 8) }
 
 const FF_DOUBLE_TAP_MS: u128 = 320;
 static MESSAGE: Mutex<Option<String>> = Mutex::new(None);
+// Android may offer a toast to the native carousel only when its title
+// region is free. The GL thread owns the texture and animation.
+static SHELF_TOAST_ALLOWED: AtomicBool = AtomicBool::new(false);
+static SHELF_TOAST_REQUEST: Mutex<Option<(String, bool, Instant)>> = Mutex::new(None);
 // RA worker runs off the GL thread. The engine samples its nonblocking status
 // and forwards bounded, sanitized user-facing notices to Android's main thread.
 static RA_NOTICES: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
@@ -1068,6 +1072,7 @@ const TASK_PROBLEM: u8 = 0;
 const TASK_COPY: u8 = 1;
 const TASK_DOWNLOADS: u8 = 3;
 const TASK_SCAN: u8 = 5;
+const TASK_DONE: u8 = 7;
 /// Sync Saves with RomM: 0 RomM not connected, 1 off, 2 on.
 static ROMM_SYNC: AtomicU8 = AtomicU8::new(0);
 /// Sync States with RomM (3.0): as ROMM_SYNC, and 3 off and idle (Sync
@@ -1945,6 +1950,9 @@ struct Engine {
     task_pill: Vec<(u8, f32, String)>,
     task_pill_face: Option<(slot_gfx::TexId, u32, u32)>,
     task_pill_key: String,
+    shelf_toast: Option<(String, bool, Instant)>,
+    shelf_toast_face: Option<(slot_gfx::TexId, u32, u32)>,
+    shelf_toast_key: String,
     /// How grey the carts are without their SD card (0 normal, 1 grey) and
     /// when it was last moved: a 0.3 s fade (beta38).
     missing_mix: f32,
@@ -2819,6 +2827,9 @@ impl Engine {
             task_pill: Vec::new(),
             task_pill_face: None,
             task_pill_key: String::new(),
+            shelf_toast: None,
+            shelf_toast_face: None,
+            shelf_toast_key: String::new(),
             missing_mix: if ROMS_MISSING.load(Ordering::Acquire) { 1.0 } else { 0.0 },
             missing_at: Instant::now(),
             menu_paths: Default::default(),
@@ -3103,13 +3114,19 @@ impl Engine {
 
     /// The pill's texture now, made again only when what it says changes
     /// (its ring in 40 steps); its logical size.
-    fn task_pill_tex(&mut self) -> Option<(u8, slot_gfx::TexId, f32, f32)> {
+    fn task_pill_tex(&mut self, ink: Option<slot_gfx::InkMap>) -> Option<(u8, slot_gfx::TexId, f32, f32)> {
         self.refresh_task_pill();
         let (kind, progress, words, more) = self.task_pill_now()?;
         let filled = (progress >= 0.0).then(|| (progress.min(1.0) * 40.0).round() / 40.0);
-        let key = format!("{kind}|{words}|{more}|{filled:?}");
+        let success_ink = ink.map_or([255; 3], |map| map.ink.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
+        let key = format!("{kind}|{words}|{more}|{filled:?}|{:?}",
+            (kind == TASK_DONE).then_some(success_ink));
         if key != self.task_pill_key || self.task_pill_face.is_none() {
-            let face = slot_ui::task_pill_face(&words, more, filled, kind == TASK_PROBLEM);
+            let face = if kind == TASK_DONE {
+                slot_ui::task_pill_success_face(&words, more, success_ink)
+            } else {
+                slot_ui::task_pill_face(&words, more, filled, kind == TASK_PROBLEM)
+            };
             let tex = match self.task_pill_face {
                 Some((tex, _, _)) => { self.gpu.update_face(tex, &face); tex }
                 None => self.gpu.create_face(&face),
@@ -3123,7 +3140,7 @@ impl Engine {
     /// The pill at `x`, `y`, white or inked as `ink` (a problem stays red).
     fn push_task_pill(kind: u8, tex: slot_gfx::TexId, x: f32, y: f32, w: f32, h: f32,
                       ink: Option<slot_gfx::InkMap>, out: &mut Vec<Draw>) {
-        let ink = ink.filter(|_| kind != TASK_PROBLEM);
+        let ink = ink.filter(|_| kind != TASK_PROBLEM && kind != TASK_DONE);
         out.push(Draw::Ink(ink));
         out.push(Draw::Tex { x: x.round(), y, w, h, tex, alpha: 1.0 });
         out.push(Draw::Ink(None));
@@ -3134,7 +3151,8 @@ impl Engine {
     /// it takes beside the battery, for the icons Android places there.
     fn draw_shelf_task_pill(&mut self, clock_top: bool, icons_top: bool, battery_w: f32,
                             dark_ink: bool, out: &mut Vec<Draw>) -> f32 {
-        let Some((kind, tex, w, h)) = self.task_pill_tex() else { return 0.0 };
+        let ink = dark_ink.then_some(slot_gfx::InkMap { paper: [0.0; 3], ink: [0.0; 3] });
+        let Some((kind, tex, w, h)) = self.task_pill_tex(ink) else { return 0.0 };
         let margin = if out_w() < 640 { 12.0 } else { 24.0 };
         let (x, y, room) = if clock_top {
             // Before Wi-Fi and Bluetooth when they show (Android places them
@@ -3150,7 +3168,6 @@ impl Engine {
         } else {
             (out_w() as f32 - margin - w, 14.0, 0.0)
         };
-        let ink = dark_ink.then_some(slot_gfx::InkMap { paper: [0.0; 3], ink: [0.0; 3] });
         Self::push_task_pill(kind, tex, x, y, w, h, ink, out);
         room
     }
@@ -3161,9 +3178,9 @@ impl Engine {
             // About: it would cover the version's label (Siham 2026-11-25).
             || matches!(self.overlay, ShelfOverlay::None | ShelfOverlay::CartStudio | ShelfOverlay::Shelves { .. }
                 | ShelfOverlay::About { .. }) { return; }
-        let Some((kind, tex, w, h)) = self.task_pill_tex() else { return };
-        let margin = if out_w() < 640 { 12.0 } else { 24.0 };
         let ink = self.menu_ink();
+        let Some((kind, tex, w, h)) = self.task_pill_tex(ink) else { return };
+        let margin = if out_w() < 640 { 12.0 } else { 24.0 };
         Self::push_task_pill(kind, tex, out_w() as f32 - margin - w, 14.0, w, h, ink, out);
     }
 
@@ -8889,6 +8906,65 @@ impl Engine {
             pick_closer(self.slot_faces, self.home_closers, Some(cart)), false, shelf.cast_shadow(shelf.index));
     }
 
+    // Prepare before borrowing the shelf for drawing. Rasterize only when
+    // text, width or palette changes; retain one texture between messages.
+    fn prepare_shelf_toast(&mut self) -> (f32, Option<Draw>) {
+        let eligible = self.game.is_none() && !self.inserted && self.progress == 0.0
+            && matches!(self.overlay, ShelfOverlay::None)
+            && !self.external_pending && !self.lid_covered && self.lid_t == 0.0
+            && self.picker.is_none() && self.triggers.hold.is_none()
+            && self.triggers.ejecting.is_none()
+            && self.shelves.iter().any(|s| !s.carts.is_empty())
+            && !self.studio_flight_hides_cart();
+        SHELF_TOAST_ALLOWED.store(eligible, Ordering::Release);
+        if !eligible {
+            self.shelf_toast = None;
+            // A request accepted just before opening a menu may wait briefly
+            // for the carousel. Never replay it long after its action.
+            if let Ok(mut pending) = SHELF_TOAST_REQUEST.try_lock() {
+                if pending.as_ref().is_some_and(|(_, _, at)| at.elapsed() >= Duration::from_secs(2)) {
+                    *pending = None;
+                }
+            }
+            return (1.0, None);
+        }
+        let pending = SHELF_TOAST_REQUEST.try_lock().ok().and_then(|mut request| request.take());
+        if let Some((words, long, at)) = pending {
+            if at.elapsed() < Duration::from_secs(2)
+                && !self.shelf_toast.as_ref().is_some_and(|(old, _, _)| *old == words) {
+                self.shelf_toast = Some((words, long, Instant::now()));
+            }
+        }
+        let Some((words, long, at)) = self.shelf_toast.as_ref() else { return (1.0, None); };
+        let hold_ms = if *long { 3500 } else { 2000 };
+        let elapsed = at.elapsed().as_millis() as u64;
+        if elapsed >= hold_ms + 610 {
+            self.shelf_toast = None;
+            return (1.0, None);
+        }
+        let (title, opacity) = slot_ui::shelf_feedback_mix(elapsed, hold_ms);
+        let light = self.shelf_ink().is_some();
+        let tone = if light { slot_ui::FeedbackTone::ShelfLight } else { slot_ui::FeedbackTone::ShelfDark };
+        let max_w = out_w().saturating_sub(40).min(500);
+        let key = format!("{words}|{long}|{light}|{max_w}");
+        if key != self.shelf_toast_key || self.shelf_toast_face.is_none() {
+            let glyph = if *long { slot_ui::FeedbackGlyph::Warning } else { slot_ui::FeedbackGlyph::Info };
+            let face = slot_ui::feedback_pill_face(words, max_w, 22, tone, glyph);
+            let tex = match self.shelf_toast_face {
+                Some((tex, _, _)) => { self.gpu.update_face(tex, &face); tex }
+                None => self.gpu.create_face(&face),
+            };
+            self.shelf_toast_face = Some((tex, face.w, face.h));
+            self.shelf_toast_key = key;
+        }
+        let draw = self.shelf_toast_face.filter(|_| opacity > 0.0).map(|(tex, w, h)| Draw::Tex {
+            x: (out_w() as f32 - w as f32) / 2.0,
+            y: slot_ui::shelf_feedback_y(h as f32),
+            w: w as f32, h: h as f32, tex, alpha: opacity,
+        });
+        (title, draw)
+    }
+
     fn refresh_selected_title(&mut self) {
         if !self.settings.show_titles || self.game.is_some() {return;}
         // Original v1.7 shelf Game Titles use label_text() (cleaned
@@ -10283,6 +10359,10 @@ impl Engine {
         let unpaused = self.game.is_some() && matches!(self.overlay, ShelfOverlay::None)
             && self.polaroids.is_none() && !self.exiting_screen && !self.lid_covered;
         GAME_UNPAUSED.store(unpaused, Ordering::Release);
+        if self.game.is_some() || self.inserted || !matches!(self.overlay, ShelfOverlay::None) {
+            SHELF_TOAST_ALLOWED.store(false, Ordering::Release);
+            self.shelf_toast = None;
+        }
         RA_SURFACE_VISIBLE.store(unpaused || (self.game.is_none() && !self.inserted
             && !self.exiting_screen && !self.lid_covered && self.progress == 0.0
             && matches!(self.overlay, ShelfOverlay::None | ShelfOverlay::Shelves { .. })), Ordering::Release);
@@ -11372,6 +11452,7 @@ impl Engine {
         // The grey of carts whose card is out (beta39), read before the
         // shelf is borrowed.
         let (missing_ink, cart_ink) = (self.missing_ink(), self.cart_ink());
+        let (title_feedback_alpha, feedback_draw) = self.prepare_shelf_toast();
         crate::frame_watch::span(crate::frame_watch::SPAN_STATE, state_at.elapsed());
         let shelf_at = Instant::now();
         let shelf = &mut self.shelves[self.active];
@@ -11501,7 +11582,7 @@ impl Engine {
                 let shelf_ink = self.shelf_ink();
                 if shelf_ink.is_some() { commands.push(Draw::Ink(shelf_ink)); }
                 if let Some((face,elapsed,is_platform))=name {
-                    let alpha=slot_name_alpha(elapsed);
+                    let alpha=slot_name_alpha(elapsed) * title_feedback_alpha;
                     if alpha>0.0 {
                         if is_platform {draw_platform_name(face,alpha,&mut commands);}
                         else {draw_slot_name(face,alpha,&mut commands);}
@@ -11509,10 +11590,11 @@ impl Engine {
                 }
                 // HOLD TO DELETE takes the title's place while L2 + R2 are held.
                 if self.settings.show_titles && self.triggers.hold.is_none() && self.triggers.ejecting.is_none() {
-                    let alpha=name.map_or(1.0,|(_,elapsed,_)|slot_title_alpha(elapsed));
+                    let alpha=name.map_or(1.0,|(_,elapsed,_)|slot_title_alpha(elapsed)) * title_feedback_alpha;
                     slot_ui::draw_slot_title_scrolled(self.selected_title_face,alpha,title_shift,&mut commands);
                 }
                 if shelf_ink.is_some() { commands.push(Draw::Ink(None)); }
+                if let Some(draw) = feedback_draw { commands.push(draw); }
                 commands.append(&mut studio_return);
             }
         } else {
@@ -11709,6 +11791,7 @@ impl Engine {
             && self.lid_t == if self.lid_covered { 1.0 } else { 0.0 }
             // A long title scrolling its passes (#119).
             && !self.title_scroll().1
+            && self.shelf_toast.is_none()
             && self.missing_mix == if ROMS_MISSING.load(Ordering::Acquire) { 1.0 } else { 0.0 }
             && self.cart_render.is_idle();
         CAROUSEL_QUIET.store(quiet, Ordering::Release);
