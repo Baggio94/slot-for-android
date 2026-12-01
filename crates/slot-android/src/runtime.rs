@@ -632,7 +632,7 @@ enum ShelfOverlay {
     Romm,
 }
 
-const MENU_TEXT: [&str; 190] = [
+const MENU_TEXT: [&str; 192] = [
     "MENU",                             // 0
     "Library",                          // 1
     "Cart Studio",                      // 2
@@ -828,6 +828,8 @@ const MENU_TEXT: [&str; 190] = [
     "Vignette",                           // 187, home consoles: darker edges
     "Curvature",                          // 188, home consoles: a curved tube
     "Cart Shadow",                        // 189, Interface: a soft shadow under the carts
+    "Collections & Visibility",          // 190, Library organization
+    "ALL GAMES HIDDEN",                    // 191, reversible library filter
 ];
 
 /// Settings > Systems, top to bottom.
@@ -857,6 +859,9 @@ const RECENTS_RACK: usize = Platform::ALL.len();
 const FAVORITES_RACK: usize = RECENTS_RACK + 1;
 /// The 3.0 test shelf (3.0.0-cartes1), after Library > RomM's rack.
 const TEST_RACK: usize = Platform::ALL.len() + 4;
+const COLLECTION_BASE: usize = TEST_RACK + 1;
+const COLLECTION_COUNT: usize = crate::organizer::MAX_COLLECTIONS;
+static ORGANIZER_TARGET: Mutex<Option<String>> = Mutex::new(None);
 
 /// The 3.0 test shelf's carts (3.0.0-cartes1). Every 3.0 system has real
 /// carts since 3.0.0-lynxmini1, so the shelf is empty and Interface no
@@ -1391,7 +1396,8 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
 /// The library's carts by system shelf, and the GBA Video carts (their own
 /// shelf, behind the GBA's, as slot. original 1.15), each with its
 /// app-private label path.
-fn library_carts(library: Option<&[RomEntry]>, root: Option<&std::path::Path>)
+fn library_carts(library: Option<&[RomEntry]>, root: Option<&std::path::Path>,
+    organization: &crate::organizer::Data)
     -> (Vec<Vec<slot_store::Cart>>, Vec<slot_store::Cart>)
 {
     let mut grouped = library.map(|entries| {
@@ -1439,6 +1445,10 @@ fn library_carts(library: Option<&[RomEntry]>, root: Option<&std::path::Path>)
         if let Some(splore) = library.and_then(|_| crate::pico8::splore_cart(root)) {
             systems[Platform::Pico8 as usize].insert(0, splore);
         }
+    }
+    if !organization.hidden_games.is_empty() || !organization.hidden_systems.is_empty() {
+        let keys = crate::library::game_keys(library.unwrap_or_default());
+        for carts in &mut systems { carts.retain(|cart| !organization.hidden(cart, &keys)); }
     }
     let video = systems.pop().unwrap_or_default();
     (systems, video)
@@ -1603,7 +1613,7 @@ fn percent_value(percent: u8) -> usize {
 /// Refresh. Seven rows: the page scrolls, six shown (Siham 2026-11-09).
 /// Library, six rows (Siham 2026-11-16, slot. 2.5): slot. Folder, ROM,
 /// BIOS, Saves & States, RomM Server, Refresh Library.
-const LIBRARY_ROWS: [usize; 6] = [149, 6, 24, 150, 135, 9];
+const LIBRARY_ROWS: [usize; 7] = [149, 6, 24, 150, 135, 9, 190];
 const LIBRARY_SLOT_ROW: usize = 0;
 const LIBRARY_SAVES_ROW: usize = 3;
 const LIBRARY_ROMM_ROW: usize = 4;
@@ -1660,6 +1670,10 @@ struct Engine {
     gpu: Compositor,
     size: (u32, u32),
     shelves: Vec<Shelf>,
+    organization: crate::organizer::Data,
+    collection_faces: Vec<Option<(String, Printed, (slot_gfx::TexId, u32, u32))>>,
+    collection_return: usize,
+    organizer_hold: Option<(i32, Instant, String)>,
     active: usize,
     inserted: bool,
     progress: f32,
@@ -1683,6 +1697,7 @@ struct Engine {
     /// of a cold start before the cached library came: its shelves can take
     /// new games in place, with no 5 s rebuild (RomM's first games).
     has_library: bool,
+    library_has_games: bool,
     texture_cache: VecDeque<(usize, usize, slot_gfx::TexId)>,
     cast_shadows: std::collections::HashMap<slot_ui::cartridge_shadow::RenderShadowKey, slot_ui::cartridge_shadow::CastShadow>,
     /// Labels that arrived (the label search, RomM), each redrawn on its
@@ -2295,7 +2310,8 @@ impl Engine {
         let mut shelves = Vec::new();
 
         // First-run empty shelf: never synthesize fake demo cartridges.
-        let (systems, video_carts) = library_carts(library, visuals_root.as_deref());
+        let organization = crate::organizer::load(visuals_root.as_deref());
+        let (systems, video_carts) = library_carts(library, visuals_root.as_deref(), &organization);
         for carts in systems { shelves.push(Shelf::new_by_title(carts)); }
         // The rack following all supported systems mirrors ten recent ROMs.
         // Do not modify the system shelves or their ROM roots.
@@ -2324,6 +2340,11 @@ impl Engine {
         shelves.push(Shelf::new(Vec::new()));
         debug_assert_eq!(shelves.len(), TEST_RACK);
         shelves.push(Shelf::new(if settings.test_shelf { test_carts() } else { Vec::new() }));
+        debug_assert_eq!(shelves.len(), COLLECTION_BASE);
+        let sources: Vec<&[slot_store::Cart]> = shelves.iter().take(Platform::ALL.len())
+            .chain(shelves.get(VIDEO_RACK)).map(|s| s.carts.as_slice()).collect();
+        let collections = organization.racks(&sources);
+        for carts in collections { shelves.push(Shelf::new_by_title(carts)); }
 
         // Original Slot names, not abbreviations: Game Boy Advance,
         // Game Boy, Game Boy Color. Keep the existing 3x antialiased 16px
@@ -2348,6 +2369,14 @@ impl Engine {
         let video_platform_face=Printed::new(gpu.create_face(&video_label), video_label.w);
         let test_label=platform_name_face("3.0 TEST");
         let test_platform_face=Printed::new(gpu.create_face(&test_label), test_label.w);
+
+        let collection_faces = (0..COLLECTION_COUNT).map(|slot| {
+            let collection = organization.collection(slot)?;
+            let name = platform_name_face(&collection.name);
+            let platform = Printed::new(gpu.create_face(&name), name.w);
+            let tile = quick_value_face(&collection.name, true);
+            Some((collection.name.clone(), platform, (gpu.create_face(&tile), tile.w, tile.h)))
+        }).collect();
 
         steps.mark("platform names");
         let gba = upload(&mut gpu);
@@ -2639,6 +2668,10 @@ impl Engine {
             gpu,
             size,
             shelves,
+            organization,
+            collection_faces,
+            collection_return: if active < COLLECTION_BASE { active } else { 0 },
+            organizer_hold: None,
             active,
             inserted: false,
             progress: 0.0,
@@ -2657,6 +2690,7 @@ impl Engine {
             last: now,
             library_version,
             has_library: library.is_some(),
+            library_has_games: library.is_some_and(|entries| !entries.is_empty()),
             texture_cache: VecDeque::new(),
             cast_shadows: std::collections::HashMap::new(),
             relabel: VecDeque::new(),
@@ -4601,6 +4635,7 @@ impl Engine {
                 }
             }
             Input::Reset => {
+                self.organizer_hold = None;
                 self.reset_time_controls();
                 self.shelves_grid.reset();
                 self.menu_held = None;
@@ -4950,6 +4985,7 @@ impl Engine {
                     if code == 109 { self.select_physical = false; }
                     if code == self.controls.hotkeys.hotkey_button() { self.screen_hotkey_held = false; }
                 }
+                if self.organizer_button(code, pressed) { return; }
                 if self.game.is_some() && !self.controls.hotkeys.is_default()
                     && self.custom_hotkey(code, pressed) { return; }
                 if code == 109 { self.select_physical = pressed; }
@@ -5511,6 +5547,7 @@ impl Engine {
                                     1 => Some(1),
                                     2 => Some(4),
                                     5 => Some(2),
+                                    6 => Some(91),
                                     _ => None,
                                 } {
                                     UI_ACTION.lock().unwrap_or_else(|e| e.into_inner())
@@ -5519,7 +5556,13 @@ impl Engine {
                                     // both selection and cancellation send ExternalReturn.
                                     // Refresh has no picker and shows its scan on the shelf.
                                     if action == 2 { self.overlay = ShelfOverlay::None; }
-                                    else { self.external_pending = true; }
+                                    else {
+                                        if action == 91 {
+                                            *ORGANIZER_TARGET.lock().unwrap_or_else(|e| e.into_inner()) =
+                                                Some(serde_json::json!({"page":"home"}).to_string());
+                                        }
+                                        self.external_pending = true;
+                                    }
                                 },
                                 97 => self.overlay = ShelfOverlay::Menu { row: 0 },
                                 108 => self.overlay = ShelfOverlay::None,
@@ -8101,7 +8144,9 @@ impl Engine {
     /// to do (true). False when the same ROMs come with other titles or
     /// shells: the caller then builds everything again.
     pub(super) fn update_library(&mut self, version: u64, library: Option<&[RomEntry]>) -> bool {
-        let (systems, video) = library_carts(library, Self::recents_root().as_deref());
+        let organization = crate::organizer::load(Self::recents_root().as_deref());
+        self.library_has_games = library.is_some_and(|entries| !entries.is_empty());
+        let (systems, video) = library_carts(library, Self::recents_root().as_deref(), &organization);
         let roms = |carts: &mut dyn Iterator<Item = &slot_store::Cart>| {
             let mut roms: Vec<PathBuf> = carts.map(|c| c.rom.clone()).collect();
             roms.sort();
@@ -8119,6 +8164,7 @@ impl Engine {
             let same = racks.zip(systems.iter().chain(std::iter::once(&video)))
                 .all(|(rack, carts)| self.shelves[rack].carts == *carts);
             if same {
+                self.rebuild_collections(organization);
                 self.library_version = version;
                 self.has_library |= library.is_some();
             }
@@ -8140,6 +8186,7 @@ impl Engine {
         }
         self.rebuild_recents();
         self.rebuild_favorites();
+        self.rebuild_collections(organization);
         self.library_version = version;
         self.has_library |= library.is_some();
         if self.shelves.get(self.active).is_none_or(|s| s.carts.is_empty()) {
@@ -8149,6 +8196,118 @@ impl Engine {
         self.focus_dirty_since = Some(Instant::now());
         true
     }
+    fn collection_order(&self) -> Vec<usize> {
+        self.organization.visible_collections()
+            .map(|c| COLLECTION_BASE + c.slot)
+            .filter(|&rack| self.shelves.get(rack).is_some_and(|s| !s.carts.is_empty()))
+            .collect()
+    }
+
+    fn rebuild_collections(&mut self, next: crate::organizer::Data) {
+        let carts = next.racks(&self.system_carts());
+        let favorite_ids = Self::recents_root().as_deref().map(crate::favorites::load).unwrap_or_default();
+        for (slot, carts) in carts.into_iter().enumerate() {
+            let rack = COLLECTION_BASE + slot;
+            let same_identity = self.organization.collection(slot).map(|c| &c.id)
+                == next.collection(slot).map(|c| &c.id);
+            if self.shelves[rack].carts != carts || !same_identity {
+                self.cart_render.invalidate_shelf(rack);
+                let moves = self.shelves[rack].update_carts(carts);
+                self.rekey_rack_visuals(rack, &moves);
+                if !same_identity && !self.shelves[rack].carts.is_empty() { self.shelves[rack].select(0); }
+                self.shelves[rack].mark_starred(|cart| crate::favorites::holds(&favorite_ids, cart.rom.to_string_lossy().as_ref()));
+            }
+            // Keep at most one pair of name textures per slot. Rename
+            // updates them in place; deleted slots retain their allocation.
+            if let Some(collection) = next.collection(slot) {
+                if self.collection_faces[slot].as_ref().is_none_or(|(name, _, _)| name != &collection.name) {
+                    let platform = platform_name_face(&collection.name);
+                    let tile = quick_value_face(&collection.name, true);
+                    let (p, t) = match &self.collection_faces[slot] {
+                        Some((_, old, (tex, _, _))) if old.face.is_some() => {
+                            let p = old.face.unwrap();
+                            self.gpu.update_face(p, &platform);
+                            self.gpu.update_face(*tex, &tile);
+                            (p, *tex)
+                        }
+                        _ => (self.gpu.create_face(&platform), self.gpu.create_face(&tile)),
+                    };
+                    self.collection_faces[slot] = Some((collection.name.clone(),
+                        Printed::new(p, platform.w), (t, tile.w, tile.h)));
+                }
+            }
+        }
+        let changed = self.organization != next;
+        self.organization = next;
+        if changed {
+            self.shelves_grid.reset();
+            // The currently highlighted collection might have vanished.
+            if matches!(self.overlay, ShelfOverlay::Shelves { .. }) { self.overlay = ShelfOverlay::None; }
+        }
+        if self.shelves[self.active].carts.is_empty() {
+            self.active = next_nonempty_shelf(&self.shelves, self.active, 1);
+            self.platform_shown_at = Some(Instant::now());
+        }
+    }
+
+    fn open_organizer(&mut self, target: serde_json::Value) {
+        if self.external_pending || self.game.is_some() || self.inserted { return; }
+        *ORGANIZER_TARGET.lock().unwrap_or_else(|e| e.into_inner()) = Some(target.to_string());
+        self.external_pending = true;
+        self.shelves[self.active].release_hold();
+        self.organizer_hold = None;
+        self.cancel_shelves_triggers();
+        UI_ACTION.lock().unwrap_or_else(|e| e.into_inner()).push_back(91);
+    }
+
+    fn organizer_tile(&mut self, rack: usize) {
+        let target = if rack >= COLLECTION_BASE {
+            self.organization.collection(rack - COLLECTION_BASE).map(|c|
+                serde_json::json!({"page":"collection","id":c.id}))
+        } else if rack == VIDEO_RACK {
+            Some(serde_json::json!({"page":"system","key":Platform::Gba.dir_name().to_ascii_lowercase()}))
+        } else {
+            Platform::ALL.get(rack).map(|p| serde_json::json!({"page":"system","key":p.dir_name().to_ascii_lowercase()}))
+        };
+        self.open_organizer(target.unwrap_or_else(||serde_json::json!({"page":"home"})));
+    }
+
+    fn organizer_button(&mut self, code: i32, pressed: bool) -> bool {
+        if pressed && self.organizer_hold.as_ref().is_some_and(|(key, _, _)| *key != code) {
+            self.organizer_hold = None;
+        }
+        if !matches!(code, 100 | 109) || self.game.is_some() || self.inserted
+            || self.progress != 0.0 || self.overlay != ShelfOverlay::None || self.picker.is_some()
+            || self.external_pending || self.lid_covered || self.lid_t > 0.0
+            || self.triggers.hold.is_some() || self.triggers.ejecting.is_some()
+        {
+            if self.organizer_hold.as_ref().is_some_and(|(key, _, _)| *key == code) {
+                self.organizer_hold = None;
+            }
+            return false;
+        }
+        if pressed {
+            if self.organizer_hold.is_none() {
+                if let Some(uri) = self.selected_rom_uri() {
+                    self.organizer_hold = Some((code, Instant::now(), uri));
+                }
+            }
+        } else if let Some((key, since, uri)) = self.organizer_hold.take() {
+            if key == code && self.selected_rom_uri().as_deref() == Some(uri.as_str()) {
+                if since.elapsed() >= Duration::from_millis(450) {
+                    let name = crate::organizer::game_id(self.current_cart_platform(), &uri);
+                    let page = if code == 100 { "membership" } else { "hide_game" };
+                    self.open_organizer(serde_json::json!({"page":page,"key":name}));
+                } else if code == 100 {
+                    self.toggle_favorite();
+                } else {
+                    self.open_core_picker();
+                }
+            }
+        }
+        true
+    }
+
     fn rebuild_favorites(&mut self) {
         let Some(root)=Self::recents_root() else {return};
         let ids=crate::favorites::load(&root);
@@ -11561,6 +11720,8 @@ impl Engine {
                                 FAVORITES_RACK=>self.favorites_platform_face,
                                 VIDEO_RACK=>self.video_platform_face,
                                 TEST_RACK=>self.test_platform_face,
+                                index if index >= COLLECTION_BASE => self.collection_faces.get(index - COLLECTION_BASE)
+                                    .and_then(|face| face.as_ref()).map(|(_, face, _)| *face).unwrap_or_default(),
                                 index=>self.platform_faces.get(index).copied()
                                     .unwrap_or(self.test_platform_face),
                             };
@@ -11663,6 +11824,19 @@ impl Engine {
                     }
                 }
             } else if self.shelves.iter().all(|s| s.carts.is_empty()) {
+                if self.library_has_games &&
+                    (!self.organization.hidden_games.is_empty() || !self.organization.hidden_systems.is_empty()) {
+                    let (tex,w,h)=self.menu_textures[191];
+                    commands.push(Draw::Tex {
+                        x:(out_w() as f32 - w as f32 * 0.79)/2.0, y:74.0,
+                        w:w as f32 * 0.79, h:h as f32 * 0.79, tex, alpha:1.0,
+                    });
+                    commands.push(Draw::Tex {
+                        x:(out_w() as f32 - self.shelf_status_start.1 as f32)/2.0, y:110.0,
+                        w:self.shelf_status_start.1 as f32, h:HINT_H as f32,
+                        tex:self.shelf_status_start.0, alpha:1.0,
+                    });
+                } else {
                 let (tex, w) = self.first_run_hint;
                 // Shrunk just enough to fit a square screen (Siham 2026-11-09).
                 let k = ((out_w() as f32 - 24.0) / w.max(1) as f32).min(1.0);
@@ -11681,6 +11855,7 @@ impl Engine {
                     w: w as f32, h: HINT_H as f32,
                     tex, alpha: 0.76,
                 });
+                }
             }
         }
         crate::frame_watch::span(crate::frame_watch::SPAN_SHELF, shelf_at.elapsed());

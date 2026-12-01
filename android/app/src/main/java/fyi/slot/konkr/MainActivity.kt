@@ -166,6 +166,29 @@ class MainActivity : Activity() {
     external fun nativeSetScanProgress(done: Int, total: Int)
     external fun nativeSetLibrary(json: String): Int
     external fun nativeTouchLibrary(): Boolean
+    private external fun nativeOrganizerTarget(): String?
+    private external fun nativeOrganizerRequest(request: String): String?
+
+    private fun openLibraryOrganizer() {
+        val target = runCatching { JSONObject(nativeOrganizerTarget() ?: "{}") }.getOrDefault(JSONObject())
+        if (isDestroyed || isFinishing || nativeIsPlaying()) { nativeExternalReturn(); return }
+        try {
+            LibraryOrganizerDialog(this, target, { nativeOrganizerRequest(it) }) { changed, shared ->
+                if (!isDestroyed) {
+                    nativeExternalReturn()
+                    if (changed) {
+                        nativeTouchLibrary()
+                        wakeCarouselRender()
+                    }
+                    if (shared) slotFolder.sync(pull = false)
+                }
+            }.show()
+        } catch (error: Exception) {
+            nativeExternalReturn()
+            SlotLog.w(TAG, "Cannot open library organizer", error)
+            SlotToast.makeText(this, "Couldn't open Collections.", Toast.LENGTH_SHORT).show()
+        }
+    }
     external fun nativeConfigure(dataDir: String, libraryDir: String,
         isRetroidPocketClassic: Boolean)
     external fun nativePollLaunchUri(): String?
@@ -1372,6 +1395,7 @@ class MainActivity : Activity() {
                 23 -> shareLinkCode()
                 40 -> saveScreenshot()
                 80 -> exportLogs()
+                91 -> openLibraryOrganizer()
                 19 -> slotUpdater.check(true)
                 20 -> slotUpdater.openNotes()
                 21 -> installUpdate()

@@ -175,8 +175,11 @@ fn rect(out: &mut Vec<Draw>, [x,y,w,h]: [f32;4], colour: [f32;4]) {
 
 impl Engine {
     fn shelf_grid_order(&self) -> Vec<usize> {
-        shelf_order(|rack| self.shelves.get(rack).is_some_and(|s| !s.carts.is_empty()),
-            self.settings.show_recents)
+        let mut order = shelf_order(|rack| self.shelves.get(rack).is_some_and(|s| !s.carts.is_empty()),
+            self.settings.show_recents);
+        let lead = order.iter().take_while(|&&r| r == RECENTS_RACK || r == FAVORITES_RACK).count();
+        order.splice(lead..lead, self.collection_order());
+        order
     }
 
     /// The page's tiles for `order`, as Interface > Shelves lays them.
@@ -259,6 +262,7 @@ impl Engine {
         }
         if select && order.contains(&rack) && rack != self.active {
             self.shelves[self.active].release_hold();
+            if rack >= COLLECTION_BASE && self.active < COLLECTION_BASE { self.collection_return = self.active; }
             self.active = rack;
             self.progress = 0.0;
             self.letter_shown_at = None;
@@ -289,6 +293,7 @@ impl Engine {
         match key {
             96 => self.close_shelves(order[current], true),
             97 | 108 => self.close_shelves(rack, false),
+            99 => self.organizer_tile(order[current]),
             19..=22 | 102 | 103 => {
                 let layout = self.shelves_layout(&order);
                 let next = move_tile(&layout.cells, current, key);
@@ -888,7 +893,7 @@ impl Engine {
             let mut carts = if id == VIDEO_RACK || id < self.shelves.len() { self.showcase_carts(id) } else { Vec::new() };
             // GRID: a system's chosen cart alone, large; Recents and
             // Favorites keep their fan (Siham 2026-11-25).
-            if self.settings.shelves_grid && !special { carts.truncate(1); }
+            if self.settings.shelves_grid && !special && id < COLLECTION_BASE { carts.truncate(1); }
             let inner = w - 2.0 * 14.0;
             let lift_px = if chosen { 5.0 } else { 0.0 };
             let top_clear = y + 8.0 + 2.0 * PILL_R + 4.0;
@@ -968,7 +973,10 @@ impl Engine {
                 }
             }
             // The name, in a pill when chosen.
-            if let Some(&face) = self.shelves_grid.labels.get(id) {
+            let label = if id >= COLLECTION_BASE {
+                self.collection_faces.get(id - COLLECTION_BASE).and_then(|f| f.as_ref()).map(|(_, _, tile)| *tile)
+            } else { self.shelves_grid.labels.get(id).copied() };
+            if let Some(face) = label {
                 if chosen {
                     let scale = (label_h / face.2.max(1) as f32).min((w - 28.0) / face.1.max(1) as f32);
                     let (fw, fh) = (face.1 as f32 * scale, face.2 as f32 * scale);

@@ -99,7 +99,16 @@ impl Engine {
         let lone = !t.both;
         t.hold = None;
         if !t.down[0] && !t.down[1] { t.both = false; }
-        if lone { self.flip_video_shelf(); }
+        if lone {
+            // Preserve the existing GBA Video tap when its other shelf is
+            // present; elsewhere L2/R2 move to/from the collection group.
+            let video_target = match self.active { 0 => Some(VIDEO_RACK), VIDEO_RACK => Some(0), _ => None };
+            if video_target.is_some_and(|rack| self.shelves.get(rack).is_some_and(|s| !s.carts.is_empty())) {
+                self.flip_video_shelf();
+            } else {
+                self.flip_collection_group(side);
+            }
+        }
     }
 
     /// Between the GBA shelf and the GBA Video shelf, when both have carts.
@@ -123,8 +132,37 @@ impl Engine {
     /// the next shelf with carts, landing on GBA Video when it was the one
     /// used last, or when the GBA shelf itself is empty.
     pub(super) fn next_shelf(&self, from: usize, delta: i32) -> usize {
-        let next = next_nonempty_shelf(&self.shelves, from, delta);
+        if from >= COLLECTION_BASE {
+            let order = self.collection_order();
+            if !order.is_empty() {
+                let at = order.iter().position(|&r| r == from).unwrap_or(0);
+                return order[(at as i32 + delta).rem_euclid(order.len() as i32) as usize];
+            }
+            return self.video_landing(next_nonempty_shelf(&self.shelves[..COLLECTION_BASE], 0, delta));
+        }
+        let next = next_nonempty_shelf(&self.shelves[..COLLECTION_BASE], from, delta);
         self.video_landing(next)
+    }
+
+    fn flip_collection_group(&mut self, side: usize) {
+        let order = self.collection_order();
+        let target = if self.active >= COLLECTION_BASE {
+            let last = self.collection_return.min(COLLECTION_BASE - 1);
+            if self.shelves[last].carts.is_empty() {
+                next_nonempty_shelf(&self.shelves[..COLLECTION_BASE], last, 1)
+            } else { last }
+        } else {
+            let Some(&rack) = (if side == 0 { order.last() } else { order.first() }) else { return };
+            self.collection_return = self.active;
+            rack
+        };
+        if target == self.active || self.shelves[target].carts.is_empty() { return; }
+        self.shelves[self.active].release_hold();
+        self.active = target;
+        self.progress = 0.0;
+        self.letter_shown_at = None;
+        self.platform_shown_at = Some(Instant::now());
+        self.last_cart_navigation = Instant::now();
     }
 
     pub(super) fn video_landing(&self, at: usize) -> usize {

@@ -68,6 +68,7 @@ mod tilt_light;
 mod gambatte_state;
 mod recents;
 mod favorites;
+mod organizer;
 mod selection;
 mod later_write;
 mod emulation;

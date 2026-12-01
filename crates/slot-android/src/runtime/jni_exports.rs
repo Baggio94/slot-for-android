@@ -1125,6 +1125,27 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeReadAudioInto(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeOrganizerTarget(
+    env: JNIEnv<'_>, _this: JObject<'_>,
+) -> jstring {
+    let target = ORGANIZER_TARGET.lock().unwrap_or_else(|e| e.into_inner()).take();
+    target.and_then(|value| env.new_string(value).ok()).map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeOrganizerRequest(
+    mut env: JNIEnv<'_>, _this: JObject<'_>, raw: JString<'_>,
+) -> jstring {
+    let result = (|| {
+        let raw = env.get_string(&raw).ok()?.to_string_lossy().into_owned();
+        let root = Engine::recents_root()?;
+        Some(crate::organizer::request(&root, &raw)
+            .unwrap_or_else(|error| serde_json::json!({"error":error.to_string()})).to_string())
+    })().unwrap_or_else(|| serde_json::json!({"error":"Organizer unavailable"}).to_string());
+    env.new_string(result).map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeTryShelfToast(
     mut env: JNIEnv<'_>, _this: JObject<'_>, text: JString<'_>, long: jboolean,
 ) -> jboolean {
