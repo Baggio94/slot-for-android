@@ -237,6 +237,104 @@ fn export_integrated_shadow_modes() {
         }
       }
     }
+    if !focus_gb { audit_material_edges(&surface,&dir); }
     slot_ui::density::set_scale(1.0);
     slot_gfx::set_canvas_for_panel((720,720));
+}
+
+// Audit the current production PR renderer independently of historical V6.5.
+// OFF includes the actual drawing, so a light edge already there is not a
+// cast shadow. Export all poses of the two reported moulds and an OFF/SOFT
+// pair for each remaining mould, with explicit alpha-mask checks.
+fn audit_material_edges(surface:&TestEgl,dir:&Path) {
+    use slot_ui::{Body,GbShell,HomeMould};
+    let mut fixtures=vec![
+        ("gba",Platform::Gba,Outline::Auto,Body::Gba),
+        ("gb",Platform::Gb,Outline::Notched,Body::Gb(GbShell::Notched)),
+        ("gbc",Platform::Gbc,Outline::Rounded,Body::Gb(GbShell::Rounded)),
+    ];
+    fixtures.extend(HomeMould::ALL.map(|m|(m.name(),m.platform(),m.outline(),Body::Home(m))));
+    let output=dir.join("material-contours");
+    fs::create_dir_all(&output).unwrap();
+    let mut report=String::from("Production material contour audit: OFF / SOFT / MEDIUM / STRONG; 1x and KPA 4/3x.\nBright bottom pixels in OFF describe visible artwork, not necessarily a defect.\n");
+    let mut cases=0;
+    for (density,panel) in [(1.0,(720,720)),(4.0/3.0,(960,640))] {
+        slot_ui::density::set_scale(density);
+        slot_gfx::set_canvas_for_panel(panel);
+        for &(name,platform,outline,body) in &fixtures {
+            let mut gpu=Compositor::new(surface).unwrap();
+            let mask=match body {
+                Body::Gba=>slot_ui::cart_shadow(),
+                Body::Gb(shell)=>slot_ui::gb_cart_shadow(shell),
+                Body::Home(m)=>slot_ui::home_cart_shadow(m),
+            };
+            for (finish_name,finish) in [("solid",ShellFinish::Solid),("clear",ShellFinish::Clear)] {
+                let colour=if finish==ShellFinish::Clear {[91,162,191]}
+                    else {slot_ui::home_shell(platform,"","","").map(|s|s.colour).unwrap_or([165,168,173])};
+                let cart=Cart{platform,stem:format!("{name}-edge"),title:name.into(),code:String::new(),
+                    rom:format!("{}{name}/edge",slot_ui::TEST_CART_SCHEME).into(),
+                    label:None,battery:false,shell:Some(ShellChoice{outline,colour,finish})};
+                assert_eq!(slot_ui::body_of(&cart),body);
+                let (face,layers)=slot_ui::clear_cart_faces(&cart);
+                for layer in std::iter::once(&face).chain(layers.iter().flatten()) {
+                    assert_eq!(layer.texels(),mask.texels(),"{name} {finish_name} layer size");
+                    for (i,(p,m)) in layer.rgba.chunks_exact(4).zip(mask.rgba.chunks_exact(4)).enumerate() {
+                        assert!(p[3]<=m[3],"{name} {finish_name}: coverage outside body at {i}");
+                    }
+                }
+                let (fw,fh)=face.texels();
+                let bottom=face.rgba.chunks_exact((fw*4) as usize).rposition(|row| row.chunks_exact(4).any(|p|p[3]>127)).unwrap_or(0);
+                let bright=face.rgba.chunks_exact((fw*4) as usize).enumerate()
+                    .filter(|(y,_)|*y>=bottom.saturating_sub(3)&&*y<=bottom)
+                    .flat_map(|(_,row)|row.chunks_exact(4))
+                    .filter(|p|p[3]>200 && p[..3].iter().all(|&v|v>225)).count();
+                assert!(bottom<fh as usize);
+                let mut shelf=Shelf::new(vec![cart.clone()]);
+                shelf.select(0);
+                let tex=upload(&mut gpu,&face);
+                gpu.set_texture_continuous(tex,matches!(body,Body::Gb(_)) || slot_ui::is_clear(&cart));
+                shelf.set_faces(vec![tex]);
+                for kind in [ShadowKind::Soft,ShadowKind::Drop] {
+                    let shadow=cartridge_shadow::render_pixels(&cart,&face,cartridge_shadow::render_key(&cart,kind)).unwrap().upload(&mut gpu);
+                    shelf.set_render_shadow(0,kind,shadow);
+                }
+                let (w,h)=(out_w(),OUT_H);
+                let ground=Draw::Rect{x:0.0,y:0.0,w:w as f32,h:h as f32,colour:[0.22,0.25,0.30,1.0]};
+                let mut captures=Vec::new();
+                // Resting and slightly fractional poses at both densities.
+                for (pose,position) in [("rest",0.0),("moving",0.37)] {
+                    shelf.scroll=shelf.scroll_target()+position;
+                    let mut off:Option<Vec<u8>>=None;
+                    for level in 0..=3 {
+                        shelf.set_cart_shadow_level(level);
+                        let mut list=vec![ground];
+                        shelf.draw_row(None,0.0,0.0,1.0,&mut list);
+                        gpu.begin_frame();
+                        gpu.draw_list(&list);
+                        let frame=gpu.read_frame();
+                        if let Some(baseline)=&off {
+                            for (i,(a,b)) in baseline.chunks_exact(4).zip(frame.chunks_exact(4)).enumerate() {
+                                assert!((0..3).all(|ch|b[ch]<=a[ch].saturating_add(1)),
+                                    "{name} {finish_name} {density} {pose} level {level} brightened {i}");
+                            }
+                        } else { off=Some(frame.clone()); }
+                        if density>1.0 && pose=="rest" && level<=1 { captures.push(frame); }
+                    }
+                }
+                if captures.len()==2 {
+                    let mut pair=Vec::with_capacity((w*h*8) as usize);
+                    for y in 0..h as usize {
+                        let start=y*w as usize*4; let end=start+w as usize*4;
+                        for image in &captures { pair.extend_from_slice(&image[start..end]); }
+                    }
+                    png(&output.join(format!("{name}-{finish_name}-off-soft.png")),w*2,h,&pair);
+                }
+                report.push_str(&format!("{name} {finish_name} {density:.3}: coverage OK, shadows never brighten, source bottom bright pixels={bright}\n"));
+                cases+=1;
+            }
+        }
+    }
+    assert_eq!(cases,29*2*2);
+    fs::write(output.join("material-audit.txt"),&report).unwrap();
+    println!("{report}");
 }
