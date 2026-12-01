@@ -1753,6 +1753,8 @@ mod layout_tests {
         let lifted = super::touch::lifted_fully(shelf);
         let flight = |ago: f32, lead: f32| StudioFlight {
             opening: true,
+            from_library:false,
+            library_shadow:None,
             started: Instant::now() - std::time::Duration::from_secs_f32(ago),
             from: shelf,
             lifted: if lead > 0.0 { lifted } else { shelf },
@@ -1807,6 +1809,8 @@ mod shadow_fade_tests {
     fn flight(opening: bool, lead: f32, age: f32) -> StudioFlight {
         StudioFlight {
             opening,
+            from_library:false,
+            library_shadow:None,
             started: Instant::now() - Duration::from_secs_f32(age),
             from: [0.0; 4],
             lifted: [0.0; 4],

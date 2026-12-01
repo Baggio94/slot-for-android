@@ -47,6 +47,8 @@ pub(super) struct CartLibrary {
     grown_at: Option<Instant>,
     /// SELECT: the size step, one for every system (kept in the settings).
     size: u8,
+    reflow: Option<(Instant,HashMap<usize,GridPose>)>,
+    tab_slide: Option<(Instant,f32)>,
 }
 
 /// The chosen cart 5% over its room, growing upward into the margin above
@@ -88,6 +90,44 @@ fn library_cart_rect(g:&Grid, cx:f32, cy:f32, shown:&Cart, size:f32)->[f32;4] {
     let fit=((g.cell_w-12.0)/bw as f32).min(room_h/bh as f32);
     let (w,h)=(bw as f32*fit*size,bh as f32*fit*size);
     [cx+(g.cell_w-w)/2.0,name_y-NAME_GAP-h,w,h]
+}
+
+/// The animated layout stores positions only, never stale GPU handles.
+#[derive(Clone,Copy,Debug,PartialEq)]
+struct GridPose { rect:[f32;4],cell:[f32;4],name_y:f32 }
+
+impl GridPose {
+    fn blend(self,to:Self,t:f32)->Self {
+        let lerp=|a:f32,b:f32|a+(b-a)*t;
+        Self{rect:std::array::from_fn(|i|lerp(self.rect[i],to.rect[i])),
+            cell:std::array::from_fn(|i|lerp(self.cell[i],to.cell[i])),
+            name_y:lerp(self.name_y,to.name_y)}
+    }
+}
+
+/// Incoming tab direction; use a short travel so the selection remains
+/// readable and immediately usable even on square screens.
+pub(super) fn tab_motion(slide:Option<(Instant,f32)>)->(f32,f32) {
+    let Some((at,direction))=slide else {return (0.0,1.0);};
+    let t=slot_ui::ease((at.elapsed().as_secs_f32()/0.20).clamp(0.0,1.0));
+    (out_w() as f32*0.20*direction*(1.0-t),t)
+}
+
+fn grid_pose(l:&CartLibrary,g:&Grid,i:usize,shown:&Cart)->(GridPose,f32) {
+    let cell=i-l.first_row*g.cols;
+    let (cx,cy)=(g.x+(cell%g.cols) as f32*g.cell_w,GRID_TOP+(cell/g.cols) as f32*g.cell_h);
+    let name_y=name_place(g,cy,shown).0;
+    let mut pose=GridPose{rect:library_cart_rect(g,cx,cy,shown,cart_size(l,i)),
+        cell:[cx,cy,g.cell_w,g.cell_h],name_y};
+    let mut opacity=1.0;
+    if let Some((at,old))=&l.reflow {
+        let t=slot_ui::ease((at.elapsed().as_secs_f32()/0.24).clamp(0.0,1.0));
+        if let Some(from)=old.get(&i) {pose=from.blend(pose,t);}
+        else {opacity=t;}
+    }
+    let (dx,fade)=tab_motion(l.tab_slide);
+    pose.rect[0]+=dx;pose.cell[0]+=dx;
+    (pose,opacity*fade)
 }
 
 /// A game's name under its cart, at the RomM page's size.
@@ -211,6 +251,7 @@ impl Engine {
             drafts: HashMap::new(), confirm: false, letter: None, letter_at: None,
             grown: (system, cursor), shrinking: None, grown_at: None,
             size: self.settings.cart_studio_size,
+            reflow:None,tab_slide:None,
         });
         self.keep_library_cursor_visible();
         self.overlay = ShelfOverlay::CartLibrary;
@@ -293,8 +334,7 @@ impl Engine {
         let g=l.grid();let first=l.first_row*g.cols;
         let cell=i.checked_sub(first)?;
         if cell>=g.cols*g.rows {return None;}
-        let (cx,cy)=(g.x+(cell%g.cols) as f32*g.cell_w,GRID_TOP+(cell/g.cols) as f32*g.cell_h);
-        Some((library_cart_rect(&g,cx,cy,shown,cart_size(l,i)),tex,self.cached_cart_shadow(shown)))
+        Some((grid_pose(l,&g,i,shown).0.rect,tex,self.cached_cart_shadow(shown)))
     }
 
     /// Y: every change of the session saved, the carts redrawn in place.
@@ -362,6 +402,8 @@ impl Engine {
                     if count_in(&self.shelves, next) > 0 { break; }
                 }
                 if next != library.system {
+                    library.reflow=None;
+                    library.tab_slide=Some((Instant::now(),if code==103 {1.0}else{-1.0}));
                     library.view = view_in(&self.shelves, next);
                     library.system = next;
                     library.cursor = 0;
@@ -385,6 +427,18 @@ impl Engine {
                 // The next size step, back to two big carts after the last.
                 let count = size_steps(Platform::ALL[library.system]).len();
                 let next = (library.step() + 1) % count;
+                // Capture the current displayed geometry even on a rapid
+                // second SELECT; interpolate from it rather than snapping.
+                let g=library.grid();
+                let first=library.first_row*g.cols;
+                let old=(first..(first+g.cols*g.rows).min(library.view.len())).filter_map(|i| {
+                    let (rack,index)=library.view[i];
+                    let cart=self.shelves.get(rack)?.carts.get(index)?;
+                    let shown=library.drafts.get(cart.rom.to_string_lossy().as_ref()).map_or(cart,|d|&d.cart);
+                    Some((i,grid_pose(library,&g,i,shown).0))
+                }).collect();
+                library.reflow=Some((Instant::now(),old));
+                library.tab_slide=None;
                 // Every system moves to it together (Siham 2026-11-10).
                 library.size = next as u8;
                 library.first_row = 0;
@@ -430,6 +484,8 @@ impl Engine {
         if !matches!(self.overlay, ShelfOverlay::CartLibrary) { return; }
         if self.cart_library.as_ref().is_some_and(|l| l.flags_stale) { self.refresh_library_flags(); }
         if let Some(library) = self.cart_library.as_mut() {
+            if library.reflow.as_ref().is_some_and(|(at,_)|at.elapsed().as_secs_f32()>=0.24) {library.reflow=None;}
+            if library.tab_slide.is_some_and(|(at,_)|at.elapsed().as_secs_f32()>=0.20) {library.tab_slide=None;}
             let now = (library.system, library.cursor);
             if library.grown != now {
                 // A new system's first cart is simply big; within one, the
@@ -520,11 +576,13 @@ impl Engine {
             let cart = &shelf.carts[index];
             let draft = library.drafts.get(cart.rom.to_string_lossy().as_ref());
             let shown = draft.map_or(cart, |d| &d.cart);
-            let (col, row) = ((i - first) % g.cols, (i - first) / g.cols);
-            let (cx, cy) = (g.x + col as f32 * g.cell_w, GRID_TOP + row as f32 * g.cell_h);
-            let (name_y, _) = name_place(&g, cy, shown);
+            let final_cy=GRID_TOP+((i-first)/g.cols) as f32*g.cell_h;
             if hide_selected && i==library.cursor {continue;}
-            let [ix,iy,dw,dh]=library_cart_rect(&g,cx,cy,shown,cart_size(library,i));
+            let (pose,opacity)=grid_pose(library,&g,i,shown);
+            let [cx,cy,cell_w,_]=pose.cell;
+            let name_y=pose.name_y;
+            let [ix,iy,dw,dh]=pose.rect;
+            let fade=fade*opacity;
             match draft.map(|d| d.face).or_else(|| shelf.face(index)) {
                 Some(tex) => self.without_ink(out, |out| {
                     if let Some(shadow) = self.cached_cart_shadow(shown) {
@@ -550,10 +608,10 @@ impl Engine {
             if !library.confirm {
                 let t=library.grown_at.map_or(1.0,|at|slot_ui::ease((at.elapsed().as_secs_f32()/GROW_S).clamp(0.0,1.0)));
                 let focus=grid_focus_weight(chosen,library.shrinking==Some((library.system,i)),t);
-                self.draw_grid_focus(out,[ix,iy,dw,dh],[cx,cy,g.cell_w,name_y-cy],focus*fade);
+                self.draw_grid_focus(out,[ix,iy,dw,dh],[cx,cy,cell_w,name_y-cy],focus*fade);
             }
-            let (lines, scale) = self.library_name_lines(&g, cy, shown, cart, chosen);
-            self.draw_caption(out, &lines, cx + g.cell_w / 2.0, g.cell_w - 14.0, name_y, scale,
+            let (lines, scale) = self.library_name_lines(&g, final_cy, shown, cart, chosen);
+            self.draw_caption(out, &lines, cx + cell_w / 2.0, cell_w - 14.0, name_y, scale,
                 if chosen { fade } else { 0.7 * fade }, (usize::MAX - 4, i));
         }
         // B with changes not saved: the question over the grid.
@@ -805,4 +863,15 @@ mod focus_tests {
         assert_eq!(grid_focus_weight(false,true,1.0),0.0);
         assert_eq!(grid_focus_weight(false,false,0.0),0.0);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn reflow_interpolates_real_rectangles_and_caption_positions() {
+    let a=GridPose{rect:[20.,80.,90.,60.],cell:[0.,40.,110.,150.],name_y:150.};
+    let b=GridPose{rect:[200.,160.,40.,30.],cell:[180.,140.,60.,90.],name_y:210.};
+    assert_eq!(a.blend(b,0.),a);
+    assert_eq!(a.blend(b,1.),b);
+    assert_eq!(a.blend(b,0.5).rect,[110.,120.,65.,45.]);
+    assert_eq!(tab_motion(None),(0.0,1.0));
 }
