@@ -40,6 +40,8 @@ The port has since grown to other Android handhelds and more systems. The goal s
 
 For supported formats, BIOS files, controls, updates, and optional features, see the [Getting Started guide](https://github.com/Baggio94/slot-for-android/wiki/Getting-Started).
 
+For PICO-8, place your Raspberry Pi build (`pico-8_*_raspi.zip`) in your BIOS folder and refresh your library to unlock the Splore cartridge. Games you add to your favorites in Splore will automatically appear on your PICO-8 shelf.
+
 ## Essential Controls
 
 The KONKR's round top button is the **slot. cap**. On a Retroid Pocket, it's the round centre key. On the Anbernic RG Rotate, it's the middle button.
