@@ -63,6 +63,11 @@ impl CastShadow {
             drop: crate::DROP_DY, opacity: strength }
     }
 
+    pub fn scaled_alpha(mut self, strength: f32) -> Self {
+        self.opacity *= strength;
+        self
+    }
+
     pub fn shifted(mut self, extra: f32) -> Self {
         self.drop += extra;
         self
@@ -116,6 +121,57 @@ pub type CastKey = (Body, bool);
 pub fn key(cart: &Cart) -> CastKey {
     let body = crate::body_of(cart);
     (body, matches!(body, Body::Gb(_)) && crate::is_clear(cart))
+}
+
+/// Two raster algorithms, selected by one setting. Medium and strong share
+/// the exact same compact texture; strength is applied only at draw time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShadowKind { Soft, Drop }
+
+impl ShadowKind {
+    pub fn from_level(level: u8) -> Option<Self> {
+        match level { 0 => None, 1 => Some(Self::Soft), _ => Some(Self::Drop) }
+    }
+    pub fn index(self) -> usize {
+        match self { Self::Soft => 0, Self::Drop => 1 }
+    }
+}
+
+pub type RenderShadowKey = (Body, bool, ShadowKind);
+
+pub fn render_key(cart: &Cart, kind: ShadowKind) -> RenderShadowKey {
+    let (body, clear) = match kind {
+        ShadowKind::Soft => key(cart),
+        ShadowKind::Drop => (crate::body_of(cart), false),
+    };
+    (body, clear, kind)
+}
+
+pub enum RenderShadowPixels {
+    Soft(CastPixels),
+    Drop(crate::SoftShadow),
+}
+
+impl RenderShadowPixels {
+    pub fn upload(&self, gpu: &mut Compositor) -> CastShadow {
+        match self {
+            Self::Soft(pixels) => pixels.upload(gpu),
+            Self::Drop(pixels) => {
+                let tex = gpu.create_texture(pixels.w, pixels.h, &pixels.rgba);
+                CastShadow::from_drop(crate::DropShadow::new(tex, pixels), 1.0)
+            }
+        }
+    }
+}
+
+/// Both algorithms run in the existing cartridge workers, never in the
+/// carousel draw loop. The original PR's compact mask is unchanged.
+pub fn render_pixels(cart: &Cart, face: &CartFace, key: RenderShadowKey) -> Option<RenderShadowPixels> {
+    let (body, clear, kind) = key;
+    match kind {
+        ShadowKind::Soft => for_cart(cart, face, (body, clear)).map(RenderShadowPixels::Soft),
+        ShadowKind::Drop => Some(RenderShadowPixels::Drop(crate::soft_shadow(body))),
+    }
 }
 
 /// The exact opaque GB/GBC bitmap contour used in the approved V6.5 test.

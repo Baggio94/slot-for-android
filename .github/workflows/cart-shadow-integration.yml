@@ -1,0 +1,36 @@
+name: Cart shadow integration
+on:
+  push:
+    branches: ['integration/3.2.3-cart-shadows']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      LIBGL_ALWAYS_SOFTWARE: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.96'
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Mesa EGL
+        run: bash .github/scripts/apt-install.sh libegl-dev libgl1-mesa-dri
+      - name: Shadow algorithm tests
+        run: cargo test --locked -p slot-ui --lib drop_shadow::tests
+      - name: Shadow modes and transition draw-list regressions
+        run: cargo test --locked -p slot-ui --test cart_drop_shadow
+      - name: Android runtime regression suite
+        run: cargo test --locked -p slot-android --features runtime-tests --lib
+      - name: Native V6.5 preview and contour audit
+        run: SHADOW_PREVIEW_DIR="$RUNNER_TEMP/cartridge-shadows" cargo test --locked -p slot-ui --test cartridge_shadow_preview -- --nocapture
+      - uses: actions/upload-artifact@v6
+        with:
+          name: integrated-v65-native
+          path: |
+            ${{ runner.temp }}/cartridge-shadows/**/*.png
+            ${{ runner.temp }}/cartridge-shadows/audit.txt
+          if-no-files-found: error

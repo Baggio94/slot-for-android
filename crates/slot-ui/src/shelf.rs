@@ -2,7 +2,7 @@ use slot_gfx::{Draw, TexId, OUT_H, out_w};
 use slot_store::{Cart, Platform};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::drop_shadow::DropShadow;
+use crate::cartridge_shadow::{CastShadow, ShadowKind};
 use crate::cart::{body_of, label_rect, shelf_box, shelf_box_for, shelf_grow, Body, CART_H, CART_W};
 use crate::home::HomeMould;
 use crate::hud::Millis;
@@ -111,15 +111,14 @@ pub struct Shelf {
     pub scroll: f32,
     letters_by_title: bool,
     faces: Vec<Option<TexId>>,
-    cast_shadows: Vec<Option<crate::cartridge_shadow::CastShadow>>,
+    // Two shared texture handles per cart at most; no per-cart shadow pixels.
+    cast_shadows: Vec<[Option<CastShadow>; 2]>,
     shadow: Option<TexId>,
     gb_shadow: Option<TexId>,
     gbc_shadow: Option<TexId>,
     home_shadows: [Option<TexId>; HomeMould::ALL.len()],
-    /// Interface > Cart Shadow: on or off, and the shadow of each body
-    /// built so far (a shelf has few bodies: a short list beats a map).
+    /// Active algorithm and compact-shadow intensity; handles share one cache.
     drop_shadow: f32,
-    drop_shadows: Vec<(Body, DropShadow)>,
     soft_cast: bool,
     shells: Vec<Body>,
     starred: Vec<bool>,
@@ -150,10 +149,9 @@ impl Shelf {
             shells: carts.iter().map(body_of).collect(),
             home_shadows: [None; HomeMould::ALL.len()],
             drop_shadow: 0.0,
-            drop_shadows: Vec::new(),
             soft_cast: true,
             faces: vec![None; carts.len()],
-            cast_shadows: vec![None; carts.len()],
+            cast_shadows: vec![[None; 2]; carts.len()],
             carts,
             index: 0,
             scroll: 0.0,
@@ -217,7 +215,7 @@ impl Shelf {
         let casts = std::mem::take(&mut self.cast_shadows);
         let previously_selected = before.get(self.index).map(|c| c.rom.clone());
         self.faces = vec![None; self.carts.len()];
-        self.cast_shadows = vec![None; self.carts.len()];
+        self.cast_shadows = vec![[None; 2]; self.carts.len()];
         self.shells = self.carts.iter().map(body_of).collect();
         self.starred = vec![false; self.carts.len()];
         let mut moves = Vec::new();
@@ -248,7 +246,7 @@ impl Shelf {
         let moves = self.replace_carts_preserving_visuals(carts);
         moves.into_iter().filter(|&(old, new)| {
             let same = before.get(old) == self.carts.get(new);
-            if !same { self.faces[new] = None; self.cast_shadows[new] = None; }
+            if !same { self.faces[new] = None; self.cast_shadows[new] = [None; 2]; }
             same
         }).collect()
     }
@@ -289,24 +287,10 @@ impl Shelf {
         self.soft_cast = level == 1;
     }
 
-    /// The shadow for carts of `body`, once built.
-    pub fn add_drop_shadow(&mut self, body: Body, shadow: DropShadow) {
-        match self.drop_shadows.iter_mut().find(|(b, _)| *b == body) {
-            Some(entry) => entry.1 = shadow,
-            None => self.drop_shadows.push((body, shadow)),
-        }
-    }
-
-    /// With Cart Shadow on, a body of a cart in view that has no shadow yet:
-    /// the caller builds it, so only the shapes on screen are ever made.
-    pub fn lacking_drop_shadow(&self) -> Option<Body> {
-        if self.drop_shadow <= 0.0 {
-            return None;
-        }
-        (-SLOTS..=SLOTS)
-            .filter_map(|slot| self.cart_at_offset(slot))
-            .map(|i| self.body_at(i))
-            .find(|body| !self.drop_shadows.iter().any(|(b, _)| b == body))
+    pub fn shadow_kind(&self) -> Option<ShadowKind> {
+        if self.soft_cast { Some(ShadowKind::Soft) }
+        else if self.drop_shadow > 0.0 { Some(ShadowKind::Drop) }
+        else { None }
     }
 
     /// The selected cart's shadow while the cart is away from its place on
@@ -318,20 +302,6 @@ impl Shelf {
         let Some(shadow) = self.cast_shadow(self.index).filter(|_| shown > 0.0) else { return };
         out.push(shadow.shifted(LIFT_DROP * (1.0 - shown)).draw(
             rect[0], rect[1], rect[2], rect[3], alpha * shown));
-    }
-
-    /// The shadow of the selected cart's shape, if Cart Shadow is on and it
-    /// has been built.
-    pub fn selected_drop_shadow(&self) -> Option<DropShadow> {
-        if self.drop_shadow <= 0.0 || self.index >= self.carts.len() {
-            return None;
-        }
-        let body = self.body_at(self.index);
-        self.drop_shadows.iter().find(|(b, _)| *b == body).map(|(_, d)| *d)
-    }
-
-    fn body_at(&self, i: usize) -> Body {
-        self.shells.get(i).copied().unwrap_or_else(|| body_of(&self.carts[i]))
     }
 
     pub fn set_gb_shadow(&mut self, shell: GbShell, face: TexId) {
@@ -346,7 +316,7 @@ impl Shelf {
     }
 
     pub fn set_faces(&mut self, faces: Vec<TexId>) {
-        self.cast_shadows.fill(None);
+        self.cast_shadows.fill([None; 2]);
         let mut faces = faces.into_iter();
         for face in &mut self.faces {
             *face = faces.next();
@@ -369,30 +339,34 @@ impl Shelf {
     }
 
     pub fn set_face(&mut self, i: usize, tex: TexId) -> Option<TexId> {
-        if let Some(shadow) = self.cast_shadows.get_mut(i) { *shadow = None; }
+        if let Some(shadow) = self.cast_shadows.get_mut(i) { *shadow = [None; 2]; }
         self.faces.get_mut(i).and_then(|f| f.replace(tex))
     }
 
     pub fn take_face(&mut self, i: usize) -> Option<TexId> {
-        if let Some(shadow) = self.cast_shadows.get_mut(i) { *shadow = None; }
+        if let Some(shadow) = self.cast_shadows.get_mut(i) { *shadow = [None; 2]; }
         self.faces.get_mut(i).and_then(Option::take)
     }
 
-    pub fn set_cast_shadow(&mut self, i: usize, shadow: crate::cartridge_shadow::CastShadow) {
-        if self.face(i).is_some() {
-            if let Some(at) = self.cast_shadows.get_mut(i) { *at = Some(shadow); }
+    pub fn set_render_shadow(&mut self, i: usize, kind: ShadowKind, shadow: CastShadow) {
+        if let Some(at) = self.cast_shadows.get_mut(i) {
+            at[kind.index()] = Some(shadow);
         }
     }
 
-    pub fn cast_shadow(&self, i: usize) -> Option<crate::cartridge_shadow::CastShadow> {
-        if self.soft_cast {
-            self.face(i)?;
-            return self.cast_shadows.get(i).copied().flatten();
-        }
-        if self.drop_shadow <= 0.0 || i >= self.carts.len() { return None; }
-        let body = self.body_at(i);
-        self.drop_shadows.iter().find(|(b, _)| *b == body)
-            .map(|(_, d)| crate::cartridge_shadow::CastShadow::from_drop(*d, self.drop_shadow))
+    pub fn set_cast_shadow(&mut self, i: usize, shadow: CastShadow) {
+        self.set_render_shadow(i, ShadowKind::Soft, shadow);
+    }
+
+    pub fn cast_shadow(&self, i: usize) -> Option<CastShadow> {
+        let kind = self.shadow_kind()?;
+        // The precise V6.5 clear-shell contour is tied to the face.
+        if kind == ShadowKind::Soft { self.face(i)?; }
+        let shadow = self.cast_shadows.get(i)?[kind.index()]?;
+        Some(shadow.scaled_alpha(match kind {
+            ShadowKind::Soft => 1.0,
+            ShadowKind::Drop => self.drop_shadow,
+        }))
     }
 
     fn draw_cast(&self, i: usize, x: f32, y: f32, w: f32, h: f32, alpha: f32, out: &mut Vec<Draw>) {
@@ -945,9 +919,8 @@ impl Shelf {
             let body = self.shells.get(i).copied().unwrap_or_else(|| body_of(cart));
             let y = body_foot_y(body) - h;
             if self.drop_shadow > 0.0 {
-                if let Some((_, shadow)) = self.drop_shadows.iter().find(|(b, _)| *b == body) {
-                    shadows[shadow_count] =
-                        shadow.draw(x, y, w, h, DROP_DY, alpha * dim * self.drop_shadow);
+                if let Some(shadow) = self.cast_shadow(i) {
+                    shadows[shadow_count] = shadow.draw(x, y, w, h, alpha * dim);
                     shadow_count += 1;
                 }
             }

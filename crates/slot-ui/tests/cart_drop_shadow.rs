@@ -2,7 +2,8 @@
 // soft shadow per visible cart, all before the carts, following each cart.
 use slot_gfx::{Draw, TexId};
 use slot_store::{Cart, Platform};
-use slot_ui::{Body, DropShadow, Shelf};
+use slot_ui::{DropShadow, Shelf};
+use slot_ui::cartridge_shadow::{CastShadow, ShadowKind};
 
 fn shelf(n: usize) -> Shelf {
     Shelf::new(
@@ -33,7 +34,9 @@ const SHADOW: DropShadow = DropShadow { tex: TEX, pad_x: 0.05, pad_y: 0.08 };
 fn lit(n: usize) -> Shelf {
     let mut s = shelf(n);
     s.set_drop_shadow(0.5);
-    s.add_drop_shadow(Body::Gba, SHADOW);
+    for i in 0..n {
+        s.set_render_shadow(i, ShadowKind::Drop, CastShadow::from_drop(SHADOW, 1.0));
+    }
     s
 }
 
@@ -54,12 +57,14 @@ fn off_changes_nothing_even_with_shadows_built() {
 #[test]
 fn a_shape_without_its_shadow_is_asked_for_only_while_on_and_in_view() {
     let mut s = shelf(5);
-    assert_eq!(s.lacking_drop_shadow(), None, "off: nothing is ever built");
+    s.set_cart_shadow_level(0);
+    assert_eq!(s.shadow_kind(), None, "off: nothing is requested");
     s.set_drop_shadow(0.5);
-    assert_eq!(s.lacking_drop_shadow(), Some(Body::Gba));
+    assert_eq!(s.shadow_kind(), Some(ShadowKind::Drop));
+    assert!(s.cast_shadow(0).is_none());
     assert!(!row(&s, None, 0.0).iter().any(is_shadow), "and it draws none until built");
-    s.add_drop_shadow(Body::Gba, SHADOW);
-    assert_eq!(s.lacking_drop_shadow(), None);
+    s.set_render_shadow(0, ShadowKind::Drop, CastShadow::from_drop(SHADOW, 1.0));
+    assert!(s.cast_shadow(0).is_some());
 }
 
 #[test]
@@ -93,17 +98,18 @@ fn strength_scales_the_shadow_and_zero_is_off() {
     s.set_drop_shadow(1.0);
     assert!((alpha(&s) - 2.0 * soft).abs() < 1e-5, "STRONG is twice SOFT here");
     s.set_drop_shadow(0.0);
-    assert_eq!(s.lacking_drop_shadow(), None);
+    assert_eq!(s.shadow_kind(), None);
     assert!(!row(&s, None, 0.0).iter().any(is_shadow));
 }
 
 #[test]
 fn the_selected_cart_can_hand_its_shadow_to_the_core_picker() {
     let mut s = lit(3);
-    assert_eq!(s.selected_drop_shadow(), Some(SHADOW));
+    assert!(matches!(s.cast_shadow(s.index).unwrap().draw(0.0,0.0,100.0,100.0,1.0),
+        Draw::Tex { tex, .. } if tex == TEX));
     s.set_drop_shadow(0.0);
-    assert_eq!(s.selected_drop_shadow(), None, "off: the picker keeps its ellipse");
-    assert_eq!(shelf(3).selected_drop_shadow(), None);
+    assert!(s.cast_shadow(s.index).is_none(), "off: the picker keeps its ellipse");
+    assert!(shelf(3).cast_shadow(0).is_none());
 }
 
 #[test]
@@ -146,6 +152,7 @@ fn a_cart_away_from_the_shelf_keeps_a_fading_shadow_that_falls_further() {
 fn levels_select_exactly_one_shadow_and_keep_the_original_medium_and_strong() {
     let mut shelf = lit(1);
     shelf.set_face(0, TexId::from_raw(8));
+    shelf.set_render_shadow(0, ShadowKind::Drop, CastShadow::from_drop(SHADOW, 1.0));
     shelf.set_cast_shadow(0, slot_ui::cartridge_shadow::CastShadow::from_drop(
         DropShadow { tex: TexId::from_raw(9), pad_x: 0.05, pad_y: 0.08 }, 0.53));
     let active = |s: &Shelf| s.cast_shadow(0).map(|shadow| match shadow.draw(0.0,0.0,100.0,100.0,1.0) {

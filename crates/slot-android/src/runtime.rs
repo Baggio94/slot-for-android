@@ -1664,7 +1664,7 @@ struct Engine {
     /// new games in place, with no 5 s rebuild (RomM's first games).
     has_library: bool,
     texture_cache: VecDeque<(usize, usize, slot_gfx::TexId)>,
-    cast_shadows: std::collections::HashMap<slot_ui::cartridge_shadow::CastKey, slot_ui::cartridge_shadow::CastShadow>,
+    cast_shadows: std::collections::HashMap<slot_ui::cartridge_shadow::RenderShadowKey, slot_ui::cartridge_shadow::CastShadow>,
     /// Labels that arrived (the label search, RomM), each redrawn on its
     /// cart one per frame when the shelf isn't moving: no wait for a still
     /// carousel or a closed menu (RetroPup's video, 2026-11-16).
@@ -1997,9 +1997,6 @@ struct Engine {
     /// The NES, Super Nintendo and Mega Drive chips with no core name.
     home_chip_blanks: [slot_gfx::TexId; 10],
     chip_shadow: slot_gfx::TexId,
-    /// Interface > Cart Shadow: the shadow of each cart shape built so far,
-    /// shared by every shelf.
-    drop_shadows: Vec<(slot_ui::Body, slot_ui::DropShadow)>,
     core_legend_faces: [(slot_gfx::TexId, u32); 3],
     /// The same, their words in Light's dark ink: over a light shelf
     /// (shelf_ink), as the shelf's name (Siham 2026-11-18).
@@ -2537,8 +2534,7 @@ impl Engine {
             .map(|p| gpu.create_face(&slot_ui::home_chip_face(p, None)));
         let shadow = chip_shadow_face();
         let chip_shadow = gpu.create_face(&shadow);
-        // Interface > Cart Shadow: its textures are built on demand, as the
-        // shapes come into view (`ensure_drop_shadows`).
+        // Both shadow algorithms share the existing raster workers.
         for shelf in &mut shelves {
             shelf.set_cart_shadow_level(settings.cart_shadow);
         }
@@ -2639,7 +2635,7 @@ impl Engine {
             relabel: VecDeque::new(),
             relabelled: Vec::new(),
             last_cart_navigation: now,
-            cart_render: CartRender::start(visuals_root.as_deref())?,
+            cart_render: CartRender::start(visuals_root.as_deref(), settings.cart_shadow)?,
             clear_material: None,
             game: None,
             pending_game: None,
@@ -2849,7 +2845,6 @@ impl Engine {
             pak_chip_blank,
             home_chip_blanks,
             chip_shadow,
-            drop_shadows: Vec::new(),
             core_legend_faces,
             core_legend_dark,
             a_down_at: None,
@@ -6081,16 +6076,20 @@ impl Engine {
                     self.upload_clear_material((shelf_id,index),layers);
                 }
             }
-            let cast = cast.map(|(key, pixels)| {
-                if let Some(&cached) = self.cast_shadows.get(&key) { cached }
+            let cast = cast.and_then(|(key, pixels)| {
+                if slot_ui::cartridge_shadow::ShadowKind::from_level(self.settings.cart_shadow) != Some(key.2) {
+                    return None;
+                }
+                let shadow = if let Some(&cached) = self.cast_shadows.get(&key) { cached }
                 else {
                     let shadow = pixels.upload(&mut self.gpu);
                     self.cast_shadows.insert(key, shadow);
                     shadow
-                }
+                };
+                Some((key.2, shadow))
             });
             if let Some(tex) = self.shelves[shelf_id].face(index) {
-                if let Some(shadow) = cast { self.shelves[shelf_id].set_cast_shadow(index, shadow); }
+                if let Some((kind, shadow)) = cast { self.shelves[shelf_id].set_render_shadow(index, kind, shadow); }
                 // A new label's face over the old one.
                 if let Some(at) = self.relabelled.iter().position(|k| *k == (shelf_id, index)) {
                     self.relabelled.swap_remove(at);
@@ -6124,7 +6123,7 @@ impl Engine {
                 self.gpu.create_face(&face)
             };
             self.shelves[shelf_id].set_face(index, texture);
-            if let Some(shadow) = cast { self.shelves[shelf_id].set_cast_shadow(index, shadow); }
+            if let Some((kind, shadow)) = cast { self.shelves[shelf_id].set_render_shadow(index, kind, shadow); }
             self.texture_cache.push_back((shelf_id, index, texture));
         }
         let shelf_id = self.active;
@@ -6258,7 +6257,21 @@ impl Engine {
                 self.shelves[sid].carts.get(index).is_some_and(slot_ui::is_clear) &&
                 self.clear_material.map(|m|m.key)!=Some((sid,index));
             if self.shelves[sid].face(index).is_some() {
-                if !wants_material && !self.relabelled.contains(&(sid, index)) {continue;}
+                let mut wants_shadow = false;
+                if let Some(kind) = self.shelves[sid].shadow_kind() {
+                    if self.shelves[sid].cast_shadow(index).is_none() {
+                        // Switching levels keeps the face and reuses an existing
+                        // shared shape texture if possible. Only a genuine cache
+                        // miss is sent back to the raster workers.
+                        if let Some(key) = self.shelves[sid].carts.get(index)
+                            .map(|cart| slot_ui::cartridge_shadow::render_key(cart, kind)) {
+                            if let Some(&shadow) = self.cast_shadows.get(&key) {
+                                self.shelves[sid].set_render_shadow(index, kind, shadow);
+                            } else { wants_shadow = true; }
+                        }
+                    }
+                }
+                if !wants_material && !wants_shadow && !self.relabelled.contains(&(sid, index)) {continue;}
             }
             // A freshly configured AVD has no ROMs yet. Skip the empty
             // shelf instead of indexing carts[0] and aborting the GL thread.
@@ -8285,26 +8298,11 @@ impl Engine {
             _ => {}
         }
     }
-    /// Interface > Cart Shadow, on or off, for every shelf.
+    /// Change the drawing mode and worker policy together; cached faces and
+    /// textures stay valid. Returning to a level reuses its original handles.
     fn apply_cart_shadow(&mut self) {
+        self.cart_render.set_shadow_level(self.settings.cart_shadow);
         for shelf in &mut self.shelves { shelf.set_cart_shadow_level(self.settings.cart_shadow); }
-        self.ensure_drop_shadows();
-    }
-    /// With Cart Shadow on, build the shadow of any cart shape in view that
-    /// has none yet (a short list scan per frame; each shape is made once,
-    /// about 10 KB, and kept for every shelf). Nothing at all when off.
-    fn ensure_drop_shadows(&mut self) {
-        if self.settings.cart_shadow < 2 { return; }
-        while let Some(body) = self.shelves[self.active].lacking_drop_shadow() {
-            let known = self.drop_shadows.iter().find(|(b, _)| *b == body).map(|(_, d)| *d);
-            let shadow = known.unwrap_or_else(|| {
-                let face = slot_ui::soft_shadow(body);
-                let shadow = slot_ui::DropShadow::new(self.gpu.create_face(&face), &face);
-                self.drop_shadows.push((body, shadow));
-                shadow
-            });
-            self.shelves[self.active].add_drop_shadow(body, shadow);
-        }
     }
     fn cycle_wallpaper_row(&mut self, row: usize, right: bool, confirm: bool) {
         let Some(which)=self.wallpaper_rows().0.get(row).copied() else {return};
@@ -11232,7 +11230,6 @@ impl Engine {
         // A title too long for a narrow screen scrolls (#119).
         let (title_shift, _) = self.title_scroll();
         let lifted = self.shelves[self.active].selected_rect().map(|(x, y, w, h)| self.lifted([x, y, w, h]));
-        self.ensure_drop_shadows();
         let mut studio_return = Vec::new();
         self.draw_studio_return(&mut studio_return);
         // The grey of carts whose card is out (beta39), read before the

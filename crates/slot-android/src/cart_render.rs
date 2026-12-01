@@ -30,8 +30,9 @@ type Job = (WorkKey, Cart, bool, bool);
 /// Three source-faithful clear-cart textures for a *selected* cartridge:
 /// original back, PCB, translucent front/label. Side carts keep one face.
 pub(crate) type Layers = [CartFace; 3];
-use slot_ui::cartridge_shadow::{self, CastKey, CastPixels};
-pub(crate) type Shadow = (CastKey, Arc<CastPixels>);
+use slot_ui::cartridge_shadow::{self, RenderShadowKey, RenderShadowPixels, ShadowKind};
+use std::sync::atomic::{AtomicU8, Ordering};
+pub(crate) type Shadow = (RenderShadowKey, Arc<RenderShadowPixels>);
 type ResultFace = (WorkKey, CartFace, Option<Layers>, Option<Shadow>);
 
 #[derive(Default)]
@@ -58,10 +59,11 @@ pub(crate) struct CartRender {
     /// Faces drawn for the disk cache only, queued or being drawn (the
     /// whole-library fill, 3.2 perf).
     filling: Arc<std::sync::atomic::AtomicUsize>,
+    shadow_level: Arc<AtomicU8>,
 }
 
 impl CartRender {
-    pub(crate) fn start(cache_root: Option<&Path>) -> Result<Self, String> {
+    pub(crate) fn start(cache_root: Option<&Path>, level: u8) -> Result<Self, String> {
         let (ready, finished) = mpsc::channel::<ResultFace>();
         let work = Arc::new((Mutex::new(WorkQueue::default()), Condvar::new()));
         // Disk writes and LZ4 compression never block the GL owner or its two
@@ -83,9 +85,11 @@ impl CartRender {
                 }).ok().map(|_|tx)
         });
         let filling = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let shadows = Arc::new(Mutex::new(HashMap::<CastKey, Arc<CastPixels>>::new()));
+        let shadows = Arc::new(Mutex::new(HashMap::<RenderShadowKey, Arc<RenderShadowPixels>>::new()));
+        let shadow_level = Arc::new(AtomicU8::new(level));
         for index in 0..2 {
             let shadows = Arc::clone(&shadows);
+            let shadow_level = Arc::clone(&shadow_level);
             let filling = Arc::clone(&filling);
             let source = Arc::clone(&work);
             let sink = ready.clone();
@@ -165,18 +169,22 @@ impl CartRender {
                                 })
                             })
                         } else {None};
-                        let cast_key = cartridge_shadow::key(&cart);
-                        let cached = shadows.lock().unwrap_or_else(|e| e.into_inner())
-                            .get(&cast_key).cloned();
-                        // Work outside the lock. At worst both workers prepare
-                        // the same first mould once; later faces only share its
-                        // pixels. The cache is bounded by the mould enum and
-                        // the two GB/GBC contour materials, not library size.
-                        let cast = cached.or_else(|| {
-                            let pixels = Arc::new(cartridge_shadow::for_cart(&cart, &pixels, cast_key)?);
-                            Some(shadows.lock().unwrap_or_else(|e| e.into_inner())
-                                .entry(cast_key).or_insert(pixels).clone())
-                        }).map(|pixels| (cast_key, pixels));
+                        // OFF schedules no cast work. Both other algorithms use
+                        // this one bounded shape/material cache and worker pool.
+                        let cast = ShadowKind::from_level(shadow_level.load(Ordering::Acquire))
+                            .and_then(|kind| {
+                                let key = cartridge_shadow::render_key(&cart, kind);
+                                let cached = shadows.lock().unwrap_or_else(|e| e.into_inner())
+                                    .get(&key).cloned();
+                                let pixels = cached.or_else(|| {
+                                    let pixels = Arc::new(cartridge_shadow::render_pixels(&cart, &pixels, key)?);
+                                    Some(shadows.lock().unwrap_or_else(|e| e.into_inner())
+                                        .entry(key).or_insert(pixels).clone())
+                                })?;
+                                // A setting change during raster must not upload the old mode.
+                                (ShadowKind::from_level(shadow_level.load(Ordering::Acquire)) == Some(kind))
+                                    .then_some((key, pixels))
+                            });
                         if sink.send((key,pixels,layers,cast)).is_err() { break }
                         if let Some((writer,name,face))=save {
                             let _=writer.try_send((name,face));
@@ -186,8 +194,12 @@ impl CartRender {
                 .map_err(|e| format!("Cannot start cartridge renderer: {e}"))?;
         }
         Ok(Self {
-            work, finished, pending: HashSet::new(), wanted: Vec::new(), epochs: [0; RACKS], filling,
+            work, finished, pending: HashSet::new(), wanted: Vec::new(), epochs: [0; RACKS], filling, shadow_level,
         })
+    }
+
+    pub(crate) fn set_shadow_level(&self, level: u8) {
+        self.shadow_level.store(level, Ordering::Release);
     }
 
     /// The shelf may reduce its display rate only after every requested face
@@ -323,6 +335,7 @@ mod tests {
         let mut renderer = CartRender {
             work:work.clone(), finished, pending: HashSet::new(), wanted: Vec::new(), epochs: [0; RACKS],
             filling: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            shadow_level: Arc::new(AtomicU8::new(1)),
         };
         // A fresh fifth rack must schedule work, rather than leaving
         // fallback label-colour rectangles visible forever.
@@ -359,7 +372,8 @@ mod tests {
         let mut renderer=CartRender {
             work:work.clone(), finished, pending:HashSet::new(),
             wanted:Vec::new(),epochs:[0;RACKS],
-            filling:Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            filling: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            shadow_level: Arc::new(AtomicU8::new(1)),
         };
         let cart=slot_store::Cart {
             platform:slot_store::Platform::Gba, stem:"Tetris".into(),
@@ -396,6 +410,7 @@ mod tests {
         let mut renderer = CartRender {
             work:work.clone(), finished, pending: HashSet::new(), wanted: Vec::new(), epochs: [0; RACKS],
             filling: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            shadow_level: Arc::new(AtomicU8::new(1)),
         };
         renderer.pending.insert(((3, 0), 0));
         renderer.invalidate_shelf(3);
