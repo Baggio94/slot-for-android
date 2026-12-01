@@ -123,6 +123,8 @@ pub struct Shelf {
     shells: Vec<Body>,
     starred: Vec<bool>,
     star: Option<(TexId, f32, f32)>,
+    star_pulse: Option<(std::path::PathBuf,std::time::Instant)>,
+    arrivals: Option<(std::time::Instant,std::collections::HashSet<usize>)>,
     ride: f32,
     vel: f32,
     held: Option<(i32, Millis, usize)>,
@@ -146,6 +148,8 @@ impl Shelf {
         Shelf {
             starred: vec![false; carts.len()],
             star: None,
+            star_pulse:None,
+            arrivals:None,
             shells: carts.iter().map(body_of).collect(),
             home_shadows: [None; HomeMould::ALL.len()],
             drop_shadow: 0.0,
@@ -192,6 +196,7 @@ impl Shelf {
     /// the old and new index of every cart kept (for face caches).
     pub fn remove_closing(&mut self, i: usize) -> Vec<(usize, usize)> {
         if i >= self.carts.len() { return (0..self.carts.len()).map(|k| (k, k)).collect(); }
+        self.arrivals=None;
         self.carts.remove(i);
         self.faces.remove(i);
         self.cast_shadows.remove(i);
@@ -210,6 +215,7 @@ impl Shelf {
     /// shadow handles. The returned old/new indices re-key Engine's bounded
     /// texture pool; removed ROM faces remain recyclable there.
     pub fn replace_carts_preserving_visuals(&mut self, carts: Vec<Cart>) -> Vec<(usize, usize)> {
+        self.arrivals=None;
         let before = std::mem::replace(&mut self.carts, carts);
         let faces = std::mem::take(&mut self.faces);
         let casts = std::mem::take(&mut self.cast_shadows);
@@ -242,8 +248,23 @@ impl Shelf {
     /// face only when it is unchanged (same ROM, title, code, shell...);
     /// the moves returned are those kept faces' old and new places.
     pub fn update_carts(&mut self, carts: Vec<Cart>) -> Vec<(usize, usize)> {
+        self.update_carts_impl(carts,false)
+    }
+
+    /// The library scan/download keeps existing faces; only new identities
+    /// fade into their own slots. A title/label change is not a new cart.
+    pub fn update_carts_animated(&mut self,carts:Vec<Cart>)->Vec<(usize,usize)> {
+        self.update_carts_impl(carts,true)
+    }
+
+    fn update_carts_impl(&mut self,carts:Vec<Cart>,animate:bool)->Vec<(usize,usize)> {
         let before = self.carts.clone();
         let moves = self.replace_carts_preserving_visuals(carts);
+        if animate {
+            let existing:std::collections::HashSet<_>=moves.iter().map(|&(_,new)|new).collect();
+            let arrived:std::collections::HashSet<_>=(0..self.carts.len()).filter(|i|!existing.contains(i)).collect();
+            if !arrived.is_empty(){self.arrivals=Some((std::time::Instant::now(),arrived));}
+        }
         moves.into_iter().filter(|&(old, new)| {
             let same = before.get(old) == self.carts.get(new);
             if !same { self.faces[new] = None; self.cast_shadows[new] = [None; 2]; }
@@ -268,6 +289,20 @@ impl Shelf {
 
     pub fn mark_starred(&mut self, mut is_favorite: impl FnMut(&Cart) -> bool) {
         self.starred = self.carts.iter().map(&mut is_favorite).collect();
+    }
+
+    pub fn pulse_favorite(&mut self,uri:&str) {
+        self.star_pulse=Some((std::path::PathBuf::from(uri),std::time::Instant::now()));
+    }
+
+    fn favorite_scale(&self,i:usize)->f32 {
+        self.star_pulse.as_ref().filter(|(uri,_)|self.carts.get(i).is_some_and(|c|&c.rom==uri))
+            .map_or(1.0,|(_,at)|favorite_pulse(at.elapsed().as_secs_f32()/0.26))
+    }
+
+    fn arrival_alpha(&self,i:usize)->f32 {
+        self.arrivals.as_ref().filter(|(_,indices)|indices.contains(&i))
+            .map_or(1.0,|(at,_)|arrival_opacity(at.elapsed().as_secs_f32()/0.24))
     }
 
     pub fn set_shadow(&mut self, face: TexId) {
@@ -774,6 +809,8 @@ impl Shelf {
 
     pub fn update(&mut self, dt: f32) {
         self.closing = (self.closing - dt / CLOSE_S).max(0.0);
+        if self.star_pulse.as_ref().is_some_and(|(_,at)|at.elapsed().as_secs_f32()>=0.26){self.star_pulse=None;}
+        if self.arrivals.as_ref().is_some_and(|(at,_)|at.elapsed().as_secs_f32()>=0.24){self.arrivals=None;}
         match self.motion {
             Motion::Finger => { self.vel = 0.0; return; }
             Motion::Coast => {
@@ -912,6 +949,8 @@ impl Shelf {
         let cart=&self.carts[i];
         let (lx,ly,lw,_)=label_rect(cart);
         let scale=w/crate::cart::body_box(body_of(cart)).0 as f32;
+        let pulse=self.favorite_scale(i);
+        let (sw,sh)=(sw*pulse,sh*pulse);
         out.push(Draw::Tex {
             x:(x+(lx+lw) as f32*scale-sw-STAR_INSET).round(),
             y:(y+ly as f32*scale+STAR_INSET).round(),
@@ -975,9 +1014,10 @@ impl Shelf {
             let x = x + shake;
             let body = self.shells.get(i).copied().unwrap_or_else(|| body_of(cart));
             let y = body_foot_y(body) - h;
+            let arrival=self.arrival_alpha(i);
             if self.shadow_kind().is_some() {
                 if let Some(shadow) = self.cast_shadow(i) {
-                    shadows[shadow_count] = shadow.draw(x, y, w, h, alpha * dim);
+                    shadows[shadow_count] = shadow.draw(x, y, w, h, alpha * dim * arrival);
                     shadow_count += 1;
                 }
             }
@@ -995,7 +1035,7 @@ impl Shelf {
                 && !matches!(body, Body::Gb(_)) && !crate::is_clear(cart) {
                 if let Some(tex) = backing {
                     out.push(Draw::Tex {
-                        x, y, w, h, tex, alpha: recede_alpha(alpha),
+                        x, y, w, h, tex, alpha: recede_alpha(alpha)*arrival,
                     });
                 }
             }
@@ -1003,14 +1043,14 @@ impl Shelf {
             // awaiting its PNG uses the original GBA/GB/GBC silhouette instead.
             out.push(match self.face(i) {
                 Some(tex) => Draw::Tex {
-                    x, y, w, h, tex, alpha: alpha * dim,
+                    x, y, w, h, tex, alpha: alpha * dim * arrival,
                 },
                 None => match backing {
                     Some(tex) => Draw::Tex {
-                        x, y, w, h, tex, alpha: alpha * dim,
+                        x, y, w, h, tex, alpha: alpha * dim * arrival,
                     },
                     None => Draw::Rect {
-                        x, y, w, h, colour: [0.14, 0.14, 0.16, alpha * dim],
+                        x, y, w, h, colour: [0.14, 0.14, 0.16, alpha * dim * arrival],
                     },
                 },
             });
@@ -1019,10 +1059,12 @@ impl Shelf {
                 let (lx, ly, lw, _) = label_rect(cart);
                 let k = shelf_grow(body);
                 let (lx, ly, lw) = (lx as f32 * k, ly as f32 * k, lw as f32 * k);
+                let pulse=self.favorite_scale(i);
+                let (sw,sh)=(sw*pulse,sh*pulse);
                 out.push(Draw::Tex {
                     x: (x + (lx + lw) * scale - sw - STAR_INSET).round(),
                     y: (y + ly * scale + STAR_INSET).round(),
-                    w: sw, h: sh, tex, alpha: alpha * dim,
+                    w: sw, h: sh, tex, alpha: alpha * dim * arrival,
                 });
             }
         }
@@ -1040,6 +1082,25 @@ pub(crate) fn fit() -> f32 {
 
 fn shrink(offset: f32) -> f32 {
     1.0 + (SIDE_SCALE - 1.0) * offset.abs().min(1.0)
+}
+
+fn favorite_pulse(t:f32)->f32 {
+    1.0+0.25*(std::f32::consts::PI*t.clamp(0.0,1.0)).sin()
+}
+
+fn arrival_opacity(t:f32)->f32 {
+    let t=t.clamp(0.0,1.0);
+    0.25+0.75*t*t*(3.0-2.0*t)
+}
+
+#[cfg(test)]
+#[test]
+fn shelf_visual_feedback_is_bounded_and_restores_the_original_appearance() {
+    assert_eq!(favorite_pulse(0.0),1.0);
+    assert_eq!(favorite_pulse(0.5),1.25);
+    assert!((favorite_pulse(1.0)-1.0).abs()<0.0001);
+    assert_eq!(arrival_opacity(0.0),0.25);
+    assert_eq!(arrival_opacity(1.0),1.0);
 }
 
 fn recede_alpha(face_alpha: f32) -> f32 {

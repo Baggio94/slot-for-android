@@ -6186,12 +6186,14 @@ impl Engine {
                 // Nothing on screen on the active shelf is ever taken.
                 let active = self.active;
                 let on_screen = self.shelves[active].on_screen();
-                let victim = self.texture_cache.iter().position(|(sid, index, _)| {
+                let flying=self.studio_flight.filter(|f|f.from_library&&(f.flying()||f.opening)).map(|f|f.texture());
+                let victim = self.texture_cache.iter().position(|(sid, index, tex)| {
+                    if flying==Some(*tex){return false;}
                     self.shelves.get(*sid).is_none_or(|shelf|
                         shelf.carts.is_empty()
                             || (cyclic_distance(shelf.index, *index, shelf.carts.len()) > 1
                                 && !(*sid == active && on_screen.contains(index))))
-                }).unwrap_or(0);
+                }).unwrap_or_else(||self.texture_cache.iter().position(|(_,_,tex)|flying!=Some(*tex)).unwrap_or(0));
                 let (old_shelf, old_index, tex) = self.texture_cache
                     .remove(victim).expect("nonempty texture pool");
                 if let Some(shelf) = self.shelves.get_mut(old_shelf) {
@@ -8075,7 +8077,12 @@ impl Engine {
         let Some(uri)=self.selected_rom_uri() else {return};
         let Some(root)=Self::recents_root() else {return};
         match crate::favorites::toggle(&root,&uri) {
-            Ok(_) => self.rebuild_favorites(),
+            Ok(added) => {
+                self.rebuild_favorites();
+                if added {
+                    if let Some(shelf)=self.shelves.get_mut(self.active){shelf.pulse_favorite(&uri);}
+                }
+            },
             Err(error)=>set_error_message("Couldn't save this favorite.", &error),
         }
     }
@@ -8114,7 +8121,7 @@ impl Engine {
             // A shelf the download left alone keeps its faces being drawn.
             if self.shelves[rack].carts == carts { continue; }
             self.cart_render.invalidate_shelf(rack);
-            let moves = self.shelves[rack].update_carts(carts);
+            let moves = self.shelves[rack].update_carts_animated(carts);
             self.rekey_rack_visuals(rack, &moves);
         }
         self.rebuild_recents();

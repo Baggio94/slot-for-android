@@ -43,7 +43,7 @@ pub fn v65_style(body: Body, clear: bool) -> CastStyle {
     CastStyle { edge, ..V6 }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct CastShadow {
     tex: TexId,
     pad_x: f32,

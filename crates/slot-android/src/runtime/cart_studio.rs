@@ -95,6 +95,7 @@ impl StudioFlight {
     }
 
     pub(super) fn flying(&self) -> bool { self.elapsed() < self.lead + FLIGHT_S }
+    pub(super) fn texture(&self)->slot_gfx::TexId {self.tex}
 
     /// Eased out: quick off the mark, settling into place. X's lift before
     /// it keeps the start from looking abrupt, as a long press's does
@@ -843,7 +844,7 @@ impl Engine {
         self.without_ink(out,|out| {
             let shown=flight.shadow_shown();
             if let Some(shadow)=flight.library_shadow {
-                out.push(shadow.shifted(0.10*(1.0-shown)).draw(rect[0],rect[1],rect[2],rect[3],shown));
+                out.push(shadow.shifted(0.08*(1.0-shown)).draw(rect[0],rect[1],rect[2],rect[3],shown));
             }
             flight.draw(rect,out);
         });
