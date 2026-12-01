@@ -1,7 +1,7 @@
 //! The shelves page (3.0.1-beta12, Siham 2026-11-25): rounded tiles over the
 //! whole screen, each system's chosen cart in its own colours fanned with
-//! the one before and after it, Recents and Favorites with their first
-//! three and their sign, apart at the start; the game count top left. Tiles
+//! the one before and after it, Recents and Favorites with their own
+//! selection and their sign, apart at the start; the game count top left. Tiles
 //! grow to fill the screen when there are few; past that, Interface >
 //! Shelves scrolls them sideways (Scroll, faded at the edges) or down by
 //! whole rows (Grid). One native page, no ROM I/O.
@@ -780,23 +780,11 @@ impl Showcase {
 
 impl Engine {
     /// A shelf's carts as the page shows them, the front one first: a
-    /// system its chosen one, then the one before and after it, as the
-    /// shelf shows them; Recents and Favorites their first three (face, or
-    /// silhouette while it is drawn), and their shape.
+    /// shelf its chosen one, then the one before and after it, as the
+    /// carousel shows them (face, or silhouette while it is drawn).
     fn showcase_carts(&self, rack: usize) -> Vec<(slot_gfx::TexId, f32, Option<slot_ui::cartridge_shadow::CastShadow>,usize)> {
         let Some(shelf) = self.shelves.get(rack) else { return Vec::new() };
-        let len = shelf.carts.len();
-        if len == 0 { return Vec::new(); }
-        let picks: Vec<usize> = if rack == RECENTS_RACK || rack == FAVORITES_RACK {
-            (0..len.min(3)).collect()
-        } else {
-            let at = shelf.index.min(len - 1);
-            match len {
-                1 => vec![at],
-                2 => vec![at, (at + 1) % 2],
-                _ => vec![at, (at + len - 1) % len, (at + 1) % len],
-            }
-        };
+        let picks = shelf.showcase_indices();
         picks.into_iter().filter_map(|i| {
             let tex = shelf.face(i).or_else(|| shelf.silhouette(i))?;
             let (w, h) = slot_ui::shelf_box_for(&shelf.carts[i]);

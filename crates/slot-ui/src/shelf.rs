@@ -105,6 +105,27 @@ enum Motion {
     Coast,
 }
 
+// A library update animates only the few on-screen copies, not the ROM list.
+const ARRIVAL_S: f32 = 0.36;
+const ARRIVAL_STAGGER_S: f32 = 0.03;
+const ARRIVAL_MAX_S: f32 = 0.45;
+
+struct ArrivalMotion {
+    slot: i32,
+    index: usize,
+    dx: f32,
+    dy: f32,
+    opacity: f32,
+    delay: f32,
+}
+
+struct ArrivalBatch {
+    created: std::time::Instant,
+    started: Option<std::time::Instant>,
+    focus: usize,
+    motions: Vec<ArrivalMotion>,
+}
+
 pub struct Shelf {
     pub carts: Vec<Cart>,
     pub index: usize,
@@ -124,7 +145,7 @@ pub struct Shelf {
     starred: Vec<bool>,
     star: Option<(TexId, f32, f32)>,
     star_pulse: Option<(std::path::PathBuf,std::time::Instant)>,
-    arrivals: Option<(std::time::Instant,std::collections::HashSet<usize>)>,
+    arrivals: Option<ArrivalBatch>,
     ride: f32,
     vel: f32,
     held: Option<(i32, Millis, usize)>,
@@ -251,19 +272,62 @@ impl Shelf {
         self.update_carts_impl(carts,false)
     }
 
-    /// The library scan/download keeps existing faces; only new identities
-    /// fade into their own slots. A title/label change is not a new cart.
+    /// A visible library scan/download: keep the selected ROM fixed, and
+    /// animate only the on-screen new identities and their displaced neighbours.
+    /// No deferred animation for off-screen carts or inactive shelves.
     pub fn update_carts_animated(&mut self,carts:Vec<Cart>)->Vec<(usize,usize)> {
         self.update_carts_impl(carts,true)
     }
 
     fn update_carts_impl(&mut self,carts:Vec<Cart>,animate:bool)->Vec<(usize,usize)> {
         let before = self.carts.clone();
+        // Capture at most seven old positions, including any interrupted
+        // arrival. Never allocate animation state proportional to library size.
+        let old_focus = self.index;
+        let old_poses: Vec<_> = if animate && !self.is_scrolling() {
+            self.transition_poses().into_iter().filter_map(|(slot, i, mut rect)| {
+                let (dx, dy, opacity) = self.arrival_visual(slot, i);
+                rect[0] += dx;
+                rect[1] += dy;
+                visible_rect(rect).then_some((slot, i, rect, opacity))
+            }).collect()
+        } else { Vec::new() };
         let moves = self.replace_carts_preserving_visuals(carts);
-        if animate {
-            let existing:std::collections::HashSet<_>=moves.iter().map(|&(_,new)|new).collect();
-            let arrived:std::collections::HashSet<_>=(0..self.carts.len()).filter(|i|!existing.contains(i)).collect();
-            if !arrived.is_empty(){self.arrivals=Some((std::time::Instant::now(),arrived));}
+        // Keep ordinary reorders/removals/metadata refreshes instant. Avoid
+        // fighting an active drag or fling, or reflowing around a lost focus.
+        if animate && !old_poses.is_empty() && moves.len() < self.carts.len()
+            && moves.iter().any(|&(old, new)| old == old_focus && new == self.index) {
+            let mut motions = Vec::new();
+            let mut arrivals = 0usize;
+            let mut poses = self.transition_poses();
+            poses.sort_by_key(|(slot, _, _)| (slot.abs(), *slot));
+            for (slot, i, rect) in poses.into_iter().filter(|(_, _, rect)| visible_rect(*rect)) {
+                if slot == 0 { continue; }
+                let old = moves.iter().find(|&&(_, new)| new == i).map(|&(old, _)| old);
+                if let Some(old) = old {
+                    // A tiny wrapping shelf may display several copies of
+                    // the same ROM. Match the closest copy on the same side.
+                    if let Some((_, _, from, opacity)) = old_poses.iter()
+                        .filter(|(off, id, _, _)| *id == old && off.signum() == slot.signum())
+                        .min_by_key(|(off, _, _, _)| (*off - slot).abs()) {
+                        let dx = from[0] + from[2] * 0.5 - rect[0] - rect[2] * 0.5;
+                        let dy = from[1] - rect[1];
+                        if dx.abs() > 0.5 || dy.abs() > 0.5 || *opacity < 0.99 {
+                            motions.push(ArrivalMotion { slot, index: i, dx, dy,
+                                opacity: *opacity, delay: 0.0 });
+                        }
+                    }
+                } else {
+                    let delay = arrivals.min(3) as f32 * ARRIVAL_STAGGER_S;
+                    arrivals += 1;
+                    motions.push(ArrivalMotion { slot, index: i, dx: 0.0,
+                        dy: (rect[3] * 0.05).min(10.0), opacity: 0.0, delay });
+                }
+            }
+            if !motions.is_empty() {
+                self.arrivals = Some(ArrivalBatch { created: std::time::Instant::now(),
+                    started: None, focus: self.index, motions });
+            }
         }
         moves.into_iter().filter(|&(old, new)| {
             let same = before.get(old) == self.carts.get(new);
@@ -300,9 +364,34 @@ impl Shelf {
             .map_or(1.0,|(_,at)|favorite_pulse(at.elapsed().as_secs_f32()/0.26))
     }
 
-    fn arrival_alpha(&self,i:usize)->f32 {
-        self.arrivals.as_ref().filter(|(_,indices)|indices.contains(&i))
-            .map_or(1.0,|(at,_)|arrival_opacity(at.elapsed().as_secs_f32()/0.24))
+    /// Start on the first actually visible carousel frame. A stale batch
+    /// is discarded rather than replayed when returning to an old shelf.
+    pub fn begin_visible_arrivals(&mut self, visible: bool) {
+        let invalid = self.arrivals.as_ref().is_some_and(|batch| {
+            batch.focus != self.index || self.is_scrolling()
+                || batch.started.is_none() && batch.created.elapsed().as_secs_f32() > 1.0
+                || batch.started.is_some_and(|at| at.elapsed().as_secs_f32() >= ARRIVAL_MAX_S)
+                || !visible && batch.started.is_some()
+        });
+        if invalid { self.arrivals = None; }
+        if visible {
+            if let Some(batch) = self.arrivals.as_mut() {
+                batch.started.get_or_insert_with(std::time::Instant::now);
+            }
+        }
+    }
+
+    fn arrival_visual(&self, slot: i32, index: usize) -> (f32, f32, f32) {
+        let Some(batch) = self.arrivals.as_ref().filter(|b| b.focus == self.index) else {
+            return (0.0, 0.0, 1.0);
+        };
+        let Some(at) = batch.started else { return (0.0, 0.0, 1.0); };
+        let Some(motion) = batch.motions.iter().find(|m| m.slot == slot && m.index == index) else {
+            return (0.0, 0.0, 1.0);
+        };
+        let t = arrival_opacity((at.elapsed().as_secs_f32() - motion.delay) / ARRIVAL_S);
+        (motion.dx * (1.0 - t), motion.dy * (1.0 - t),
+            motion.opacity + (1.0 - motion.opacity) * t)
     }
 
     pub fn set_shadow(&mut self, face: TexId) {
@@ -421,6 +510,19 @@ impl Shelf {
 
     pub fn on_screen(&self) -> Vec<usize> {
         self.around(SLOTS)
+    }
+
+    /// The same front/left/right identities for every shelf, including the
+    /// dynamic shelves. Shared by the tiles and their texture prefetch.
+    pub fn showcase_indices(&self) -> Vec<usize> {
+        let len = self.carts.len();
+        if len == 0 { return Vec::new(); }
+        let at = self.index.min(len - 1);
+        match len {
+            1 => vec![at],
+            2 => vec![at, (at + 1) % 2],
+            _ => vec![at, (at + len - 1) % len, (at + 1) % len],
+        }
     }
 
     pub fn around(&self, radius: i32) -> Vec<usize> {
@@ -810,7 +912,8 @@ impl Shelf {
     pub fn update(&mut self, dt: f32) {
         self.closing = (self.closing - dt / CLOSE_S).max(0.0);
         if self.star_pulse.as_ref().is_some_and(|(_,at)|at.elapsed().as_secs_f32()>=0.26){self.star_pulse=None;}
-        if self.arrivals.as_ref().is_some_and(|(at,_)|at.elapsed().as_secs_f32()>=0.24){self.arrivals=None;}
+        if self.arrivals.as_ref().is_some_and(|b| b.started.is_some_and(|at|
+            at.elapsed().as_secs_f32() >= ARRIVAL_MAX_S)) { self.arrivals = None; }
         match self.motion {
             Motion::Finger => { self.vel = 0.0; return; }
             Motion::Coast => {
@@ -1008,13 +1111,16 @@ impl Shelf {
                     x += (right + CLEAR_GAP - x).max(0.0);
                 }
             }
+            let (dx, dy, arrival) = if hidden.is_none() && recede == 0.0 && clear.is_none() {
+                self.arrival_visual(slot, i)
+            } else { (0.0, 0.0, 1.0) };
+            x += dx;
             if x + w <= 0.0 || x >= out_w() as f32 || alpha <= 0.0 {
                 continue;
             }
             let x = x + shake;
             let body = self.shells.get(i).copied().unwrap_or_else(|| body_of(cart));
-            let y = body_foot_y(body) - h;
-            let arrival=self.arrival_alpha(i);
+            let y = body_foot_y(body) - h + dy;
             if self.shadow_kind().is_some() {
                 if let Some(shadow) = self.cast_shadow(i) {
                     shadows[shadow_count] = shadow.draw(x, y, w, h, alpha * dim * arrival);
@@ -1088,9 +1194,13 @@ fn favorite_pulse(t:f32)->f32 {
     1.0+0.25*(std::f32::consts::PI*t.clamp(0.0,1.0)).sin()
 }
 
+fn visible_rect([x, y, w, h]: [f32; 4]) -> bool {
+    x + w > 0.0 && x < out_w() as f32 && y + h > 0.0 && y < OUT_H as f32
+}
+
 fn arrival_opacity(t:f32)->f32 {
     let t=t.clamp(0.0,1.0);
-    0.25+0.75*t*t*(3.0-2.0*t)
+    1.0 - (1.0 - t).powi(3)
 }
 
 #[cfg(test)]
@@ -1099,7 +1209,7 @@ fn shelf_visual_feedback_is_bounded_and_restores_the_original_appearance() {
     assert_eq!(favorite_pulse(0.0),1.0);
     assert_eq!(favorite_pulse(0.5),1.25);
     assert!((favorite_pulse(1.0)-1.0).abs()<0.0001);
-    assert_eq!(arrival_opacity(0.0),0.25);
+    assert_eq!(arrival_opacity(0.0),0.0);
     assert_eq!(arrival_opacity(1.0),1.0);
 }
 
@@ -1225,6 +1335,40 @@ mod home_fit_tests {
             let top = body_foot_y(body) - h;
             assert!(top >= 0.0, "{m:?} top at {top}");
         }
+    }
+
+    #[test]
+    fn showcase_follows_selected_identity_and_wraps() {
+        let mut shelf = Shelf::new((0..6).map(|i| cart(&format!("game{i}"))).collect());
+        shelf.select(4);
+        assert_eq!(shelf.showcase_indices(), vec![4, 3, 5]);
+        shelf.select(0);
+        assert_eq!(shelf.showcase_indices(), vec![0, 5, 1]);
+        shelf.update_carts(vec![cart("game3"), cart("game0")]);
+        assert_eq!(shelf.showcase_indices(), vec![1, 0]);
+        shelf.update_carts(vec![]);
+        assert!(shelf.showcase_indices().is_empty());
+    }
+
+    #[test]
+    fn large_library_arrival_is_bounded_and_keeps_focus() {
+        let mut shelf = Shelf::new(vec![cart("a"), cart("b"), cart("c"), cart("d")]);
+        shelf.select(1);
+        let mut updated = vec![cart("a"), cart("b")];
+        updated.extend((0..500).map(|i| cart(&format!("new{i}"))));
+        updated.extend([cart("c"), cart("d")]);
+        shelf.update_carts_animated(updated);
+        assert_eq!(shelf.carts[shelf.index].rom, cart("b").rom);
+        let batch = shelf.arrivals.as_ref().expect("visible new neighbours");
+        assert!(batch.motions.len() <= (2 * SLOTS + 1) as usize);
+        assert!(batch.started.is_none());
+        assert!(batch.motions.iter().any(|m| m.opacity == 0.0));
+        assert!(batch.motions.iter().all(|m| m.slot != 0 && m.delay <= 0.09 + f32::EPSILON));
+        shelf.begin_visible_arrivals(true);
+        assert!(shelf.arrivals.as_ref().unwrap().started.is_some());
+        shelf.select(100);
+        shelf.begin_visible_arrivals(true);
+        assert!(shelf.arrivals.is_none());
     }
 
     #[test]

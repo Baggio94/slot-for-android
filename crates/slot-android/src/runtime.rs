@@ -6271,22 +6271,11 @@ impl Engine {
                 priority.push((sid,shelf.index));
             }
         }
-        // The shelves page shows each system's chosen cart (above) with the
-        // one before and after it, and the first three of Recents and
-        // Favorites, fanned.
+        // All tiles use the same selected identity and neighbours,
+        // including Favorites and Recents after a reorder.
         if matches!(self.overlay, ShelfOverlay::Shelves { .. }) {
-            // GBA Video too: its rack follows Recents and Favorites.
             for (sid,shelf) in self.shelves.iter().enumerate() {
-                if sid == RECENTS_RACK || sid == FAVORITES_RACK { continue; }
-                let len=shelf.carts.len();
-                if len < 2 { continue; }
-                for index in [(shelf.index+len-1)%len,(shelf.index+1)%len] {
-                    if !priority.contains(&(sid,index)) { priority.push((sid,index)); }
-                }
-            }
-            for sid in [RECENTS_RACK,FAVORITES_RACK] {
-                let len=self.shelves.get(sid).map_or(0,|shelf| shelf.carts.len());
-                for index in 0..len.min(3) {
+                for index in shelf.showcase_indices() {
                     if !priority.contains(&(sid,index)) { priority.push((sid,index)); }
                 }
             }
@@ -8121,7 +8110,13 @@ impl Engine {
             // A shelf the download left alone keeps its faces being drawn.
             if self.shelves[rack].carts == carts { continue; }
             self.cart_render.invalidate_shelf(rack);
-            let moves = self.shelves[rack].update_carts_animated(carts);
+            let visible = rack == self.active && !self.inserted && self.game.is_none()
+                && self.progress == 0.0;
+            let moves = if visible {
+                self.shelves[rack].update_carts_animated(carts)
+            } else {
+                self.shelves[rack].update_carts(carts)
+            };
             self.rekey_rack_visuals(rack, &moves);
         }
         self.rebuild_recents();
@@ -11308,6 +11303,9 @@ impl Engine {
         self.relabel_one();
         self.prepare_visible();
         self.prepare_shelves_grid();
+        let carousel_visible = !self.inserted && self.progress == 0.0
+            && matches!(self.overlay, ShelfOverlay::None);
+        self.shelves[self.active].begin_visible_arrivals(carousel_visible);
         crate::frame_watch::part(crate::frame_watch::PART_UPLOAD, upload_at.elapsed());
         self.start_waiting_picker();
         // Only warm a settled carousel selection. Actual ROM I/O takes place
