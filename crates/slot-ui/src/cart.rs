@@ -801,13 +801,8 @@ fn frame_over_label(s: &Spec, m: HomeMould, face: &mut CartFace, bare: &[u8]) {
 }
 
 fn clip_to_silhouette(s: &Spec, face: &mut CartFace) {
-    let imported = matches!(s.body,Body::Home(HomeMould::NeoGeo|HomeMould::Pce));
     for (px, cover) in face.rgba.chunks_exact_mut(4).zip(mask_of(s).iter()) {
-        px[3] = if imported {
-            // The scan's alpha already describes the same contour. A second
-            // multiplication makes its solid plastic faintly transparent.
-            px[3].min(*cover)
-        } else { ((px[3] as u32 * *cover as u32 + 127) / 255) as u8 };
+        px[3] = ((px[3] as u32 * *cover as u32 + 127) / 255) as u8;
     }
     // Clipping may create new zero-alpha pixels with the old white RGB.
     // Re-bleed after tinting/clipping, not only when reading the source PNG.
@@ -975,10 +970,7 @@ fn shell_face_of(s: &Spec, shell: &Shell, bare: bool) -> CartFace {
                 };
                 ((own * u32::from(k) + 127) / 255) as u8
             } else {
-                // Respect the original silhouette and real antialiasing.
-                // Imported opaque masters may carry alpha 252..254.
-                if matches!(s.body,Body::Home(HomeMould::NeoGeo|HomeMould::Pce)) && own >= 250 {255}
-                else {own as u8}
+                own as u8
             };
         }
     }

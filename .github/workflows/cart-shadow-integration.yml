@@ -24,6 +24,7 @@ jobs:
           cargo test --locked -p slot-ui --lib drop_shadow::tests
           cargo test --locked -p slot-ui --lib protected_drop_tests
           cargo test --locked -p slot-ui --lib mouth_tests
+          cargo test --locked -p slot-ui --lib seal_tests
           cargo test --locked -p slot-ui --lib shelf_proportion
       - name: Shadow modes and transition draw-list regressions
         run: cargo test --locked -p slot-ui --test cart_drop_shadow

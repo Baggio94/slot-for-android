@@ -6,7 +6,7 @@ pub mod fit_overlay;
 pub mod watomsk;
 pub mod own_overlay;
 mod native_assets;
-pub use native_assets::{native_png, native_rgba, native_w, native_h, refit_band, refit_console_mouth, slot_mouth_width, NATIVE_W, NATIVE_H};
+pub use native_assets::{native_png, native_rgba, native_w, native_h, refit_band, refit_console_mouth, seal_slot_front, slot_mouth_width, NATIVE_W, NATIVE_H};
 pub use art::cover;
 pub use art::decode_png_bytes as decode_png;
 mod backdrop;

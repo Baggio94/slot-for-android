@@ -355,9 +355,12 @@ fn audit_slot_geometry(surface:&TestEgl,dir:&Path) {
             let (back,front)=slot_ui::bitmaps::home_slot_png(family,theme);
             let (b,bw,bh)=slot_ui::native_png(back,720,58);
             let (f,fw,fh)=slot_ui::native_png(front,720,58);
-            let fitted=slot_ui::refit_console_mouth(&f,fw,fh,family);
+            let refitted=slot_ui::refit_console_mouth(&f,fw,fh,family);
+            let fitted=slot_ui::seal_slot_front(&refitted,fw,fh,family);
             assert_eq!(fitted.len(),f.len());
-            if family!=16 {assert_eq!(fitted,f);}
+            if !matches!(family,15|16) {assert_eq!(fitted,f);}
+            let filled=refitted.chunks_exact(4).zip(fitted.chunks_exact(4)).filter(|(a,b)|a[3]<b[3]).count();
+            report.push_str(&format!("family {family:02}, theme {theme}, seam texels repaired {filled}\n"));
             let span=|pixels:&[u8],row:u32| {
                 let centre=fw/2;
                 let alpha=|x:u32| pixels[((row*fw+x)*4+3) as usize];
@@ -378,12 +381,8 @@ fn audit_slot_geometry(surface:&TestEgl,dir:&Path) {
             assert_eq!(slot_ui::body_of(&cart),Body::Home(mould));
             assert!(!slot_ui::is_clear(&cart));
             let face=slot_ui::cart_face_with_material(&cart,None);
-            let mask=slot_ui::home_cart_shadow(mould);
-            let mut opaque=0usize;
-            for (p,m) in face.rgba.chunks_exact(4).zip(mask.rgba.chunks_exact(4)) {
-                if m[3]==255 && p[3]>=250 {assert_eq!(p[3],255);opaque+=1;}
-            }
-            assert!(opaque>0);
+            // Beta 4's original shell material is intentionally unchanged.
+            // Only the foreground housing should occlude the moving cart.
             let mut gpu=Compositor::new(surface).unwrap();
             let face_tex=upload(&mut gpu,&face);
             let back_tex=gpu.create_texture(bw,bh,&slot_ui::refit_console_mouth(&b,bw,bh,family));

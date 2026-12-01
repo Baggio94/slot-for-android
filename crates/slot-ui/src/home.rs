@@ -169,26 +169,14 @@ pub(crate) fn dense_decal(m: HomeMould) -> Option<Arc<Vec<u8>>> {
 /// The outline at 1x: the neutral shell's own alpha.
 pub(crate) fn mask(m: HomeMould) -> &'static [u8] {
     static CACHE: [OnceLock<Vec<u8>>; HomeMould::ALL.len()] = [const { OnceLock::new() }; HomeMould::ALL.len()];
-    CACHE[m.index()].get_or_init(|| {
-      let mut mask: Vec<u8> = match m.art().silhouette {
+    CACHE[m.index()].get_or_init(|| match m.art().silhouette {
         Some(png) => {
             let (w, h) = m.size();
             decoded(png, w, h).iter().skip(3).step_by(4).copied().collect()
         }
         None => crate::home_material::clean_outline(m, m.size().0, m.size().1)
             .unwrap_or_else(|| neutral(m).iter().skip(3).step_by(4).copied().collect()),
-      };
-      normalize_scan_coverage(m,&mut mask);
-      mask
     })
-}
-
-/// The Neo Geo and HuCard scans contain almost-opaque coverage even in
-/// solid plastic. Normalize that interior, never fill holes or soften edges.
-fn normalize_scan_coverage(m: HomeMould, mask: &mut [u8]) {
-    if matches!(m,HomeMould::NeoGeo|HomeMould::Pce) {
-        for a in mask { if *a>=250 { *a=255; } }
-    }
 }
 
 /// The front that lifts off an opened cart, at panel density, one byte a
@@ -223,9 +211,7 @@ pub(crate) fn dense_mask(m: HomeMould) -> Arc<Vec<u8>> {
                 }
                 None => crate::bitmaps::dense_shell(crate::bitmaps::Mould::Home(m), false),
             };
-            let mut mask:Vec<u8>=big.iter().skip(3).step_by(4).copied().collect();
-            normalize_scan_coverage(m,&mut mask);
-            Arc::new(mask)
+            Arc::new(big.iter().skip(3).step_by(4).copied().collect())
         })
         .clone()
 }

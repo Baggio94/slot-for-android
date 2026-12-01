@@ -215,6 +215,72 @@ pub fn refit_console_mouth(src:&[u8],w:u32,h:u32,family:usize)->Vec<u8> {
     dst
 }
 
+/// Seal only narrow enclosed alpha gaps in the Neo Geo/HuCard foreground
+/// housing, not the actual opening. A transparent run must be bracketed
+/// vertically by opaque housing and span no more than two logical pixels.
+/// The back bar and all other console art remain byte-for-byte unchanged.
+pub fn seal_slot_front(src:&[u8],w:u32,h:u32,family:usize)->Vec<u8> {
+    if !matches!(family,15|16) || w==0 || h==0 || src.len()!=(w*h*4) as usize {
+        return src.to_vec();
+    }
+    let mut dst=src.to_vec();
+    let max_gap=((w as f32/720.0)*2.0).ceil() as u32;
+    // The slot front's mouth is centred; keep the outer housing/end caps.
+    let start=(w as f32*200.0/720.0).round() as u32;
+    let end=w-start;
+    let at=|x:u32,y:u32| ((y*w+x)*4) as usize;
+    for x in start..end {
+        let mut y=1;
+        while y+1<h {
+            let from=y;
+            if src[at(x,y-1)+3]<250 || src[at(x,y)+3]>=255 {y+=1;continue;}
+            while y<h && src[at(x,y)+3]<250 {y+=1;}
+            if y==from { // near-opaque scan texel, not a cutout
+                if src[at(x,y+1)+3]>=250 {dst[at(x,y)+3]=255;}
+                y+=1;continue;
+            }
+            if y>=h || y-from>max_gap {continue;}
+            // A real slot opening extends more than this vertically. Preserve
+            // isolated corner antialiasing by requiring a broad horizontal seam.
+            let side=(w as f32/720.0*3.0).ceil() as u32;
+            if x<side || x+side>=w {continue;}
+            if ![x-side,x+side].into_iter().all(|xx|
+                src[at(xx,from-1)+3]>=250 && src[at(xx,y)+3]>=250
+                    && src[at(xx,from)+3]<250) {continue;}
+            let a=at(x,from-1);let b=at(x,y);
+            for row in from..y {
+                let p=at(x,row);
+                let f=(row-from+1) as f32/(y-from+1) as f32;
+                if src[p+3]<16 {
+                    for k in 0..3 {dst[p+k]=(src[a+k] as f32*(1.0-f)+src[b+k] as f32*f).round() as u8;}
+                }
+                dst[p+3]=255;
+            }
+        }
+    }
+    dst
+}
+
+#[cfg(test)]
+mod seal_tests {
+    use super::*;
+    #[test]
+    fn only_a_thin_enclosed_seam_is_sealed_not_the_receiving_mouth() {
+        let (w,h)=(720u32,58u32);
+        let src:Vec<u8>=(0..w*h).flat_map(|i| {
+            let (x,y)=(i%w,i/w);
+            [30,40,50,if (240..480).contains(&x)&&((2..20).contains(&y)||y==35) {0} else {255}]
+        }).collect();
+        for family in [15,16] {
+            let fixed=seal_slot_front(&src,w,h,family);
+            assert_eq!(fixed[((35*w+360)*4+3) as usize],255);
+            assert_eq!(fixed[((10*w+360)*4+3) as usize],0);
+            assert_eq!(&fixed[..200*4],&src[..200*4]);
+        }
+        assert_eq!(seal_slot_front(&src,w,h,6),src);
+    }
+}
+
 #[cfg(test)]
 mod mouth_tests {
     use super::*;
