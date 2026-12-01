@@ -197,7 +197,8 @@ pub fn cart_box_for(cart: &Cart) -> (u32, u32) {
 
 /// How much larger than its own box a cart is shown on the shelf and as it
 /// travels to the slot: Super Nintendo and Mega Drive carts are drawn 20%
-/// bigger (Siham 2026-11-02), every other cart at its own size.
+/// bigger (Siham 2026-11-02). NES-family and Neo Geo shelf sizes are
+/// calibrated separately from their seated sizes.
 /// EA's tall Mega Drive carts are drawn 20% smaller than that (Siham
 /// 2026-11-04): at full size they ran off the top of the screen. The other
 /// tall Mega Drive moulds (Accolade, Codemasters, Virtua Racing) are held
@@ -205,6 +206,12 @@ pub fn cart_box_for(cart: &Cart) -> (u32, u32) {
 /// Gear cart's.
 pub fn shelf_grow(body: Body) -> f32 {
     match body {
+        // Keep all NES-family moulds at the same relative scale so their
+        // shared shelf baseline remains valid. Do not change their recess.
+        Body::Home(m) if m.system() == home::HomeSystem::Nes => 0.90,
+        // AES/MVS visual family: give Neo Geo its own larger shelf scale,
+        // independently of the Neo Geo Pocket and the seated geometry.
+        Body::Home(HomeMould::NeoGeo) => 1.15,
         Body::Home(m) if m.system() == home::HomeSystem::Md => {
             let tallest = HomeMould::MegaDriveEa.size().1 as f32 * 1.2 * 0.8;
             seat_grow(body).min(tallest / m.size().1 as f32)
@@ -1141,6 +1148,20 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [u8; 3] {
 #[cfg(test)]
 mod dense_tests {
     use super::*;
+
+    #[test]
+    fn nes_and_neo_geo_shelf_sizes_leave_seated_geometry_intact() {
+        for (m, factor) in [(HomeMould::Nes, 0.90), (HomeMould::Famicom, 0.90),
+                            (HomeMould::NeoGeo, 1.15), (HomeMould::NeoGeoPocket, 1.0)] {
+            let body = Body::Home(m);
+            let (w, h) = body_box(body);
+            assert_eq!(shelf_box(body), (w as f32 * factor, h as f32 * factor));
+            assert_eq!(body_seated_box(body), (SEATED_W, (SEATED_W * h + w / 2) / w));
+        }
+        // PICO-8 keeps the same original reference height.
+        assert_eq!(shelf_grow(Body::Home(HomeMould::Pico8)),
+            HomeMould::Nes.size().1 as f32 / HomeMould::Pico8.size().1 as f32);
+    }
 
     /// Every shell is coloured at the panel's own density, from its master.
     #[test]
