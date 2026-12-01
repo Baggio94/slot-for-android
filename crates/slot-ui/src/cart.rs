@@ -423,6 +423,12 @@ fn see_through(finish: Finish, home: bool) -> bool {
 /// the game's colour blended onto it by the same overlay as the shells; a pak
 /// gets its drawn back shell, the same one the core picker opens onto.
 pub fn cart_interior(cart: &Cart) -> CartFace {
+    let mut face = cart_interior_raw(cart);
+    finish_material_edge(cart,&mut face);
+    face
+}
+
+fn cart_interior_raw(cart: &Cart) -> CartFace {
     if let Body::Home(_) = body_of(cart) {
         return crate::board::home_shell_face(cart, CLEAR_ALPHA);
     }
@@ -447,6 +453,12 @@ pub fn cart_interior(cart: &Cart) -> CartFace {
 /// shells: the same drawn board the core picker opens onto, so a clear cart
 /// shows on the shelf what it shows when it opens.
 pub fn cart_backing(cart: &Cart) -> CartFace {
+    let mut face = cart_backing_raw(cart);
+    finish_material_edge(cart,&mut face);
+    face
+}
+
+fn cart_backing_raw(cart: &Cart) -> CartFace {
     if let Body::Home(_) = body_of(cart) {
         return crate::board::home_shelf_board(cart);
     }
@@ -519,7 +531,11 @@ fn cart_face_and_layers(cart: &Cart, art: Option<Vec<u8>>) -> (CartFace, Option<
         frost_well(&spec(shape_of(cart)), &mut pixels, &plastic.rgba);
     }
     blend_over(&mut pixels, &plastic.rgba);
-    let face = CartFace { rgba: pixels, w: plastic.w, h: plastic.h };
+    let mut face = CartFace { rgba: pixels, w: plastic.w, h: plastic.h };
+    // Source-over can add coverage at an antialiased edge even when every
+    // individual layer was clipped. Cap the final silhouette once, not
+    // multiply it again, so the intended plastic transparency is preserved.
+    finish_material_edge(cart,&mut face);
     (face, Some([interior, backing, plastic]))
 }
 
@@ -788,6 +804,22 @@ fn clip_to_silhouette(s: &Spec, face: &mut CartFace) {
     for (px, cover) in face.rgba.chunks_exact_mut(4).zip(mask_of(s).iter()) {
         px[3] = ((px[3] as u32 * *cover as u32 + 127) / 255) as u8;
     }
+    // Clipping may create new zero-alpha pixels with the old white RGB.
+    // Re-bleed after tinting/clipping, not only when reading the source PNG.
+    let (w,h) = density::texels(face.w,face.h,face.rgba.len());
+    bitmaps::bleed(&mut face.rgba,w,h);
+}
+
+fn finish_material_edge(cart: &Cart, face: &mut CartFace) {
+    let s = spec(body_of(cart));
+    let coverage = mask_of(&s);
+    let (w,h) = density::texels(face.w,face.h,face.rgba.len());
+    if coverage.len() == (w*h) as usize {
+        for (p,&a) in face.rgba.chunks_exact_mut(4).zip(coverage.iter()) {
+            p[3] = p[3].min(a);
+        }
+    }
+    bitmaps::bleed(&mut face.rgba,w,h);
 }
 
 pub fn label_colour(title: &str) -> [u8; 3] {

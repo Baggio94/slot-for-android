@@ -1983,6 +1983,9 @@ struct Engine {
     /// cores' and the blank one in a hop): each mould's are not one size.
     picker_mould_chips: Option<[slot_gfx::TexId; 3]>,
     picker_mould_cores: Option<[Core; 2]>,
+    picker_mould_cache: Option<(slot_ui::HomeMould,[Core;2])>,
+    picker_pce_ready: Option<(slot_store::Cart,slot_ui::CartFace)>,
+    picker_pce_rx: Option<std::sync::mpsc::Receiver<(slot_store::Cart,slot_ui::CartFace)>>,
     /// The front that lifts off a cart that leaves its contacts on the board
     /// (the Lynx), and whether the open picker's cart has one.
     picker_lid: (Option<slot_gfx::TexId>, bool),
@@ -2836,6 +2839,9 @@ impl Engine {
             pak_three_textures: None,
             picker_mould_chips: None,
             picker_mould_cores: None,
+            picker_mould_cache: None,
+            picker_pce_ready: None,
+            picker_pce_rx: None,
             picker_lid: (None, false),
             picker_clear_shadows: std::collections::HashMap::new(),
             picker: None,
@@ -5880,16 +5886,27 @@ impl Engine {
             .is_some_and(|(_, library)| library.join(format!("lib{}_libretro.so", Core::PokeDaisy.as_str())).is_file());
         let three = (carried && core_selection::pokedaisy_plays(&uri, selected.platform))
             .then(|| slot_ui::three_chips(selected)).flatten();
-        let face = if three.is_some() { slot_ui::board_face_three(selected) } else { board_face(selected) };
+        let picker_at = Instant::now();
+        // PC Engine's board is prepared during an idle carousel frame.
+        // Match the complete cart, including its material, title and battery.
+        let warm = selected.platform == Platform::Pce && three.is_none()
+            && self.picker_pce_ready.as_ref().is_some_and(|(cart,_)| cart == selected);
+        let cold;
+        let face = if warm {
+            &self.picker_pce_ready.as_ref().expect("checked above").1
+        } else {
+            cold = if three.is_some() { slot_ui::board_face_three(selected) } else { board_face(selected) };
+            &cold
+        };
         if three.as_ref().is_some_and(|t| t.socket.is_none()) && self.pak_three_textures.is_none() {
             let gpu = &mut self.gpu;
             self.pak_three_textures = Some([Some(Core::PokeDaisy), Some(Core::Mgba), Some(Core::Gambatte), None]
                 .map(|core| gpu.create_face(&slot_ui::three_pak_chip_face(core))));
         }
         if let Some(texture) = self.board_texture {
-            self.gpu.update_face(texture, &face);
+            self.gpu.update_face(texture, face);
         } else {
-            self.board_texture = Some(self.gpu.create_face(&face));
+            self.board_texture = Some(self.gpu.create_face(face));
         }
         // Only one cached lifted-lid shadow per mould; no work per frame.
         // Generate it on opening, not while the animation is already moving.
@@ -5937,22 +5954,28 @@ impl Engine {
         // the system's standard mould's (Siham 2026-11-28).
         self.picker_mould_cores = None;
         if let (slot_ui::Body::Home(mould), None) = (slot_ui::body_of(selected), three) {
-            let faces = [Some(primary), Some(alternate), None]
-                .map(|core| slot_ui::home_mould_chip_face(mould, core));
-            match self.picker_mould_chips {
-                Some(textures) => for (texture, face) in textures.into_iter().zip(&faces) {
-                    self.gpu.update_face(texture, face);
-                },
-                None => {
-                    let gpu = &mut self.gpu;
-                    self.picker_mould_chips = Some([0, 1, 2].map(|i| gpu.create_face(&faces[i])));
+            let key = (mould,[primary,alternate]);
+            if self.picker_mould_cache != Some(key) {
+                let faces = [Some(primary), Some(alternate), None]
+                    .map(|core| slot_ui::home_mould_chip_face(mould, core));
+                match self.picker_mould_chips {
+                    Some(textures) => for (texture, face) in textures.into_iter().zip(&faces) {
+                        self.gpu.update_face(texture, face);
+                    },
+                    None => {
+                        let gpu = &mut self.gpu;
+                        self.picker_mould_chips = Some([0, 1, 2].map(|i| gpu.create_face(&faces[i])));
+                    }
                 }
+                self.picker_mould_cache = Some(key);
             }
             self.picker_mould_cores = Some([primary, alternate]);
         }
-        // A clear cart's lid waits for its plastic without
-        // the board (start_waiting_picker), or the shelf
-        // face would lift with the board drawn on it.
+        if selected.platform == Platform::Pce {
+            crate::log_info(&format!("PC Engine picker preparation: {} ms, warm board: {warm}",picker_at.elapsed().as_millis()));
+        }
+        // Begin the animation only after its textures are ready.
+        let now = self.born.elapsed().as_millis() as u64;
         if self.picker_lid_ready() { picker.start(now); }
         self.picker = Some(picker);
         self.picker_auto_seat = None;
@@ -6057,6 +6080,29 @@ impl Engine {
         }
     }
 
+    /// Warm a single selected PCE board away from the render thread.
+    /// No queue of abandoned boards when the user scrolls.
+    fn warm_pce_picker(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        if let Some(rx) = &self.picker_pce_rx {
+            match rx.try_recv() {
+                Ok(result) => { self.picker_pce_ready = Some(result); self.picker_pce_rx = None; }
+                Err(TryRecvError::Disconnected) => self.picker_pce_rx = None,
+                Err(TryRecvError::Empty) => return,
+            }
+        }
+        let shelf = &self.shelves[self.active];
+        let Some(cart) = shelf.carts.get(shelf.index).filter(|c| c.platform == Platform::Pce) else { return };
+        if self.picker_pce_ready.as_ref().is_some_and(|(ready,_)| ready == cart) { return; }
+        let cart = cart.clone();
+        let density = slot_ui::density::scale();
+        let (tx,rx) = std::sync::mpsc::channel();
+        if std::thread::Builder::new().name("slot-pce-board".into()).spawn(move || {
+            let face = slot_ui::density::with_scale(density,|| slot_ui::board_face(&cart));
+            let _ = tx.send((cart,face));
+        }).is_ok() { self.picker_pce_rx = Some(rx); }
+    }
+
     fn prepare_visible(&mut self) {
         // During scrolling cap uploads to one per frame and never work on
         // background disk tasks on the OpenGL thread.
@@ -6065,6 +6111,9 @@ impl Engine {
             && self.last_cart_navigation.elapsed()>=CART_IDLE_GRACE
             && !self.shelves[self.active].is_scrolling()
             && matches!(self.overlay,ShelfOverlay::None);
+        if quiet && self.game.is_none() && self.cart_render.is_idle() {
+            self.warm_pce_picker();
+        }
         // A cartridge transition needs the selected face, not a second
         // unrelated upload in the same frame. Keep the existing 2ms budget
         // and all requests/ordering; only defer one ready face to next frame.
