@@ -14,6 +14,21 @@ const MARGIN: f32 = 22.0;
 const TOP: f32 = 18.0;
 const BOTTOM: f32 = 458.0;
 const ANIM_MS: f32 = 180.0;
+const MORPH_MS: f32 = 280.0;
+
+#[derive(Clone, Copy)]
+struct FlightCard { slot:i32, tex:slot_gfx::TexId, tile:[f32;4], carousel:[f32;4], turn:f32,
+    shadow:Option<slot_ui::cartridge_shadow::CastShadow>, tile_alpha:f32 }
+
+fn morph_pose(from:[f32;4],to:[f32;4],t:f32)->[f32;4] {
+    std::array::from_fn(|i|from[i]+(to[i]-from[i])*t)
+}
+
+fn morph_blend(from:f32,to:f32,elapsed:f32)->f32 {
+    let distance=(to-from).abs();
+    if distance<0.0001 {return to;}
+    from+(to-from)*slot_ui::ease((elapsed/(MORPH_MS*distance)).clamp(0.0,1.0))
+}
 /// A tile's width to its height.
 const TILE_ASPECT: f32 = 1.0;
 /// The corner pills' radius: the game count (top left) and Recents' and
@@ -62,6 +77,10 @@ pub(super) struct GridState {
     marks: Option<[Face; 2]>,
     opened: Option<Instant>,
     closing: Option<(usize, Instant)>,
+    blend_start: f32,
+    closing_highlight: Option<usize>,
+    closing_scroll: Option<f32>,
+    pending_close: Option<(usize,bool)>,
     /// The page's scroll when the choice last moved, and when: it glides
     /// from there to the new choice's.
     glide: Option<(f32, Instant)>,
@@ -73,6 +92,10 @@ impl GridState {
     pub(super) fn reset(&mut self) {
         self.opened = None;
         self.closing = None;
+        self.blend_start = 0.0;
+        self.closing_highlight = None;
+        self.closing_scroll = None;
+        self.pending_close = None;
         self.glide = None;
         self.touch = None;
         self.glider = Glider::default();
@@ -185,15 +208,50 @@ impl Engine {
         self.touch = None;
         self.studio_when_settled = false;
         self.menu_held = None;
-        self.shelves_grid.reset();
+        let reverse = self.shelves_grid.closing
+            .filter(|(target,_)|*target==self.active)
+            .map(|(_,at)|morph_blend(self.shelves_grid.blend_start,0.0,at.elapsed().as_secs_f32()*1000.0))
+            .filter(|&t|t>0.0);
+        let highlight=if reverse.is_some(){self.shelves_grid.closing_highlight.unwrap_or(rack)}else{rack};
+        let scroll=self.shelves_grid.closing_scroll;
+        if let Some(t)=reverse {
+            self.shelves_grid.blend_start=t;
+            self.shelves_grid.closing=None;
+            self.shelves_grid.closing_highlight=None;
+            self.shelves_grid.closing_scroll=None;
+            if let Some(x)=scroll {
+                let layout=self.shelves_layout(&order);
+                if layout.scroll==Scroll::Across {
+                    self.shelves_grid.glider.x=x;
+                    self.shelves_grid.glider.placed=true;
+                    self.shelves_grid.glider.v=0.0;
+                } else {self.shelves_grid.glide=Some((x,Instant::now()));}
+            }
+        } else {self.shelves_grid.reset();}
         self.shelves_grid.opened = Some(Instant::now());
-        self.overlay = ShelfOverlay::Shelves { rack };
+        self.overlay = ShelfOverlay::Shelves { rack:highlight };
     }
 
     fn close_shelves(&mut self, rack: usize, select: bool) {
         let order = self.shelf_grid_order();
+        let target=if select&&order.contains(&rack){rack}else{self.active};
+        let alpha=self.shelves_grid.opened.map_or(1.0,|at|
+            morph_blend(self.shelves_grid.blend_start,1.0,at.elapsed().as_secs_f32()*1000.0));
+        // Switching to another system mid-opening would replace the flying
+        // identities. Finish the short opening first, then close to it.
+        if target!=self.active && alpha<0.999 {
+            self.shelves_grid.pending_close=Some((rack,select));
+            return;
+        }
+        let highlight=match self.overlay {ShelfOverlay::Shelves{rack}=>rack,_=>rack};
+        let layout=self.shelves_layout(&order);
+        let chosen=order.iter().position(|&r|r==highlight).unwrap_or(0);
+        self.shelves_grid.closing_scroll=Some(self.shelves_scroll(&layout,chosen));
+        self.shelves_grid.closing_highlight=Some(highlight);
+        self.shelves_grid.blend_start=alpha;
+        self.shelves_grid.pending_close=None;
         self.shelves_grid.touch = None;
-        self.shelves_grid.closing = Some((rack, Instant::now()));
+        self.shelves_grid.closing = Some((target, Instant::now()));
         self.menu_held = None;
         self.overlay = ShelfOverlay::None;
         if select && order.contains(&rack) && (rack == VIDEO_RACK || rack == 0) {
@@ -212,6 +270,7 @@ impl Engine {
     /// Choose tile `next`, the page gliding from where it is.
     fn choose_shelf_tile(&mut self, order: &[usize], current: usize, next: usize) {
         if next == current { return; }
+        self.shelves_grid.pending_close=None;
         let layout = self.shelves_layout(order);
         let from = self.shelves_scroll(&layout, current);
         self.shelves_grid.glide = Some((from, Instant::now()));
@@ -454,6 +513,11 @@ impl Engine {
         if self.game.is_some() || self.inserted || self.progress > 0.0 { return; }
         let open = matches!(self.overlay, ShelfOverlay::Shelves { .. });
         if !open { return; }
+        if let Some((rack,select))=self.shelves_grid.pending_close {
+            let done=self.shelves_grid.opened.is_none_or(|at|
+                morph_blend(self.shelves_grid.blend_start,1.0,at.elapsed().as_secs_f32()*1000.0)>=0.999);
+            if done { self.close_shelves(rack,select); return; }
+        }
         if self.shelf_grid_order().is_empty() {
             self.overlay = ShelfOverlay::None;
             self.shelves_grid.reset();
@@ -475,18 +539,35 @@ impl Engine {
         self.prepare_showcase();
     }
 
-    pub(super) fn draw_shelves_overlay(&self, out: &mut Vec<Draw>) -> bool {
-        let (rack,alpha) = if let ShelfOverlay::Shelves { rack } = self.overlay {
-            let t = self.shelves_grid.opened.map_or(1.0, |at| at.elapsed().as_secs_f32()*1000.0 / ANIM_MS);
-            (rack,slot_ui::ease(t.clamp(0.0,1.0)))
-        } else if matches!(self.overlay, ShelfOverlay::None) && !self.inserted {
-            let Some((rack,at)) = self.shelves_grid.closing else { return false; };
-            let t = at.elapsed().as_secs_f32()*1000.0 / ANIM_MS;
-            if t >= 1.0 { return false; }
-            (rack,1.0-slot_ui::ease(t.clamp(0.0,1.0)))
+    pub(super) fn draw_shelves_overlay(&self, out: &mut Vec<Draw>,row:Option<std::ops::Range<usize>>) -> bool {
+        let (rack,target,alpha,scroll) = if let ShelfOverlay::Shelves { rack } = self.overlay {
+            let a=self.shelves_grid.opened.map_or(1.0, |at|morph_blend(self.shelves_grid.blend_start,1.0,at.elapsed().as_secs_f32()*1000.0));
+            (rack,self.active,a,None)
+        } else if matches!(self.overlay, ShelfOverlay::None) && !self.inserted && self.progress==0.0 {
+            let Some((target,at)) = self.shelves_grid.closing else { return false; };
+            let a=morph_blend(self.shelves_grid.blend_start,0.0,at.elapsed().as_secs_f32()*1000.0);
+            if a<=0.0 { return false; }
+            (self.shelves_grid.closing_highlight.unwrap_or(target),target,a,self.shelves_grid.closing_scroll)
         } else { return false; };
+        if alpha<=0.0 {return false;}
         let width = out_w();
         if self.shelf_grid_order().is_empty() { return true; }
+        // Extract the real tile transforms, and let one flying copy own
+        // each matched carousel slot. No duplicate face or cast shadow.
+        let mut tiles=Vec::new();
+        let mut flight=Vec::new();
+        let morph=row.is_some() && target==self.active && alpha<0.999 && self.cart_ink().is_none();
+        if morph {
+            self.draw_showcase_inner(rack,alpha,scroll,Some((target,&mut flight)),&mut tiles);
+        } else {
+            self.draw_showcase_inner(rack,alpha,scroll,None,&mut tiles);
+        }
+        if let Some(range)=row.filter(|_|!flight.is_empty()) {
+            let skip:Vec<i32>=flight.iter().map(|f|f.slot).collect();
+            let mut remainder=Vec::new();
+            self.shelves[self.active].draw_row_except(&skip,1.0,&mut remainder);
+            out.splice(range,remainder);
+        }
         // The current wallpaper remains underneath, with the theme's veil.
         // Redraw the ground over the carousel so no slot or old carts show.
         let screen = [0.0,0.0,width as f32,OUT_H as f32];
@@ -500,8 +581,18 @@ impl Engine {
             veil[3] *= alpha;
             rect(out,screen,veil);
         }
-        self.draw_showcase(rack, alpha, out);
+        out.extend(tiles);
         out.push(Draw::Ink(None));
+        for f in flight {
+            let [x,y,w,h]=morph_pose(f.carousel,f.tile,alpha);
+            let turn=f.turn*alpha;
+            let a=1.0+(f.tile_alpha-1.0)*alpha;
+            if let Some(shadow)=f.shadow {
+                out.push(shadow.draw_turned(x,y,w,h,a,turn));
+            }
+            out.push(if turn.abs()<0.0001 {Draw::Tex{x,y,w,h,tex:f.tex,alpha:a}}
+                else {Draw::Turned{x,y,w,h,tex:f.tex,alpha:a,turn}});
+        }
         true
     }
 }
@@ -691,7 +782,7 @@ impl Engine {
     /// system its chosen one, then the one before and after it, as the
     /// shelf shows them; Recents and Favorites their first three (face, or
     /// silhouette while it is drawn), and their shape.
-    fn showcase_carts(&self, rack: usize) -> Vec<(slot_gfx::TexId, f32, Option<slot_ui::cartridge_shadow::CastShadow>)> {
+    fn showcase_carts(&self, rack: usize) -> Vec<(slot_gfx::TexId, f32, Option<slot_ui::cartridge_shadow::CastShadow>,usize)> {
         let Some(shelf) = self.shelves.get(rack) else { return Vec::new() };
         let len = shelf.carts.len();
         if len == 0 { return Vec::new(); }
@@ -709,7 +800,7 @@ impl Engine {
             let tex = shelf.face(i).or_else(|| shelf.silhouette(i))?;
             let (w, h) = slot_ui::shelf_box_for(&shelf.carts[i]);
             let shadow = shelf.face(i).and_then(|_| self.cached_cart_shadow(&shelf.carts[i]));
-            Some((tex, w / h, shadow))
+            Some((tex, w / h, shadow,i))
         }).collect()
     }
 
@@ -728,6 +819,11 @@ impl Engine {
     }
 
     pub(super) fn draw_showcase(&self, rack: usize, alpha: f32, out: &mut Vec<Draw>) {
+        self.draw_showcase_inner(rack,alpha,None,None,out);
+    }
+
+    fn draw_showcase_inner(&self,rack:usize,alpha:f32,scroll_override:Option<f32>,
+        mut flight:Option<(usize,&mut Vec<FlightCard>)>,out:&mut Vec<Draw>) {
         let width = out_w() as f32;
         let order = self.shelf_grid_order();
         let Some(corners) = self.shelves_grid.corners else { return };
@@ -743,7 +839,7 @@ impl Engine {
         });
         let layout = self.shelves_layout(&order);
         let selected = order.iter().position(|&r| r == rack).unwrap_or(0);
-        let scroll = self.shelves_scroll(&layout, selected);
+        let scroll = scroll_override.unwrap_or_else(||self.shelves_scroll(&layout, selected));
         let (top, bottom) = (TOP - 3.0, BOTTOM + 7.0);
         if layout.scroll == Scroll::Across {
             // Each edge fades while there is more page beyond it, and the
@@ -827,12 +923,28 @@ impl Engine {
             // The carts in their own colours, whatever the theme.
             out.push(Draw::Ink(None));
             for &(slot, side) in draw_order {
-                let (tex, aspect, shadow) = carts[slot];
+                let (tex, aspect, shadow,cart_index) = carts[slot];
                 let ch = if side == 0.0 { front_h } else { front_h * back };
                 let cw = ch * aspect;
                 let dx = side * front_h * widest * spread;
                 let dy = if side == 0.0 { 0.0 } else { 0.5 * cw * turn.sin() };
                 let (left, y0) = (cx + dx - cw / 2.0, base - ch - dy);
+                if let Some((target,flights))=flight.as_mut() {
+                    if *target==id {
+                        let shelf=&self.shelves[id];
+                        let preferred=side as i32;
+                        let pose=shelf.transition_poses().into_iter()
+                            .filter(|(offset,i,_)|*i==cart_index && !flights.iter().any(|f|f.slot==*offset))
+                            .min_by_key(|(offset,_,_)|(*offset-preferred).abs());
+                        if let Some((slot,_,carousel))=pose {
+                            // A silhouette can safely fly too; no extra
+                            // textures are allocated during the animation.
+                            flights.push(FlightCard{slot,tex,tile:[left,y0,cw,ch],carousel,
+                                turn:side*turn,shadow,tile_alpha:(1.0-outside/(h*0.4)).clamp(0.0,1.0)});
+                            continue;
+                        }
+                    }
+                }
                 // The old fan-wide ellipse is replaced by each cartridge's
                 // real shadow. Match the face transform and page fade exactly.
                 if let Some(shadow) = shadow {
@@ -1109,5 +1221,19 @@ mod tests {
         assert_eq!(move_tile(&down.cells, 0, 20), 2);
         assert_eq!(move_tile(&down.cells, 2, 22), 3);
         assert_eq!(move_tile(&down.cells, 13, 20), 13);
+    }
+}
+
+#[cfg(test)]
+mod morph_tests {
+    use super::*;
+    #[test]
+    fn morph_hits_both_real_rectangles_and_reverses_without_resetting() {
+        let a=[20.0,70.0,300.0,160.0];let b=[410.0,220.0,90.0,48.0];
+        assert_eq!(morph_pose(a,b,0.0),a);assert_eq!(morph_pose(a,b,1.0),b);
+        let mid=morph_blend(0.0,1.0,MORPH_MS*0.5);
+        assert_eq!(mid,0.5);assert_eq!(morph_blend(mid,0.0,0.0),mid);
+        assert_eq!(morph_blend(mid,0.0,MORPH_MS*0.5),0.0);
+        assert_eq!(morph_blend(mid,1.0,MORPH_MS*0.5),1.0);
     }
 }

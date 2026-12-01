@@ -880,6 +880,36 @@ impl Shelf {
         clear: Option<[f32; 2]>,
         out: &mut Vec<Draw>,
     ) {
+        self.draw_row_filtered(hidden,shake,recede,dim,clear,&[],out);
+    }
+
+    /// Exact resting row geometry, by offset and cart identity. A two-cart
+    /// carousel may show the same cart on both sides; keep the offset.
+    pub fn transition_poses(&self) -> Vec<(i32,usize,[f32;4])> {
+        let target=self.scroll_target();
+        (-SLOTS..=SLOTS).filter_map(|slot| {
+            let i=self.cart_at_offset(slot)?;
+            let shift=self.shift(slot);
+            let scale=fit()*shrink(target+slot as f32-self.scroll+shift);
+            let (cw,ch)=shelf_box_for(&self.carts[i]);
+            let (w,h)=(cw*scale,ch*scale);
+            let centre=if shift>0.0 {
+                let (a,b)=(self.centre(slot),self.centre(slot+1));
+                a+(b-a)*shift
+            } else {self.centre(slot)};
+            let body=self.shells.get(i).copied().unwrap_or_else(||body_of(&self.carts[i]));
+            Some((slot,i,[centre-w/2.0,body_foot_y(body)-h,w,h]))
+        }).collect()
+    }
+
+    /// A morph owns the skipped copies and their cast shadows. Draw every
+    /// other cart normally, including stars and loading silhouettes.
+    pub fn draw_row_except(&self,skip:&[i32],dim:f32,out:&mut Vec<Draw>) {
+        self.draw_row_filtered(None,0.0,0.0,dim,None,skip,out);
+    }
+
+    fn draw_row_filtered(&self,hidden:Option<&str>,shake:f32,recede:f32,dim:f32,
+        clear:Option<[f32;2]>,skip:&[i32],out:&mut Vec<Draw>) {
         let recede = recede.clamp(0.0, 1.0);
         let dim = dim.clamp(0.0, 1.0);
         let target = self.scroll_target();
@@ -894,6 +924,7 @@ impl Shelf {
         let mut shadows = [Draw::Game; (2 * SLOTS + 1) as usize];
         let mut shadow_count = 0;
         for slot in -SLOTS..=SLOTS {
+            if skip.contains(&slot) {continue;}
             let Some(i) = self.cart_at_offset(slot) else {
                 continue;
             };
