@@ -194,6 +194,11 @@ fn shelf_morph_uses_exact_row_geometry_and_owns_face_and_shadow() {
     let mut s=lit(5);
     let faces:Vec<_>=(0..5).map(|i|TexId::from_raw(30+i)).collect();
     s.set_faces(faces.clone());
+    // Replacing a face invalidates its shadow, as in production. Attach
+    // the test shadows after uploading the faces, not before.
+    for i in 0..faces.len() {
+        s.set_render_shadow(i, ShadowKind::Drop, CastShadow::from_drop(SHADOW, 1.0));
+    }
     s.select(2);
     for position in [0.0,0.23,0.77] {
         s.scroll=s.scroll_target()+position;
