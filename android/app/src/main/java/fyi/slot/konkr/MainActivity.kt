@@ -725,11 +725,16 @@ class MainActivity : Activity() {
     /** Install was pressed before Android let slot. install updates: the
      *  download starts once the player comes back with it allowed. */
     private var updateAfterPermission = false
+    private val pendingUpdateInstall = PendingUpdateInstall<File>()
 
     /** Asks Android's "install unknown apps" for slot. first, so the
      *  installer follows the download at once (Siham 2026-11-15). */
     private fun installUpdate() {
         if (nativeIsPlaying()) return
+        if (pendingUpdateInstall.hasPending) {
+            maybeOpenUpdateInstaller()
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !packageManager.canRequestPackageInstalls()) {
             try {
@@ -751,16 +756,36 @@ class MainActivity : Activity() {
             }
         }
         slotUpdater.downloadAndInstall { apk ->
-            if (!isDestroyed && resumed && !nativeIsPlaying()) {
-                try {
-                    slotUpdater.startInstaller(apk)
-                } catch (error: Exception) {
-                    SlotLog.w(TAG, "User-confirmed installer not available", error)
-                    SlotToast.makeText(this@MainActivity,
-                        "Allow slot. updates in Android settings.",
-                        Toast.LENGTH_LONG).show()
-                }
+            if (!isDestroyed && !isFinishing) {
+                pendingUpdateInstall.offer(apk)
+                maybeOpenUpdateInstaller()
             }
+        }
+    }
+
+    /** A verified download may finish during a short pause or focus loss.
+     * Never drop it, start an installer behind another Activity, or open
+     * it again automatically after the player cancels Android's installer. */
+    private fun maybeOpenUpdateInstaller() {
+        if (isDestroyed || isFinishing || !pendingUpdateInstall.hasPending) return
+        val apk = pendingUpdateInstall.take(resumed, hasWindowFocus(), nativeIsPlaying()) ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()) {
+            SlotToast.makeText(this, "Allow slot. to install updates, then retry Install Update.",
+                Toast.LENGTH_LONG).show()
+            return
+        }
+        try {
+            // Preserve About through onPause, including an installer cancel.
+            nativeExternalBegin()
+            returnFromSlotChild = true
+            slotUpdater.startInstaller(apk)
+        } catch (error: Exception) {
+            returnFromSlotChild = false
+            nativeExternalReturn()
+            SlotLog.w(TAG, "User-confirmed installer not available; APK retained for retry", error)
+            SlotToast.makeText(this, "Couldn't open Android installer. Retry Install Update.",
+                Toast.LENGTH_LONG).show()
         }
     }
     private val audioRunning = AtomicBoolean(false)
@@ -1273,6 +1298,11 @@ class MainActivity : Activity() {
                 stopAudio()
             }
             keepScreenOn(playing && nativeGameUnpaused())
+            // Cancel auto-opening if the player starts a game while the
+            // completed download is waiting for a foreground handoff.
+            if (playing && pendingUpdateInstall.hasPending) {
+                pendingUpdateInstall.take(resumed, hasWindowFocus(), playing = true)
+            }
             pollLaunch()
             romm.poll()
             deleteRequestedGames()
@@ -2290,7 +2320,10 @@ class MainActivity : Activity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && ::view.isInitialized) requestUnbufferedJoystick()
+        if (hasFocus && ::view.isInitialized) {
+            requestUnbufferedJoystick()
+            if (pendingUpdateInstall.hasPending) uiHandler.post { maybeOpenUpdateInstaller() }
+        }
     }
 
     // Android batches joystick motion to the next UI frame; RetroArch's
@@ -5249,6 +5282,7 @@ class MainActivity : Activity() {
             if (::lidCover.isInitialized) lidCover.onResume()
             wakeCarouselRender()
             immersive()
+            if (pendingUpdateInstall.hasPending) uiHandler.post { maybeOpenUpdateInstaller() }
             return
         }
         if (returnFromSlotChild) {
@@ -5295,6 +5329,7 @@ class MainActivity : Activity() {
         wakeCarouselRender()
         updateDisplaySyncMode()
         immersive()
+        if (pendingUpdateInstall.hasPending) uiHandler.post { maybeOpenUpdateInstaller() }
     }
 
     private fun immersive() {
