@@ -1,5 +1,5 @@
-//! Cached cartridge cast shadows. V6.5 matches the approved preview;
-//! V5 is retained as a comparison reference, not a runtime default.
+//! Cached cartridge cast shadows. The compact PR #151 generator drives all
+//! runtime strengths; V5/V6.5 remain available as visual references.
 //! Keep the silhouette fallback separate from these padded cast textures.
 use slot_gfx::{Compositor, Draw, TexId};
 use crate::{Body, CartFace, Face, GbShell};
@@ -52,6 +52,7 @@ pub struct CastShadow {
     height: f32,
     drop: f32,
     opacity: f32,
+    contour_locked: bool,
 }
 
 impl CastShadow {
@@ -60,7 +61,7 @@ impl CastShadow {
     pub fn from_drop(shadow: crate::DropShadow, strength: f32) -> Self {
         Self { tex: shadow.tex, pad_x: shadow.pad_x, pad_y: shadow.pad_y,
             width: 1.0 + 2.0 * shadow.pad_x, height: 1.0 + 2.0 * shadow.pad_y,
-            drop: crate::DROP_DY, opacity: strength }
+            drop: crate::DROP_DY, opacity: strength, contour_locked: false }
     }
 
     pub fn scaled_alpha(mut self, strength: f32) -> Self {
@@ -69,9 +70,13 @@ impl CastShadow {
     }
 
     pub fn shifted(mut self, extra: f32) -> Self {
-        self.drop += extra;
+        // A transparent shell's knockout must move exactly with its face.
+        if !self.contour_locked { self.drop += extra; }
         self
     }
+
+    /// True for a clear-shell shadow whose cutout must rotate with the face.
+    pub fn contour_locked(self) -> bool { self.contour_locked }
 
     pub fn draw(self, x: f32, y: f32, w: f32, h: f32, alpha: f32) -> Draw {
         Draw::Tex {
@@ -99,18 +104,20 @@ pub struct CastPixels {
     pad: usize,
     mask_w: u32,
     mask_h: u32,
+    contour_locked: bool,
 }
 
 impl CastPixels {
     pub fn upload(&self, gpu: &mut Compositor) -> CastShadow {
         CastShadow {
-            tex: gpu.create_texture(self.w, self.h, &self.rgba),
+            tex: gpu.create_shadow_texture(self.w, self.h, &self.rgba),
             pad_x: self.pad as f32 / self.mask_w as f32,
             pad_y: self.pad as f32 / self.mask_h as f32,
             width: self.w as f32 / self.mask_w as f32,
             height: self.h as f32 / self.mask_h as f32,
             drop: 0.0,
             opacity: 1.0,
+            contour_locked: self.contour_locked,
         }
     }
 }
@@ -123,8 +130,8 @@ pub fn key(cart: &Cart) -> CastKey {
     (body, matches!(body, Body::Gb(_)) && crate::is_clear(cart))
 }
 
-/// Two raster algorithms, selected by one setting. Medium and strong share
-/// the exact same compact texture; strength is applied only at draw time.
+/// Shadow strengths use the contributor's compact blurred silhouette.
+/// Keep separate handles for the soft and medium/strong drawing strength.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShadowKind { Soft, Drop }
 
@@ -140,28 +147,24 @@ impl ShadowKind {
 pub type RenderShadowKey = (Body, bool, ShadowKind);
 
 pub fn render_key(cart: &Cart, kind: ShadowKind) -> RenderShadowKey {
-    let (body, clear) = match kind {
-        ShadowKind::Soft => key(cart),
-        ShadowKind::Drop => (crate::body_of(cart), crate::is_clear(cart)),
-    };
+    let (body, clear) = (crate::body_of(cart), crate::is_clear(cart));
     (body, clear, kind)
 }
 
 pub enum RenderShadowPixels {
-    Soft(CastPixels),
-    Drop(crate::SoftShadow),
+    Drop(crate::SoftShadow, f32),
     // Clear plastics need the original blurred outline with its interior
     // removed at native contour resolution; opaque carts keep PR #151 verbatim.
-    ProtectedDrop(CastPixels),
+    ProtectedDrop(CastPixels, f32),
 }
 
 impl RenderShadowPixels {
     pub fn upload(&self, gpu: &mut Compositor) -> CastShadow {
         match self {
-            Self::Soft(pixels) | Self::ProtectedDrop(pixels) => pixels.upload(gpu),
-            Self::Drop(pixels) => {
-                let tex = gpu.create_texture(pixels.w, pixels.h, &pixels.rgba);
-                CastShadow::from_drop(crate::DropShadow::new(tex, pixels), 1.0)
+            Self::ProtectedDrop(pixels, strength) => pixels.upload(gpu).scaled_alpha(*strength),
+            Self::Drop(pixels, strength) => {
+                let tex = gpu.create_shadow_texture(pixels.w, pixels.h, &pixels.rgba);
+                CastShadow::from_drop(crate::DropShadow::new(tex, pixels), *strength)
             }
         }
     }
@@ -170,12 +173,15 @@ impl RenderShadowPixels {
 /// Both algorithms run in the existing cartridge workers, never in the
 /// carousel draw loop. The original PR's compact mask stays unchanged for
 /// solid carts; clear shells cannot darken themselves through their plastic.
-pub fn render_pixels(cart: &Cart, face: &CartFace, key: RenderShadowKey) -> Option<RenderShadowPixels> {
+pub fn render_pixels(_cart: &Cart, _face: &CartFace, key: RenderShadowKey) -> Option<RenderShadowPixels> {
     let (body, clear, kind) = key;
-    match kind {
-        ShadowKind::Soft => for_cart(cart, face, (body, clear)).map(RenderShadowPixels::Soft),
-        ShadowKind::Drop if clear => Some(RenderShadowPixels::ProtectedDrop(protected_drop(body))),
-        ShadowKind::Drop => Some(RenderShadowPixels::Drop(crate::soft_shadow(body))),
+    // The original PR SOFT strength is the conservative test baseline:
+    // no hard contour knockout on solid carts, no Gaussian at full density.
+    let strength = if kind == ShadowKind::Soft { 0.5 } else { 1.0 };
+    if clear {
+        Some(RenderShadowPixels::ProtectedDrop(protected_drop(body), strength))
+    } else {
+        Some(RenderShadowPixels::Drop(crate::soft_shadow(body), strength))
     }
 }
 
@@ -215,7 +221,7 @@ fn protect_drop_contour(mask: &CartFace, drop: &crate::SoftShadow) -> CastPixels
             rgba[(y*w+x)*4+3] = (sample(u,v)*outside).round().clamp(0.0,255.0) as u8;
         }
     }
-    CastPixels { rgba, w:w as u32,h:h as u32,pad,mask_w:mw,mask_h:mh }
+    CastPixels { rgba, w:w as u32,h:h as u32,pad,mask_w:mw,mask_h:mh,contour_locked:true }
 }
 
 #[cfg(test)]
@@ -280,7 +286,7 @@ pub fn for_cart(cart: &Cart, face: &CartFace, key: CastKey) -> Option<CastPixels
     Some(cast_pixels(&mask, scale, v65_style(body, clear), Some(face)))
 }
 
-/// Historical preview entry point: use the same generator as production.
+/// Historical preview entry point: preserve the approved V6.5 reference.
 pub fn cast_shadow(gpu: &mut Compositor, mask: &CartFace, scale: f32, style: CastStyle, face: Option<&CartFace>) -> CastShadow {
     cast_pixels(mask, scale, style, face).upload(gpu)
 }
@@ -397,6 +403,6 @@ pub fn cast_pixels(mask: &CartFace, scale: f32, style: CastStyle, face: Option<&
     // Leave a transparent perimeter so GL's clamped texture edge cannot streak.
     assert!((0..w).all(|x| rgba[x * 4 + 3] == 0 && rgba[((h - 1) * w + x) * 4 + 3] == 0));
     assert!((0..h).all(|y| rgba[(y * w) * 4 + 3] == 0 && rgba[(y * w + w - 1) * 4 + 3] == 0));
-    CastPixels { rgba, w: w as u32, h: h as u32, pad, mask_w: mw, mask_h: mh }
+    CastPixels { rgba, w: w as u32, h: h as u32, pad, mask_w: mw, mask_h: mh, contour_locked:false }
 }
 

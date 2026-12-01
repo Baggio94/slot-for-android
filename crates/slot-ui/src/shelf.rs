@@ -927,7 +927,7 @@ impl Shelf {
             let x = x + shake;
             let body = self.shells.get(i).copied().unwrap_or_else(|| body_of(cart));
             let y = body_foot_y(body) - h;
-            if self.drop_shadow > 0.0 {
+            if self.shadow_kind().is_some() {
                 if let Some(shadow) = self.cast_shadow(i) {
                     shadows[shadow_count] = shadow.draw(x, y, w, h, alpha * dim);
                     shadow_count += 1;
@@ -939,7 +939,6 @@ impl Shelf {
                 Body::Gb(GbShell::Rounded) => self.gbc_shadow,
                 Body::Home(m) => self.home_shadows[m.index()],
             };
-            if self.soft_cast { self.draw_cast(i, x, y, w, h, alpha * dim, out); }
             if alpha < 1.0 && self.face(i).is_some() {
                 if let Some(tex) = backing {
                     out.push(Draw::Tex {

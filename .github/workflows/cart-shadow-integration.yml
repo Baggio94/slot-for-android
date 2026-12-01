@@ -33,7 +33,7 @@ jobs:
         run: INTEGRATED_SHADOW_DIR="$RUNNER_TEMP/cartridge-shadows/integrated" cargo test --locked -p slot-ui --test shadow_modes_native -- --nocapture
       - uses: actions/upload-artifact@v6
         with:
-          name: integrated-v65-native
+          name: integrated-pr151-native
           path: |
             ${{ runner.temp }}/cartridge-shadows/**/*.png
             ${{ runner.temp }}/cartridge-shadows/audit.txt

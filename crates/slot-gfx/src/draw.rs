@@ -86,6 +86,8 @@ pub struct Sprites {
     white: gl::types::GLuint,
     textures: Vec<gl::types::GLuint>,
     sizes: Vec<(u32, u32)>,
+    // Cast shadows are physical black coverage, never palette-remapped ink.
+    shadow_textures: Vec<bool>,
     grid: [f32; 2],
     recovery: Option<Vec<TexturePixels>>,
     u_rect: gl::types::GLint,
@@ -124,6 +126,7 @@ impl Sprites {
             p.rgba.with_rgba(|rgba| target.push(p.w, p.h, rgba, p.filter))
                 .map_err(GfxError::Context)?;
         }
+        target.shadow_textures.clone_from(&self.shadow_textures);
         target.recovery = Some(pixels.clone());
         Ok(())
     }
@@ -133,6 +136,7 @@ impl Sprites {
     pub(crate) fn hash_recovery(&self, hash: &mut impl std::hash::Hasher) -> Result<(), String> {
         use std::hash::Hash;
         self.recovery.is_some().hash(hash);
+        self.shadow_textures.hash(hash);
         if let Some(pixels) = &self.recovery {
             pixels.len().hash(hash);
             for p in pixels {
@@ -184,6 +188,7 @@ impl Sprites {
             white,
             textures: Vec::new(),
             sizes: Vec::new(),
+            shadow_textures: Vec::new(),
             grid: [1.0, 1.0],
             recovery: None,
             u_rect,
@@ -202,6 +207,12 @@ impl Sprites {
         self.push(w, h, rgba, gl::LINEAR)
     }
 
+    pub fn create_shadow_texture(&mut self, w: u32, h: u32, rgba: &[u8]) -> TexId {
+        let id = self.create_texture(w, h, rgba);
+        self.shadow_textures[id.0] = true;
+        id
+    }
+
     pub fn create_texture_nearest(&mut self, w: u32, h: u32, rgba: &[u8]) -> TexId {
         self.push(w, h, rgba, gl::NEAREST)
     }
@@ -210,6 +221,7 @@ impl Sprites {
         let tex = crate::gl::texture(w, h, filter, gl::CLAMP_TO_EDGE, gl::RGBA, Some(rgba));
         self.textures.push(tex);
         self.sizes.push((w, h));
+        self.shadow_textures.push(false);
         if let Some(pixels) = &mut self.recovery {
             pixels.push(TexturePixels {
                 w,
@@ -325,8 +337,14 @@ impl Sprites {
                 },
                 Draw::Game | Draw::Shot { .. } => continue,
             };
-            // Only textures take the ink; a Rect keeps its own colour.
-            let map = self.ink.get().is_some() && !matches!(item, Draw::Rect { .. });
+            // Recolour text and normal sprites, but never a cast shadow.
+            // In particular a light paper value must not turn its black
+            // coverage white during the missing-card and Cart Studio fades.
+            let map = self.ink.get().is_some() && match *item {
+                Draw::Tex { tex, .. } | Draw::Turned { tex, .. } =>
+                    !self.shadow_textures.get(tex.0).copied().unwrap_or(false),
+                _ => false,
+            };
             if map != mapped {
                 mapped = map;
                 unsafe { gl::Uniform1f(self.u_map, if map { 1.0 } else { 0.0 }) };

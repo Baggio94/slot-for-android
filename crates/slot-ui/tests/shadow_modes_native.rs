@@ -1,10 +1,10 @@
-//! Experimental OFF/ON proof of concept, using the production UI and GL renderer.
-//! Uses the shared V6.5 shadow generator; historical OFF/V4/V5 references remain.
+//! Native comparison of all four modes using PR #151's shape renderer.
+//! Historical V6.5 remains covered by cartridge_shadow_preview.
 #![cfg(target_os = "linux")]
 use std::{path::{Path, PathBuf}, fs};
 use slot_gfx::{Compositor, Draw, TestEgl, TexId, OUT_H, out_w};
 use slot_store::{Cart, Outline, Platform, ShellChoice, ShellFinish};
-use slot_ui::cartridge_shadow::{self, cast_shadow, v65_style, ShadowKind};
+use slot_ui::cartridge_shadow::{self, ShadowKind};
 use slot_ui::{CartFace, Face, Shelf, MosaicTheme, MosaicLook};
 
 fn preview_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
@@ -106,8 +106,6 @@ fn export_integrated_shadow_modes() {
         }).collect());
         shelf.select(2);
         shelf.scroll=shelf.scroll_target();
-        let rack_scale = shelf.selected_rect().unwrap().2
-            / slot_ui::shelf_box_for(&shelf.carts[shelf.index]).0;
         let mut faces = Vec::new();
         let mut handles = Vec::new();
         let mut references = Vec::new();
@@ -115,15 +113,10 @@ fn export_integrated_shadow_modes() {
             let face = slot_ui::cart_face_with_material(cart,None);
             let tex = upload(&mut gpu,&face);
             let body = slot_ui::body_of(cart);
-            let mask = cartridge_shadow::cast_mask(body);
-            let scale = rack_scale * slot_ui::shelf_box_for(cart).0 / mask.texels().0 as f32;
-            // Expected V6.5 uses the exact approved generator/geometry.
-            let expected_soft = cast_shadow(&mut gpu,&mask,scale,
-                v65_style(body,slot_ui::is_clear(cart)),Some(&face));
             // Expected medium/strong preserve the original PR for opaque
             // shells and the intentional contour knockout for clear shells.
             let original_drop = slot_ui::soft_shadow(body);
-            let drop_tex = gpu.create_texture(original_drop.w, original_drop.h, &original_drop.rgba);
+            let drop_tex = gpu.create_shadow_texture(original_drop.w, original_drop.h, &original_drop.rgba);
             let expected_drop = if slot_ui::is_clear(cart) {
                 cartridge_shadow::protected_drop(body).upload(&mut gpu)
             } else {
@@ -135,7 +128,25 @@ fn export_integrated_shadow_modes() {
                 cartridge_shadow::render_key(cart,ShadowKind::Drop)).unwrap().upload(&mut gpu);
             faces.push(tex);
             handles.push((soft,drop));
-            references.push((tex,expected_soft,expected_drop));
+            references.push((tex,expected_drop));
+        }
+        // A physical shadow must stay black under every palette remap,
+        // including a deliberately white paper colour. Exercise stationary,
+        // fractional and rotated draws, as on a handheld during scrolling.
+        let (soft,drop)=handles[2];
+        for handle in [soft,drop] {
+            for (offset,turn) in [(0.0,0.0),(0.37,0.0),(0.61,0.16)] {
+                let ground = Draw::Rect{x:0.0,y:0.0,w:w as f32,h:h as f32,colour:[0.36,0.40,0.48,1.0]};
+                let shadow = if turn == 0.0 { handle.draw(100.0+offset,100.0,140.0,120.0,0.8) }
+                    else { handle.draw_turned(100.0+offset,100.0,140.0,120.0,0.8,turn) };
+                gpu.begin_frame();
+                gpu.draw_list(&[ground,shadow]);
+                let plain=gpu.read_frame();
+                gpu.begin_frame();
+                gpu.draw_list(&[ground,Draw::Ink(Some(slot_gfx::InkMap{paper:[1.0;3],ink:[0.2;3]})),shadow]);
+                let mapped=gpu.read_frame();
+                assert_eq!(plain,mapped,"physical shadow changed under Ink");
+            }
         }
         shelf.set_faces(faces);
         for (i,(soft,drop)) in handles.into_iter().enumerate() {
@@ -148,7 +159,7 @@ fn export_integrated_shadow_modes() {
         let mut bare=Vec::new();
         shelf.draw_row(None,0.0,0.0,1.0,&mut bare);
         let mut captures=Vec::new();
-        for (level,name) in [(0,"off"),(1,"soft-v65"),(2,"medium-pr151"),(3,"strong-pr151")] {
+        for (level,name) in [(0,"off"),(1,"soft-pr151"),(2,"medium-pr151"),(3,"strong-pr151")] {
             shelf.set_cart_shadow_level(level);
             let mut list=Vec::new();
             slot_ui::draw_ground_tinted(Some(wall),0.0,&mut list);
@@ -161,26 +172,17 @@ fn export_integrated_shadow_modes() {
             // Independently assemble the historical draw order and compare RGB.
             let mut expected=Vec::new();
             slot_ui::draw_ground_tinted(Some(wall),0.0,&mut expected);
-            if level>=2 {
-                let strength=if level==2 {0.75} else {1.0};
+            if level>=1 {
+                let strength=match level { 1 => 0.5, 2 => 0.75, _ => 1.0 };
                 for draw in &bare {
                     if let Draw::Tex{x,y,w,h,tex,alpha}=*draw {
-                        if let Some((_,_,shadow))=references.iter().find(|p|p.0==tex) {
+                        if let Some((_,shadow))=references.iter().find(|p|p.0==tex) {
                             expected.push(shadow.draw(x,y,w,h,alpha*strength));
                         }
                     }
                 }
             }
-            for draw in &bare {
-                if level==1 {
-                    if let Draw::Tex{x,y,w,h,tex,alpha}=*draw {
-                        if let Some((_,shadow,_))=references.iter().find(|p|p.0==tex) {
-                            expected.push(shadow.draw(x,y,w,h,alpha));
-                        }
-                    }
-                }
-                expected.push(draw.clone());
-            }
+            expected.extend_from_slice(&bare);
             slot_ui::draw_empty_slot_with(Some((back,front)),&mut expected);
             gpu.begin_frame();
             gpu.draw_list(&expected);

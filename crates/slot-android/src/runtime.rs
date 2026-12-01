@@ -10010,23 +10010,15 @@ impl Engine {
         // The original lid slides up first (160ms), lifts and tilts (260ms)
         // and returns smoothly from any partial openness on B/A (320ms).
         let (lid, turn) = lid_toward(cart, slot_ui::lid_rest_body(shape), progress);
-        let k = lid.w / slot_ui::lid_at(1.0).0.w;
-        let (w, h) = (168.0 * k, 18.0 * k);
-        match drop {
-            // With Cart Shadow on, the lid casts the cart's own shadow, falling
-            // further as it lifts, in place of the soft ellipse.
-            // It turns half as far as the lid does, and is lighter than the
-            // cart's own on the shelf.
-            Some(drop) => out.push(drop.shifted(LID_DROP * lift).draw_turned(lid.x, lid.y, lid.w, lid.h,
-                LID_SHADOW * lift, turn * 0.5)),
-            None => out.push(Draw::Tex {
-                x: lid.x + (lid.w - w) / 2.0,
-                y: lid.y + lid.h + 29.0 * k - h / 2.0,
-                w, h,
-                tex: self.chip_shadow,
-                alpha: 0.8 * lift,
-            }),
+        // For clear plastic, its contour knockout must stay registered to
+        // the actual lid. A half-angle rotation or extra displacement exposes
+        // the shadow through the front, creating a false edge.
+        if let Some(drop) = drop {
+            let shadow_turn = if drop.contour_locked() { turn } else { turn * 0.5 };
+            out.push(drop.shifted(LID_DROP * lift).draw_turned(lid.x, lid.y, lid.w, lid.h,
+                LID_SHADOW * lift, shadow_turn));
         }
+        // OFF removes the lid's cast shadow, not the chip's own small shadow.
         let (mut behind,front)=self.clear_layers();
         // The board has left the cart: its lifted front shows only its own
         // plastic and label, not the board a clear shell shows on the shelf.
