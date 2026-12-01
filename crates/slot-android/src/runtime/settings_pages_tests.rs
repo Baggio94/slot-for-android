@@ -88,3 +88,18 @@ fn a_paused_game_offers_only_what_its_core_does() {
     assert!(core_cheats_offered(Platform::NeoGeo, Core::FbNeo));
     assert!(!core_cheats_offered(Platform::NeoGeo, Core::Geolith));
 }
+
+#[test]
+fn interface_offers_cart_shadow_as_a_four_level_row() {
+    let at = INTERFACE_PAGE_ROWS.iter().position(|&r| MENU_TEXT[r] == "Cart Shadow").expect("row");
+    assert_eq!(INTERFACE_PAGE_KEYS[at], CART_SHADOW_KEY);
+    // Status Bar stays the page's last row, where B on its page returns.
+    assert_eq!(MENU_TEXT[INTERFACE_PAGE_ROWS[INTERFACE_STATUS_ROW]], "Status Bar");
+    assert_eq!(INTERFACE_STATUS_ROW, INTERFACE_PAGE_ROWS.len() - 1);
+    let mut s = Settings::default();
+    let face = |s: &Settings| setting_face(CART_SHADOW_KEY, s, s, &Default::default(),
+        Platform::Gba, VideoMode::Aspect, &[]).map(|i| SETTING_VALUE_NAMES[i]);
+    // SOFT is what a fresh install shows, then MEDIUM, STRONG and OFF.
+    let names: Vec<_> = (1..4).chain([0]).map(|n| { s.cart_shadow = n; face(&s) }).collect();
+    assert_eq!(names, [Some("SOFT"), Some("MEDIUM"), Some("STRONG"), Some("OFF")]);
+}
