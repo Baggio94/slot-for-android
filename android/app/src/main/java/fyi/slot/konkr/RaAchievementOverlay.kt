@@ -318,7 +318,6 @@ internal class RaAchievementOverlay(
             ++progressEpoch
             ++challengeEpoch
             progressRow.animate().cancel()
-            challengeTransition.cancel()
             challengeRow.layoutTransition = null
             progressShown = progress
             challengeShown = challenges
@@ -383,7 +382,6 @@ internal class RaAchievementOverlay(
         ++progressEpoch
         ++challengeEpoch
         progressRow.animate().cancel()
-        challengeTransition.cancel()
         challengeRow.layoutTransition = null
         lastProgress = null
         challengeItems = emptyList()
@@ -748,7 +746,6 @@ internal class RaAchievementOverlay(
         handler.removeCallbacksAndMessages(null)
         cancelPopupMotion()
         progressRow.animate().cancel()
-        challengeTransition.cancel()
         challengeRow.layoutTransition = null
         card.visibility = View.GONE
         loader.shutdownNow()
