@@ -90,14 +90,7 @@ impl Engine {
                 self.shelves[self.active].release_hold();self.active=next;
                 self.platform_shown_at=Some(Instant::now());
             }
-            (104|105,true)=>{
-                // Switch collection/system group without arming ROM deletion.
-                let order=self.shelf_grid_order();
-                if let Some(at)=order.iter().position(|&r|r==self.active) {
-                    if !order.is_empty(){self.shelves[self.active].release_hold();
-                        self.active=order[(at+if code==104{order.len()-1}else{1})%order.len()];}
-                }
-            }
+            (104|105,true)=>self.flip_collection_group(usize::from(code==105)),
             _=>{}
         }
         self.last_cart_navigation=Instant::now();

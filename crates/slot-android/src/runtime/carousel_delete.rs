@@ -73,7 +73,10 @@ impl Engine {
     }
 
     pub(super) fn shelves_trigger(&mut self, code: i32, pressed: bool) {
-        self.triggers.down[usize::from(code == 105)] = pressed;
+        let side=usize::from(code==105);
+        let previously=self.triggers.down[side];
+        self.triggers.down[side]=pressed;
+        if pressed && !previously && !self.triggers.down[1-side] {self.switch_shelves_group();}
         self.cancel_shelves_triggers();
     }
 
@@ -99,86 +102,31 @@ impl Engine {
         let lone = !t.both;
         t.hold = None;
         if !t.down[0] && !t.down[1] { t.both = false; }
-        if lone {
-            // Preserve the existing GBA Video tap when its other shelf is
-            // present; elsewhere L2/R2 move to/from the collection group.
-            let video_target = match self.active { 0 => Some(VIDEO_RACK), VIDEO_RACK => Some(0), _ => None };
-            if video_target.is_some_and(|rack| self.shelves.get(rack).is_some_and(|s| !s.carts.is_empty())) {
-                self.flip_video_shelf();
-            } else {
-                self.flip_collection_group(side);
-            }
-        }
+        if lone {self.flip_collection_group(side);}
     }
 
-    /// Between the GBA shelf and the GBA Video shelf, when both have carts.
-    fn flip_video_shelf(&mut self) {
-        let to = match self.active {
-            0 => VIDEO_RACK,
-            VIDEO_RACK => 0,
-            _ => return,
-        };
-        if self.shelves.get(to).is_none_or(|s| s.carts.is_empty()) { return; }
+    /// GBA Video has its own stop, like any other system.
+    pub(super) fn next_shelf(&self,from:usize,delta:i32)->usize {
+        let order=self.group_order(from>=COLLECTION_BASE);
+        if order.is_empty(){return self.group_target(false).or_else(||self.group_target(true)).unwrap_or(from);}
+        let at=order.iter().position(|&r|r==from).unwrap_or(if delta>0{order.len()-1}else{0});
+        order[(at as i64+i64::from(delta)).rem_euclid(order.len() as i64) as usize]
+    }
+
+    pub(super) fn flip_collection_group(&mut self,_side:usize) {
+        self.remember_shelf_group();
+        let Some(target)=self.group_target(self.active<COLLECTION_BASE) else{return;};
+        if target==self.active{return;}
         self.shelves[self.active].release_hold();
-        self.active = to;
-        self.gba_video = to == VIDEO_RACK;
-        self.progress = 0.0;
-        self.letter_shown_at = None;
-        self.platform_shown_at = Some(Instant::now());
-        self.last_cart_navigation = Instant::now();
+        self.active=target;
+        self.remember_shelf_group();
+        self.progress=0.0;
+        self.letter_shown_at=None;
+        self.platform_shown_at=Some(Instant::now());
+        self.last_cart_navigation=Instant::now();
     }
 
-    /// L1 / R1 from shelf `from` (GBA Video counts as the GBA's place):
-    /// the next shelf with carts, landing on GBA Video when it was the one
-    /// used last, or when the GBA shelf itself is empty.
-    pub(super) fn next_shelf(&self, from: usize, delta: i32) -> usize {
-        if self.organization.shelf_mode != crate::organizer::ShelfMode::All {
-            let row=self.shelf_grid_order();
-            if !row.is_empty() {
-                let from=if from==VIDEO_RACK && !row.contains(&VIDEO_RACK) {0}else{from};
-                let at=row.iter().position(|&r|r==from).unwrap_or(if delta>0{row.len()-1}else{0});
-                return self.video_landing(row[(at as i64+i64::from(delta)).rem_euclid(row.len() as i64) as usize]);
-            }
-        }
-        if from >= COLLECTION_BASE {
-            let order = self.collection_order();
-            if !order.is_empty() {
-                let at = order.iter().position(|&r| r == from).unwrap_or(0);
-                return order[(at as i32 + delta).rem_euclid(order.len() as i32) as usize];
-            }
-            return self.video_landing(next_nonempty_shelf(&self.shelves[..COLLECTION_BASE], 0, delta));
-        }
-        let next = next_nonempty_shelf(&self.shelves[..COLLECTION_BASE], from, delta);
-        self.video_landing(next)
-    }
-
-    fn flip_collection_group(&mut self, side: usize) {
-        if self.organization.shelf_mode!=crate::organizer::ShelfMode::All {return;}
-        let order = self.collection_order();
-        let target = if self.active >= COLLECTION_BASE {
-            let last = self.collection_return.min(COLLECTION_BASE - 1);
-            if self.shelves[last].carts.is_empty() {
-                next_nonempty_shelf(&self.shelves[..COLLECTION_BASE], last, 1)
-            } else { last }
-        } else {
-            let Some(&rack) = (if side == 0 { order.last() } else { order.first() }) else { return };
-            self.collection_return = self.active;
-            rack
-        };
-        if target == self.active || self.shelves[target].carts.is_empty() { return; }
-        self.shelves[self.active].release_hold();
-        self.active = target;
-        self.progress = 0.0;
-        self.letter_shown_at = None;
-        self.platform_shown_at = Some(Instant::now());
-        self.last_cart_navigation = Instant::now();
-    }
-
-    pub(super) fn video_landing(&self, at: usize) -> usize {
-        let video = self.shelves.get(VIDEO_RACK).is_some_and(|s| !s.carts.is_empty());
-        let gba = self.shelves.first().is_some_and(|s| !s.carts.is_empty());
-        if at == 0 && video && (self.gba_video || !gba) { VIDEO_RACK } else { at }
-    }
+    pub(super) fn video_landing(&self,at:usize)->usize {at}
 
     /// Every frame on the carousel: the hold ends when it should, the
     /// delete starts once held long enough, the cart leaves.
@@ -267,7 +215,7 @@ impl Engine {
             if let Some(entries) = state.entries.as_mut() { entries.retain(|e| e.uri != text); }
         }
         if self.shelves.get(self.active).is_none_or(|s| s.carts.is_empty()) {
-            let from = if self.active == VIDEO_RACK { 0 } else { self.active };
+            let from = self.active;
             self.active = self.next_shelf(from, 1);
             if self.shelves.get(self.active).is_none_or(|s| s.carts.is_empty()) && self.active == 0 {
                 let video = self.shelves.get(VIDEO_RACK).is_some_and(|s| !s.carts.is_empty());

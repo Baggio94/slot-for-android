@@ -278,7 +278,8 @@ fn cyclic_distance(a: usize, b: usize, len: usize) -> usize {
     let d = a.abs_diff(b) % len;
     d.min(len - d)
 }
-const CART_IDLE_PREFETCH_CAP: usize = 155;
+// Leave headroom for in-flight uploads and newly created collection racks.
+const CART_IDLE_PREFETCH_CAP: usize = 120;
 /// Carts asked for ahead of the screen while the shelf moves.
 const CART_LOOK_AHEAD: i32 = 6;
 /// The shelf at rest this long: its carts go into the disk cache.
@@ -1673,6 +1674,8 @@ struct Engine {
     organization: crate::organizer::Data,
     collection_faces: Vec<Option<(String, Printed, (slot_gfx::TexId, u32, u32))>>,
     collection_return: usize,
+    last_collection_rack: Option<usize>,
+    shelves_back_hold: Option<Instant>,
     organizer_hold: Option<(i32, Instant, String)>,
     collection_picker: Option<collection_picker::CollectionPicker>,
     collection_edit:Option<collection_session::EditMode>,
@@ -2655,16 +2658,6 @@ impl Engine {
         let saved_focus=visuals_root.as_deref().and_then(crate::selection::load);
         let active=saved_focus.as_ref().and_then(|focus|restore_saved_focus(&mut shelves,focus))
             .unwrap_or_else(||shelves.iter().position(|s|!s.carts.is_empty()).unwrap_or(0));
-        let active = gba_before_video(&shelves, active);
-        let active=match organization.shelf_mode {
-            crate::organizer::ShelfMode::Systems if active>=COLLECTION_BASE=>
-                shelves[..COLLECTION_BASE].iter().position(|s|!s.carts.is_empty()).unwrap_or(active),
-            crate::organizer::ShelfMode::Collections if active!=RECENTS_RACK && active!=FAVORITES_RACK && active<COLLECTION_BASE=>
-                organization.visible_collections().map(|c|COLLECTION_BASE+c.slot)
-                    .find(|&r|!shelves[r].carts.is_empty())
-                    .or_else(||[RECENTS_RACK,FAVORITES_RACK].into_iter().find(|&r|!shelves[r].carts.is_empty())).unwrap_or(active),
-            _=>active,
-        };
         let now = Instant::now();
         let has_multiple_systems = shelves.iter().filter(|s| !s.carts.is_empty()).count() > 1;
         steps.mark("rest");
@@ -2685,6 +2678,8 @@ impl Engine {
             organization,
             collection_faces,
             collection_return: if active < COLLECTION_BASE { active } else { 0 },
+            last_collection_rack: (active>=COLLECTION_BASE).then_some(active),
+            shelves_back_hold: None,
             organizer_hold: None,
             collection_picker: None,
             collection_edit:None,
@@ -4662,6 +4657,7 @@ impl Engine {
                 self.collection_picker = None;
                 self.collection_edit = None;
                 self.organizer_hold = None;
+                self.shelves_back_hold=None;
                 self.reset_time_controls();
                 self.shelves_grid.reset();
                 self.menu_held = None;
@@ -5019,6 +5015,7 @@ impl Engine {
                 }
                 if self.collection_picker_key(code,pressed) || self.collection_edit_key(code,pressed) {return;}
                 if self.organizer_button(code, pressed) { return; }
+                if self.shelves_back_button(code,pressed) {return;}
                 if self.game.is_some() && !self.controls.hotkeys.is_default()
                     && self.custom_hotkey(code, pressed) { return; }
                 if code == 109 { self.select_physical = pressed; }
@@ -5847,6 +5844,7 @@ impl Engine {
                             if next != self.active {
                                 self.shelves[self.active].release_hold();
                                 self.active = next;
+                                self.remember_shelf_group();
                                 self.progress = 0.0;
                                 self.letter_shown_at = None;
                                 self.platform_shown_at = Some(Instant::now());
@@ -5917,7 +5915,7 @@ impl Engine {
                         97 if !self.inserted && self.progress <= 0.0 && !self.settings.shelves_off
                             && self.triggers.hold.is_none() && self.triggers.ejecting.is_none()
                             && !self.lid_covered && self.lid_t <= 0.0 => {
-                            self.open_shelves();
+                            self.open_shelves(false);
                             return;
                         }
                         97 => {
@@ -6390,6 +6388,7 @@ impl Engine {
                 if priority.len()>=CART_IDLE_PREFETCH_CAP {break}
             }
         }
+        priority.truncate(CART_TEXTURE_CACHE_CAPACITY.saturating_sub(24));
         // Cart Studio's library page: the carts it shows come first.
         let mut cells = self.cart_library_cells();
         if !cells.is_empty() {
@@ -6397,6 +6396,7 @@ impl Engine {
             cells.extend(rest);
             priority = cells;
         }
+        priority.truncate(CART_TEXTURE_CACHE_CAPACITY.saturating_sub(16));
         // Library > RomM: its page's carts before anything else.
         let romm = if matches!(self.overlay, ShelfOverlay::Romm) { self.romm_render_wants() } else { Vec::new() };
         if !romm.is_empty() {
@@ -8303,9 +8303,8 @@ impl Engine {
             }
         }
         if self.shelves[self.active].carts.is_empty() ||
-            (self.organization.shelf_mode!=crate::organizer::ShelfMode::All && !order.contains(&self.active)
-                && !(self.active==VIDEO_RACK && order.contains(&0))) {
-            if let Some(&first)=order.first() {self.active=self.video_landing(first);}
+            (self.active>=COLLECTION_BASE && !self.collection_order().contains(&self.active)) {
+            if let Some(first)=self.group_target(self.active>=COLLECTION_BASE).or_else(||self.group_target(false)).or_else(||self.group_target(true)) {self.active=first;}
             else {self.active=next_nonempty_shelf(&self.shelves,self.active,1);}
             self.platform_shown_at=Some(Instant::now());
         }

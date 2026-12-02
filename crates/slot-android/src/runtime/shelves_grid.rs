@@ -85,6 +85,7 @@ pub(super) struct GridState {
     // a library revision must not consume the entire visible morph.
     presented_at: Option<Instant>,
     presented_ms: f32,
+    logged_morph: std::cell::Cell<bool>,
     closing_highlight: Option<usize>,
     closing_scroll: Option<f32>,
     pending_close: Option<(usize,bool)>,
@@ -133,6 +134,7 @@ impl GridState {
         self.first_frame = false;
         self.presented_at=None;
         self.presented_ms=0.0;
+        self.logged_morph.set(false);
         self.closing_highlight = None;
         self.closing_scroll = None;
         self.pending_close = None;
@@ -214,21 +216,63 @@ fn rect(out: &mut Vec<Draw>, [x,y,w,h]: [f32;4], colour: [f32;4]) {
 }
 
 impl Engine {
+    pub(super) fn system_shelf_order(&self) -> Vec<usize> {
+        shelf_order(|rack| self.shelves.get(rack).is_some_and(|s| !s.carts.is_empty()),self.settings.show_recents)
+    }
+
+    pub(super) fn group_order(&self,collections:bool)->Vec<usize> {
+        if collections {self.collection_order()} else {self.system_shelf_order()}
+    }
+
+    pub(super) fn group_target(&self,collections:bool)->Option<usize> {
+        let order=self.group_order(collections);
+        let last=if collections {self.last_collection_rack} else {Some(self.collection_return)};
+        last.filter(|r|order.contains(r)).or_else(||order.first().copied())
+    }
+
+    pub(super) fn remember_shelf_group(&mut self) {
+        if self.active>=COLLECTION_BASE {self.last_collection_rack=Some(self.active);}
+        else {self.collection_return=self.active;}
+    }
+
     pub(super) fn shelf_grid_order(&self) -> Vec<usize> {
-        let mut order = shelf_order(|rack| self.shelves.get(rack).is_some_and(|s| !s.carts.is_empty()),
-            self.settings.show_recents);
-        let lead = order.iter().take_while(|&&r| r == RECENTS_RACK || r == FAVORITES_RACK).count();
-        use crate::organizer::ShelfMode;
-        match self.organization.shelf_mode {
-            ShelfMode::All=>{order.splice(lead..lead,self.collection_order());}
-            ShelfMode::Systems=>{}
-            ShelfMode::Collections=>{
-                let mut selected=order[..lead].to_vec();
-                selected.extend(self.collection_order());
-                if !selected.is_empty() {order=selected;}
-            }
+        let rack=match self.overlay {
+            ShelfOverlay::Shelves{rack}=>rack,
+            _=>self.shelves_grid.closing_highlight.filter(|_|self.shelves_grid.animating()).unwrap_or(self.active),
+        };
+        self.group_order(rack>=COLLECTION_BASE)
+    }
+
+    pub(super) fn shelves_back_button(&mut self,code:i32,pressed:bool)->bool {
+        if code!=97 {
+            if pressed {self.shelves_back_hold=None;}
+            return false;
         }
-        order
+        if !pressed {
+            if let Some(at)=self.shelves_back_hold.take() {
+                if self.game.is_none() && !self.inserted && self.progress==0.0 && self.overlay==ShelfOverlay::None
+                    && !self.lid_covered && !self.external_pending {
+                    self.open_shelves(at.elapsed()>=Duration::from_millis(450));
+                }
+                return true;
+            }
+            return false;
+        }
+        if self.game.is_none() && !self.inserted && self.progress==0.0 && self.overlay==ShelfOverlay::None
+            && !self.settings.shelves_off && self.triggers.hold.is_none() && self.triggers.ejecting.is_none()
+            && !self.lid_covered && self.lid_t<=0.0 && !self.external_pending {
+            if self.shelves_back_hold.is_none(){self.shelves_back_hold=Some(Instant::now());}
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn switch_shelves_group(&mut self) {
+        let ShelfOverlay::Shelves{rack}=self.overlay else{return;};
+        let Some(next)=self.group_target(rack<COLLECTION_BASE) else{return;};
+        self.shelves_grid.reset();
+        self.overlay=ShelfOverlay::Shelves{rack:next};
+        crate::game::log_launch_timing(&format!("SHELVES group switch {rack} -> {next}"));
     }
 
     /// The page's tiles for `order`, as Interface > Shelves lays them.
@@ -252,16 +296,22 @@ impl Engine {
         }
     }
 
-    pub(super) fn open_shelves(&mut self) {
-        let order = self.shelf_grid_order();
-        let Some(&rack) = order.iter().find(|&&r| r == self.active).or_else(|| order.first()) else { return; };
+    pub(super) fn open_shelves(&mut self,other:bool) {
+        self.remember_shelf_group();
+        let collections=(self.active>=COLLECTION_BASE)^other;
+        let order=self.group_order(collections);
+        let Some(rack)=self.group_target(collections) else {
+            if other {set_message(if collections {"No collections yet"}else{"No systems available"}.into());}
+            return;
+        };
+        crate::game::log_launch_timing(&format!("SHELVES open active={} target={} other={other}",self.active,rack));
         self.shelves[self.active].release_hold();
         self.cancel_shelves_triggers();
         self.touch = None;
         self.studio_when_settled = false;
         self.menu_held = None;
         let reverse = self.shelves_grid.closing
-            .filter(|(target,_)|*target==self.active)
+            .filter(|(target,_)|*target==self.active && self.shelves_grid.closing_highlight.is_some_and(|r|(r>=COLLECTION_BASE)==collections))
             .map(|(_,at)|self.shelves_grid.blend(0.0,at))
             .filter(|&t|t>0.0);
         let highlight=if reverse.is_some(){self.shelves_grid.closing_highlight.unwrap_or(rack)}else{rack};
@@ -282,6 +332,7 @@ impl Engine {
         } else {self.shelves_grid.reset();}
         self.shelves_grid.opened = Some(Instant::now());
         self.shelves_grid.first_frame = true;
+        self.shelves_grid.logged_morph.set(false);
         self.last_cart_navigation = Instant::now();
         self.overlay = ShelfOverlay::Shelves { rack:highlight };
     }
@@ -289,6 +340,7 @@ impl Engine {
     fn close_shelves(&mut self, rack: usize, select: bool) {
         let order = self.shelf_grid_order();
         let target=if select&&order.contains(&rack){rack}else{self.active};
+        crate::game::log_launch_timing(&format!("SHELVES close active={} target={target} select={select}",self.active));
         let alpha=self.shelves_grid.opened.map_or(1.0,|at|
             self.shelves_grid.blend(1.0,at));
         // Switching to another system mid-opening would replace the flying
@@ -307,6 +359,7 @@ impl Engine {
         self.shelves_grid.touch = None;
         self.shelves_grid.closing = Some((target, Instant::now()));
         self.shelves_grid.first_frame = true;
+        self.shelves_grid.logged_morph.set(false);
         self.last_cart_navigation = Instant::now();
         self.menu_held = None;
         self.overlay = ShelfOverlay::None;
@@ -317,6 +370,7 @@ impl Engine {
             self.shelves[self.active].release_hold();
             if rack >= COLLECTION_BASE && self.active < COLLECTION_BASE { self.collection_return = self.active; }
             self.active = rack;
+            self.remember_shelf_group();
             self.progress = 0.0;
             self.letter_shown_at = None;
             self.platform_shown_at = Some(Instant::now());
@@ -629,6 +683,9 @@ impl Engine {
             self.draw_showcase_inner(rack,alpha,scroll,Some((target,&mut flight)),&mut tiles);
         } else {
             self.draw_showcase_inner(rack,alpha,scroll,None,&mut tiles);
+        }
+        if alpha>0.0 && alpha<0.999 && !self.shelves_grid.logged_morph.replace(true) {
+            crate::game::log_launch_timing(&format!("SHELVES morph active={} target={target} highlight={rack} row={} ink={} alpha={alpha:.3} flying={} tiles={}",self.active,row.is_some(),self.cart_ink().is_some(),flight.len(),tiles.len()));
         }
         if let Some(range)=row.filter(|_|!flight.is_empty()) {
             let skip:Vec<i32>=flight.iter().map(|f|f.slot).collect();
