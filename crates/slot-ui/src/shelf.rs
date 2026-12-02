@@ -774,6 +774,15 @@ impl Shelf {
         (self.centre(0) - w * scale / 2.0, scale)
     }
 
+    /// The top of this shelf's tallest cart at rest: a line that does not
+    /// move while the shelf scrolls (the selection title sits above it).
+    pub fn rest_top(&self) -> Option<f32> {
+        self.carts.iter().enumerate().map(|(i, cart)| {
+            let body = self.shells.get(i).copied().unwrap_or_else(|| body_of(cart));
+            body_foot_y(body) - shelf_box_for(cart).1 * fit()
+        }).reduce(f32::min)
+    }
+
     /// Where the selected cart is drawn now: x, y, w, h.
     pub fn selected_rect(&self) -> Option<(f32, f32, f32, f32)> {
         let cart = self.carts.get(self.index)?;

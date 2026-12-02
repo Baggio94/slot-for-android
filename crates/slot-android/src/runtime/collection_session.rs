@@ -424,7 +424,9 @@ impl Engine {
     /// halfway between the status line and the cartridge's top, never on it.
     fn edit_title_y(&self,h:f32)->f32 {
         const STATUS:f32=26.0;
-        let top=self.shelves[self.active].selected_rect().map_or(80.0,|(_,y,_,_)|y);
+        // The shelf's tallest cart at rest, not the selected one as drawn:
+        // the title stays put while the carts scroll under it (beta16).
+        let top=self.shelves[self.active].rest_top().unwrap_or(80.0);
         let room=top-STATUS;
         if room>=h+8.0 {STATUS+room/2.0} else {(top-h/2.0-4.0).max(h/2.0+2.0)}
     }
