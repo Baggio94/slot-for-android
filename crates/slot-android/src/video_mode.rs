@@ -279,8 +279,17 @@ pub fn home_console(platform: Platform) -> bool {
 /// Representative gameplay geometry for the system settings, before a core
 /// is loaded. At launch use the core's dimensions instead.
 fn default_frame(platform: Platform, square: bool) -> (u32, u32) {
+    // NES with Hide Side Bars: the cores hand over 240 columns, so the
+    // settings offer the sizes a game then has (issue #156: on the RG
+    // Rotate, Integer 3x of 240x224 is Original Ratio itself).
+    default_frame_for(platform, square, crate::settings::CoreExtras::current().hide_left_bar_nes)
+}
+
+fn default_frame_for(platform: Platform, square: bool, nes_bars_hidden: bool) -> (u32, u32) {
+    let nes_w = if nes_bars_hidden { 240 } else { 256 };
     match platform {
-        Platform::Nes if square => (256, 224),
+        Platform::Nes if square => (nes_w, 224),
+        Platform::Nes => (nes_w, 240),
         Platform::Md if square => (256, 224),
         _ => platform.picture(),
     }
@@ -1228,6 +1237,21 @@ mod tests {
         assert!(!narrow_frame((320, 224)) && narrow_frame((248, 192)));
         // No room beside an 8:7 picture on the Retroid Pocket Classic: no overlay.
         assert!(own_place(8.0 / 7.0, (256, 224), VideoMode::Aspect, rpc, 8.0).is_none());
+    }
+
+    #[test]
+    fn nes_settings_sizes_follow_hide_side_bars() {
+        // Issue #156: the RG Rotate's 720x720. Side bars shown: Integer
+        // (overscaled), Original Ratio and Stretch all differ. Hidden: the
+        // game's 240x224 at 3x is Original Ratio itself, as in a game.
+        let rotate = (720, 720);
+        let shown = home_mode_choices(Platform::Nes, 4.0 / 3.0,
+            default_frame_for(Platform::Nes, true, false), true, rotate);
+        assert!(!shown.integer_ratio && !shown.ratio_stretch);
+        let hidden = home_mode_choices(Platform::Nes, 4.0 / 3.0,
+            default_frame_for(Platform::Nes, true, true), true, rotate);
+        assert!(hidden.integer_ratio && !hidden.ratio_stretch);
+        assert_eq!(default_frame_for(Platform::Nes, false, false), Platform::Nes.picture());
     }
 
     #[test]
