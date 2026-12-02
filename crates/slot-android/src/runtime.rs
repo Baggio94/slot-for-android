@@ -11618,6 +11618,17 @@ impl Engine {
         // from Cart Studio (Siham 2026-11-17). Read before the shelf's borrow.
         let press_lift = self.press_lift();
         let flight_hides = self.studio_flight_hides_cart();
+        // Keep the existing short/long button actions while introducing the
+        // original's physical 150ms hold feedback. No extra texture work.
+        let edit_motion = self.organizer_hold.as_ref().and_then(|(_,since,uri)| {
+            let elapsed = since.elapsed().as_millis() as u64;
+            (elapsed >= crate::collection_editing::JIGGLE_DELAY_MS
+                && self.overlay == ShelfOverlay::None && self.progress == 0.0
+                && !self.inserted && !self.lid_covered && !self.shelves_grid.animating()
+                && self.selected_rom_uri().as_deref() == Some(uri.as_str()))
+                .then(|| (crate::collection_editing::hold_jiggle(elapsed).to_radians(),
+                    crate::collection_editing::neighbor_dim(elapsed)))
+        });
         // A title too long for a narrow screen scrolls (#119).
         let (title_shift, _) = self.title_scroll();
         let lifted = self.shelves[self.active].selected_rect().map(|(x, y, w, h)| self.lifted([x, y, w, h]));
@@ -11701,7 +11712,9 @@ impl Engine {
                 // while it changes; one row only otherwise).
                 let grey = missing_mix;
                 if grey < 1.0 {
-                    shelf.draw_row(hidden, shake, 0.0, 1.0, &mut commands);
+                    if let Some((turn,dim)) = edit_motion.filter(|_|hidden.is_none()) {
+                        shelf.draw_row_editing(turn,dim,1.0,&mut commands);
+                    } else { shelf.draw_row(hidden, shake, 0.0, 1.0, &mut commands); }
                     if let Some([x, y, w, h]) = lifted.filter(|_| press_lift > 0.0 && !flight_hides) {
                         // The lifted cart keeps its shadow, half gone by the top.
                         shelf.draw_selected_shadow([x, y, w, h], 1.0 - 0.5 * press_lift, 1.0, &mut commands);
@@ -11710,7 +11723,9 @@ impl Engine {
                 }
                 if grey > 0.0 {
                     commands.push(Draw::Ink(Some(missing_ink)));
-                    shelf.draw_row(hidden, shake, 0.0, grey, &mut commands);
+                    if let Some((turn,dim)) = edit_motion.filter(|_|hidden.is_none()) {
+                        shelf.draw_row_editing(turn,dim,grey,&mut commands);
+                    } else { shelf.draw_row(hidden, shake, 0.0, grey, &mut commands); }
                     if let Some([x, y, w, h]) = lifted.filter(|_| press_lift > 0.0 && !flight_hides) {
                         shelf.draw_selected_shadow([x, y, w, h], 1.0 - 0.5 * press_lift, grey, &mut commands);
                         shelf.draw_selected_at(x, y, w, h, grey, &mut commands);
@@ -11983,6 +11998,7 @@ impl Engine {
             // The delete hold and the eject animate with no key held down
             // anew: dozing there made them stutter (Siham 2026-11-10).
             && self.triggers.hold.is_none() && self.triggers.ejecting.is_none()
+            && self.organizer_hold.is_none()
             // The RG Rotate's cover animation (clock and battery growing).
             && self.lid_t == if self.lid_covered { 1.0 } else { 0.0 }
             // A long title scrolling its passes (#119).

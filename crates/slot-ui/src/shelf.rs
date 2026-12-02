@@ -1025,7 +1025,7 @@ impl Shelf {
         clear: Option<[f32; 2]>,
         out: &mut Vec<Draw>,
     ) {
-        self.draw_row_filtered(hidden,shake,recede,dim,clear,&[],out);
+        self.draw_row_filtered(hidden,shake,recede,dim,clear,&[],None,out);
     }
 
     /// Exact resting row geometry, by offset and cart identity. A two-cart
@@ -1069,11 +1069,17 @@ impl Shelf {
     /// A morph owns the skipped copies and their cast shadows. Draw every
     /// other cart normally, including stars and loading silhouettes.
     pub fn draw_row_except(&self,skip:&[i32],dim:f32,out:&mut Vec<Draw>) {
-        self.draw_row_filtered(None,0.0,0.0,dim,None,skip,out);
+        self.draw_row_filtered(None,0.0,0.0,dim,None,skip,None,out);
+    }
+
+    /// Same geometry, cache and materials as the resting carousel. Only
+    /// the selected cart turns; its label star and cast shadow follow it.
+    pub fn draw_row_editing(&self, turn: f32, neighbor_dim: f32, dim: f32, out: &mut Vec<Draw>) {
+        self.draw_row_filtered(None,0.0,0.0,dim,None,&[],Some((turn,neighbor_dim)),out);
     }
 
     fn draw_row_filtered(&self,hidden:Option<&str>,shake:f32,recede:f32,dim:f32,
-        clear:Option<[f32;2]>,skip:&[i32],out:&mut Vec<Draw>) {
+        clear:Option<[f32;2]>,skip:&[i32],editing:Option<(f32,f32)>,out:&mut Vec<Draw>) {
         let recede = recede.clamp(0.0, 1.0);
         let dim = dim.clamp(0.0, 1.0);
         let target = self.scroll_target();
@@ -1126,9 +1132,14 @@ impl Shelf {
             let x = x + shake;
             let body = self.shells.get(i).copied().unwrap_or_else(|| body_of(cart));
             let y = body_foot_y(body) - h + dy;
+            let (turn, neighbor) = editing.unwrap_or((0.0,1.0));
+            let turn = if slot == 0 { turn } else { 0.0 };
+            let dim = if slot == 0 { dim } else { dim * neighbor };
+            let centre = (x+w/2.0,y+h/2.0);
+            let cart_draw_start = out.len();
             if self.shadow_kind().is_some() {
                 if let Some(shadow) = self.cast_shadow(i) {
-                    shadows[shadow_count] = shadow.draw(x, y, w, h, alpha * dim * arrival);
+                    shadows[shadow_count] = edit_turn(shadow.draw(x, y, w, h, alpha * dim * arrival), centre, turn);
                     shadow_count += 1;
                 }
             }
@@ -1178,10 +1189,29 @@ impl Shelf {
                     w: sw, h: sh, tex, alpha: alpha * dim * arrival,
                 });
             }
+            if turn != 0.0 {
+                for draw in &mut out[cart_draw_start..] { *draw = edit_turn(*draw,centre,turn); }
+            }
         }
         if shadow_count > 0 {
             out.splice(row_start..row_start, shadows[..shadow_count].iter().copied());
         }
+    }
+}
+
+// Draw::Turned rotates around each sprite's centre. Move its centre about
+// the cartridge's pivot first, so the favorite star and shadow do not drift.
+fn edit_turn(draw: Draw, (cx,cy):(f32,f32), turn:f32) -> Draw {
+    if turn == 0.0 { return draw; }
+    match draw {
+        Draw::Tex { x,y,w,h,tex,alpha } => {
+            let dx=x+w/2.0-cx;
+            let dy=y+h/2.0-cy;
+            let (sin,cos)=turn.sin_cos();
+            Draw::Turned { x:cx+dx*cos-dy*sin-w/2.0,
+                y:cy+dx*sin+dy*cos-h/2.0,w,h,tex,alpha,turn }
+        }
+        _ => draw,
     }
 }
 

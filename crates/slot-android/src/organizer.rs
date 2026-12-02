@@ -22,6 +22,10 @@ pub struct Collection {
     pub slot: usize,
     pub name: String,
     pub games: BTreeSet<String>,
+    /// None keeps the original alphabetical view. The optional list is an
+    /// order over portable IDs, including temporarily unavailable games.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game_order: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +133,15 @@ impl Data {
                 .filter(|cart| seen.insert(cart.rom.clone()))
                 .cloned().collect();
             carts.sort_by_cached_key(|cart| (slot_store::sort_key(cart.navigation_title()), cart.platform as u8));
+            if let Some(order) = &collection.game_order {
+                let ranks: HashMap<_,_> = order.iter().enumerate().map(|(i,k)|(k.as_str(),i)).collect();
+                carts.sort_by_cached_key(|cart| {
+                    let uri = cart.rom.to_string_lossy();
+                    let key = identity(cart.platform, uri.as_ref(),
+                        keys.get(uri.as_ref()).map(String::as_str).unwrap_or(uri.as_ref()));
+                    ranks.get(key.as_str()).copied().unwrap_or(usize::MAX)
+                });
+            }
             racks[collection.slot] = carts;
         }
         racks
@@ -150,6 +163,66 @@ fn set(set: &mut BTreeSet<String>, key: &str, enabled: bool) {
     if enabled { set.insert(key.to_owned()); } else { set.remove(key); }
 }
 
+// Validate the entire batch before touching metadata; callers persist one
+// scope once, not one write and one library refresh per selected cartridge.
+fn game_keys(cmd: &Value, required: bool) -> io::Result<Vec<String>> {
+    let raw = match cmd.get("keys") {
+        Some(value) => {
+            let array = value.as_array().ok_or_else(||io::Error::other("Invalid game keys"))?;
+            if array.len() > 4096 { return Err(io::Error::other("Too many games")); }
+            array.iter().map(|v|v.as_str().ok_or_else(||io::Error::other("Invalid game key")))
+                .collect::<io::Result<Vec<_>>>()?
+        }
+        None => cmd.get("key").map(|v|v.as_str().ok_or_else(||io::Error::other("Invalid game key")))
+            .transpose()?.into_iter().collect(),
+    };
+    if required && raw.is_empty() { return Err(io::Error::other("Missing game keys")); }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for key in raw {
+        if key.is_empty() || key.len() > 4096 { return Err(io::Error::other("Invalid game key")); }
+        if seen.insert(key) { out.push(key.to_owned()); }
+    }
+    Ok(out)
+}
+
+impl Collection {
+    fn set_members(&mut self, keys: &[String], enabled: bool) {
+        for key in keys {
+            if enabled {
+                if self.games.insert(key.clone()) {
+                    if let Some(order) = &mut self.game_order { order.push(key.clone()); }
+                }
+            } else {
+                self.games.remove(key);
+                if let Some(order) = &mut self.game_order { order.retain(|k| k != key); }
+            }
+        }
+    }
+
+    fn reorder_visible(&mut self, visible: Vec<String>) -> io::Result<()> {
+        if visible.iter().any(|key| !self.games.contains(key)) {
+            return Err(io::Error::other("Unknown collection member"));
+        }
+        // Preserve the positions of missing/hidden IDs, while putting the
+        // visible subsequence in the requested order. Old JSON without an
+        // order still opens alphabetically until the first explicit reorder.
+        let mut seen = HashSet::new();
+        let mut order: Vec<String> = self.game_order.as_deref().unwrap_or(&[]).iter()
+            .filter(|key|self.games.contains(*key) && seen.insert((*key).clone())).cloned().collect();
+        order.extend(self.games.iter().filter(|key|seen.insert((*key).clone())).cloned());
+        let keys: HashSet<&str> = visible.iter().map(String::as_str).collect();
+        let mut reordered = visible.iter();
+        for key in &mut order {
+            if keys.contains(key.as_str()) {
+                *key = reordered.next().expect("validated visible permutation").clone();
+            }
+        }
+        self.game_order = Some(order);
+        Ok(())
+    }
+}
+
 fn mutate(shared: &mut Data, local: &mut Data, scopes: &mut Scopes, cmd: &Value) -> io::Result<()> {
     let action = field(cmd, "action")?;
     let enabled = cmd.get("enabled").and_then(Value::as_bool).unwrap_or(true);
@@ -162,10 +235,9 @@ fn mutate(shared: &mut Data, local: &mut Data, scopes: &mut Scopes, cmd: &Value)
             _ => return Err(io::Error::other("Unknown category")),
         },
         "hide_game" => {
-            let key = field(cmd, "key")?;
-            if key.len() > 4096 { return Err(io::Error::other("Invalid game key")); }
+            let keys = game_keys(cmd, true)?;
             let data = if scopes.hidden_games { shared } else { local };
-            set(&mut data.hidden_games, key, enabled);
+            for key in keys { set(&mut data.hidden_games, &key, enabled); }
         }
         "hide_system" => {
             let key = field(cmd, "key")?;
@@ -179,7 +251,7 @@ fn mutate(shared: &mut Data, local: &mut Data, scopes: &mut Scopes, cmd: &Value)
             let data = if scopes.hidden_collections { shared } else { local };
             set(&mut data.hidden_collections, id, enabled);
         }
-        "create" | "rename" | "delete" | "move" | "membership" => {
+        "create" | "rename" | "delete" | "move" | "membership" | "order_games" | "alphabetical" => {
             let data = if scopes.collections { shared } else { local };
             let id = field(cmd, "id")?;
             if id.len() > 80 || id.chars().any(char::is_control) { return Err(io::Error::other("Invalid collection")); }
@@ -191,10 +263,8 @@ fn mutate(shared: &mut Data, local: &mut Data, scopes: &mut Scopes, cmd: &Value)
                 }
                 let slot = (0..MAX_COLLECTIONS).find(|&slot| !data.collections.iter().any(|c| c.slot == slot))
                     .ok_or_else(|| io::Error::other("Collection limit reached"))?;
-                let mut collection = Collection { id: id.into(), name, slot, games: BTreeSet::new() };
-                if let Some(key) = cmd.get("key").and_then(Value::as_str).filter(|k| !k.is_empty() && k.len() <= 4096) {
-                    collection.games.insert(key.into());
-                }
+                let mut collection = Collection { id: id.into(), name, slot, ..Collection::default() };
+                collection.set_members(&game_keys(cmd, false)?, true);
                 data.collections.push(collection);
             } else {
                 let index = data.collections.iter().position(|c| c.id == id)
@@ -215,10 +285,11 @@ fn mutate(shared: &mut Data, local: &mut Data, scopes: &mut Scopes, cmd: &Value)
                         data.collections.swap(index, next);
                     }
                     "membership" => {
-                        let key = field(cmd, "key")?;
-                        if key.len() > 4096 { return Err(io::Error::other("Invalid game key")); }
-                        set(&mut data.collections[index].games, key, enabled);
+                        let keys = game_keys(cmd, true)?;
+                        data.collections[index].set_members(&keys, enabled);
                     }
+                    "order_games" => data.collections[index].reorder_visible(game_keys(cmd, true)?)?,
+                    "alphabetical" => data.collections[index].game_order = None,
                     _ => unreachable!(),
                 }
             }
@@ -306,7 +377,8 @@ mod tests {
         view.hidden_games.insert(key.clone());
         assert_eq!(carts.iter().filter(|cart| view.hidden(cart,&keys)).count(),1);
         view.collections.push(Collection { id:"a".into(),slot:0,name:"A".into(),
-            games:[key.clone(),identity(Platform::Gba,c,"fallback")].into_iter().collect() });
+            games:[key.clone(),identity(Platform::Gba,c,"fallback")].into_iter().collect(),
+            game_order:None });
         let visible: Vec<Cart> = carts.iter().filter(|cart| !view.hidden(cart,&keys)).cloned().collect();
         assert_eq!(view.racks(&[visible.as_slice()])[0].len(),1);
         assert_eq!(view.collections[0].games.len(),2);
@@ -314,6 +386,37 @@ mod tests {
         assert!(carts.iter().all(|cart| view.hidden(cart,&keys)));
     }
 
+    #[test]
+    fn legacy_json_batch_edits_and_custom_order_preserve_unavailable_ids() {
+        let mut shared: Data = serde_json::from_value(json!({"collections":[{
+            "id":"a","slot":0,"name":"A","games":["gb/a","gb/b","gba/missing"]
+        }]})).unwrap();
+        let mut local = Data::default();
+        let mut scopes = Scopes::default();
+        assert_eq!(shared.collections[0].game_order,None);
+        assert!(mutate(&mut shared,&mut local,&mut scopes,&json!({
+            "action":"membership","id":"a","keys":["snes/c",""]
+        })).is_err());
+        assert_eq!(shared.collections[0].games.len(),3);
+        for cmd in [
+            json!({"action":"membership","id":"a","keys":["snes/c","snes/c","md/d"]}),
+            json!({"action":"order_games","id":"a","keys":["md/d","gb/b","gb/a","snes/c"]}),
+            json!({"action":"hide_game","keys":["gb/b","snes/c"]}),
+            json!({"action":"membership","id":"a","keys":["nes/e"]}),
+        ] { mutate(&mut shared,&mut local,&mut scopes,&cmd).unwrap(); }
+        let c = &shared.collections[0];
+        let order = c.game_order.as_ref().unwrap();
+        assert!(order.iter().any(|key|key=="gba/missing"));
+        assert_eq!(order.iter().filter(|key|key.as_str()!="gba/missing").map(String::as_str).collect::<Vec<_>>(),
+            vec!["md/d","gb/b","gb/a","snes/c","nes/e"]);
+        assert!(local.hidden_games.contains("gb/b"));
+        assert!(c.games.contains("gb/b"));
+        let saved = serde_json::to_string(&shared).unwrap();
+        assert_eq!(serde_json::from_str::<Data>(&saved).unwrap(),shared);
+        mutate(&mut shared,&mut local,&mut scopes,&json!({"action":"alphabetical","id":"a"})).unwrap();
+        assert_eq!(shared.collections[0].game_order,None);
+        assert_eq!(shared.collections[0].games.len(),6);
+    }
     #[test]
     fn reorder_and_rename_keep_slots_and_memberships() {
         let (mut shared, mut local, mut scopes) = (Data::default(), Data::default(), Scopes::default());

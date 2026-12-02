@@ -69,6 +69,8 @@ mod gambatte_state;
 mod recents;
 mod favorites;
 mod organizer;
+#[allow(dead_code)] // Pure picker state will also drive the native collection overlay.
+mod collection_editing;
 mod selection;
 mod later_write;
 mod emulation;

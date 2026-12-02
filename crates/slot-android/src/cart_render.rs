@@ -45,7 +45,9 @@ struct WorkQueue {
 /// Favorites, then Library > RomM's page (runtime/romm.rs ROMM_RACK).
 /// The systems, Recents, Favorites, GBA Video and Library > RomM's page.
 /// And the 3.0 test shelf (3.0.0-cartes1).
-const RACKS: usize = slot_store::Platform::ALL.len() + 5;
+// The collection shelves are real render racks as well. Each needs its own
+// epoch, otherwise request() silently drops every collection artwork job.
+const RACKS: usize = slot_store::Platform::ALL.len() + 5 + crate::organizer::MAX_COLLECTIONS;
 
 pub(crate) struct CartRender {
     // A short-held priority queue lets rapid D-pad / L1-R1 changes discard
@@ -327,6 +329,33 @@ impl Drop for CartRender {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_collection_rack_accepts_artwork_and_rejects_stale_epochs() {
+        let work=Arc::new((Mutex::new(WorkQueue::default()),Condvar::new()));
+        let (completed, finished) = mpsc::channel();
+        let mut renderer = CartRender {
+            work:work.clone(), finished, pending: HashSet::new(), wanted: Vec::new(), epochs: [0; RACKS],
+            filling: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            shadow_level: Arc::new(AtomicU8::new(1)),
+        };
+        let cart = slot_store::Cart {
+            platform: slot_store::Platform::Gba, stem: "Tetris".into(), title: String::new(),
+            code: String::new(), rom: std::path::PathBuf::from("content://roms/tetris.gba"),
+            label: None, shell: None, battery: false,
+        };
+        let key = (RACKS-1, 0);
+        renderer.request(key, &cart, false);
+        assert!(renderer.queued(key));
+        let _ = work.0.lock().unwrap().jobs.pop_front().unwrap();
+        renderer.invalidate_shelf(key.0);
+        renderer.request(key, &cart, false);
+        let face = || CartFace { rgba: vec![255;4], w:1, h:1 };
+        completed.send(((key,0),face(),None,None)).unwrap();
+        completed.send(((key,1),face(),None,None)).unwrap();
+        assert_eq!(renderer.ready().map(|r|r.0),Some(key));
+        assert!(renderer.ready().is_none());
+    }
 
     #[test]
     fn favorites_is_a_real_render_rack_and_discards_stale_results_on_reorder() {
