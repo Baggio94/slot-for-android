@@ -358,6 +358,8 @@ impl Engine {
             5 => matches!(item, 135 | 150),
             // Interface's Wallpaper and Status Bar.
             82 => matches!(item, 83 | 58),
+            // Wallpapers' Collections (beta16).
+            148 => item == super::WALLPAPER_COLLECTIONS_ROW,
             // A system's Controls.
             h if super::SYSTEM_TITLES.contains(&h) => item == 125,
             _ => false,

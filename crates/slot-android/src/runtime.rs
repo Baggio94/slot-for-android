@@ -635,7 +635,7 @@ enum ShelfOverlay {
     Organizer { row: usize },
 }
 
-const MENU_TEXT: [&str; 192] = [
+const MENU_TEXT: [&str; 193] = [
     "MENU",                             // 0
     "Library",                          // 1
     "Cart Studio",                      // 2
@@ -833,6 +833,7 @@ const MENU_TEXT: [&str; 192] = [
     "Cart Shadow",                        // 189, Interface: a soft shadow under the carts
     "Collections & Visibility",          // 190, Library organization
     "ALL GAMES HIDDEN",                    // 191, reversible library filter
+    "Collections",                        // 192, Wallpapers: each collection's own (beta16)
 ];
 
 /// Settings > Systems, top to bottom.
@@ -1618,6 +1619,8 @@ fn percent_value(percent: u8) -> usize {
 /// BIOS, Saves & States, RomM Server, Refresh Library.
 const LIBRARY_ROWS: [usize; 7] = [149, 6, 24, 150, 135, 9, 190];
 const LIBRARY_SLOT_ROW: usize = 0;
+/// Wallpapers > Collections (MENU_TEXT 192).
+const WALLPAPER_COLLECTIONS_ROW: usize = 192;
 const LIBRARY_SAVES_ROW: usize = 3;
 const LIBRARY_ROMM_ROW: usize = 4;
 /// Library > Saves & States: Save Folder, Save State Folder, Share Core
@@ -5713,7 +5716,7 @@ impl Engine {
                                 _ => {}
                             },
                             ShelfOverlay::WallpaperSettings { row } => {
-                                // Six rows; a row past the end (an older
+                                // Its rows; a row past the end (an older
                                 // page) comes back onto it.
                                 let count = self.wallpaper_rows().0.len();
                                 let row = row.min(count - 1);
@@ -8615,8 +8618,8 @@ impl Engine {
     fn wallpaper_rows(&self) -> (Vec<usize>, Vec<usize>) {
         let (third, key) = if self.edited_wallpaper().is_mosaic() { (HALO_ROW, HALO_KEY) }
             else { (DARKEN_ROW, DARKEN_KEY) };
-        (vec![133, 83, BLUR_ROW, third, 43, 45],
-         vec![SHELF_PICK_KEY, WALLPAPER_PICK_KEY, BLUR_KEY, key, usize::MAX, usize::MAX])
+        (vec![133, 83, BLUR_ROW, third, 43, 45, WALLPAPER_COLLECTIONS_ROW],
+         vec![SHELF_PICK_KEY, WALLPAPER_PICK_KEY, BLUR_KEY, key, usize::MAX, usize::MAX, usize::MAX])
     }
     /// Blur, Halo or Tint one step, on General or the page's shelf; a new
     /// Blur or Halo remakes the wallpapers it shows on.
@@ -8759,6 +8762,9 @@ impl Engine {
                 self.set_wallpaper_target();
                 UI_ACTION.lock().unwrap_or_else(|e|e.into_inner()).push_back(8);
             }
+            // Each collection's wallpaper, moved here from its own page (beta16).
+            WALLPAPER_COLLECTIONS_ROW if confirm => self.open_organizer_page(
+                organizer_ui::OrgPage::CollectionWallpapers, ShelfOverlay::WallpaperSettings { row }),
             45 if confirm && self.removable_wallpaper() => {
                 self.wallpaper_import = None;
                 self.set_wallpaper_target();

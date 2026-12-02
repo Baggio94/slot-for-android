@@ -11,6 +11,9 @@ pub(super) enum OrgPage {
     Collections,
     Collection(String),
     Wallpaper(String),
+    /// Settings > Interface > Wallpapers > Collections (beta16): each
+    /// collection and the wallpaper its shelf shows.
+    CollectionWallpapers,
     HiddenSystems,
     HiddenCollections,
     /// Library > slot. Folder (beta16): where it is, and which lists it
@@ -133,6 +136,7 @@ impl Engine {
             OrgPage::HiddenSystems => "HIDDEN SYSTEMS".into(),
             OrgPage::HiddenCollections => "HIDDEN COLLECTIONS".into(),
             OrgPage::Folder => "SLOT. FOLDER".into(),
+            OrgPage::CollectionWallpapers => "COLLECTIONS".into(),
             OrgPage::System(key) => Platform::parse(key).map_or("SYSTEM".into(), |p| p.name().to_uppercase()),
             OrgPage::Ra => "RETROACHIEVEMENTS".into(),
             OrgPage::Confirm { title, .. } => title.clone(),
@@ -141,6 +145,7 @@ impl Engine {
 
     /// The path over the heading.
     pub(super) fn org_path(&self) -> &'static str {
+        if matches!(self.org_return, ShelfOverlay::WallpaperSettings { .. }) { return "Interface \u{203a} Wallpapers" }
         if self.org_page == OrgPage::Ra && self.org_stack.is_empty() { "Menu" } else { "Menu \u{203a} Library" }
     }
 
@@ -200,7 +205,6 @@ impl Engine {
                     if c.game_order.is_some() {
                         Act::Command(json!({"action":"alphabetical","id":id}), "Sorted alphabetically".into())
                     } else { Act::Nothing }));
-                out.push(row("Wallpaper", wallpaper_name(c.wallpaper.as_ref()), Act::Open(OrgPage::Wallpaper(id.clone()))));
                 out.push(row("Move Earlier", "", Act::Command(json!({"action":"move","id":id,"direction":-1}), "Collection order saved".into())));
                 out.push(row("Move Later", "", Act::Command(json!({"action":"move","id":id,"direction":1}), "Collection order saved".into())));
                 out.push(row(if hidden { "Show Collection" } else { "Hide Collection" }, "",
@@ -227,6 +231,17 @@ impl Engine {
                 pick("slot.".into(), "slot", None, current == Some(W::Slot));
                 for file in &self.org_wallpapers {
                     pick(file.clone(), "file", Some(file), current == Some(W::File(file.clone())));
+                }
+            }
+            OrgPage::CollectionWallpapers => {
+                if o.collections.is_empty() {
+                    let mut none = row("No collections yet.", "", Act::Nothing);
+                    none.lit = false;
+                    out.push(none);
+                }
+                for c in &o.collections {
+                    out.push(row(c.name.clone(), wallpaper_name(c.wallpaper.as_ref()),
+                        Act::Open(OrgPage::Wallpaper(c.id.clone()))));
                 }
             }
             OrgPage::HiddenSystems => for p in Platform::ALL {
