@@ -147,7 +147,7 @@ fn draw_glyph(c: &mut Canvas, glyph: FeedbackGlyph, cx: f32, colour: [u8; 3]) {
                 FeedbackGlyph::Check => seg([-4.4, 0.0], [-1.4, 3.0]).min(seg([-1.4, 3.0], [5.0, -3.8])),
                 FeedbackGlyph::Warning => seg([-5.0, 4.5], [0.0, -5.0])
                     .min(seg([0.0, -5.0], [5.0, 4.5])).min(seg([-5.0, 4.5], [5.0, 4.5]))
-                    .min(seg([0.0, -1.3], [0.0, 0.8])).min((px.hypot(py - 2.6))),
+                    .min(seg([0.0, -1.3], [0.0, 0.8])).min(px.hypot(py - 2.6)),
                 FeedbackGlyph::Grid => {
                     let gx = (px / 4.0).round().clamp(-1.0, 1.0) * 4.0;
                     let gy = (py / 4.0).round().clamp(-1.0, 1.0) * 4.0;
