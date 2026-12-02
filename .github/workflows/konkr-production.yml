@@ -25,7 +25,32 @@ jobs:
         run: |
           gh api -H "Accept: application/octet-stream" \
             "repos/${{ github.repository }}/releases/assets/795292846" > pokedaisy-source.tar.gz
-          shasum -a 256 pokedaisy-source.tar.gz
+          echo "aff1ddcd60720b1eda59bd11a5d744de3f5f267bff878aae59580cd0839cfc73  pokedaisy-source.tar.gz" | sha256sum -c -
+      - name: Inspect PokeDaisy HUD and companion render geometry
+        run: |
+          python3 - <<'PY'
+          import re, tarfile
+          with tarfile.open("pokedaisy-source.tar.gz", "r:gz") as archive:
+              names = [m for m in archive.getmembers() if m.isfile()]
+              for member in names:
+                  if not member.name.endswith(("/libretro/pd_libretro.c", "/3ds/core/pd_hud.c", "/3ds/core/pd_ui_party.c")):
+                      continue
+                  body = archive.extractfile(member).read().decode("utf-8", "replace")
+                  lines = body.splitlines()
+                  print("=== " + member.name + " ===")
+                  spans = []
+                  for i, line in enumerate(lines):
+                      if re.search(r"^\s*(?:static\s+)?(?:void|int|bool|unsigned|uint32_t)\s+(?:draw_hud|hud_size|hud_draw|hud_party|draw_party|quick_size|choose_canvas|canvas_update)\s*\(", line):
+                          spans.append((i, min(i + 150, len(lines))))
+                      elif re.search(r"hudPixels|pd_canvas_init\(&hc|hudNativePct|hud\.src_w|hud\.src_h|menuW\s*=", line):
+                          spans.append((max(0, i - 3), min(i + 5, len(lines))))
+                  emitted = set()
+                  for start, end in spans:
+                      for i in range(start, end):
+                          if i not in emitted:
+                              print(f"{i+1}: {lines[i]}")
+                              emitted.add(i)
+          PY
       - uses: actions/upload-artifact@v6
         with:
           name: pokedaisy-source

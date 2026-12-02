@@ -1,5 +1,9 @@
 package fyi.slot.konkr
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.LayoutTransition
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.Context
 import android.os.SystemClock
@@ -9,6 +13,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -16,6 +21,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -67,8 +73,17 @@ internal class RaAchievementOverlay(
     private val queue = ArrayDeque<Notice>()
     private var showing = false
     private var currentNotice: Notice? = null
-    private var destroyed = false
-    private var serial = 0
+    @Volatile private var destroyed = false
+    @Volatile private var serial = 0
+    private var popupAnimator: ValueAnimator? = null
+    private val popupEase = DecelerateInterpolator(1f)
+    private val popupPhaseMs = 330L
+    private val indicatorPhaseMs = 180L
+    private var progressShown = false
+    private var challengeShown = false
+    private var progressEpoch = 0
+    private var challengeEpoch = 0
+    private val challengeViews = LinkedHashMap<Long, Pair<Indicator, FrameLayout>>()
     private val acknowledged = LinkedHashSet<Long>()
     private val offlineEarned = LinkedHashSet<Long>()
     private var deferredCount = 0
@@ -100,9 +115,10 @@ internal class RaAchievementOverlay(
         override fun onDrawForeground(canvas: Canvas) {
             super.onDrawForeground(canvas)
             val inset = outline.strokeWidth / 2 + dp(1)
-            if (width > dp(4) && height > dp(4)) {
+            val visibleWidth = clipBounds?.right ?: width
+            if (visibleWidth > dp(4) && height > dp(4)) {
                 canvas.drawRoundRect(
-                    RectF(inset, inset, width - inset, height - inset),
+                    RectF(inset, inset, visibleWidth - inset, height - inset),
                     dp(4).toFloat(), dp(4).toFloat(), outline
                 )
             }
@@ -144,13 +160,13 @@ internal class RaAchievementOverlay(
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_VERTICAL
     }
-    private val heading = label(7.5f, accent).apply { letterSpacing = .05f }
-    private val title = label(10.5f, ink).apply {
+    private val heading = label(8f, accent).apply { letterSpacing = .05f }
+    private val title = label(11.5f, ink).apply {
         letterSpacing = .05f
         setSingleLine(true)
         ellipsize = android.text.TextUtils.TruncateAt.END
     }
-    private val modeLabel = label(8.5f, accent).apply {
+    private val modeLabel = label(9f, accent).apply {
         setSingleLine(true)
         visibility = View.GONE
         letterSpacing = .05f
@@ -159,7 +175,7 @@ internal class RaAchievementOverlay(
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
     }
-    private val subtitle = label(8f, secondary).apply { maxLines = 1; letterSpacing = .05f }
+    private val subtitle = label(9f, secondary).apply { maxLines = 1; letterSpacing = .05f }
     private val syncMark = label(13f, secondary).apply {
         typeface = Typeface.DEFAULT
         gravity = Gravity.CENTER
@@ -190,11 +206,11 @@ internal class RaAchievementOverlay(
     }
 
     init {
-        card.addView(badge, LinearLayout.LayoutParams(dp(42), dp(42)).apply {
-            rightMargin = dp(6)
+        card.addView(badge, LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+            rightMargin = dp(7)
         })
-        card.addView(badgeFallback, LinearLayout.LayoutParams(dp(42), dp(42)).apply {
-            rightMargin = dp(6)
+        card.addView(badgeFallback, LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+            rightMargin = dp(7)
         })
         texts.addView(heading)
         // WRAP_CONTENT keeps the mode directly after SHORT titles even when
@@ -207,7 +223,7 @@ internal class RaAchievementOverlay(
         texts.addView(gameLine, LinearLayout.LayoutParams(-1, -2))
         texts.addView(subtitle, LinearLayout.LayoutParams(-1, -2))
         card.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        card.addView(syncMark, LinearLayout.LayoutParams(dp(22), dp(38)))
+        card.addView(syncMark, LinearLayout.LayoutParams(dp(22), dp(42)))
         indicatorLayer.addView(progressRow, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(4) })
         indicatorLayer.addView(challengeRow, LinearLayout.LayoutParams(-2, -2))
         parent.addView(indicatorLayer, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
@@ -273,27 +289,108 @@ internal class RaAchievementOverlay(
         return frame
     }
 
-    private fun updateIndicatorVisibility() {
+    private val challengeTransition by lazy {
+        LayoutTransition().apply {
+            for (type in intArrayOf(LayoutTransition.APPEARING, LayoutTransition.DISAPPEARING,
+                LayoutTransition.CHANGE_APPEARING, LayoutTransition.CHANGE_DISAPPEARING)) {
+                setDuration(type, indicatorPhaseMs)
+                setStartDelay(type, 0)
+                setInterpolator(type, popupEase)
+            }
+            disableTransitionType(LayoutTransition.CHANGING)
+            setAnimateParentHierarchy(false)
+        }
+    }
+
+    private fun refreshIndicatorLayer() {
+        indicatorLayer.visibility = if (gameplayVisible &&
+            (progressRow.visibility == View.VISIBLE || challengeRow.visibility == View.VISIBLE))
+            View.VISIBLE else View.GONE
+    }
+
+    private fun updateIndicatorVisibility(animate: Boolean = false) {
         val progress = gameplayVisible && lastProgress != null &&
             RaIndicatorPrefs.enabled(activity, "progress")
         val challenges = gameplayVisible && challengeItems.isNotEmpty() &&
             RaIndicatorPrefs.enabled(activity, "challenges")
-        progressRow.visibility = if (progress) View.VISIBLE else View.GONE
-        challengeRow.visibility = if (challenges) View.VISIBLE else View.GONE
-        indicatorLayer.visibility = if (progress || challenges) View.VISIBLE else View.GONE
+
+        if (!animate || !gameplayVisible) {
+            ++progressEpoch
+            ++challengeEpoch
+            progressRow.animate().cancel()
+            challengeTransition.cancel()
+            challengeRow.layoutTransition = null
+            progressShown = progress
+            challengeShown = challenges
+            progressRow.alpha = 1f
+            progressRow.translationX = 0f
+            progressRow.translationY = 0f
+            progressRow.visibility = if (progress) View.VISIBLE else View.GONE
+            challengeRow.visibility = if (challenges) View.VISIBLE else View.GONE
+        } else {
+            if (progress != progressShown) {
+                progressShown = progress
+                val epoch = ++progressEpoch
+                progressRow.animate().cancel()
+                if (progress) {
+                    if (progressRow.visibility != View.VISIBLE) {
+                        progressRow.alpha = 0f
+                        progressRow.translationX = dp(7).toFloat()
+                        progressRow.translationY = dp(4).toFloat()
+                    }
+                    progressRow.visibility = View.VISIBLE
+                    progressRow.animate().alpha(1f).translationX(0f).translationY(0f)
+                        .setDuration(indicatorPhaseMs).setInterpolator(popupEase).start()
+                } else {
+                    progressRow.animate().alpha(0f).translationX(dp(7).toFloat())
+                        .translationY(dp(4).toFloat()).setDuration(indicatorPhaseMs)
+                        .setInterpolator(popupEase).withEndAction {
+                            if (!destroyed && epoch == progressEpoch && !progressShown) {
+                                progressRow.visibility = View.GONE
+                                refreshIndicatorLayer()
+                            }
+                        }.start()
+                }
+            }
+            if (challenges != challengeShown) {
+                challengeShown = challenges
+                val epoch = ++challengeEpoch
+                if (challenges) {
+                    challengeRow.visibility = View.VISIBLE
+                } else {
+                    // Keep the row attached for the disappearing badge.
+                    handler.postDelayed({
+                        if (!destroyed && epoch == challengeEpoch && !challengeShown) {
+                            challengeRow.visibility = View.GONE
+                            refreshIndicatorLayer()
+                        }
+                    }, indicatorPhaseMs)
+                }
+            }
+        }
+        refreshIndicatorLayer()
     }
 
     fun setGameplayVisible(visible: Boolean) {
+        if (gameplayVisible == visible) return
         gameplayVisible = visible
-        updateIndicatorVisibility()
+        // Returning from a menu restores the last authoritative snapshot,
+        // not another entrance animation for every existing challenge.
+        updateIndicatorVisibility(false)
     }
 
     fun clearIndicators() {
+        ++progressEpoch
+        ++challengeEpoch
+        progressRow.animate().cancel()
+        challengeTransition.cancel()
+        challengeRow.layoutTransition = null
         lastProgress = null
         challengeItems = emptyList()
         progressRow.removeAllViews()
         challengeRow.removeAllViews()
-        updateIndicatorVisibility()
+        challengeViews.clear()
+        updateIndicatorVisibility(false)
     }
 
     fun indicators(raw: String, gameActive: Boolean) {
@@ -305,29 +402,49 @@ internal class RaAchievementOverlay(
                 obj.optString("text").take(32))
             val progress = value.optJSONObject("progress")?.let { item(it) }
             if (progress != lastProgress) {
-                if (progress?.id != lastProgress?.id || progress?.path != lastProgress?.path) {
+                // A null snapshot starts the exit animation with its old
+                // contents still intact. Counter-only changes update in place.
+                if (progress != null && (progress.id != lastProgress?.id || progress.path != lastProgress?.path)) {
                     progressRow.removeAllViews()
-                    progress?.let {
-                        progressRow.addView(indicatorBadge(it), LinearLayout.LayoutParams(dp(26), dp(26)))
-                        progressRow.addView(progressText, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
-                    }
+                    progressRow.addView(indicatorBadge(progress), LinearLayout.LayoutParams(dp(26), dp(26)))
+                    progressRow.addView(progressText, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
                 }
                 lastProgress = progress
-                progressText.text = progress?.text.orEmpty()
+                if (progress != null) progressText.text = progress.text
             }
             val items = value.optJSONArray("challenges")?.let { array ->
                 (0 until minOf(array.length(), 6)).mapNotNull { array.optJSONObject(it)?.let { obj -> item(obj) } }
-            }.orEmpty()
+            }.orEmpty().distinctBy { it.id }
             if (items != challengeItems) {
-                challengeItems = items
-                challengeRow.removeAllViews()
-                for (challenge in items) {
-                    challengeRow.addView(indicatorBadge(challenge), LinearLayout.LayoutParams(dp(26), dp(26)).apply {
-                        leftMargin = dp(3)
-                    })
+                val animate = gameplayVisible && RaIndicatorPrefs.enabled(activity, "challenges")
+                challengeRow.layoutTransition = if (animate) challengeTransition else null
+                val nextIds = items.map { it.id }.toSet()
+                for (id in challengeViews.keys.toList()) {
+                    val old = challengeViews[id] ?: continue
+                    val next = items.firstOrNull { it.id == id }
+                    if (id !in nextIds || next?.path != old.first.path) {
+                        challengeRow.removeView(old.second)
+                        challengeViews.remove(id)
+                    }
                 }
+                // Keep surviving children. LayoutTransition moves them when
+                // another badge enters/leaves instead of blinking the row.
+                for (challenge in items) {
+                    if (challenge.id !in challengeViews) {
+                        val badgeView = indicatorBadge(challenge)
+                        challengeViews[challenge.id] = challenge to badgeView
+                        challengeRow.addView(badgeView, LinearLayout.LayoutParams(dp(26), dp(26)).apply {
+                            leftMargin = dp(3)
+                        })
+                        if (animate && !challengeShown) {
+                            badgeView.alpha = 0f
+                            badgeView.animate().alpha(1f).setDuration(indicatorPhaseMs).start()
+                        }
+                    }
+                }
+                challengeItems = items
             }
-            updateIndicatorVisibility()
+            updateIndicatorVisibility(gameplayVisible)
         } catch (_: Exception) { clearIndicators() }
     }
 
@@ -360,7 +477,7 @@ internal class RaAchievementOverlay(
         if (!visible && current?.syncSummary == true) {
             deferredCount += current.syncedCount
             ++serial
-            card.animate().cancel()
+            cancelPopupMotion()
             card.visibility = View.GONE
             currentNotice = null
             showing = false
@@ -455,7 +572,7 @@ internal class RaAchievementOverlay(
             subtitle.paint.measureText(subtitle.text.toString()),
             heading.paint.measureText(heading.text.toString())
         )
-        val otherContent = dp(5 + 7 + (if (notice.badge != null || notice.earned) 48 else 0) +
+        val otherContent = dp(5 + 7 + (if (notice.badge != null || notice.earned) 55 else 0) +
             (if (notice.earned || notice.syncSummary) 22 else 0))
         val desired = (textPixels + otherContent).toInt() + dp(4)
         (card.layoutParams as? FrameLayout.LayoutParams)?.let {
@@ -469,21 +586,93 @@ internal class RaAchievementOverlay(
             modeLabel.minWidth = (modeWidth - dp(6)).coerceAtLeast(0)
             title.maxWidth = (it.width - otherContent - modeWidth).coerceAtLeast(1)
         }
+        val hasBadge = notice.badge != null || notice.earned
+        val targetWidth = card.layoutParams.width
+        cancelPopupMotion()
+        card.alpha = 1f
+        card.translationY = -dp(100).toFloat()
         card.visibility = View.VISIBLE
-        card.animate().cancel()
-        // Never translate the card beyond its 15dp inset: Android would clip
-        // the left border during the entrance. Fade the full card in place.
-        card.translationX = 0f
-        card.alpha = 0f
-        card.animate().alpha(1f).setDuration(220).start()
-        handler.postDelayed({
-            if (seq == serial && !destroyed) {
-                card.animate().alpha(0f)
-                    .setDuration(180).withEndAction {
-                        if (seq == serial && !destroyed) showNext()
-                    }.start()
+        card.post {
+            if (seq != serial || destroyed) return@post
+            val h = maxOf(card.height, dp(if (hasBadge) 56 else 30))
+            val badgeWidth = minOf(targetWidth, dp(5 + 48 + 7))
+            if (!hasBadge) {
+                // Text-only status/sync notices do not invent a badge.
+                card.translationY = 0f
+                card.alpha = 0f
+                card.animate().alpha(1f).setDuration(180).start()
+                handler.postDelayed({
+                    if (seq == serial && !destroyed) {
+                        card.animate().alpha(0f).setDuration(180).withEndAction {
+                            if (seq == serial && !destroyed) showNext()
+                        }.start()
+                    }
+                }, 1750L)
+                return@post
             }
-        }, if (notice.earned) 3600L else if (notice.badge != null) 3200L else 1750L)
+            val hiddenY = -(h + dp(14)).toFloat()
+            setUnfold(0f, badgeWidth, targetWidth, h)
+            card.translationY = hiddenY
+            // RetroArch: badge first, then masked horizontal expansion;
+            // reverse the two independent phases on exit.
+            animatePhase(seq, { t -> card.translationY = hiddenY * (1f - t) }) {
+                animatePhase(seq, { t -> setUnfold(t, badgeWidth, targetWidth, h) }) {
+                    handler.postDelayed({
+                        if (seq == serial && !destroyed) {
+                            animatePhase(seq, { t -> setUnfold(1f - t, badgeWidth, targetWidth, h) }) {
+                                animatePhase(seq, { t -> card.translationY = hiddenY * t }) {
+                                    showNext()
+                                }
+                            }
+                        }
+                    }, 4000L)
+                }
+            }
+        }
+    }
+
+    private fun setUnfold(t: Float, badgeWidth: Int, fullWidth: Int, h: Int) {
+        val fraction = t.coerceIn(0f, 1f)
+        val visible = badgeWidth + ((fullWidth - badgeWidth) * fraction).toInt()
+        card.clipBounds = if (fraction >= 1f) null else Rect(0, 0, visible, h)
+        // Mask, rather than scale, the already laid out text. This keeps
+        // the font, mode label and badge pixels at their final dimensions.
+        val offset = ((fullWidth - badgeWidth) * (1f - fraction) * .12f).toInt()
+        texts.translationX = -offset.toFloat()
+        texts.clipBounds = if (offset > 0) Rect(minOf(offset, texts.width), 0, texts.width, texts.height) else null
+        card.invalidate()
+    }
+
+    private fun animatePhase(seq: Int, update: (Float) -> Unit, done: () -> Unit) {
+        if (destroyed || seq != serial) return
+        val animation = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = popupPhaseMs
+            interpolator = popupEase
+            addUpdateListener {
+                if (!destroyed && seq == serial) update(it.animatedValue as Float)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: Animator) { cancelled = true }
+                override fun onAnimationEnd(animation: Animator) {
+                    if (popupAnimator === animation) popupAnimator = null
+                    if (!cancelled && !destroyed && seq == serial) done()
+                }
+            })
+        }
+        popupAnimator = animation
+        animation.start()
+    }
+
+    private fun cancelPopupMotion() {
+        popupAnimator?.cancel()
+        popupAnimator = null
+        card.animate().cancel()
+        card.clipBounds = null
+        texts.clipBounds = null
+        texts.translationX = 0f
+        card.translationY = 0f
+        card.translationX = 0f
     }
 
     /** Called after game ejection, never for a real earned-achievement toast.
@@ -496,6 +685,8 @@ internal class RaAchievementOverlay(
         // Invalidate delayed fades and pending asynchronous icon loads.
         val cancelled = ++serial
         currentNotice = null
+        popupAnimator?.cancel()
+        popupAnimator = null
         card.animate().cancel()
         card.animate().alpha(0f).setDuration(130L).withEndAction {
             if (!destroyed && serial == cancelled) {
@@ -555,7 +746,10 @@ internal class RaAchievementOverlay(
         queue.clear()
         currentNotice = null
         handler.removeCallbacksAndMessages(null)
-        card.animate().cancel()
+        cancelPopupMotion()
+        progressRow.animate().cancel()
+        challengeTransition.cancel()
+        challengeRow.layoutTransition = null
         card.visibility = View.GONE
         loader.shutdownNow()
         indicatorLoader.shutdownNow()
