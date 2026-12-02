@@ -1681,6 +1681,8 @@ struct Engine {
     organizer_hold_fired: Option<i32>,
     /// The first system tab shown (Cart Studio, RomM): see edge_tab_window.
     tab_strip_start: std::cell::Cell<usize>,
+    /// Where the current shelf message was first drawn (its start, y).
+    shelf_toast_y: Option<(Instant, f32)>,
     /// A held B that already opened the other Shelves.
     shelves_back_fired: bool,
     collection_picker: Option<collection_picker::CollectionPicker>,
@@ -2691,6 +2693,7 @@ impl Engine {
             organizer_hold: None,
             organizer_hold_fired: None,
             tab_strip_start: std::cell::Cell::new(0),
+            shelf_toast_y: None,
             shelves_back_fired: false,
             collection_picker: None,
             collection_edit:None,
@@ -9271,11 +9274,23 @@ impl Engine {
             self.shelf_toast_face = Some((tex, face.w, face.h));
             self.shelf_toast_key = key;
         }
+        // A message stays where it appeared until it has gone: closing the
+        // core picker under it no longer moves it from the legend's line to
+        // the slot's name.
+        let started = self.shelf_toast.as_ref().map(|(_, _, at)| *at);
+        let y_for = |me: &Self, h: u32| if menu {me.legend_y()+(HINT_H as f32-h as f32)/2.0}
+            else if me.picker.is_some() {386.0+(HINT_H as f32-h as f32)/2.0}
+            else {slot_ui::shelf_feedback_y(h as f32)};
+        let y = match (self.shelf_toast_face, started) {
+            (Some((_, _, h)), Some(at)) => match self.shelf_toast_y {
+                Some((when, y)) if when == at => y,
+                _ => { let y = y_for(self, h); self.shelf_toast_y = Some((at, y)); y }
+            },
+            _ => 0.0,
+        };
         let draw = self.shelf_toast_face.filter(|_| opacity > 0.0).map(|(tex,w,h)| Draw::Tex {
             x:(out_w() as f32-w as f32)/2.0,
-            y:if menu {self.legend_y()+(HINT_H as f32-h as f32)/2.0}
-                else if self.picker.is_some() {386.0+(HINT_H as f32-h as f32)/2.0}
-                else {slot_ui::shelf_feedback_y(h as f32)},
+            y,
             w:w as f32,h:h as f32,tex,alpha:opacity,
         });
         (if menu {1.0}else{title}, draw)
@@ -10554,14 +10569,16 @@ impl Engine {
         let legends = if self.shelf_ink().is_some() { self.core_legend_dark } else { self.core_legend_faces };
         let widths = legends.map(|(_, w)| w.saturating_sub(HINT_EDGE));
         let positions = crate::core_legend::positions(widths);
-        // A chip that can't move (a Neo Geo file's core, Splore): no Swap.
+        // A chip that can't move (a Neo Geo file's core, Splore).
         let fixed = self.picker.is_some_and(|picker| picker.fixed());
         let hint_alpha = self.shelf_toast.as_ref().map_or(1.0, |(_, long, at)| {
             slot_ui::shelf_feedback_mix(at.elapsed().as_millis() as u64,
                 if *long { 3500 } else { 2000 }).0
         });
         for (at, ((tex, w), (x, scale))) in legends.into_iter().zip(positions).enumerate() {
-            if fixed && at == 1 { continue; }
+            // A chip that can't move keeps Swap in its place, greyed: the
+            // three keys never shift and it says the chip stays.
+            let dim = if fixed && at == 1 { 0.35 } else { 1.0 };
             let height = HINT_H as f32 * scale;
             out.push(Draw::Tex {
                 x: x.round(),
@@ -10569,7 +10586,7 @@ impl Engine {
                 w: w as f32 * scale,
                 h: height,
                 tex,
-                alpha: lift * hint_alpha,
+                alpha: lift * hint_alpha * dim,
             });
         }
     }
