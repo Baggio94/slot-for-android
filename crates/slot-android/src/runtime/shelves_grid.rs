@@ -249,6 +249,7 @@ impl Engine {
             return false;
         }
         if !pressed {
+            if self.shelves_back_fired {self.shelves_back_fired=false;return true;}
             if let Some(at)=self.shelves_back_hold.take() {
                 if self.game.is_none() && !self.inserted && self.progress==0.0 && self.overlay==ShelfOverlay::None
                     && !self.lid_covered && !self.external_pending {
@@ -261,10 +262,23 @@ impl Engine {
         if self.game.is_none() && !self.inserted && self.progress==0.0 && self.overlay==ShelfOverlay::None
             && !self.settings.shelves_off && self.triggers.hold.is_none() && self.triggers.ejecting.is_none()
             && !self.lid_covered && self.lid_t<=0.0 && !self.external_pending {
+            self.shelves_back_fired=false;
             if self.shelves_back_hold.is_none(){self.shelves_back_hold=Some(Instant::now());}
             return true;
         }
         false
+    }
+
+    /// B held 450 ms opens the other Shelves page then, still held.
+    pub(super) fn tick_shelves_back_hold(&mut self) {
+        let Some(at)=self.shelves_back_hold else{return;};
+        if at.elapsed()<Duration::from_millis(450){return;}
+        self.shelves_back_hold=None;
+        if self.game.is_none() && !self.inserted && self.progress==0.0 && self.overlay==ShelfOverlay::None
+            && !self.lid_covered && !self.external_pending {
+            self.shelves_back_fired=true;
+            self.open_shelves(true);
+        }
     }
 
     pub(super) fn switch_shelves_group(&mut self) {

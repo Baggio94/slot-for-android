@@ -1677,6 +1677,10 @@ struct Engine {
     last_collection_rack: Option<usize>,
     shelves_back_hold: Option<Instant>,
     organizer_hold: Option<(i32, Instant, String)>,
+    /// A held Y / SELECT that already acted: its release is swallowed.
+    organizer_hold_fired: Option<i32>,
+    /// A held B that already opened the other Shelves.
+    shelves_back_fired: bool,
     collection_picker: Option<collection_picker::CollectionPicker>,
     collection_edit:Option<collection_session::EditMode>,
     collection_edit_fan:Vec<(usize,usize)>,
@@ -2683,6 +2687,8 @@ impl Engine {
             last_collection_rack: (active>=COLLECTION_BASE).then_some(active),
             shelves_back_hold: None,
             organizer_hold: None,
+            organizer_hold_fired: None,
+            shelves_back_fired: false,
             collection_picker: None,
             collection_edit:None,
             collection_edit_fan:Vec::new(),
@@ -8360,6 +8366,10 @@ impl Engine {
     }
 
     fn organizer_button(&mut self, code: i32, pressed: bool) -> bool {
+        if !pressed && matches!(code, 100 | 109) && self.organizer_hold_fired == Some(code) {
+            self.organizer_hold_fired = None;
+            return true;
+        }
         if pressed && self.organizer_hold.as_ref().is_some_and(|(key, _, _)| *key != code) {
             self.organizer_hold = None;
         }
@@ -8374,19 +8384,19 @@ impl Engine {
             return false;
         }
         if pressed {
+            self.organizer_hold_fired = None;
             if self.organizer_hold.is_none() {
                 if let Some(uri) = self.selected_rom_uri() {
                     self.organizer_hold = Some((code, Instant::now(), uri));
                 }
             }
+        } else if self.organizer_hold_fired == Some(code) {
+            // The long press already acted while held: its release does nothing.
+            self.organizer_hold_fired = None;
         } else if let Some((key, since, uri)) = self.organizer_hold.take() {
             if key == code && self.selected_rom_uri().as_deref() == Some(uri.as_str()) {
-                if since.elapsed() >= Duration::from_millis(450) {
-                    let name = crate::organizer::game_id(self.current_cart_platform(), &uri);
-                    if code==100 {
-                        if self.active>=COLLECTION_BASE {self.confirm_remove_current(vec![name],None);}
-                        else {self.open_collection_picker(uri,name);}
-                    } else {self.begin_collection_selection(name);}
+                if since.elapsed() >= Duration::from_millis(organizer_hold_ms(code)) {
+                    self.organizer_long(code, uri);
                 } else if code == 100 {
                     self.toggle_favorite();
                 } else {
@@ -8395,6 +8405,35 @@ impl Engine {
             }
         }
         true
+    }
+
+    /// Y or SELECT held long enough: as in the original, the action comes
+    /// while the button is still down (Y 485 ms, SELECT 600 ms), not on release.
+    fn organizer_long(&mut self, code: i32, uri: String) {
+        let name = crate::organizer::game_id(self.current_cart_platform(), &uri);
+        if code==100 {
+            if self.active>=COLLECTION_BASE {self.confirm_remove_current(vec![name],None);}
+            else {self.open_collection_picker(uri,name);}
+        } else {self.begin_collection_selection(name);}
+    }
+
+    /// Every frame: fire a held Y / SELECT (organizer) or B (Shelves) once
+    /// its time is up, without waiting for the release.
+    fn tick_long_presses(&mut self) {
+        if let Some((code, since, uri)) = self.organizer_hold.clone() {
+            if since.elapsed() >= Duration::from_millis(organizer_hold_ms(code)) {
+                let still = self.game.is_none() && !self.inserted && self.progress == 0.0
+                    && self.overlay == ShelfOverlay::None && self.picker.is_none()
+                    && !self.external_pending && !self.lid_covered && self.lid_t <= 0.0
+                    && self.selected_rom_uri().as_deref() == Some(uri.as_str());
+                self.organizer_hold = None;
+                if still {
+                    self.organizer_hold_fired = Some(code);
+                    self.organizer_long(code, uri);
+                }
+            }
+        }
+        self.tick_shelves_back_hold();
     }
 
     fn rebuild_favorites(&mut self) {
@@ -10647,6 +10686,7 @@ impl Engine {
         LINK_ACTIVE.store(self.game.as_ref().is_some_and(|game| game.linked()), Ordering::Release);
         self.tick_menu_repeat();
         self.tick_collection_picker();
+        self.tick_long_presses();
         self.tick_collection_edit();
         // A game on screen, no menu or polaroid over it: Android keeps the
         // screen on (MainActivity.keepScreenOn).
@@ -13274,3 +13314,6 @@ fn shelf_feedback_glyph(words: &str, long: bool) -> slot_ui::FeedbackGlyph {
     else if lower.contains("achievement") { G::Trophy }
     else { G::Info }
 }
+
+/// The original's hold times (slot-input gesture.rs): Y 485 ms, SELECT 600 ms.
+fn organizer_hold_ms(code: i32) -> u64 { if code == 100 { 485 } else { 600 } }
