@@ -209,7 +209,7 @@ impl Engine {
             return;
         }
         let Some(mode)=self.collection_edit.as_ref()else{return;};
-        let (title,footer)=match mode {
+        let (title,footer): (String, String) = match mode {
             EditMode::Select{keys,action:None}=>(format!("{} GAMES SELECTED",keys.len()),"A SELECT / UNSELECT    B BACK    START ACTIONS".into()),
             EditMode::Select{action:Some(a),..}=>(["ADD TO COLLECTION","REMOVE FROM COLLECTION","HIDE GAMES","MOVE GAME"][*a].into(),"LEFT / RIGHT ACTION    A CONFIRM    B BACK".into()),
             EditMode::Confirm{title,..}=>(title.clone(),"A CONFIRM    B KEEP".into()),
