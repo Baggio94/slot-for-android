@@ -334,7 +334,6 @@ internal class LibraryOrganizerDialog(
                             "membership" -> if(command.optBoolean("enabled",true)) "Added to collection" else "Removed from collection"
                             "hide_game","hide_system","hide_collection" -> if(command.optBoolean("enabled",true)) "Hidden" else "Restored"
                             "wallpaper" -> "Wallpaper saved"
-                            "shelf_mode" -> "Shelf mode saved"
                             "scope" -> "Preference saved"
                             else -> "Saved"
                         }
@@ -383,7 +382,6 @@ internal class LibraryOrganizerDialog(
             "hidden_collections" -> "Hidden Collections"
             "scope" -> "Library Preferences"
             "wallpaper" -> "Collection Wallpaper"
-            "shelf_mode" -> "Shelf Mode"
             "add_games" -> "Collection Games"
             "all_games" -> "Hide Games"
             else -> "Collections & Visibility"
@@ -447,13 +445,6 @@ internal class LibraryOrganizerDialog(
                     }
                     confirm.setLegend("B" to "Back","A" to "Select")
                     confirm.show()
-                }
-            }
-            "shelf_mode" -> {
-                for ((mode,label) in listOf("all" to "All","systems" to "Systems","collections" to "Collections")) {
-                    add(label,if(data.optString("shelf_mode","all")==mode) "Selected" else "") {
-                        read(cmd("shelf_mode","mode" to mode))
-                    }
                 }
             }
             "wallpaper" -> {

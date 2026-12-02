@@ -9220,8 +9220,8 @@ impl Engine {
         let max_w = out_w().saturating_sub(24).min(620);
         let key = format!("{words}|{long}|{light}|{max_w}");
         if key != self.shelf_toast_key || self.shelf_toast_face.is_none() {
-            let glyph = if *long { slot_ui::FeedbackGlyph::Warning } else { slot_ui::FeedbackGlyph::Info };
-            let face = slot_ui::feedback_pill_face(words, max_w, 22, tone, glyph);
+            let glyph = shelf_feedback_glyph(words, *long);
+            let face = slot_ui::feedback_pill_face(words, max_w, slot_ui::FEEDBACK_PILL_H, tone, glyph);
             let tex = match self.shelf_toast_face {
                 Some((tex, _, _)) => { self.gpu.update_face(tex, &face); tex }
                 None => self.gpu.create_face(&face),
@@ -13258,4 +13258,19 @@ mod audio_and_refresh_parity_tests {
         assert!(!handheld_core_60hz_for_display(75.47, 150.0));
         assert!(handheld_core_60hz_for_display(72.0, 0.0));
     }
+}
+
+/// The shelf's message says with its icon what just happened: a long one is
+/// a warning, a favourite a star, a hidden game an eye, and so on.
+fn shelf_feedback_glyph(words: &str, long: bool) -> slot_ui::FeedbackGlyph {
+    use slot_ui::FeedbackGlyph as G;
+    let lower = words.to_ascii_lowercase();
+    if long { G::Warning }
+    else if lower.contains("favorite") { G::Star }
+    else if lower.contains("hidden") || lower.starts_with("hide") { G::Hidden }
+    else if lower.starts_with("removed from") { G::Remove }
+    else if lower.starts_with("added to") { G::Add }
+    else if lower.contains("order saved") { G::Move }
+    else if lower.contains("achievement") { G::Trophy }
+    else { G::Info }
 }

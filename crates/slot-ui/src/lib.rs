@@ -124,5 +124,5 @@ pub use sticker::{
 };
 pub use button_art::{key_art, BUTTON_H};
 pub use hold_ring::{hold_ring_face, HOLD_RING};
-pub use task_pill::{task_pill_face, task_pill_success_face, feedback_pill_face, shelf_feedback_mix, FeedbackGlyph, FeedbackTone, TASK_PILL_H};
+pub use task_pill::{task_pill_face, task_pill_success_face, feedback_pill_face, shelf_feedback_mix, FeedbackGlyph, FeedbackTone, TASK_PILL_H, FEEDBACK_PILL_H, FEEDBACK_TEXT_PX};
 pub use toast::{toast_box, toast_face, toast_rect, Toast};

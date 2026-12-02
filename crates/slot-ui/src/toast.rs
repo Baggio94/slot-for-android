@@ -223,7 +223,10 @@ impl Toast {
 // Common atlas cell: the visible pill itself has a content-sized width.
 // Keeping a common cell avoids layout work and texture allocations in game.
 const TOAST_W: u32 = 400;
-const TOAST_H: u32 = 32;
+const TOAST_H: u32 = crate::FEEDBACK_PILL_H;
+/// In a small game picture the toast shrinks with it, but never below this:
+/// its text stays at 12 or more, like the task rail's.
+const TOAST_MIN_SCALE: f32 = 0.8;
 
 pub fn toast_rect() -> (f32, f32, f32, f32) {
     let (w, h) = toast_box();
@@ -245,10 +248,13 @@ pub fn toast_rect_in(game: Option<[f32; 4]>) -> (f32, f32, f32, f32) {
     if width <= 0.0 || height <= 0.0 { return toast_rect(); }
     let margin = 12.0f32.min(width * 0.04).min(height * 0.04);
     let scale = ((width - 2.0 * margin) / TOAST_W as f32)
-        .min((height - 2.0 * margin) / TOAST_H as f32).min(1.0);
+        .min((height - 2.0 * margin) / TOAST_H as f32).min(1.0).max(TOAST_MIN_SCALE);
     let w = TOAST_W as f32 * scale;
     let h = TOAST_H as f32 * scale;
-    (left + (width-w)/2.0, top + margin, w, h)
+    // The cell is wider than its centred pill: kept on screen, centred on
+    // the picture.
+    let x = (left + (width - w) / 2.0).clamp(0.0, (out_w() as f32 - w).max(0.0));
+    (x, top + margin, w, h)
 }
 
 pub fn toast_box() -> (u32, u32) { (TOAST_W, TOAST_H) }
@@ -256,7 +262,8 @@ pub fn toast_box() -> (u32, u32) { (TOAST_W, TOAST_H) }
 fn glyph(toast: Toast) -> FeedbackGlyph {
     let name = toast.text();
     match toast {
-        Toast::StateSaved | Toast::StateLoaded => FeedbackGlyph::Check,
+        Toast::StateSaved => FeedbackGlyph::Save,
+        Toast::StateLoaded => FeedbackGlyph::Load,
         Toast::NeedsGpsp | Toast::NoLink | Toast::BiosMismatch => FeedbackGlyph::Warning,
         Toast::LinkEnded | Toast::PeerEnded => FeedbackGlyph::Link,
         Toast::Palette(_) | Toast::OwnPalette(_) | Toast::ColourOn | Toast::ColourOff => FeedbackGlyph::Palette,

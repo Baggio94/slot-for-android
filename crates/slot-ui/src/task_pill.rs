@@ -10,6 +10,11 @@ use crate::text;
 
 /// The pill's height, in slot.'s logical pixels.
 pub const TASK_PILL_H: u32 = 20;
+/// One size for every feedback pill: shelf messages, collection editing
+/// and the in-game toasts (3.2.3-beta14). The task rail keeps its own,
+/// smaller status style.
+pub const FEEDBACK_PILL_H: u32 = 26;
+pub const FEEDBACK_TEXT_PX: f32 = 15.0;
 const RING: u32 = 12;
 const LEFT: u32 = 5;
 const GAP: u32 = 6;
@@ -116,7 +121,7 @@ fn lay(rgba: &mut [u8], tw: u32, th: u32, layout: &text::Layout, lw: u32, at: u3
 
 /// Small monochrome pictograms; no new font or asset dependencies.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum FeedbackGlyph { Info, Check, Warning, Grid, Screen, Palette, Sun, Speed, Link }
+pub enum FeedbackGlyph { Info, Check, Warning, Grid, Screen, Palette, Sun, Speed, Link, Star, Hidden, Add, Remove, Move, Save, Load, Trophy }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FeedbackTone { Game, ShelfLight, ShelfDark }
@@ -161,6 +166,32 @@ fn draw_glyph(c: &mut Canvas, glyph: FeedbackGlyph, cx: f32, colour: [u8; 3]) {
                     .min(seg([0.0, -4.0], [4.5, 0.0])).min(seg([4.5, 0.0], [0.0, 4.0])),
                 FeedbackGlyph::Link => ((px + 2.6).hypot(py) - 3.2).abs().min(((px - 2.6).hypot(py) - 3.2).abs()),
                 FeedbackGlyph::Info => (d - 4.8).abs().min(seg([0.0, -0.5], [0.0, 2.8])).min(px.hypot(py + 2.4)),
+                FeedbackGlyph::Star => {
+                    // Five points, outline only, like the other strokes.
+                    let p = |i: usize| {
+                        let r = if i % 2 == 0 { 5.6 } else { 2.4 };
+                        let a = std::f32::consts::PI * (i as f32 / 5.0) - std::f32::consts::FRAC_PI_2;
+                        [r * a.cos(), r * a.sin() + 0.4]
+                    };
+                    (0..10).map(|i| seg(p(i), p((i + 1) % 10))).fold(f32::MAX, f32::min)
+                }
+                FeedbackGlyph::Hidden => {
+                    let eye = ((px / 5.6).powi(2) + (py / 3.2).powi(2)).sqrt();
+                    ((eye - 1.0).abs() * 3.2).min((d - 1.2).abs()).min(seg([-4.6, 4.6], [4.6, -4.6]))
+                }
+                FeedbackGlyph::Add => (d - 5.4).abs().min(seg([-2.6, 0.0], [2.6, 0.0])).min(seg([0.0, -2.6], [0.0, 2.6])),
+                FeedbackGlyph::Remove => (d - 5.4).abs().min(seg([-2.6, 0.0], [2.6, 0.0])),
+                FeedbackGlyph::Move => seg([-5.4, 0.0], [5.4, 0.0])
+                    .min(seg([-5.4, 0.0], [-2.8, -2.6])).min(seg([-5.4, 0.0], [-2.8, 2.6]))
+                    .min(seg([5.4, 0.0], [2.8, -2.6])).min(seg([5.4, 0.0], [2.8, 2.6])),
+                FeedbackGlyph::Save => seg([0.0, -5.0], [0.0, 1.6]).min(seg([0.0, 1.6], [-2.8, -1.2]))
+                    .min(seg([0.0, 1.6], [2.8, -1.2])).min(seg([-5.0, 4.6], [5.0, 4.6])),
+                FeedbackGlyph::Load => seg([0.0, 4.6], [0.0, -2.0]).min(seg([0.0, -2.0], [-2.8, 0.8]))
+                    .min(seg([0.0, -2.0], [2.8, 0.8])).min(seg([-5.0, -4.8], [5.0, -4.8])),
+                FeedbackGlyph::Trophy => seg([-3.8, -4.6], [3.8, -4.6])
+                    .min(seg([-3.8, -4.6], [-2.6, 0.2])).min(seg([-2.6, 0.2], [0.0, 1.6]))
+                    .min(seg([3.8, -4.6], [2.6, 0.2])).min(seg([2.6, 0.2], [0.0, 1.6]))
+                    .min(seg([0.0, 1.6], [0.0, 3.8])).min(seg([-2.8, 4.6], [2.8, 4.6])),
             };
             let a = ((0.8 - distance) * s + 0.5).clamp(0.0, 1.0);
             over(&mut c.rgba, c.tw, x, y, colour, a);
@@ -174,8 +205,7 @@ fn draw_glyph(c: &mut Canvas, glyph: FeedbackGlyph, cx: f32, colour: [u8; 3]) {
 pub fn feedback_pill_face(words: &str, max_w: u32, height: u32, tone: FeedbackTone, glyph: FeedbackGlyph) -> UndoFace {
     let Some(font) = text::label_font() else { return Canvas::new(1, height).into_undo() };
     let max_w = max_w.max(44);
-    let size = if tone == FeedbackTone::Game { 16.0 } else { 14.0 };
-    let layout = text::fit(font, words, (max_w - 32) as f32, 1, size, 10.0);
+    let layout = text::fit(font, words, (max_w - 32) as f32, 1, FEEDBACK_TEXT_PX, 11.0);
     let words_w = layout.lines.first().map_or(0.0, |line|
         text::line_width(font, line, layout.px, layout.tracking)).ceil() as u32 + 2;
     let w = (words_w + 30).clamp(height.max(44), max_w);

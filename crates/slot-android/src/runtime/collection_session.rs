@@ -28,9 +28,29 @@ fn update_pill(gpu:&mut Compositor,slot:&mut (String,Face),text:String,light:boo
     *slot=(key,(slot.1.0,f.w,f.h));
 }
 fn pill(text:&str,light:bool)->slot_ui::UndoFace {
-    slot_ui::feedback_pill_face(text,out_w().saturating_sub(24).min(620),26,
+    slot_ui::feedback_pill_face(text,out_w().saturating_sub(24).min(620),slot_ui::FEEDBACK_PILL_H,
         if light {slot_ui::FeedbackTone::ShelfLight}else{slot_ui::FeedbackTone::ShelfDark},
-        slot_ui::FeedbackGlyph::Grid)
+        edit_glyph(text))
+}
+/// Each editing step says what it does with its own icon, not one grid for all.
+fn edit_glyph(text:&str)->slot_ui::FeedbackGlyph {
+    use slot_ui::FeedbackGlyph as G;
+    if text.contains("SELECTED") {G::Check}
+    else if text.starts_with("ADD TO COLLECTION") {G::Add}
+    else if text.starts_with("REMOVE FROM COLLECTION") {G::Remove}
+    else if text.starts_with("HIDE") {G::Hidden}
+    else if text.starts_with("MOVE") {G::Move}
+    else if text.contains("FAVORITES") {G::Star}
+    else {G::Grid}
+}
+/// "1 GAME", "2 GAMES": a selection always starts with one game.
+pub(super) fn games(n:usize)->String { if n==1 {"1 GAME".into()} else {format!("{n} GAMES")} }
+fn action_name(action:usize,n:usize)->String {
+    match (action,n) {
+        (2,1)=>"HIDE GAME".into(),
+        (3,1)=>"MOVE GAME".into(),
+        _=>ACTION_NAMES[action].into(),
+    }
 }
 pub(super) fn collection_hint_face(key:&str,label:&str,swap:bool,light:bool)->slot_ui::UndoFace {
     let ink=if light {menu_style::MenuPalette::LIGHT.ink.unwrap_or([23,23,25])}else{[246,244,239]};
@@ -222,13 +242,13 @@ impl Engine {
                                     if self.collection_picker.is_some(){return true;}
                                 },
                                 1=>{self.confirm_remove_current(keys.clone(),Some(keys.clone()));if self.collection_edit.is_some(){return true;}},
-                                2=>{self.edit_confirm("HIDE GAMES",format!("{} games hidden",keys.len()),
+                                2=>{self.edit_confirm(&action_name(2,keys.len()),format!("{} hidden",games(keys.len()).to_lowercase()),
                                     json!({"action":"hide_game","keys":keys}),Some(keys.clone()),None);return true;}
                                 3=>{self.begin_move_game(keys.clone());if self.collection_edit.is_some(){return true;}},
                                 4|5=>{
                                     let (uris,_)=self.favorite_selection(&keys);
                                     let enabled=a==4;
-                                    self.edit_confirm(ACTION_NAMES[a],if enabled{"Added to Favorites".into()}else{"Removed from Favorites".into()},
+                                    self.edit_confirm(&action_name(a,keys.len()),if enabled{"Added to Favorites".into()}else{"Removed from Favorites".into()},
                                         json!({"action":"favorite_games","keys":uris,"enabled":enabled}),Some(keys.clone()),None);
                                     return true;
                                 },
@@ -319,10 +339,10 @@ impl Engine {
         }
         let Some(mode)=self.collection_edit.as_ref()else{return;};
         let (title,action_text,legend): (String,Option<String>,&[(&str,&str)]) = match mode {
-            EditMode::Select{keys,action:None}=>(format!("{} GAMES SELECTED",keys.len()),None,&[("B","Back"),("A","Select"),("START","Actions")]),
-            EditMode::Select{keys,action:Some(a)}=>(format!("{} GAMES SELECTED",keys.len()),Some(ACTION_NAMES[*a].into()),&[("B","Back"),("SWAP","Change"),("A","Confirm")]),
+            EditMode::Select{keys,action:None}=>(format!("{} SELECTED",games(keys.len())),None,&[("B","Back"),("A","Select"),("START","Actions")]),
+            EditMode::Select{keys,action:Some(a)}=>(format!("{} SELECTED",games(keys.len())),Some(action_name(*a,keys.len())),&[("B","Back"),("SWAP","Change"),("A","Confirm")]),
             EditMode::Confirm{title,..}=>(title.clone(),None,&[("B","Keep"),("A","Confirm")]),
-            EditMode::MoveGame{to,keys,picked,..}=>(format!("{} GAMES SELECTED",picked.len()),Some(format!("MOVE GAMES   {} / {}",to+1,keys.len()-picked.len()+1)),&[("B","Cancel"),("SWAP","Move"),("A","Drop")]),
+            EditMode::MoveGame{to,keys,picked,..}=>(format!("{} SELECTED",games(picked.len())),Some(format!("{}   {} / {}",action_name(3,picked.len()),to+1,keys.len()-picked.len()+1)),&[("B","Cancel"),("SWAP","Move"),("A","Drop")]),
             EditMode::MoveCollection{to,ids,..}=>(format!("MOVE COLLECTION   {} / {}",to+1,ids.len()),None,&[("B","Cancel"),("SWAP","Move"),("A","Drop")]),
         };
         let light=if matches!(mode,EditMode::Select{action:None,..}|EditMode::MoveCollection{..}) {
@@ -400,6 +420,14 @@ impl Engine {
             out.push(Draw::Turned{x,y,w,h,tex,alpha,turn});
         }
     }
+    /// Over the carousel, the title sits clear of the selected cartridge:
+    /// halfway between the status line and the cartridge's top, never on it.
+    fn edit_title_y(&self,h:f32)->f32 {
+        const STATUS:f32=26.0;
+        let top=self.shelves[self.active].selected_rect().map_or(80.0,|(_,y,_,_)|y);
+        let room=top-STATUS;
+        if room>=h+8.0 {STATUS+room/2.0} else {(top-h/2.0-4.0).max(h/2.0+2.0)}
+    }
     pub(super) fn draw_collection_edit(&self,out:&mut Vec<Draw>) {
         let (Some(mode),Some(f))=(&self.collection_edit,&self.collection_edit_faces) else{return;};
         let w=out_w() as f32;let h=OUT_H as f32;
@@ -432,7 +460,10 @@ impl Engine {
             }
             _=>{}
         }
-        draw_text(out,f.title.1,52.0,t);
+        let title_y=if matches!(mode,EditMode::Select{action:None,..}|EditMode::MoveCollection{..}) {
+            self.edit_title_y(f.title.1.2 as f32)
+        }else{52.0};
+        draw_text(out,f.title.1,title_y,t);
         draw_collection_hints(&f.footer,t,out);
         out.push(Draw::Ink(None));
     }

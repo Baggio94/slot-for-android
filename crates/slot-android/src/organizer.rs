@@ -30,10 +30,6 @@ pub struct Collection {
     pub wallpaper: Option<crate::settings::WallpaperPick>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ShelfMode { #[default] All, Systems, Collections }
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Data {
@@ -41,7 +37,6 @@ pub struct Data {
     pub hidden_games: BTreeSet<String>,
     pub hidden_systems: BTreeSet<String>,
     pub hidden_collections: BTreeSet<String>,
-    pub shelf_mode: ShelfMode,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,11 +46,10 @@ pub struct Scopes {
     pub hidden_games: bool,
     pub hidden_systems: bool,
     pub hidden_collections: bool,
-    pub shelf_mode: ShelfMode,
 }
 impl Default for Scopes {
     fn default() -> Self {
-        Self { collections: true, hidden_games: false, hidden_systems: false, hidden_collections: false, shelf_mode:ShelfMode::All }
+        Self { collections: true, hidden_games: false, hidden_systems: false, hidden_collections: false }
     }
 }
 
@@ -82,7 +76,6 @@ fn effective(shared: &Data, local: &Data, scopes: &Scopes) -> Data {
         hidden_games: if scopes.hidden_games { shared.hidden_games.clone() } else { local.hidden_games.clone() },
         hidden_systems: if scopes.hidden_systems { shared.hidden_systems.clone() } else { local.hidden_systems.clone() },
         hidden_collections: if scopes.hidden_collections { shared.hidden_collections.clone() } else { local.hidden_collections.clone() },
-        shelf_mode:scopes.shelf_mode,
     };
     let mut ids = HashSet::new();
     let mut slots = HashSet::new();
@@ -243,12 +236,6 @@ fn mutate(shared: &mut Data, local: &mut Data, scopes: &mut Scopes, cmd: &Value)
             "hidden_collections" => scopes.hidden_collections = enabled,
             _ => return Err(io::Error::other("Unknown category")),
         },
-        "shelf_mode" => {
-            scopes.shelf_mode = match field(cmd,"mode")? {
-                "all"=>ShelfMode::All,"systems"=>ShelfMode::Systems,"collections"=>ShelfMode::Collections,
-                _=>return Err(io::Error::other("Unknown shelf mode")),
-            };
-        }
         "hide_game" => {
             let keys = game_keys(cmd, true)?;
             let data = if scopes.hidden_games { shared } else { local };
@@ -302,6 +289,11 @@ fn mutate(shared: &mut Data, local: &mut Data, scopes: &mut Scopes, cmd: &Value)
                     "membership" => {
                         let keys = game_keys(cmd, true)?;
                         data.collections[index].set_members(&keys, enabled);
+                        // As in the original: taking out its last game
+                        // deletes the collection, it doesn't linger unseen.
+                        if !enabled && data.collections[index].games.is_empty() {
+                            data.collections.remove(index);
+                        }
                     }
                     "order_games" => data.collections[index].reorder_visible(game_keys(cmd, true)?)?,
                     "alphabetical" => data.collections[index].game_order = None,
@@ -467,7 +459,7 @@ mod tests {
         assert_eq!(shared.collections[0].games.len(),6);
     }
     #[test]
-    fn shelf_mode_is_local_and_wallpaper_follows_collection_id() {
+    fn wallpaper_follows_collection_id() {
         let (mut shared,mut local,mut scopes)=(Data::default(),Data::default(),Scopes::default());
         for command in [
             json!({"action":"create","id":"a","name":"A"}),
@@ -475,13 +467,29 @@ mod tests {
             json!({"action":"wallpaper","id":"a","mode":"file","file":"Pokemon.png"}),
             json!({"action":"rename","id":"a","name":"New A"}),
             json!({"action":"order_collections","id":"a","keys":["b","a"]}),
-            json!({"action":"shelf_mode","mode":"collections"}),
         ] {mutate(&mut shared,&mut local,&mut scopes,&command).unwrap();}
         assert_eq!(shared.collections[1].id,"a");
         assert_eq!(shared.collections[1].wallpaper,Some(crate::settings::WallpaperPick::File("Pokemon.png".into())));
-        assert_eq!(effective(&shared,&local,&scopes).shelf_mode,ShelfMode::Collections);
-        assert_eq!(shared.shelf_mode,ShelfMode::All);
+        // The retired Shelf Mode is refused, and an old file that still has
+        // it opens as before.
+        assert!(mutate(&mut shared,&mut local,&mut scopes,&json!({"action":"shelf_mode","mode":"collections"})).is_err());
+        let old:Data=serde_json::from_str(r#"{"collections":[],"shelf_mode":"collections"}"#).unwrap();
+        assert!(old.collections.is_empty());
         assert!(mutate(&mut shared,&mut local,&mut scopes,&json!({"action":"wallpaper","id":"a","mode":"file","file":"../bad.png"})).is_err());
+    }
+    #[test]
+    fn taking_out_the_last_game_deletes_the_collection() {
+        let (mut shared,mut local,mut scopes)=(Data::default(),Data::default(),Scopes::default());
+        for cmd in [
+            json!({"action":"create","id":"a","name":"A","keys":["gb/a.gb","gb/b.gb"]}),
+            json!({"action":"membership","id":"a","keys":["gb/a.gb"],"enabled":false}),
+        ] {mutate(&mut shared,&mut local,&mut scopes,&cmd).unwrap();}
+        assert_eq!(shared.collections.len(),1);
+        mutate(&mut shared,&mut local,&mut scopes,&json!({"action":"membership","id":"a","keys":["gb/b.gb"],"enabled":false})).unwrap();
+        assert!(shared.collections.is_empty());
+        // A new, still empty collection is kept: only taking out the last game deletes.
+        mutate(&mut shared,&mut local,&mut scopes,&json!({"action":"create","id":"b","name":"B"})).unwrap();
+        assert_eq!(shared.collections.len(),1);
     }
     #[test]
     fn reorder_and_rename_keep_slots_and_memberships() {
