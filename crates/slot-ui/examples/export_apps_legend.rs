@@ -70,6 +70,23 @@ fn export(destination: &std::path::Path) -> Result<(), Box<dyn std::error::Error
         ("heading-sleep-when-closed.png", heading("SLEEP WHEN CLOSED")),
         ("heading-saves-already-in-this-folder.png", heading("SAVES ALREADY IN THIS FOLDER")),
         ("heading-states-already-in-this-folder.png", heading("STATES ALREADY IN THIS FOLDER")),
+        // Collection manager: every fixed heading uses the native rasterizer.
+        ("heading-new-collection.png", heading("NEW COLLECTION")),
+        ("heading-rename-collection.png", heading("RENAME COLLECTION")),
+        ("heading-delete-collection.png", heading("DELETE COLLECTION")),
+        ("heading-change-storage.png", heading("CHANGE STORAGE")),
+        ("heading-collections.png", heading("COLLECTIONS")),
+        ("heading-collection.png", heading("COLLECTION")),
+        ("heading-add-to-collection.png", heading("ADD TO COLLECTION")),
+        ("heading-hide-game.png", heading("HIDE GAME")),
+        ("heading-hidden-games.png", heading("HIDDEN GAMES")),
+        ("heading-hidden-systems.png", heading("HIDDEN SYSTEMS")),
+        ("heading-hidden-collections.png", heading("HIDDEN COLLECTIONS")),
+        ("heading-library-preferences.png", heading("LIBRARY PREFERENCES")),
+        ("heading-collection-wallpaper.png", heading("COLLECTION WALLPAPER")),
+        ("heading-collection-games.png", heading("COLLECTION GAMES")),
+        ("heading-hide-games.png", heading("HIDE GAMES")),
+        ("heading-collections-visibility.png", heading("COLLECTIONS & VISIBILITY")),
     ] {
         let expected_height = if filename.starts_with("heading-") { 40 } else { 24 };
         assert!(face.w > 20 && face.h == expected_height,
