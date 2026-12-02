@@ -194,13 +194,13 @@ static ARTS: [MouldArt; 26] = [
         None,
         None, false),
     art!("ws", 188, (10, 26, 293, 108),
-        [(30.0, 30.0, 110.0, 54.0), (30.0, 30.0, 110.0, 54.0)],
+        [(30.0, 27.5, 110.0, 59.0), (30.0, 27.5, 110.0, 59.0)],
         (30.0, 30.0, 110.0, 54.0), [30, 30, 30],
         Some(include_bytes!("../../../assets/home/ws_decal.png")),
         Some(include_bytes!("../../../assets/home/ws_silhouette.png")),
         None, true),
     art!("wsc", 188, (10, 26, 293, 108),
-        [(30.0, 30.0, 110.0, 54.0), (30.0, 30.0, 110.0, 54.0)],
+        [(30.0, 27.5, 110.0, 59.0), (30.0, 27.5, 110.0, 59.0)],
         (30.0, 30.0, 110.0, 54.0), [145, 148, 148],
         Some(include_bytes!("../../../assets/home/wsc_decal.png")),
         Some(include_bytes!("../../../assets/home/wsc_silhouette.png")),
@@ -252,7 +252,7 @@ static ARTS: [MouldArt; 26] = [
         None, false),
     // Drawn by tools/pico8-mould/make.py.
     art!("p8", 400, (36, 66, 240, 296),
-        [(40.0, 196.0, 104.0, 52.0), (168.0, 196.0, 104.0, 52.0)],
+        [(40.0, 189.5, 104.0, 65.0), (168.0, 189.5, 104.0, 65.0)],
         (100.0, 120.0, 112.0, 31.0), [52, 52, 56], None),
     // The Neo Geo AES cart and the HuCard (3.2.0), from Siham's kit and
     // previews: the AES label is 47% of the face's width and 43% of its
