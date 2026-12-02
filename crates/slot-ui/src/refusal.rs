@@ -29,3 +29,16 @@ impl Refusal {
         (secs * SHAKE_HZ * std::f32::consts::TAU).cos() * SHAKE_PX * decay
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn refusal_expires_and_cannot_keep_a_shelf_transition_blocked() {
+        let mut refusal=Some(Refusal::started(100));
+        assert!(refusal.unwrap().active(399));
+        assert_eq!(refusal.unwrap().offset(400),0.0);
+        if refusal.is_some_and(|r|!r.active(400)){refusal=None;}
+        assert!(refusal.is_none());
+    }
+}

@@ -431,15 +431,16 @@ internal class LibraryOrganizerDialog(
                     read(cmd("hide_collection", "id" to id, "enabled" to !hidden))
                 }
                 add("Delete Collection") {
-                    AlertDialog.Builder(activity).setTitle("Delete collection?")
-                        .setMessage("Only the collection is removed. All games, saves and artworks stay.")
-                        .setNegativeButton("Cancel", null)
-                        .setPositiveButton("Delete") { _, _ ->
-                            read(cmd("delete", "id" to id)) {
-                                if (stack.isNotEmpty()) { page = stack.removeLast() } else page = Page("collections")
-                                selected = 0
-                            }
-                        }.show()
+                    val confirm=SlotModalDialog(activity,"DELETE COLLECTION","Only the collection is removed. All games, saves and artworks stay.")
+                    confirm.addButton("DELETE") {
+                        confirm.dismiss()
+                        read(cmd("delete","id" to id)) {
+                            if(stack.isNotEmpty()) page=stack.removeLast() else page=Page("collections")
+                            selected=0
+                        }
+                    }
+                    confirm.setLegend("B" to "Back","A" to "Select")
+                    confirm.show()
                 }
             }
             "shelf_mode" -> {
@@ -501,12 +502,13 @@ internal class LibraryOrganizerDialog(
                     "hidden_systems" to "Hidden Systems", "hidden_collections" to "Hidden Collections")) {
                     val shared = isShared(category)
                     add(name, if (shared) "Shared" else "This Device") {
-                        AlertDialog.Builder(activity).setTitle("Change storage?")
-                            .setMessage("Switch to ${if (shared) "This Device" else "Shared"}? Both sets of preferences are preserved. Nothing is copied or deleted.")
-                            .setNegativeButton("Cancel", null)
-                            .setPositiveButton("Switch") { _, _ ->
-                                read(cmd("scope", "category" to category, "enabled" to !shared))
-                            }.show()
+                        val confirm=SlotModalDialog(activity,"CHANGE STORAGE","Switch to ${if (shared) "This Device" else "Shared"}? Both sets of preferences are preserved. Nothing is copied or deleted.")
+                        confirm.addButton("SWITCH") {
+                            confirm.dismiss()
+                            read(cmd("scope","category" to category,"enabled" to !shared))
+                        }
+                        confirm.setLegend("B" to "Back","A" to "Select")
+                        confirm.show()
                     }
                 }
             }

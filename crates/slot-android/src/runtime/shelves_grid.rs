@@ -306,6 +306,8 @@ impl Engine {
         };
         crate::game::log_launch_timing(&format!("SHELVES open active={} target={} other={other}",self.active,rack));
         self.shelves[self.active].release_hold();
+        // An intentional page transition supersedes a transient shake.
+        self.refusal=None;
         self.cancel_shelves_triggers();
         self.touch = None;
         self.studio_when_settled = false;

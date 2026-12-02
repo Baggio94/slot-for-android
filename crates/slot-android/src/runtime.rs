@@ -11653,6 +11653,12 @@ impl Engine {
         // Shelf mode is not emulation: do not merge idle UI into game phases.
         FRAME_PHASE_PROBE.with(|probe| *probe.borrow_mut() = None);
         let ms = self.born.elapsed().as_millis() as u64;
+        // A refusal is a 300ms effect, not a persistent render mode.
+        // Previously a single SELECT on a single-core cart left Some forever,
+        // disqualifying the carousel row from every later Shelves morph.
+        if self.refusal.is_some_and(|r|!r.active(ms)) {
+            self.refusal=None;
+        }
         let repeated_letter = if !self.inserted && matches!(self.overlay,ShelfOverlay::None) {
             self.shelves[self.active].tick(ms)
         } else {
