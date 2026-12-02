@@ -5616,13 +5616,16 @@ impl Engine {
                                     self.overlay = ShelfOverlay::SavesStates { row: 0 },
                                 // RomM, after Saves & States (Siham 2026-11-16).
                                 96 if row == LIBRARY_ROMM_ROW && !self.external_pending => self.open_romm(),
+                                // slot. Folder: slot.'s own page, its place and
+                                // the lists it shares (beta16).
+                                96 if row == LIBRARY_SLOT_ROW && !self.external_pending =>
+                                    self.open_organizer_page(organizer_ui::OrgPage::Folder,
+                                        ShelfOverlay::Library { row: LIBRARY_SLOT_ROW }),
                                 // Collections & Visibility: slot.'s own pages (beta15).
                                 96 if row == 6 && !self.external_pending =>
                                     self.open_organizer_page(organizer_ui::OrgPage::Home, ShelfOverlay::Library { row: 6 }),
                                 96 if !self.external_pending => if let Some(action) = match row {
-                                    // slot. Folder (its window, then Android's
-                                    // picker), ROM, BIOS, Refresh.
-                                    LIBRARY_SLOT_ROW => Some(70),
+                                    // ROM, BIOS, Refresh.
                                     1 => Some(1),
                                     2 => Some(4),
                                     5 => Some(2),

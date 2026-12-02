@@ -13,7 +13,9 @@ pub(super) enum OrgPage {
     Wallpaper(String),
     HiddenSystems,
     HiddenCollections,
-    Prefs,
+    /// Library > slot. Folder (beta16): where it is, and which lists it
+    /// keeps for every handheld (once Collections' Library Preferences).
+    Folder,
     /// A system's tile on Shelves (X).
     System(String),
     /// Menu > RetroAchievements (beta15): the account, its notices and a
@@ -36,6 +38,8 @@ enum Act {
     Shelf(usize),
     /// One of Android's RetroAchievements windows (sign in, dashboard).
     RaWindow,
+    /// Android's slot. folder choice (internal storage, SD card, none).
+    FolderPlace,
     /// A RetroAchievements notice turned on or off: its Android action and key.
     RaToggle(i32, &'static str),
     Back,
@@ -92,7 +96,7 @@ impl Engine {
     pub(super) fn org_refresh(&mut self) {
         let Some(root) = Self::org_root() else { return };
         match self.org_page {
-            OrgPage::Prefs => self.org_scopes = Some(crate::organizer::scopes(&root)),
+            OrgPage::Folder => self.org_scopes = Some(crate::organizer::scopes(&root)),
             OrgPage::Wallpaper(_) => self.org_wallpapers = crate::wallpaper::list(&root),
             _ => {}
         }
@@ -128,7 +132,7 @@ impl Engine {
             OrgPage::Wallpaper(_) => "COLLECTION WALLPAPER".into(),
             OrgPage::HiddenSystems => "HIDDEN SYSTEMS".into(),
             OrgPage::HiddenCollections => "HIDDEN COLLECTIONS".into(),
-            OrgPage::Prefs => "LIBRARY PREFERENCES".into(),
+            OrgPage::Folder => "SLOT. FOLDER".into(),
             OrgPage::System(key) => Platform::parse(key).map_or("SYSTEM".into(), |p| p.name().to_uppercase()),
             OrgPage::Ra => "RETROACHIEVEMENTS".into(),
             OrgPage::Confirm { title, .. } => title.clone(),
@@ -138,6 +142,26 @@ impl Engine {
     /// The path over the heading.
     pub(super) fn org_path(&self) -> &'static str {
         if self.org_page == OrgPage::Ra && self.org_stack.is_empty() { "Menu" } else { "Menu \u{203a} Library" }
+    }
+
+    /// Which lists the slot. folder keeps for every handheld (Shared) and
+    /// which stay on this one; switching asks first.
+    fn scope_rows(&self, out: &mut Vec<OrgRow>) {
+        let Some(scopes) = &self.org_scopes else { return };
+        for (category, name) in CATEGORIES {
+            let shared = match category {
+                "collections" => scopes.collections, "hidden_games" => scopes.hidden_games,
+                "hidden_systems" => scopes.hidden_systems, _ => scopes.hidden_collections,
+            };
+            let (now, other) = if shared { ("Shared", "This Handheld") } else { ("This Handheld", "Shared") };
+            out.push(row(name, now, Act::Open(OrgPage::Confirm {
+                title: "CHANGE STORAGE".into(),
+                text: format!("{name}: switch to {other}? Both sets are kept. Nothing is copied or deleted."),
+                button: "Switch",
+                command: json!({"action":"scope","category":category,"enabled":!shared}),
+                notice: "Preference saved".into(),
+            })));
+        }
     }
 
     pub(super) fn org_rows(&self) -> Vec<OrgRow> {
@@ -150,7 +174,6 @@ impl Engine {
                 out.push(row("Hidden Games", count(o.hidden_games.len()), Act::Android(json!({"page":"hidden_games"}))));
                 out.push(row("Hidden Systems", count(o.hidden_systems.len()), Act::Open(OrgPage::HiddenSystems)));
                 out.push(row("Hidden Collections", count(o.hidden_collections.len()), Act::Open(OrgPage::HiddenCollections)));
-                out.push(row("Library Preferences", "", Act::Open(OrgPage::Prefs)));
             }
             OrgPage::Collections => {
                 if o.collections.len() < crate::organizer::MAX_COLLECTIONS {
@@ -218,22 +241,25 @@ impl Engine {
                 out.push(row(name.clone(), "Show",
                     Act::Command(json!({"action":"hide_collection","id":id,"enabled":false}), format!("{name} shown"))));
             },
-            OrgPage::Prefs => if let Some(scopes) = &self.org_scopes {
-                for (category, name) in CATEGORIES {
-                    let shared = match category {
-                        "collections" => scopes.collections, "hidden_games" => scopes.hidden_games,
-                        "hidden_systems" => scopes.hidden_systems, _ => scopes.hidden_collections,
-                    };
-                    let (now, other) = if shared { ("Shared", "This Handheld") } else { ("This Handheld", "Shared") };
-                    out.push(row(name, now, Act::Open(OrgPage::Confirm {
-                        title: "CHANGE STORAGE".into(),
-                        text: format!("{name}: switch to {other}? Both sets are kept. Nothing is copied or deleted."),
-                        button: "Switch",
-                        command: json!({"action":"scope","category":category,"enabled":!shared}),
-                        notice: "Preference saved".into(),
-                    })));
+            OrgPage::Folder => {
+                let copying = SLOT_FOLDER_COPY.load(Ordering::Acquire);
+                let place = match SLOT_FOLDER.load(Ordering::Acquire) {
+                    1 => "Internal Storage", 2 => "SD Card", _ => "None",
+                };
+                out.push(row("Location", place, Act::FolderPlace));
+                if copying >= 0 {
+                    let mut copy = row("First Copy", if copying >= 100 { "Finishing".to_owned() }
+                        else { format!("{copying}%") }, Act::Nothing);
+                    copy.lit = false;
+                    out.push(copy);
                 }
-            },
+                let mut note = row(if SLOT_FOLDER.load(Ordering::Acquire) == 0 {
+                    "Pick a folder to keep slot.'s data for every handheld."
+                } else { "Shared lists follow the folder to every handheld." }, "", Act::Nothing);
+                note.lit = false;
+                out.push(note);
+                self.scope_rows(&mut out);
+            }
             OrgPage::System(key) => {
                 let hidden = o.hidden_systems.contains(key);
                 let name = Platform::parse(key).map_or("System", |p| p.name());
@@ -321,6 +347,13 @@ impl Engine {
                         self.active = rack;
                         self.platform_shown_at = Some(Instant::now());
                     }
+                    Act::FolderPlace => if !self.external_pending {
+                        // The same Android choice as before (beta16): its
+                        // picker and copy are unchanged; the page updates
+                        // from what Android reports.
+                        UI_ACTION.lock().unwrap_or_else(|e| e.into_inner()).push_back(70);
+                        self.external_pending = true;
+                    },
                     Act::RaWindow => if !self.external_pending {
                         // Kept behind Android's window until it shows, as before.
                         UI_ACTION.lock().unwrap_or_else(|e| e.into_inner()).push_back(3);
