@@ -669,28 +669,22 @@ const TAB_GAP: f32 = 6.0;
 const TAB_PAD: f32 = 14.0;
 const KEY_GAP: f32 = 10.0;
 
-/// The tabs shown when they don't all fit: the chosen one and as many of
-/// its neighbours as `room` holds, both sides in turn. `start..end`.
-pub(super) fn tab_window(cells: &[f32], chosen: usize, room: f32) -> (usize, usize) {
+/// Like slot.'s menus: the tabs shown stay put while the choice moves
+/// among them; the strip moves only when the choice passes its first or
+/// last tab. `start`: the first tab shown last time.
+pub(super) fn edge_tab_window(cells: &[f32], chosen: usize, room: f32, start: usize) -> (usize, usize) {
     let n = cells.len();
     if n == 0 { return (0, 0); }
     let chosen = chosen.min(n - 1);
-    let (mut start, mut end, mut used) = (chosen, chosen + 1, cells[chosen]);
-    loop {
-        let mut grew = false;
-        if end < n && used + TAB_GAP + cells[end] <= room {
-            used += TAB_GAP + cells[end];
-            end += 1;
-            grew = true;
-        }
-        if start > 0 && used + TAB_GAP + cells[start - 1] <= room {
-            start -= 1;
-            used += TAB_GAP + cells[start];
-            grew = true;
-        }
-        if !grew { break; }
-    }
-    (start, end)
+    let span = |a: usize, b: usize| cells[a..b].iter().sum::<f32>() + TAB_GAP * (b - a).saturating_sub(1) as f32;
+    let mut start = start.min(chosen);
+    // Moved right past the last tab shown: the strip follows by as little as it can.
+    while start < chosen && span(start, chosen + 1) > room { start += 1; }
+    let mut end = start + 1;
+    while end < n && span(start, end + 1) <= room { end += 1; }
+    // At the far end, show as many tabs as fit rather than an empty strip.
+    while start > 0 && span(start - 1, end) <= room { start -= 1; }
+    (start, end.max(chosen + 1))
 }
 
 impl Engine {
@@ -707,7 +701,8 @@ impl Engine {
         let room = width - 64.0 - key_w(l1) - key_w(r1);
         let cells: Vec<f32> = tabs.iter().map(|t| t.2 + TAB_PAD * 2.0).collect();
         let chosen = tabs.iter().position(|t| t.0).unwrap_or(0);
-        let (start, end) = tab_window(&cells, chosen, room);
+        let (start, end) = edge_tab_window(&cells, chosen, room, self.tab_strip_start.get());
+        self.tab_strip_start.set(start);
         let strip = cells[start..end].iter().sum::<f32>() + TAB_GAP * (end - start).saturating_sub(1) as f32;
         let mut x = ((width - strip - key_w(l1) - key_w(r1)) / 2.0).max(32.0);
         let mid = y + 14.0;
@@ -874,4 +869,27 @@ fn reflow_interpolates_real_rectangles_and_caption_positions() {
     assert_eq!(a.blend(b,1.),b);
     assert_eq!(a.blend(b,0.5).rect,[110.,120.,65.,45.]);
     assert_eq!(tab_motion(None),(0.0,1.0));
+}
+
+#[cfg(test)]
+mod tab_strip_tests {
+    use super::*;
+    #[test]
+    fn the_strip_moves_only_when_the_choice_passes_its_edge() {
+        let cells = [60.0; 10];
+        let room = 60.0 * 4.0 + TAB_GAP * 3.0; // four tabs
+        assert_eq!(edge_tab_window(&cells, 0, room, 0), (0, 4));
+        // Inside the strip: nothing moves.
+        assert_eq!(edge_tab_window(&cells, 3, room, 0), (0, 4));
+        // One past the last: one step.
+        assert_eq!(edge_tab_window(&cells, 4, room, 0), (1, 5));
+        // Back left inside: stays.
+        assert_eq!(edge_tab_window(&cells, 2, room, 1), (1, 5));
+        // Past the first: one step back.
+        assert_eq!(edge_tab_window(&cells, 0, room, 1), (0, 4));
+        // At the end, the strip stays full.
+        assert_eq!(edge_tab_window(&cells, 9, room, 0), (6, 10));
+        // Everything fits: all shown.
+        assert_eq!(edge_tab_window(&cells[..3], 2, room, 0), (0, 3));
+    }
 }

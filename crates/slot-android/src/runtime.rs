@@ -1679,6 +1679,8 @@ struct Engine {
     organizer_hold: Option<(i32, Instant, String)>,
     /// A held Y / SELECT that already acted: its release is swallowed.
     organizer_hold_fired: Option<i32>,
+    /// The first system tab shown (Cart Studio, RomM): see edge_tab_window.
+    tab_strip_start: std::cell::Cell<usize>,
     /// A held B that already opened the other Shelves.
     shelves_back_fired: bool,
     collection_picker: Option<collection_picker::CollectionPicker>,
@@ -2688,6 +2690,7 @@ impl Engine {
             shelves_back_hold: None,
             organizer_hold: None,
             organizer_hold_fired: None,
+            tab_strip_start: std::cell::Cell::new(0),
             shelves_back_fired: false,
             collection_picker: None,
             collection_edit:None,
