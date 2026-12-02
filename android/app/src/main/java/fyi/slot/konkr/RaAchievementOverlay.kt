@@ -101,7 +101,10 @@ internal class RaAchievementOverlay(
     private val secondary = SlotUi.muted
     private val accent = SlotUi.accent
     private val face: Typeface by lazy { SlotUi.font(activity) }
-    private fun dp(x: Int) = (activity.resources.displayMetrics.density * x + 0.5f).toInt()
+    // Sized in slot.'s own canvas pixels (480 high), like its pills and
+    // menus, not in Android dp: the popup grows with the screen as slot does.
+    private val unit by lazy { SlotUi.canvasScale(activity) }
+    private fun dp(x: Int) = (unit * x + 0.5f).toInt()
 
     // Android 12 clips a one-pixel GradientDrawable stroke at some display
     // densities. Draw this inset outline in the foreground AFTER text/images:
@@ -114,24 +117,16 @@ internal class RaAchievementOverlay(
     private val card = object : LinearLayout(activity) {
         override fun onDrawForeground(canvas: Canvas) {
             super.onDrawForeground(canvas)
-            val inset = outline.strokeWidth / 2 + dp(1)
-            val visibleWidth = clipBounds?.right ?: width
-            if (visibleWidth > dp(4) && height > dp(4)) {
-                canvas.drawRoundRect(
-                    RectF(inset, inset, visibleWidth - inset, height - inset),
-                    dp(4).toFloat(), dp(4).toFloat(), outline
-                )
-            }
+            // slot.'s pills have no outline: the ground alone (beta14).
         }
     }.apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(5), dp(4), dp(7), dp(4))
+        setPadding(dp(6), dp(6), dp(14), dp(6))
         background = GradientDrawable().apply {
-            // 92% opaque: subtly reveal gameplay under the popup, without
-            // fading the achievement badge, text or crisp foreground border.
-            setColor(Color.argb(235, 23, 22, 25))
-            cornerRadius = dp(6).toFloat()
+            // slot.'s in-game pill: the same ground and opacity, fully rounded.
+            setColor(Color.argb(224, 20, 22, 24))
+            cornerRadius = dp(30).toFloat()
         }
         elevation = 0f
         isClickable = false
@@ -148,25 +143,25 @@ internal class RaAchievementOverlay(
         typeface = face
         letterSpacing = .09f
         includeFontPadding = false
-        textSize = 24f
+        setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 22f * unit)
         gravity = Gravity.CENTER
         setTextColor(accent)
         background = GradientDrawable().apply {
             setColor(Color.rgb(47, 43, 40))
-            cornerRadius = dp(3).toFloat()
+            cornerRadius = dp(14).toFloat()
         }
     }
     private val texts = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_VERTICAL
     }
-    private val heading = label(8f, accent).apply { letterSpacing = .05f }
-    private val title = label(11.5f, ink).apply {
+    private val heading = label(11f, accent).apply { letterSpacing = .05f }
+    private val title = label(15f, ink).apply {
         letterSpacing = .05f
         setSingleLine(true)
         ellipsize = android.text.TextUtils.TruncateAt.END
     }
-    private val modeLabel = label(9f, accent).apply {
+    private val modeLabel = label(11f, accent).apply {
         setSingleLine(true)
         visibility = View.GONE
         letterSpacing = .05f
@@ -175,8 +170,8 @@ internal class RaAchievementOverlay(
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
     }
-    private val subtitle = label(9f, secondary).apply { maxLines = 1; letterSpacing = .05f }
-    private val syncMark = label(13f, secondary).apply {
+    private val subtitle = label(12f, secondary).apply { maxLines = 1; letterSpacing = .05f }
+    private val syncMark = label(15f, secondary).apply {
         typeface = Typeface.DEFAULT
         gravity = Gravity.CENTER
         visibility = View.GONE
@@ -192,13 +187,13 @@ internal class RaAchievementOverlay(
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         visibility = View.GONE
-        setPadding(dp(2), dp(2), dp(7), dp(2))
+        setPadding(dp(3), dp(3), dp(10), dp(3))
         background = GradientDrawable().apply {
-            setColor(Color.argb(220, 23, 22, 25))
-            cornerRadius = dp(6).toFloat()
+            setColor(Color.argb(224, 20, 22, 24))
+            cornerRadius = dp(16).toFloat()
         }
     }
-    private val progressText = label(12f, ink)
+    private val progressText = label(13f, ink)
     private val challengeRow = LinearLayout(activity).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.END
@@ -206,11 +201,18 @@ internal class RaAchievementOverlay(
     }
 
     init {
-        card.addView(badge, LinearLayout.LayoutParams(dp(48), dp(48)).apply {
-            rightMargin = dp(7)
+        // The badge's corners follow the pill's round end.
+        badge.outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: android.graphics.Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, dp(14).toFloat())
+            }
+        }
+        badge.clipToOutline = true
+        card.addView(badge, LinearLayout.LayoutParams(dp(46), dp(46)).apply {
+            rightMargin = dp(9)
         })
-        card.addView(badgeFallback, LinearLayout.LayoutParams(dp(48), dp(48)).apply {
-            rightMargin = dp(7)
+        card.addView(badgeFallback, LinearLayout.LayoutParams(dp(46), dp(46)).apply {
+            rightMargin = dp(9)
         })
         texts.addView(heading)
         // WRAP_CONTENT keeps the mode directly after SHORT titles even when
@@ -230,16 +232,17 @@ internal class RaAchievementOverlay(
             rightMargin = dp(10)
             bottomMargin = dp(10)
         })
-        parent.addView(card, FrameLayout.LayoutParams(dp(358), -2, Gravity.TOP or Gravity.START).apply {
-            leftMargin = dp(15)
-            topMargin = dp(14)
+        parent.addView(card, FrameLayout.LayoutParams(dp(340), -2, Gravity.TOP or Gravity.START).apply {
+            leftMargin = dp(12)
+            topMargin = dp(12)
         })
         card.bringToFront()
     }
 
     private fun label(size: Float, colour: Int) = TextView(activity).apply {
         typeface = face
-        textSize = size
+        // Canvas pixels: 15 is the text of slot.'s pills, 12 its task rail's.
+        setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size * unit)
         setTextColor(colour)
         letterSpacing = 0.09f
         includeFontPadding = false
@@ -250,8 +253,8 @@ internal class RaAchievementOverlay(
     private fun indicatorBadge(item: Indicator): FrameLayout {
         val frame = FrameLayout(activity).apply {
             background = GradientDrawable().apply {
-                setColor(Color.argb(220, 23, 22, 25))
-                cornerRadius = dp(4).toFloat()
+                setColor(Color.argb(224, 20, 22, 24))
+                cornerRadius = dp(8).toFloat()
             }
         }
         val fallback = label(13f, accent).apply {
@@ -570,7 +573,7 @@ internal class RaAchievementOverlay(
             subtitle.paint.measureText(subtitle.text.toString()),
             heading.paint.measureText(heading.text.toString())
         )
-        val otherContent = dp(5 + 7 + (if (notice.badge != null || notice.earned) 55 else 0) +
+        val otherContent = dp(6 + 14 + (if (notice.badge != null || notice.earned) 55 else 0) +
             (if (notice.earned || notice.syncSummary) 22 else 0))
         val desired = (textPixels + otherContent).toInt() + dp(4)
         (card.layoutParams as? FrameLayout.LayoutParams)?.let {
@@ -592,8 +595,8 @@ internal class RaAchievementOverlay(
         card.visibility = View.VISIBLE
         card.post {
             if (seq != serial || destroyed) return@post
-            val h = maxOf(card.height, dp(if (hasBadge) 56 else 30))
-            val badgeWidth = minOf(targetWidth, dp(5 + 48 + 7))
+            val h = maxOf(card.height, dp(if (hasBadge) 58 else 30))
+            val badgeWidth = minOf(targetWidth, dp(6 + 46 + 6))
             if (!hasBadge) {
                 // Text-only status/sync notices do not invent a badge.
                 card.translationY = 0f
@@ -632,7 +635,10 @@ internal class RaAchievementOverlay(
     private fun setUnfold(t: Float, badgeWidth: Int, fullWidth: Int, h: Int) {
         val fraction = t.coerceIn(0f, 1f)
         val visible = badgeWidth + ((fullWidth - badgeWidth) * fraction).toInt()
-        card.clipBounds = if (fraction >= 1f) null else Rect(0, 0, visible, h)
+        // The card can grow after the popup starts (its badge arriving, a
+        // longer line): clip to its height now, never the first one measured,
+        // or its bottom is cut off (beta14).
+        card.clipBounds = if (fraction >= 1f) null else Rect(0, 0, visible, maxOf(h, card.height))
         // Mask, rather than scale, the already laid out text. This keeps
         // the font, mode label and badge pixels at their final dimensions.
         val offset = ((fullWidth - badgeWidth) * (1f - fraction) * .12f).toInt()
