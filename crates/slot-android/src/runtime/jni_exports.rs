@@ -1159,6 +1159,19 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeTryShelfToast(
     1
 }
 
+// Collection confirmation can arrive before the first carousel frame
+// after an external dialog. Queue it explicitly instead of falling back
+// to an Android toast at the physical screen bottom.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeQueueCollectionToast(
+    mut env: JNIEnv<'_>, _this: JObject<'_>, text: JString<'_>,
+) {
+    let Ok(value)=env.get_string(&text) else{return;};
+    let words:String=value.to_string_lossy().chars().map(|c|if c.is_control(){' '}else{c}).take(180).collect();
+    if words.trim().is_empty(){return;}
+    *SHELF_TOAST_REQUEST.lock().unwrap_or_else(|e|e.into_inner())=Some((words,false,Instant::now()));
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativePollMessage(
     env: JNIEnv<'_>, _this: JObject<'_>,

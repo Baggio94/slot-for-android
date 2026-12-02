@@ -21,7 +21,7 @@ pub(super) struct PickerFaces {
     new: Face,
     plus: Face,
     empty: Face,
-    legend: [Face;2],
+    legend: [Vec<(slot_gfx::TexId,u32)>;2],
 }
 
 fn ease(t:f32)->f32 { let t=t.clamp(0.0,1.0); 1.0-(1.0-t).powi(3) }
@@ -64,7 +64,10 @@ impl Engine {
             let new=make("NEW COLLECTION");
             let plus=make("+");
             let empty=make("EMPTY");
-            let legend=[make("A  ADD     B  BACK"),make("B  ADD     A  BACK")];
+            let legend=[false,true].map(|swap| [("B","BACK"),("SWAP","CHOOSE"),("A","ADD")].into_iter().map(|(key,label)| {
+                let f=hint_face(crate::controls::menu_keycap(key,swap),label);
+                (self.gpu.create_face(&f),f.w)
+            }).collect());
             self.collection_picker_faces=Some(PickerFaces{title,new,plus,empty,legend});
         }
         self.shelves[self.active].release_hold();
@@ -216,7 +219,7 @@ impl Engine {
             }
         }
         out.push(Draw::Ink(ink));
-        face(out,f.legend[usize::from(self.controls.menu_swap_ab)],w/2.0,h*0.95,w*0.90,20.0,t);
+        super::collection_session::draw_collection_hints(&f.legend[usize::from(self.controls.menu_swap_ab)],t,out);
         out.push(Draw::Ink(None));
     }
 }

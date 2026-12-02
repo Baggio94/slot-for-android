@@ -238,7 +238,7 @@ internal class LibraryOrganizerDialog(
         footerHints=footer
         val footerFrame=android.widget.FrameLayout(activity)
         footerFrame.addView(footer, android.widget.FrameLayout.LayoutParams(-1,-1))
-        footerNotice=label("",12).apply {
+        footerNotice=label("",14).apply {
             gravity=Gravity.CENTER
             isSingleLine=true
             ellipsize=TextUtils.TruncateAt.END
@@ -402,7 +402,6 @@ internal class LibraryOrganizerDialog(
         when (p.kind) {
             "home" -> {
                 add("Collections", all.size.toString()) { open(Page("collections")) }
-                add("Shelf Mode", data.optString("shelf_mode","all").replaceFirstChar { it.uppercase() }) { open(Page("shelf_mode")) }
                 add("Hide Games") { open(Page("all_games")) }
                 add("Hidden Games", hiddenGames.size.toString()) { open(Page("hidden_games")) }
                 add("Hidden Systems", hiddenSystems.size.toString()) { open(Page("hidden_systems")) }
@@ -537,27 +536,25 @@ internal class LibraryOrganizerDialog(
     }
 
     private fun askName(existing: JSONObject?, key: String?) {
-        val input = EditText(activity).apply {
-            isSingleLine = true
-            filters = arrayOf(InputFilter.LengthFilter(32))
+        val prompt=SlotModalDialog(activity,if(existing==null) "NEW COLLECTION" else "RENAME COLLECTION","")
+        val input=prompt.addInput("NAME","Collection name").apply {
+            isSingleLine=true
+            filters=arrayOf(InputFilter.LengthFilter(32))
             setText(existing?.optString("name").orEmpty())
             selectAll()
         }
-        val prompt = AlertDialog.Builder(activity)
-            .setTitle(if (existing == null) "New collection" else "Rename collection")
-            .setView(input).setNegativeButton("Cancel", null)
-            .setPositiveButton("Save") { _, _ ->
-                val name = input.text.toString().trim()
-                if (name.isBlank()) return@setPositiveButton
-                val command = if (existing == null) cmd("create", "id" to UUID.randomUUID().toString(), "name" to name)
-                else cmd("rename", "id" to existing.optString("id"), "name" to name)
-                if (key != null) command.put("key", key)
+        prompt.addButton("SAVE") {
+            val name=input.text.toString().trim()
+            if(name.isBlank()) prompt.setError("Enter a collection name")
+            else {
+                val command=if(existing==null) cmd("create","id" to UUID.randomUUID().toString(),"name" to name)
+                else cmd("rename","id" to existing.optString("id"),"name" to name)
+                if(key!=null) command.put("key",key)
+                prompt.dismiss()
                 read(command)
-            }.create()
-        prompt.setOnShowListener {
-            input.requestFocus()
-            prompt.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+            }
         }
+        prompt.setLegend("B" to "Back","A" to "Select")
         prompt.show()
     }
 }

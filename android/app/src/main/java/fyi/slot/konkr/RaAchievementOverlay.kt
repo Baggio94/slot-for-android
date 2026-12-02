@@ -110,7 +110,7 @@ internal class RaAchievementOverlay(
     }.apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(5), 0, dp(7), 0)
+        setPadding(dp(5), dp(4), dp(7), dp(4))
         background = GradientDrawable().apply {
             // 92% opaque: subtly reveal gameplay under the popup, without
             // fading the achievement badge, text or crisp foreground border.
@@ -140,9 +140,12 @@ internal class RaAchievementOverlay(
             cornerRadius = dp(3).toFloat()
         }
     }
-    private val texts = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-    private val heading = label(8f, accent).apply { letterSpacing = .05f }
-    private val title = label(11f, ink).apply {
+    private val texts = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+    private val heading = label(7.5f, accent).apply { letterSpacing = .05f }
+    private val title = label(10.5f, ink).apply {
         letterSpacing = .05f
         setSingleLine(true)
         ellipsize = android.text.TextUtils.TruncateAt.END
@@ -156,7 +159,7 @@ internal class RaAchievementOverlay(
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
     }
-    private val subtitle = label(8.5f, secondary).apply { maxLines = 1; letterSpacing = .05f }
+    private val subtitle = label(8f, secondary).apply { maxLines = 1; letterSpacing = .05f }
     private val syncMark = label(13f, secondary).apply {
         typeface = Typeface.DEFAULT
         gravity = Gravity.CENTER
@@ -196,12 +199,13 @@ internal class RaAchievementOverlay(
         texts.addView(heading)
         // WRAP_CONTENT keeps the mode directly after SHORT titles even when
         // a long subtitle makes the notification card wider.
-        gameLine.addView(title, LinearLayout.LayoutParams(-2, -2))
+        // Reserve mode width before the weighted title is measured.
+        gameLine.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
         gameLine.addView(modeLabel, LinearLayout.LayoutParams(-2, -2).apply {
-            leftMargin = dp(8)
+            leftMargin = dp(6)
         })
-        texts.addView(gameLine, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(1) })
-        texts.addView(subtitle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(1) })
+        texts.addView(gameLine, LinearLayout.LayoutParams(-1, -2))
+        texts.addView(subtitle, LinearLayout.LayoutParams(-1, -2))
         card.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
         card.addView(syncMark, LinearLayout.LayoutParams(dp(22), dp(38)))
         indicatorLayer.addView(progressRow, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(4) })
@@ -458,10 +462,11 @@ internal class RaAchievementOverlay(
             it.width = desired.coerceIn(minWidth, maxWidth)
             card.layoutParams = it
             val modeWidth = if (modeLabel.visibility == View.VISIBLE)
-                modeLabel.paint.measureText(modeLabel.text.toString()).toInt() + dp(8)
+                kotlin.math.ceil(modeLabel.paint.measureText(modeLabel.text.toString()).toDouble()).toInt() + dp(8)
                 else 0
             // Long titles ellipsize while the ON/OFFLINE MODE label remains
             // fully visible on its own single line.
+            modeLabel.minWidth = (modeWidth - dp(6)).coerceAtLeast(0)
             title.maxWidth = (it.width - otherContent - modeWidth).coerceAtLeast(1)
         }
         card.visibility = View.VISIBLE

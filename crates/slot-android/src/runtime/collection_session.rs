@@ -15,7 +15,9 @@ pub(super) enum EditMode {
 
 pub(super) struct EditFaces {
     title:(String,Face),
-    footer:(String,Face),
+    footer:Vec<(slot_gfx::TexId,u32)>,
+    footer_key:String,
+    footer_pool:Vec<slot_gfx::TexId>,
 }
 fn update_face(gpu:&mut Compositor,slot:&mut (String,Face),text:String) {
     if slot.0==text{return;}
@@ -23,6 +25,19 @@ fn update_face(gpu:&mut Compositor,slot:&mut (String,Face),text:String) {
     gpu.update_face(slot.1.0,&f);
     *slot=(text,(slot.1.0,f.w,f.h));
 }
+pub(super) fn draw_collection_hints(hints:&[(slot_gfx::TexId,u32)],alpha:f32,out:&mut Vec<Draw>) {
+    let gap=18.0;
+    let total=hints.iter().map(|(_,w)|w.saturating_sub(HINT_EDGE) as f32).sum::<f32>()
+        +gap*hints.len().saturating_sub(1) as f32;
+    let scale=((out_w() as f32-24.0)/total.max(1.0)).min(1.0);
+    let mut x=(out_w() as f32-total*scale)/2.0;
+    for &(tex,w) in hints {
+        let h=HINT_H as f32*scale;
+        out.push(Draw::Tex{x,y:427.0+(HINT_H as f32-h)/2.0,w:w as f32*scale,h,tex,alpha});
+        x+=(w.saturating_sub(HINT_EDGE) as f32+gap)*scale;
+    }
+}
+
 fn draw_text(out:&mut Vec<Draw>,face:Face,y:f32) {
     let (tex,w,h)=face;
     let k=(out_w() as f32*0.92/w.max(1) as f32).min(1.0);
@@ -202,19 +217,33 @@ impl Engine {
             return;
         }
         let Some(mode)=self.collection_edit.as_ref()else{return;};
-        let (title,footer): (String, String) = match mode {
-            EditMode::Select{keys,action:None}=>(format!("{} GAMES SELECTED",keys.len()),"A SELECT / UNSELECT    B BACK    START ACTIONS".into()),
-            EditMode::Select{action:Some(a),..}=>(["ADD TO COLLECTION","REMOVE FROM COLLECTION","HIDE GAMES","MOVE GAME"][*a].into(),"LEFT / RIGHT ACTION    A CONFIRM    B BACK".into()),
-            EditMode::Confirm{title,..}=>(title.clone(),"A CONFIRM    B KEEP".into()),
-            EditMode::MoveGame{to,keys,..}=>(format!("MOVE GAME   {} / {}",to+1,keys.len()),"LEFT / RIGHT MOVE    A DROP    B CANCEL".into()),
-            EditMode::MoveCollection{to,ids,..}=>(format!("MOVE COLLECTION   {} / {}",to+1,ids.len()),"LEFT / RIGHT MOVE    A DROP    B CANCEL".into()),
+        let (title,legend): (String,&[(&str,&str)]) = match mode {
+            EditMode::Select{keys,action:None}=>(format!("{} GAMES SELECTED",keys.len()),&[("B","BACK"),("A","SELECT"),("START","ACTIONS")]),
+            EditMode::Select{action:Some(a),..}=>(["ADD TO COLLECTION","REMOVE FROM COLLECTION","HIDE GAMES","MOVE GAME"][*a].into(),&[("B","BACK"),("SWAP","CHANGE"),("A","CONFIRM")]),
+            EditMode::Confirm{title,..}=>(title.clone(),&[("B","KEEP"),("A","CONFIRM")]),
+            EditMode::MoveGame{to,keys,..}=>(format!("MOVE GAME   {} / {}",to+1,keys.len()),&[("B","CANCEL"),("SWAP","MOVE"),("A","DROP")]),
+            EditMode::MoveCollection{to,ids,..}=>(format!("MOVE COLLECTION   {} / {}",to+1,ids.len()),&[("B","CANCEL"),("SWAP","MOVE"),("A","DROP")]),
         };
-        let footer=if self.controls.menu_swap_ab {footer.replace("A ","@ ").replace("B ","A ").replace("@ ","B ")}else{footer};
+        let swap=self.controls.menu_swap_ab;
+        let footer_key=format!("{swap}:{legend:?}");
+        if self.collection_edit_faces.is_none(){
+            let f=quick_value_face(&title,true);
+            let tex=self.gpu.create_face(&f);
+            self.collection_edit_faces=Some(EditFaces{title:(title.clone(),(tex,f.w,f.h)),footer:Vec::new(),footer_key:String::new(),footer_pool:Vec::new()});
+        }
         if let Some(f)=self.collection_edit_faces.as_mut(){
-            update_face(&mut self.gpu,&mut f.title,title);update_face(&mut self.gpu,&mut f.footer,footer);
-        }else{
-            let mut make=|text:String|{let f=quick_value_face(&text,true);let tex=self.gpu.create_face(&f);(text,(tex,f.w,f.h))};
-            self.collection_edit_faces=Some(EditFaces{title:make(title),footer:make(footer)});
+            update_face(&mut self.gpu,&mut f.title,title);
+            if f.footer_key!=footer_key {
+                f.footer.clear();
+                for (i,&(key,label)) in legend.iter().enumerate() {
+                    let face=hint_face(crate::controls::menu_keycap(key,swap),label);
+                    let tex=if let Some(&tex)=f.footer_pool.get(i) {
+                        self.gpu.update_face(tex,&face);tex
+                    }else{let tex=self.gpu.create_face(&face);f.footer_pool.push(tex);tex};
+                    f.footer.push((tex,face.w));
+                }
+                f.footer_key=footer_key;
+            }
         }
     }
     pub(super) fn collection_edit_turns(&self)->Vec<(usize,f32)> {
@@ -256,7 +285,7 @@ impl Engine {
         out.push(Draw::Rect{x:0.0,y:h*0.89,w,h:h*0.11,colour:ground});
         out.push(Draw::Ink(menu_style::ink_map()));
         draw_text(out,f.title.1,h*0.07);
-        draw_text(out,f.footer.1,h*0.945);
+        draw_collection_hints(&f.footer,1.0,out);
         out.push(Draw::Ink(None));
     }
 }

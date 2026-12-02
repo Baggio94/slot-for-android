@@ -174,7 +174,7 @@ fn draw_glyph(c: &mut Canvas, glyph: FeedbackGlyph, cx: f32, colour: [u8; 3]) {
 pub fn feedback_pill_face(words: &str, max_w: u32, height: u32, tone: FeedbackTone, glyph: FeedbackGlyph) -> UndoFace {
     let Some(font) = text::label_font() else { return Canvas::new(1, height).into_undo() };
     let max_w = max_w.max(44);
-    let size = if tone == FeedbackTone::Game { 16.0 } else { 12.0 };
+    let size = if tone == FeedbackTone::Game { 16.0 } else { 14.0 };
     let layout = text::fit(font, words, (max_w - 32) as f32, 1, size, 10.0);
     let words_w = layout.lines.first().map_or(0.0, |line|
         text::line_width(font, line, layout.px, layout.tracking)).ceil() as u32 + 2;

@@ -504,7 +504,7 @@ pub fn draw_slot_title_scrolled(title: Printed, alpha: f32, shift: f32, out: &mu
 /// Original Slot v1.7 title overlay: 32px high and eight pixels above
 /// the shelf platform text, with the same centred slot-mouth origin.
 pub fn shelf_feedback_y(height: f32) -> f32 {
-    SLOT_NAME_Y + HINT_H as f32 - (crate::plate::TITLE_LINE_H as f32 + height) / 2.0
+    SLOT_NAME_Y + (HINT_H as f32 - height) / 2.0
 }
 
 /// Fit the feedback to the actual gap between the cartridge foot and the

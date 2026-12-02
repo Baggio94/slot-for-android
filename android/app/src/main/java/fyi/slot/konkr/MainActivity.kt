@@ -213,38 +213,34 @@ class MainActivity : Activity() {
                     if (result.optBoolean("sharedChanged")) slotFolder.sync(pull = false)
                     val notice = if (result.has("data") && !result.has("error")) message
                         else result.optString("error","Couldn't save collection.")
-                    SlotToast.makeText(this, notice, Toast.LENGTH_SHORT).show()
+                    nativeQueueCollectionToast(notice)
+                    wakeCarouselFor(8500L)
                 }
             }
         }, "slot-collection-edit").start()
     }
 
     private fun nameNativeCollection(keys: JSONArray) {
-        val input = EditText(this).apply {
-            isSingleLine = true
-            filters = arrayOf(android.text.InputFilter.LengthFilter(32))
-        }
-        var submitted = false
-        val dialog = android.app.AlertDialog.Builder(this).setTitle("New collection")
-            .setView(input).setNegativeButton("Cancel",null)
-            .setPositiveButton("Save",null).create()
-        dialog.setOnDismissListener {
+        var submitted=false
+        val prompt=SlotModalDialog(this,"NEW COLLECTION","") {
             if (!submitted && !isDestroyed) {nativeExternalReturn();wakeCarouselRender()}
         }
-        dialog.setOnShowListener {
-            input.requestFocus()
-            dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
-            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val name=input.text.toString().trim()
-                if (name.isEmpty()) {input.error="Enter a collection name";return@setOnClickListener}
+        val input=prompt.addInput("NAME","Collection name").apply {
+            isSingleLine=true
+            filters=arrayOf(android.text.InputFilter.LengthFilter(32))
+        }
+        prompt.addButton("SAVE") {
+            val name=input.text.toString().trim()
+            if(name.isEmpty()) prompt.setError("Enter a collection name")
+            else {
                 submitted=true
-                dialog.dismiss()
+                prompt.dismiss()
                 applyNativeCollection(JSONObject().put("action","create")
-                    .put("id",java.util.UUID.randomUUID().toString()).put("name",name).put("keys",keys),
-                    "Added to " + name)
+                    .put("id",java.util.UUID.randomUUID().toString()).put("name",name).put("keys",keys),"Added to $name")
             }
         }
-        dialog.show()
+        prompt.setLegend("B" to "Back","A" to "Select")
+        prompt.show()
     }
 
     external fun nativeConfigure(dataDir: String, libraryDir: String,
@@ -287,6 +283,7 @@ class MainActivity : Activity() {
     external fun nativeReadAudioInto(samples: ShortArray): Int
     external fun nativePollMessage(): String?
     private external fun nativeTryShelfToast(text: String, long: Boolean): Boolean
+    private external fun nativeQueueCollectionToast(text: String)
     external fun nativePollRaNotice(): String?
     external fun nativePollRaIndicators(): String?
     external fun nativeRaSurfaceVisible(): Boolean

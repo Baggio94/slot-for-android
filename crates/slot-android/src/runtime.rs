@@ -9167,7 +9167,7 @@ impl Engine {
             // A request accepted just before opening a menu may wait briefly
             // for the carousel. Never replay it long after its action.
             if let Ok(mut pending) = SHELF_TOAST_REQUEST.try_lock() {
-                if pending.as_ref().is_some_and(|(_, _, at)| at.elapsed() >= Duration::from_secs(2)) {
+                if pending.as_ref().is_some_and(|(_, _, at)| at.elapsed() >= Duration::from_secs(8)) {
                     *pending = None;
                 }
             }
@@ -9175,7 +9175,7 @@ impl Engine {
         }
         let pending = SHELF_TOAST_REQUEST.try_lock().ok().and_then(|mut request| request.take());
         if let Some((words, long, at)) = pending {
-            if at.elapsed() < Duration::from_secs(2)
+            if at.elapsed() < Duration::from_secs(8)
                 && !self.shelf_toast.as_ref().is_some_and(|(old, _, _)| *old == words) {
                 self.shelf_toast = Some((words, long, Instant::now()));
             }
@@ -9194,7 +9194,7 @@ impl Engine {
         let key = format!("{words}|{long}|{light}|{max_w}");
         if key != self.shelf_toast_key || self.shelf_toast_face.is_none() {
             let glyph = if *long { slot_ui::FeedbackGlyph::Warning } else { slot_ui::FeedbackGlyph::Info };
-            let face = slot_ui::feedback_pill_face(words, max_w, 17, tone, glyph);
+            let face = slot_ui::feedback_pill_face(words, max_w, 22, tone, glyph);
             let tex = match self.shelf_toast_face {
                 Some((tex, _, _)) => { self.gpu.update_face(tex, &face); tex }
                 None => self.gpu.create_face(&face),
@@ -9202,21 +9202,12 @@ impl Engine {
             self.shelf_toast_face = Some((tex, face.w, face.h));
             self.shelf_toast_key = key;
         }
-        let draw = self.shelf_toast_face.filter(|_| opacity > 0.0).and_then(|(tex, w, h)| {
-            let (w,h)=(w as f32,h as f32);
-            let (y,draw_h)=if menu {(self.legend_y()+(HINT_H as f32-h)/2.0,h)}
-                else if self.picker.is_some() {(386.0+(HINT_H as f32-h)/2.0,h)}
-                else {
-                    let left=(out_w() as f32-w)/2.0;
-                    let foot=self.shelves[self.active].transition_poses().into_iter()
-                        .filter(|(_,_,[x,_,cw,_])| *x < left+w && *x+*cw>left)
-                        .map(|(_,_,[_,y,_,ch])|y+ch).fold(0.0f32,f32::max);
-                    if foot>0.0 {slot_ui::shelf_feedback_gap(foot,h)}
-                    else {(slot_ui::shelf_feedback_y(h),h)}
-                };
-            if draw_h<=0.0 {return None;}
-            let draw_w=w*(draw_h/h).min(1.0);
-            Some(Draw::Tex{x:(out_w() as f32-draw_w)/2.0,y,w:draw_w,h:draw_h,tex,alpha:opacity})
+        let draw = self.shelf_toast_face.filter(|_| opacity > 0.0).map(|(tex,w,h)| Draw::Tex {
+            x:(out_w() as f32-w as f32)/2.0,
+            y:if menu {self.legend_y()+(HINT_H as f32-h as f32)/2.0}
+                else if self.picker.is_some() {386.0+(HINT_H as f32-h as f32)/2.0}
+                else {slot_ui::shelf_feedback_y(h as f32)},
+            w:w as f32,h:h as f32,tex,alpha:opacity,
         });
         (if menu {1.0}else{title}, draw)
     }
