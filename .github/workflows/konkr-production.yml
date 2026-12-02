@@ -95,7 +95,9 @@ jobs:
           echo "VERSION_NAME=$name" >> "$GITHUB_ENV"
           echo "slot. $name ($code)"
       - name: Export cartridge material checks
-        run: cargo run --locked -p slot-ui --example material_preview -- "$RUNNER_TEMP/material-preview" 1.3333333
+        run: |
+          cargo run --locked -p slot-ui --example material_preview -- "$RUNNER_TEMP/material-preview" 1.3333333
+          cargo run --locked -p slot-ui --example feedback_preview -- "$RUNNER_TEMP/material-preview/feedback" 1.3333333
       - uses: actions/upload-artifact@v6
         with:
           name: slot-for-android-${{ env.VERSION_NAME }}-material-previews

@@ -590,6 +590,9 @@ internal class RaAchievementOverlay(
         val hasBadge = notice.badge != null || notice.earned
         val targetWidth = card.layoutParams.width
         cancelPopupMotion()
+        // Views added to the frame since (dialogs, other overlays) would sit
+        // over the popup and hide it: put it back on top each time (beta15).
+        card.bringToFront()
         card.alpha = 1f
         card.translationY = -dp(100).toFloat()
         card.visibility = View.VISIBLE

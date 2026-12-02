@@ -47,11 +47,13 @@ impl Engine {
         self.open_collection_picker_many(uri,vec![key],false);
     }
     pub(super) fn open_collection_picker_many(&mut self,uri:String,keys:Vec<String>,multi:bool) {
+        let full=self.organization.collections.len()>=crate::organizer::MAX_COLLECTIONS;
         let choices=edit::choices(self.organization.visible_collections()
-            .map(|c|(c.id.as_str(),&c.games)),&keys,
-            self.organization.collections.len()<crate::organizer::MAX_COLLECTIONS);
+            .map(|c|(c.id.as_str(),&c.games)),&keys,!full);
+        // At the limit there is no NEW COLLECTION: say why, once.
+        if full {set_message(limit_text());}
         if choices.is_empty() {
-            set_message("No available collections".into());
+            if !full {set_message("No available collections".into());}
             return;
         }
         let at=edit::opening_pick(&choices,self.last_collection_target.as_deref());
@@ -246,4 +248,9 @@ mod tests {
         assert_eq!(row.iter().map(|c|c.0).collect::<Vec<_>>(),vec![4,0,1]);
         assert_eq!(row[1].1,240.0);
     }
+}
+
+/// What the player reads at the 12th collection.
+pub(super) fn limit_text()->String {
+    format!("{} collections already. Remove one to make another.",crate::organizer::MAX_COLLECTIONS)
 }
