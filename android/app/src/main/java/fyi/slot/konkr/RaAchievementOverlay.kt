@@ -491,6 +491,14 @@ internal class RaAchievementOverlay(
             SystemClock.elapsedRealtime() - deferredAt >= 1800L) {
             val count = deferredCount
             deferredCount = 0
+            val main = activity as? MainActivity
+            if (main != null && !main.nativeIsPlaying()) {
+                // Off the game: the task pill by the battery, as the
+                // library's own confirmations (beta16.1); in game it stays
+                // the plain line at the top left.
+                TaskPill.confirm(if (count == 1) "1 ACHIEVEMENT SYNCED" else "$count ACHIEVEMENTS SYNCED", repeat = true)
+                return
+            }
             push(Notice(if (count == 1) "Achievement synced" else "$count achievements synced",
                 "", false, null, syncSummary = true, syncedCount = count))
         }

@@ -1304,6 +1304,7 @@ class MainActivity : Activity() {
             nativeLinkNetworkError("Couldn't search for other consoles on this Wi-Fi.")
         }
     }
+    @Volatile private var raNetworkValidated = false
     private val raConnectivityCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             // Signals only that a network appeared. Rust still verifies RA HTTPS.
@@ -1317,6 +1318,11 @@ class MainActivity : Activity() {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
             if (!isDestroyed) {
                 val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                // onAvailable comes before the network works: the unlocks
+                // tried then failed and waited minutes. Send them again as
+                // soon as Android says it works (beta16.1).
+                if (validated && !raNetworkValidated) nativeRaNetworkAvailable()
+                raNetworkValidated = validated
                 if (validated) startRaSmartCache()
                 // Android repeats this callback (signal, link speed...): a
                 // label pass only when the network has just been validated,
@@ -1328,6 +1334,7 @@ class MainActivity : Activity() {
         }
         override fun onLost(network: Network) {
             labelsNetworkValidated = false
+            raNetworkValidated = false
             if (!isDestroyed) refreshRaConnectivityOnScreen()
         }
     }
