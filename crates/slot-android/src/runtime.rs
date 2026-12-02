@@ -4907,6 +4907,9 @@ impl Engine {
                 // Preserve the final video texture for the original 160ms CRT
                 // power-off before the mechanical 450ms cartridge ejection.
                 if self.game.is_some() {
+                    // The game's start notice leaves now, not once Android
+                    // sees the shelf again: it reappeared there (beta16.1).
+                    self.ra_popup.dismiss_launch();
                     self.exiting_screen = true;
                     crate::frame_watch::eject_started(eject_save_took);
                     self.eject_hold_remaining = EJECT_HOLD_S;

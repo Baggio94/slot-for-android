@@ -112,13 +112,18 @@ impl Popups {
                         if self.acked.len() > 256 { self.acked.pop_front(); }
                     }
                 }
-                PopupMsg::DismissLaunch => {
-                    self.queue.retain(|n| n.online.is_none());
-                    if let Some(now) = self.now.as_mut().filter(|s| s.notice.online.is_some() && s.ending.is_none()) {
-                        now.ending = Some(Instant::now());
-                    }
-                }
+                PopupMsg::DismissLaunch => self.dismiss_launch(),
             }
+        }
+    }
+
+    /// The game is going: its start notice leaves (queued or showing);
+    /// unlocks stay, as RetroArch keeps them.
+    pub(super) fn dismiss_launch(&mut self) {
+        self.take();
+        self.queue.retain(|n| n.online.is_none());
+        if let Some(now) = self.now.as_mut().filter(|s| s.notice.online.is_some() && s.ending.is_none()) {
+            now.ending = Some(Instant::now());
         }
     }
 
