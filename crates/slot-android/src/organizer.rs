@@ -84,6 +84,9 @@ fn effective(shared: &Data, local: &Data, scopes: &Scopes) -> Data {
     result
 }
 
+/// Where each category is kept now (Library Preferences).
+pub fn scopes(root: &Path) -> Scopes { read(root, SCOPES).unwrap_or_default() }
+
 pub fn load(root: Option<&Path>) -> Data {
     let Some(root) = root else { return Data::default() };
     // A corrupt scope file does not prevent boot. Mutations below, however,

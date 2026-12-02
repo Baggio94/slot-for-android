@@ -1,0 +1,305 @@
+//! Collections & Visibility as slot.'s own pages (beta15), drawn like the
+//! Controls pages. Every change still goes through the organizer worker
+//! (`native_edit`); only the name entry (Android's keyboard) and the long,
+//! searchable game lists stay Android pages.
+use super::*;
+use serde_json::{json, Value};
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum OrgPage {
+    Home,
+    Collections,
+    Collection(String),
+    Wallpaper(String),
+    HiddenSystems,
+    HiddenCollections,
+    Prefs,
+    /// A system's tile on Shelves (X).
+    System(String),
+    /// A change that asks first (delete, storage switch).
+    Confirm { title: String, text: String, button: &'static str, command: Value, notice: String },
+}
+
+#[derive(Clone, Debug)]
+enum Act {
+    Open(OrgPage),
+    /// One of Android's pages: the long game lists, searchable.
+    Android(Value),
+    /// The worker applies it; `notice` says it is done.
+    Command(Value, String),
+    /// Android's keyboard for a name: a new collection (None) or a rename.
+    Name(Option<(String, String)>),
+    /// Go to the collection's own shelf.
+    Shelf(usize),
+    Back,
+    Nothing,
+}
+
+pub(super) struct OrgRow { pub label: String, pub value: String, pub lit: bool, act: Act }
+
+fn row(label: impl Into<String>, value: impl Into<String>, act: Act) -> OrgRow {
+    OrgRow { label: label.into(), value: value.into(), lit: true, act }
+}
+
+fn count(n: usize) -> String { n.to_string() }
+fn games(n: usize) -> String { if n == 1 { "1 game".into() } else { format!("{n} games") } }
+
+const CATEGORIES: [(&str, &str); 4] = [
+    ("collections", "Collections"), ("hidden_games", "Hidden Games"),
+    ("hidden_systems", "Hidden Systems"), ("hidden_collections", "Hidden Collections"),
+];
+
+impl Engine {
+    fn org_root() -> Option<std::path::PathBuf> {
+        PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(root, _)| root.clone())
+    }
+
+    /// Open Collections & Visibility at `page`; B on its first page goes
+    /// back to `from`.
+    pub(super) fn open_organizer_page(&mut self, page: OrgPage, from: ShelfOverlay) {
+        self.org_stack.clear();
+        self.org_return = from;
+        self.org_page = page;
+        self.org_refresh();
+        self.overlay = ShelfOverlay::Organizer { row: 0 };
+        self.menu_opened = Instant::now();
+    }
+
+    /// What some pages read from disk, once on opening them and after a
+    /// change: the storage of each category and the wallpaper files.
+    pub(super) fn org_refresh(&mut self) {
+        let Some(root) = Self::org_root() else { return };
+        match self.org_page {
+            OrgPage::Prefs => self.org_scopes = Some(crate::organizer::scopes(&root)),
+            OrgPage::Wallpaper(_) => self.org_wallpapers = crate::wallpaper::list(&root),
+            _ => {}
+        }
+    }
+
+    fn org_go(&mut self, page: OrgPage) {
+        let row = match self.overlay { ShelfOverlay::Organizer { row } => row, _ => 0 };
+        self.org_stack.push((std::mem::replace(&mut self.org_page, page), row));
+        self.org_refresh();
+        self.overlay = ShelfOverlay::Organizer { row: 0 };
+    }
+
+    fn org_back(&mut self) {
+        match self.org_stack.pop() {
+            Some((page, row)) => {
+                self.org_page = page;
+                self.org_refresh();
+                self.overlay = ShelfOverlay::Organizer { row };
+            }
+            None => self.overlay = self.org_return,
+        }
+    }
+
+    fn org_collection(&self, id: &str) -> Option<&crate::organizer::Collection> {
+        self.organization.collections.iter().find(|c| c.id == id)
+    }
+
+    pub(super) fn org_heading(&self) -> String {
+        match &self.org_page {
+            OrgPage::Home => "COLLECTIONS & VISIBILITY".into(),
+            OrgPage::Collections => "COLLECTIONS".into(),
+            OrgPage::Collection(id) => self.org_collection(id).map_or("COLLECTION".into(), |c| c.name.to_uppercase()),
+            OrgPage::Wallpaper(_) => "COLLECTION WALLPAPER".into(),
+            OrgPage::HiddenSystems => "HIDDEN SYSTEMS".into(),
+            OrgPage::HiddenCollections => "HIDDEN COLLECTIONS".into(),
+            OrgPage::Prefs => "LIBRARY PREFERENCES".into(),
+            OrgPage::System(key) => Platform::parse(key).map_or("SYSTEM".into(), |p| p.name().to_uppercase()),
+            OrgPage::Confirm { title, .. } => title.clone(),
+        }
+    }
+
+    pub(super) fn org_rows(&self) -> Vec<OrgRow> {
+        let o = &self.organization;
+        let mut out = Vec::new();
+        match &self.org_page {
+            OrgPage::Home => {
+                out.push(row("Collections", count(o.collections.len()), Act::Open(OrgPage::Collections)));
+                out.push(row("Hide Games", "", Act::Android(json!({"page":"all_games"}))));
+                out.push(row("Hidden Games", count(o.hidden_games.len()), Act::Android(json!({"page":"hidden_games"}))));
+                out.push(row("Hidden Systems", count(o.hidden_systems.len()), Act::Open(OrgPage::HiddenSystems)));
+                out.push(row("Hidden Collections", count(o.hidden_collections.len()), Act::Open(OrgPage::HiddenCollections)));
+                out.push(row("Library Preferences", "", Act::Open(OrgPage::Prefs)));
+            }
+            OrgPage::Collections => {
+                if o.collections.len() < crate::organizer::MAX_COLLECTIONS {
+                    out.push(row("New Collection", "+", Act::Name(None)));
+                } else {
+                    let mut full = row(super::collection_picker::limit_text(), "", Act::Nothing);
+                    full.lit = false;
+                    out.push(full);
+                }
+                for c in &o.collections {
+                    let value = if o.hidden_collections.contains(&c.id) { "Hidden".into() } else { games(c.games.len()) };
+                    out.push(row(c.name.clone(), value, Act::Open(OrgPage::Collection(c.id.clone()))));
+                }
+            }
+            OrgPage::Collection(id) => if let Some(c) = self.org_collection(id) {
+                let hidden = o.hidden_collections.contains(id);
+                let rack = COLLECTION_BASE + c.slot;
+                if !hidden && self.shelves.get(rack).is_some_and(|s| !s.carts.is_empty()) {
+                    out.push(row("Go to Shelf", "", Act::Shelf(rack)));
+                }
+                out.push(row("Games", count(c.games.len()), Act::Android(json!({"page":"add_games","id":id}))));
+                out.push(row("Rename", "", Act::Name(Some((id.clone(), c.name.clone())))));
+                out.push(row("Sort", if c.game_order.is_some() { "Custom Order" } else { "Alphabetical" },
+                    if c.game_order.is_some() {
+                        Act::Command(json!({"action":"alphabetical","id":id}), "Sorted alphabetically".into())
+                    } else { Act::Nothing }));
+                out.push(row("Wallpaper", wallpaper_name(c.wallpaper.as_ref()), Act::Open(OrgPage::Wallpaper(id.clone()))));
+                out.push(row("Move Earlier", "", Act::Command(json!({"action":"move","id":id,"direction":-1}), "Collection order saved".into())));
+                out.push(row("Move Later", "", Act::Command(json!({"action":"move","id":id,"direction":1}), "Collection order saved".into())));
+                out.push(row(if hidden { "Show Collection" } else { "Hide Collection" }, "",
+                    Act::Command(json!({"action":"hide_collection","id":id,"enabled":!hidden}),
+                        if hidden { format!("{} shown", c.name) } else { format!("{} hidden", c.name) })));
+                out.push(row("Delete Collection", "", Act::Open(OrgPage::Confirm {
+                    title: "DELETE COLLECTION".into(),
+                    text: "Only the collection goes. Games, saves and artwork stay.".into(),
+                    button: "Delete",
+                    command: json!({"action":"delete","id":id}),
+                    notice: format!("{} deleted", c.name),
+                })));
+            },
+            OrgPage::Wallpaper(id) => {
+                let current = self.org_collection(id).and_then(|c| c.wallpaper.clone());
+                use crate::settings::WallpaperPick as W;
+                let mut pick = |label: String, mode: &str, file: Option<&str>, on: bool| {
+                    let mut command = json!({"action":"wallpaper","id":id,"mode":mode});
+                    if let Some(file) = file { command["file"] = json!(file); }
+                    out.push(row(label, if on { "Selected" } else { "" }, Act::Command(command, "Wallpaper saved".into())));
+                };
+                pick("General".into(), "general", None, current.is_none());
+                pick("None".into(), "none", None, current == Some(W::None));
+                pick("slot.".into(), "slot", None, current == Some(W::Slot));
+                for file in &self.org_wallpapers {
+                    pick(file.clone(), "file", Some(file), current == Some(W::File(file.clone())));
+                }
+            }
+            OrgPage::HiddenSystems => for p in Platform::ALL {
+                let key = p.dir_name().to_ascii_lowercase();
+                let hidden = o.hidden_systems.contains(&key);
+                out.push(row(p.name(), if hidden { "Hidden" } else { "Visible" },
+                    Act::Command(json!({"action":"hide_system","key":key,"enabled":!hidden}),
+                        if hidden { format!("{} shown", p.name()) } else { format!("{} hidden", p.name()) })));
+            },
+            OrgPage::HiddenCollections => for id in &o.hidden_collections {
+                let name = self.org_collection(id).map_or("Unavailable collection".to_owned(), |c| c.name.clone());
+                out.push(row(name.clone(), "Show",
+                    Act::Command(json!({"action":"hide_collection","id":id,"enabled":false}), format!("{name} shown"))));
+            },
+            OrgPage::Prefs => if let Some(scopes) = &self.org_scopes {
+                for (category, name) in CATEGORIES {
+                    let shared = match category {
+                        "collections" => scopes.collections, "hidden_games" => scopes.hidden_games,
+                        "hidden_systems" => scopes.hidden_systems, _ => scopes.hidden_collections,
+                    };
+                    let (now, other) = if shared { ("Shared", "This Handheld") } else { ("This Handheld", "Shared") };
+                    out.push(row(name, now, Act::Open(OrgPage::Confirm {
+                        title: "CHANGE STORAGE".into(),
+                        text: format!("{name}: switch to {other}? Both sets are kept. Nothing is copied or deleted."),
+                        button: "Switch",
+                        command: json!({"action":"scope","category":category,"enabled":!shared}),
+                        notice: "Preference saved".into(),
+                    })));
+                }
+            },
+            OrgPage::System(key) => {
+                let hidden = o.hidden_systems.contains(key);
+                let name = Platform::parse(key).map_or("System", |p| p.name());
+                out.push(row(if hidden { "Show System" } else { "Hide System" }, if hidden { "Hidden" } else { "Visible" },
+                    Act::Command(json!({"action":"hide_system","key":key,"enabled":!hidden}),
+                        if hidden { format!("{name} shown") } else { format!("{name} hidden") })));
+                out.push(row("Manage Library", "", Act::Open(OrgPage::Home)));
+            }
+            OrgPage::Confirm { text, button, command, notice, .. } => {
+                let mut note = row(text.clone(), "", Act::Nothing);
+                note.lit = false;
+                out.push(note);
+                out.push(row("Cancel", "", Act::Back));
+                out.push(row(*button, "", Act::Command(command.clone(), notice.clone())));
+            }
+        }
+        if out.is_empty() {
+            let mut empty = row("Nothing here", "", Act::Nothing);
+            empty.lit = false;
+            out.push(empty);
+        }
+        out
+    }
+
+    pub(super) fn organizer_lines(&self, row: usize) -> (String, Vec<(String, String, bool)>, usize, Vec<(&'static str, &'static str)>) {
+        let rows = self.org_rows();
+        let row = row.min(rows.len().saturating_sub(1));
+        let actionable = rows.get(row).is_some_and(|r| !matches!(r.act, Act::Nothing));
+        let mut hints = Vec::new();
+        if actionable { hints.push(("A", "Select")); }
+        hints.push(("B", "Back"));
+        (self.org_heading(), rows.into_iter().map(|r| (r.label, r.value, r.lit)).collect(), row, hints)
+    }
+
+    pub(super) fn organizer_key(&mut self, code: i32) {
+        let ShelfOverlay::Organizer { row } = self.overlay else { return };
+        let rows = self.org_rows();
+        match code {
+            19 | 20 | 102 | 103 | 104 | 105 => {
+                let code = match code { 104 => 102, 105 => 103, c => c };
+                self.overlay = ShelfOverlay::Organizer { row: move_menu_row(row, code, rows.len(), self.menu_repeat_dispatch) };
+            }
+            96 => if let Some(r) = rows.into_iter().nth(row) {
+                match r.act {
+                    Act::Open(page) => self.org_go(page),
+                    Act::Android(target) => self.open_organizer(target),
+                    Act::Command(command, notice) => {
+                        let confirming = matches!(self.org_page, OrgPage::Confirm { .. });
+                        let deleted = command.get("action").and_then(Value::as_str) == Some("delete");
+                        self.open_organizer(json!({"page":"native_edit","command":command,"notice":notice}));
+                        // A confirmed change returns to its page; a deleted
+                        // collection's page is gone too.
+                        if confirming { self.org_back(); }
+                        if deleted { self.org_back(); }
+                    }
+                    Act::Name(None) => self.open_organizer(json!({"page":"native_new","keys":[]})),
+                    Act::Name(Some((id, name))) => self.open_organizer(json!({"page":"native_rename","id":id,"name":name})),
+                    Act::Shelf(rack) => {
+                        self.overlay = ShelfOverlay::None;
+                        self.active = rack;
+                        self.platform_shown_at = Some(Instant::now());
+                    }
+                    Act::Back => self.org_back(),
+                    Act::Nothing => {}
+                }
+            },
+            97 => self.org_back(),
+            108 => self.overlay = ShelfOverlay::None,
+            _ => {}
+        }
+    }
+}
+
+fn wallpaper_name(pick: Option<&crate::settings::WallpaperPick>) -> String {
+    use crate::settings::WallpaperPick as W;
+    match pick {
+        None => "General".into(),
+        Some(W::None) => "None".into(),
+        Some(W::Slot) => "slot.".into(),
+        Some(W::File(file)) => file.trim_end_matches(".png").trim_end_matches(".PNG").to_owned(),
+        Some(_) => "General".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn wallpaper_names_read_as_in_the_menu() {
+        use crate::settings::WallpaperPick as W;
+        assert_eq!(wallpaper_name(None), "General");
+        assert_eq!(wallpaper_name(Some(&W::None)), "None");
+        assert_eq!(wallpaper_name(Some(&W::File("Pokemon.png".into()))), "Pokemon");
+        assert_eq!(games(1), "1 game");
+        assert_eq!(games(3), "3 games");
+    }
+}

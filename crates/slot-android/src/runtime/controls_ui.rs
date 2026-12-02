@@ -851,6 +851,11 @@ impl Engine {
                 };
                 Some(("HOTKEYS".to_owned(), lines, row, hints))
             }
+            ShelfOverlay::Organizer { row } => {
+                let (heading, rows, row, hints) = self.organizer_lines(row);
+                let lines = rows.into_iter().map(|(label, value, lit)| dim(line(&label, value, false), lit)).collect();
+                Some((heading, lines, row, hints))
+            }
             ShelfOverlay::Cheats { row } => {
                 use super::cheats_ui::{short_name, CheatRow};
                 let rows = self.cheat_rows();
@@ -982,6 +987,7 @@ impl Engine {
             ShelfOverlay::LayoutPorts { row, .. } => Some((21, row, rows)),
             ShelfOverlay::LayoutPort { port, row, .. } if rows > 0 => Some((22 + port as u8, row, rows)),
             ShelfOverlay::Cheats { row } if rows > 0 => Some((26, row, rows)),
+            ShelfOverlay::Organizer { row } if rows > 0 => Some((27, row, rows)),
             _ => None,
         }
     }

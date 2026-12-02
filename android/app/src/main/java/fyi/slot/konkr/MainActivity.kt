@@ -181,6 +181,8 @@ class MainActivity : Activity() {
                     return
                 }
                 "native_new" -> { nameNativeCollection(target.getJSONArray("keys")); return }
+                // Collections & Visibility (native, beta15): only the name needs Android's keyboard.
+                "native_rename" -> { nameNativeCollection(JSONArray(), target.getString("id"), target.optString("name")); return }
                 "native_edit" -> { applyNativeCollection(target.getJSONObject("command"),target.getString("notice")); return }
             }
             LibraryOrganizerDialog(this, target, { nativeOrganizerRequest(it) }) { changed, shared ->
@@ -220,14 +222,15 @@ class MainActivity : Activity() {
         }, "slot-collection-edit").start()
     }
 
-    private fun nameNativeCollection(keys: JSONArray) {
+    private fun nameNativeCollection(keys: JSONArray, renameId: String? = null, oldName: String = "") {
         var submitted=false
-        val prompt=SlotModalDialog(this,"NEW COLLECTION","") {
+        val prompt=SlotModalDialog(this,if (renameId == null) "NEW COLLECTION" else "RENAME COLLECTION","") {
             if (!submitted && !isDestroyed) {nativeExternalReturn();wakeCarouselRender()}
         }
         val input=prompt.addInput("NAME","Collection name").apply {
             isSingleLine=true
             filters=arrayOf(android.text.InputFilter.LengthFilter(32))
+            if (oldName.isNotEmpty()) { setText(oldName); selectAll() }
         }
         prompt.addButton("SAVE") {
             val name=input.text.toString().trim()
@@ -235,8 +238,11 @@ class MainActivity : Activity() {
             else {
                 submitted=true
                 prompt.dismiss()
-                applyNativeCollection(JSONObject().put("action","create")
-                    .put("id",java.util.UUID.randomUUID().toString()).put("name",name).put("keys",keys),"Added to $name")
+                if (renameId != null) applyNativeCollection(JSONObject().put("action","rename")
+                    .put("id",renameId).put("name",name),"Renamed $name")
+                else applyNativeCollection(JSONObject().put("action","create")
+                    .put("id",java.util.UUID.randomUUID().toString()).put("name",name).put("keys",keys),
+                    if (keys.length() == 0) "$name created" else "Added to $name")
             }
         }
         prompt.setLegend("B" to "Back","A" to "Select")

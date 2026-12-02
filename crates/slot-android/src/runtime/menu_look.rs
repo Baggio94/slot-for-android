@@ -340,6 +340,7 @@ impl Engine {
             ShelfOverlay::LayoutPorts { .. } | ShelfOverlay::LayoutPort { .. } if game => "Game Menu \u{203a} Settings",
             ShelfOverlay::LayoutPorts { .. } | ShelfOverlay::LayoutPort { .. } => "Settings \u{203a} Systems",
             ShelfOverlay::Cheats { .. } => "Game Menu",
+            ShelfOverlay::Organizer { .. } => "Menu \u{203a} Library",
             _ => "",
         }
     }
@@ -374,7 +375,8 @@ impl Engine {
             ShelfOverlay::WallpaperSettings { .. } => self.menu_path(148),
             ShelfOverlay::ControlsSettings { .. } | ShelfOverlay::ControlsPort { .. }
             | ShelfOverlay::LayoutPorts { .. } | ShelfOverlay::LayoutPort { .. }
-            | ShelfOverlay::Hotkeys { .. } | ShelfOverlay::Cheats { .. } => self.controls_path(),
+            | ShelfOverlay::Hotkeys { .. } | ShelfOverlay::Cheats { .. }
+            | ShelfOverlay::Organizer { .. } => self.controls_path(),
             ShelfOverlay::Menu { .. } => self.menu_path(0),
             ShelfOverlay::Library { .. } => self.menu_path(5),
             ShelfOverlay::SavesStates { .. } => self.menu_path(151),

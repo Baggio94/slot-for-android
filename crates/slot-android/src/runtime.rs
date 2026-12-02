@@ -631,6 +631,8 @@ enum ShelfOverlay {
     CartLibrary,
     /// Library > RomM: the server's games to download (runtime/romm.rs).
     Romm,
+    /// Collections & Visibility, slot.'s own pages (runtime/organizer_ui.rs).
+    Organizer { row: usize },
 }
 
 const MENU_TEXT: [&str; 192] = [
@@ -1683,6 +1685,14 @@ struct Engine {
     tab_strip_start: std::cell::Cell<usize>,
     /// Where the current shelf message was first drawn (its start, y).
     shelf_toast_y: Option<(Instant, f32)>,
+    /// Collections & Visibility: the page shown, the pages under it (with
+    /// their row), where B leaves to, and what Library Preferences and the
+    /// wallpaper list read from disk on opening.
+    org_page: organizer_ui::OrgPage,
+    org_stack: Vec<(organizer_ui::OrgPage, usize)>,
+    org_return: ShelfOverlay,
+    org_scopes: Option<crate::organizer::Scopes>,
+    org_wallpapers: Vec<String>,
     /// A held B that already opened the other Shelves.
     shelves_back_fired: bool,
     collection_picker: Option<collection_picker::CollectionPicker>,
@@ -2694,6 +2704,11 @@ impl Engine {
             organizer_hold_fired: None,
             tab_strip_start: std::cell::Cell::new(0),
             shelf_toast_y: None,
+            org_page: organizer_ui::OrgPage::Home,
+            org_stack: Vec::new(),
+            org_return: ShelfOverlay::None,
+            org_scopes: None,
+            org_wallpapers: Vec::new(),
             shelves_back_fired: false,
             collection_picker: None,
             collection_edit:None,
@@ -5601,6 +5616,9 @@ impl Engine {
                                     self.overlay = ShelfOverlay::SavesStates { row: 0 },
                                 // RomM, after Saves & States (Siham 2026-11-16).
                                 96 if row == LIBRARY_ROMM_ROW && !self.external_pending => self.open_romm(),
+                                // Collections & Visibility: slot.'s own pages (beta15).
+                                96 if row == 6 && !self.external_pending =>
+                                    self.open_organizer_page(organizer_ui::OrgPage::Home, ShelfOverlay::Library { row: 6 }),
                                 96 if !self.external_pending => if let Some(action) = match row {
                                     // slot. Folder (its window, then Android's
                                     // picker), ROM, BIOS, Refresh.
@@ -5662,6 +5680,7 @@ impl Engine {
                             ShelfOverlay::CartStudio => self.cart_studio_key(code),
                             ShelfOverlay::CartLibrary => self.cart_library_key(code),
                             ShelfOverlay::Romm => self.romm_key(code),
+                            ShelfOverlay::Organizer { .. } => self.organizer_key(code),
                             ShelfOverlay::Settings { row } => match code {
                                 19 | 20 | 102 | 103 => self.overlay = ShelfOverlay::Settings {
                                     row: move_menu_row(row, code, settings_rows().len(), self.menu_repeat_dispatch),
@@ -8326,6 +8345,7 @@ impl Engine {
         }
         self.organization = next;
         if wallpaper_changed {self.reload_shelf_wallpapers(Self::recents_root().as_deref());}
+        if matches!(self.overlay, ShelfOverlay::Organizer { .. }) { self.org_refresh(); }
         let order = self.shelf_grid_order();
         if previous_order != order {
             // Preserve a valid open page and all no-op refresh transitions.
@@ -8360,15 +8380,17 @@ impl Engine {
     }
 
     fn organizer_tile(&mut self, rack: usize) {
-        let target = if rack >= COLLECTION_BASE {
-            self.organization.collection(rack - COLLECTION_BASE).map(|c|
-                serde_json::json!({"page":"collection","id":c.id}))
+        use organizer_ui::OrgPage;
+        let page = if rack >= COLLECTION_BASE {
+            self.organization.collection(rack - COLLECTION_BASE).map(|c| OrgPage::Collection(c.id.clone()))
         } else if rack == VIDEO_RACK {
-            Some(serde_json::json!({"page":"system","key":Platform::Gba.dir_name().to_ascii_lowercase()}))
+            Some(OrgPage::System(Platform::Gba.dir_name().to_ascii_lowercase()))
         } else {
-            Platform::ALL.get(rack).map(|p| serde_json::json!({"page":"system","key":p.dir_name().to_ascii_lowercase()}))
+            Platform::ALL.get(rack).map(|p| OrgPage::System(p.dir_name().to_ascii_lowercase()))
         };
-        self.open_organizer(target.unwrap_or_else(||serde_json::json!({"page":"home"})));
+        let from = self.overlay;
+        self.shelves_grid.reset();
+        self.open_organizer_page(page.unwrap_or(OrgPage::Home), from);
     }
 
     fn organizer_button(&mut self, code: i32, pressed: bool) -> bool {
@@ -9205,6 +9227,7 @@ impl Engine {
     fn footer_feedback_menu(&self) -> bool {
         matches!(self.overlay,
             ShelfOverlay::Menu{..} | ShelfOverlay::Library{..} | ShelfOverlay::SavesStates{..}
+            | ShelfOverlay::Organizer{..}
             | ShelfOverlay::Settings{..} | ShelfOverlay::ScreenSettings{..}
             | ShelfOverlay::ScreenSystemSettings{..} | ShelfOverlay::GameplaySettings{..}
             | ShelfOverlay::EmulationSettings{..} | ShelfOverlay::InterfaceSettings{..}
@@ -10408,7 +10431,8 @@ impl Engine {
             ShelfOverlay::Romm => self.draw_romm(out),
             ShelfOverlay::ControlsSettings { .. } | ShelfOverlay::ControlsPort { .. }
             | ShelfOverlay::LayoutPorts { .. } | ShelfOverlay::LayoutPort { .. }
-            | ShelfOverlay::Hotkeys { .. } | ShelfOverlay::Cheats { .. } =>
+            | ShelfOverlay::Hotkeys { .. } | ShelfOverlay::Cheats { .. }
+            | ShelfOverlay::Organizer { .. } =>
                 self.draw_controls(out),
             ShelfOverlay::Core => {
                 self.draw_original_core_picker(out);
@@ -10999,7 +11023,8 @@ impl Engine {
             ShelfOverlay::Settings { row } => (4u8, row, settings_rows().len()),
             ShelfOverlay::ControlsSettings { .. } | ShelfOverlay::ControlsPort { .. }
             | ShelfOverlay::LayoutPorts { .. } | ShelfOverlay::LayoutPort { .. }
-            | ShelfOverlay::Hotkeys { .. } | ShelfOverlay::Cheats { .. } =>
+            | ShelfOverlay::Hotkeys { .. } | ShelfOverlay::Cheats { .. }
+            | ShelfOverlay::Organizer { .. } =>
                 self.controls_cursor().unwrap_or((0, 0, 0)),
             ShelfOverlay::GeneralSettings { row } =>
                 (12u8, row, self.general_rows().len()),
@@ -12876,6 +12901,7 @@ mod pokedaisy_hud;
 mod shelves_grid;
 mod collection_picker;
 mod collection_session;
+mod organizer_ui;
 use carousel_delete::VIDEO_RACK;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use jni_exports::exercise_session_graphics_recovery;
