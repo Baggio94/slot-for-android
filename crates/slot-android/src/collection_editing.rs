@@ -74,6 +74,22 @@ pub(crate) fn neighbor_dim(since: u64) -> f32 {
     1.0 + (NEIGHBOR_DIM - 1.0) * ramp(since)
 }
 
+/// Context, not a fixed four-option list. IDs are stable across navigation.
+pub(crate) fn actions(add:bool, remove:bool, hide:bool, move_games:bool,
+    add_favorites:bool, remove_favorites:bool) -> Vec<usize> {
+    [add,remove,hide,move_games,add_favorites,remove_favorites].into_iter()
+        .enumerate().filter_map(|(id,enabled)| enabled.then_some(id)).collect()
+}
+/// Remove the selected subsequence, then insert it as one block at a gap
+/// in the remaining row. Preserve both groups' relative order.
+pub(crate) fn move_group<T:Clone+PartialEq>(row:&[T],picked:&[T],gap:usize)->Vec<T> {
+    let (group,mut rest):(Vec<T>,Vec<T>)=row.iter().cloned()
+        .partition(|item|picked.contains(item));
+    let gap=gap.min(rest.len());
+    rest.splice(gap..gap,group);
+    rest
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,6 +115,18 @@ mod tests {
         let mut s = Selection::default();
         for key in ["gb/a","gba/a","gb/a","snes/a"] { s.toggle(key.into()); }
         assert_eq!(s.keys(), &["gba/a".to_string(),"snes/a".to_string()]);
+    }
+    #[test]
+    fn context_never_lists_impossible_actions() {
+        assert_eq!(actions(true,false,true,false,true,false),vec![0,2,4]);
+        assert_eq!(actions(true,true,true,true,false,false),vec![0,1,2,3]);
+        assert_eq!(actions(false,false,false,false,false,false),Vec::<usize>::new());
+    }
+    #[test]
+    fn move_group_preserves_both_relative_orders() {
+        assert_eq!(move_group(&["a","b","c","d","e"],&["d","b"],0),vec!["b","d","a","c","e"]);
+        assert_eq!(move_group(&["a","b","c","d","e"],&["b","d"],3),vec!["a","c","e","b","d"]);
+        assert_eq!(move_group(&["a","b","c"],&["b"],1),vec!["a","b","c"]);
     }
     #[test]
     fn original_motion_limits_and_delay() {

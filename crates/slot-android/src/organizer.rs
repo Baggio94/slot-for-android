@@ -352,9 +352,13 @@ pub fn request(root: &Path, raw: &str) -> io::Result<Value> {
     let mut local: Data = read(root, LOCAL)?;
     let mut scopes: Scopes = read(root, SCOPES)?;
     let before = (shared.clone(), local.clone(), scopes.clone());
-    if field(&cmd, "action")? != "snapshot" {
-        mutate(&mut shared, &mut local, &mut scopes, &cmd)?;
-    }
+    let action=field(&cmd,"action")?;
+    let favorites_changed=if action=="favorite_games" {
+        crate::favorites::set_many(root,&game_keys(&cmd,true)?,cmd.get("enabled").and_then(Value::as_bool).unwrap_or(true))?
+    } else {
+        if action!="snapshot"{mutate(&mut shared,&mut local,&mut scopes,&cmd)?;}
+        false
+    };
     let shared_changed = shared != before.0;
     let local_changed = local != before.1;
     let scope_changed = scopes != before.2;
@@ -364,7 +368,7 @@ pub fn request(root: &Path, raw: &str) -> io::Result<Value> {
     if scope_changed { write(root, SCOPES, &scopes)?; }
     let view = effective(&shared, &local, &scopes);
     let mut result = json!({"data": view, "scopes": scopes,
-        "changed": shared_changed || local_changed || scope_changed, "sharedChanged": shared_changed});
+        "changed": shared_changed || local_changed || scope_changed || favorites_changed, "sharedChanged": shared_changed || favorites_changed});
     if cmd.get("catalog").and_then(Value::as_bool) == Some(true) {
         result["wallpapers"]=json!(crate::wallpaper::list(root));
         let library = crate::library::LIBRARY.lock().unwrap_or_else(|e| e.into_inner());

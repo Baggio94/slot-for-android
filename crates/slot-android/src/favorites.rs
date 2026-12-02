@@ -27,6 +27,21 @@ pub fn toggle(root: &Path, uri: &str) -> std::io::Result<bool> {
     Ok(added)
 }
 
+/// Explicit, idempotent bulk membership (one atomic file write).
+pub fn set_many(root:&Path,uris:&[String],enabled:bool)->std::io::Result<bool> {
+    let previous=load(root);
+    let mut list=named(previous.clone());
+    for uri in uris.iter().filter(|uri|!uri.is_empty()) {
+        let name=crate::library::game_key(uri);
+        if enabled {
+            if !list.contains(&name) && !list.contains(uri){list.push(name);}
+        } else {list.retain(|item|item!=&name && item!=uri);}
+    }
+    if list==previous{return Ok(false);}
+    store(root,&list)?;
+    Ok(true)
+}
+
 /// 2.4's entries by Android address, by name where the library knows them.
 pub fn named(list: Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(list.len());
@@ -74,6 +89,18 @@ pub fn carts(ids: &[String], sources: &[&[Cart]]) -> Vec<Cart> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn explicit_bulk_membership_is_idempotent() {
+        let dir=std::env::temp_dir().join(format!("slot-favorites-bulk-{}",std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let games=vec!["content://roms/first".into(),"content://roms/second".into()];
+        assert!(set_many(&dir,&games,true).unwrap());
+        assert!(!set_many(&dir,&games,true).unwrap());
+        assert_eq!(load(&dir),games);
+        assert!(set_many(&dir,&games[..1],false).unwrap());
+        assert_eq!(load(&dir),games[1..]);
+        assert!(!set_many(&dir,&games[..1],false).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test] fn toggle_is_durable_reversible_and_deduplicated() {
         let dir=std::env::temp_dir().join(format!("slot-favorites-u2-{}",std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

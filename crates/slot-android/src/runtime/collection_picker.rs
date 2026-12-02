@@ -21,7 +21,7 @@ pub(super) struct PickerFaces {
     new: Face,
     plus: Face,
     empty: Face,
-    legend: [Vec<(slot_gfx::TexId,u32)>;2],
+    legend: [Vec<(slot_gfx::TexId,u32)>;4],
 }
 
 fn ease(t:f32)->f32 { let t=t.clamp(0.0,1.0); 1.0-(1.0-t).powi(3) }
@@ -64,14 +64,16 @@ impl Engine {
             let new=make("NEW COLLECTION");
             let plus=make("+");
             let empty=make("EMPTY");
-            let legend=[false,true].map(|swap| [("B","BACK"),("SWAP","CHOOSE"),("A","ADD")].into_iter().map(|(key,label)| {
-                let f=hint_face(crate::controls::menu_keycap(key,swap),label);
+            let legend=std::array::from_fn(|i| [("B","Back"),("SWAP","Choose"),("A","Add")].into_iter().map(|(key,label)| {
+                let f=super::collection_session::collection_hint_face(key,label,i%2==1,i>=2);
                 (self.gpu.create_face(&f),f.w)
             }).collect());
             self.collection_picker_faces=Some(PickerFaces{title,new,plus,empty,legend});
         }
         self.shelves[self.active].release_hold();
         self.cancel_shelves_triggers();
+        if multi {self.collection_edit_fan=self.selection_positions(&keys).into_iter().take(5).collect();}
+        else {self.collection_edit_fan.clear();}
         self.collection_picker=Some(CollectionPicker{uri,keys,multi,choices,at,opened:Instant::now(),moved:None,accepted:None});
     }
 
@@ -106,7 +108,7 @@ impl Engine {
 
     fn finish_collection_picker(&mut self) {
         let Some(p)=self.collection_picker.take() else {return;};
-        if self.selected_rom_uri().as_deref()!=Some(p.uri.as_str()) {return;}
+        if !p.multi && self.selected_rom_uri().as_deref()!=Some(p.uri.as_str()) {return;}
         match &p.choices[p.at] {
             Choice::Collection(id) => {
                 let Some(c)=self.organization.collections.iter().find(|c|&c.id==id) else {return;};
@@ -142,7 +144,7 @@ impl Engine {
         if let Some(p)=&self.collection_picker {
             if self.lid_covered || self.inserted || self.game.is_some()
                 || self.overlay!=ShelfOverlay::None
-                || self.selected_rom_uri().as_deref()!=Some(p.uri.as_str()) {
+                || (!p.multi && self.selected_rom_uri().as_deref()!=Some(p.uri.as_str())) {
                 self.collection_picker=None;
             }
         }
@@ -162,8 +164,13 @@ impl Engine {
         // Real source face and V6.5 shadow travel from their carousel pose.
         let accepted=p.accepted.map_or(0.0,|at|ease(at.elapsed().as_secs_f32()/0.36));
         let target_x=cells(p.choices.len(),p.at,w).into_iter().find(|(i,_)|*i==p.at).map(|(_,x)|x).unwrap_or(w/2.0);
-        shelf.draw_selected_centred(w/2.0+(target_x-w/2.0)*accepted,h*(0.265+0.38*accepted),
-            w*0.34*(1.0-0.65*accepted),h*0.31*(1.0-0.65*accepted),t,1.0-accepted,out);
+        if p.multi {
+            self.draw_selection_fan(w/2.0+(target_x-w/2.0)*accepted,h*(0.265+0.38*accepted),
+                w*0.52*(1.0-0.65*accepted),h*0.28*(1.0-0.65*accepted),t*(1.0-accepted),t,out);
+        } else {
+            shelf.draw_selected_centred(w/2.0+(target_x-w/2.0)*accepted,h*(0.265+0.38*accepted),
+                w*0.34*(1.0-0.65*accepted),h*0.31*(1.0-0.65*accepted),t,1.0-accepted,out);
+        }
         let pitch=(w/(p.choices.len().min(3) as f32+0.35)).min(200.0);
         let motion=if p.choices.len()>3 {
             p.moved.map_or(0.0,|(at,d)|d as f32*pitch*(1.0-ease(at.elapsed().as_secs_f32()/0.22)))
@@ -218,9 +225,10 @@ impl Engine {
                 out.push(Draw::Rect{x:cx-18.0,y:label_y+15.0,w:36.0,h:2.0,colour:c});
             }
         }
-        out.push(Draw::Ink(ink));
-        super::collection_session::draw_collection_hints(&f.legend[usize::from(self.controls.menu_swap_ab)],t,out);
         out.push(Draw::Ink(None));
+        let first=out.len();
+        super::collection_session::draw_collection_hints(&f.legend[usize::from(self.controls.menu_swap_ab)+2*usize::from(ink.is_some())],t,out);
+        for draw in &mut out[first..] {if let Draw::Tex{y,..}=draw{*y+=41.0;}}
     }
 }
 

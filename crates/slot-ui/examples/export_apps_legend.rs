@@ -41,6 +41,13 @@ fn export(destination: &std::path::Path) -> Result<(), Box<dyn std::error::Error
         // Shared authentic keycaps for Android dialogs / Studio / RA panel.
         ("select.png", key("A", "Select")),
         ("refresh.png", key("START", "Refresh")),
+        ("start-close.png", key("START", "Close")),
+        ("b-select.png", key("B", "Select")),
+        ("a-back.png", key("A", "Back")),
+        ("start-actions.png", key("START", "Actions")),
+        ("select-mode.png", key("SELECT", "Mode")),
+        ("arrows-move.png", arrows("Move")),
+        ("arrows-swap.png", arrows("Swap")),
         ("sign-out.png", key("X", "Sign Out")),
         // Library > RomM's forms: the sign-in's two modes on the shoulders
         // (the controller's own L1 / R1 art), a filter's value on Left/Right.

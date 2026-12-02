@@ -1679,6 +1679,8 @@ struct Engine {
     organizer_hold: Option<(i32, Instant, String)>,
     collection_picker: Option<collection_picker::CollectionPicker>,
     collection_edit:Option<collection_session::EditMode>,
+    collection_edit_fan:Vec<(usize,usize)>,
+    collection_edit_started:Instant,
     collection_edit_faces:Option<collection_session::EditFaces>,
     collection_picker_faces: Option<collection_picker::PickerFaces>,
     last_collection_target: Option<String>,
@@ -2683,6 +2685,8 @@ impl Engine {
             organizer_hold: None,
             collection_picker: None,
             collection_edit:None,
+            collection_edit_fan:Vec::new(),
+            collection_edit_started:Instant::now(),
             collection_edit_faces:None,
             collection_picker_faces: None,
             last_collection_target: None,
@@ -3129,6 +3133,21 @@ impl Engine {
             if !menu_style::shelf_takes_dark_ink() { return None; }
             let [r, g, b, _] = menu_style::shelf_ground();
             return Some(slot_gfx::InkMap { paper: [r, g, b], ink });
+        }
+        // A collection has no Platform index in mosaic_ground. Use the
+        // actual effective wallpaper and its luminance, as its title and
+        // editing legends must follow the same theme as system shelves.
+        if self.active>=COLLECTION_BASE {
+            if !self.effective_shelf_wallpaper(self.active).unwrap_or(&self.settings.wallpaper).is_mosaic() {
+                if let Some((_,tint,Some(luma)))=self.active_wallpaper(){
+                    return (luma*(1.0-tint)>slot_ui::LIGHT_WALLPAPER).then_some(slot_gfx::InkMap{paper:[luma;3],ink});
+                }
+                return menu_style::ink_map();
+            }
+            if let Some((_,tint,Some(luma)))=self.active_wallpaper(){
+                return (luma*(1.0-tint)>0.5).then_some(slot_gfx::InkMap{paper:[luma;3],ink});
+            }
+            return menu_style::ink_map();
         }
         if !self.settings.wallpaper_on(self.active).is_mosaic() { return None; }
         let ground = slot_ui::mosaic_ground(self.active, self.settings.appearance.mosaic_theme())?
@@ -6321,6 +6340,13 @@ impl Engine {
         // Order: selected, active +/-1, next/previous system, the rest.
         let mut priority: Vec<(usize,usize)> = selected_prefetch_entry(&self.shelves,shelf_id)
             .into_iter().collect();
+        if self.collection_edit.is_some() || self.collection_picker.is_some() {
+            for &(rack,index) in &self.collection_edit_fan {
+                if self.shelves.get(rack).is_some_and(|s|index<s.carts.len()) && !priority.contains(&(rack,index)) {
+                    priority.push((rack,index));
+                }
+            }
+        }
         for delta in [-1isize,1] {
             let pos=(selected as isize+delta).rem_euclid(
                 self.shelves[shelf_id].carts.len().max(1) as isize) as usize;
@@ -8198,6 +8224,7 @@ impl Engine {
             let same = racks.zip(systems.iter().chain(std::iter::once(&video)))
                 .all(|(rack, carts)| self.shelves[rack].carts == *carts);
             if same {
+                self.rebuild_favorites();
                 self.rebuild_collections(organization);
                 self.library_version = version;
                 self.has_library |= library.is_some();
@@ -11740,7 +11767,8 @@ impl Engine {
         // The grey of carts whose card is out (beta39), read before the
         // shelf is borrowed.
         let (missing_ink, cart_ink) = (self.missing_ink(), self.cart_ink());
-        let (title_feedback_alpha, feedback_draw) = self.prepare_shelf_toast();
+        let (mut title_feedback_alpha, feedback_draw) = self.prepare_shelf_toast();
+        if self.collection_edit.is_some(){title_feedback_alpha=0.0;}
         let menu_feedback=self.footer_feedback_menu();
         crate::frame_watch::span(crate::frame_watch::SPAN_STATE, state_at.elapsed());
         let shelf_at = Instant::now();

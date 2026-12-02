@@ -154,7 +154,7 @@ internal class LibraryOrganizerDialog(
         root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(SlotUi.menuBackground)
-            setPadding(px(25), px(18), px(25), px(12))
+            setPadding(px(32), px(20), px(32), px(9))
         }
         header = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         root.addView(header, LinearLayout.LayoutParams(-1, -2))
@@ -195,13 +195,13 @@ internal class LibraryOrganizerDialog(
                 val row = convertView as? LinearLayout ?: LinearLayout(activity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(px(12), px(4), px(12), px(4))
-                    minimumHeight = px(44)
-                    addView(label("", 16).apply {
+                    setPadding(px(5), px(4), px(14), px(4))
+                    minimumHeight = px(52)
+                    addView(label("", 20).apply {
                         maxLines = 2
                         ellipsize = TextUtils.TruncateAt.END
                     }, LinearLayout.LayoutParams(0, -2, 1f))
-                    addView(label("", 13, SlotUi.menuMuted).apply {
+                    addView(label("", 16, SlotUi.menuInk).apply {
                         gravity = Gravity.END
                         maxLines = 2
                         ellipsize = TextUtils.TruncateAt.END
@@ -209,8 +209,14 @@ internal class LibraryOrganizerDialog(
                     }, LinearLayout.LayoutParams(-2, -2))
                 }
                 val item = rows[position]
-                (row.getChildAt(0) as TextView).text = item.label.uppercase(java.util.Locale.ROOT)
-                (row.getChildAt(1) as TextView).text = item.value.uppercase(java.util.Locale.ROOT)
+                (row.getChildAt(0) as TextView).apply {
+                    text = item.label.uppercase(java.util.Locale.ROOT)
+                    alpha = if(position == selected) 1f else .72f
+                }
+                (row.getChildAt(1) as TextView).apply {
+                    text = item.value.uppercase(java.util.Locale.ROOT)
+                    alpha = if(position == selected) 1f else .72f
+                }
                 row.background = SlotUi.rowBackground(activity, position == selected)
                 return row
             }
