@@ -106,32 +106,34 @@ internal class RaAchievementOverlay(
     private val unit by lazy { SlotUi.canvasScale(activity) }
     private fun dp(x: Int) = (unit * x + 0.5f).toInt()
 
-    // Android 12 clips a one-pixel GradientDrawable stroke at some display
-    // densities. Draw this inset outline in the foreground AFTER text/images:
-    // all four edges remain visible, including the right-hand side.
-    private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(126, 122, 132)
-        style = Paint.Style.STROKE
-        strokeWidth = dp(1).toFloat()
-    }
-    private val card = object : LinearLayout(activity) {
-        override fun onDrawForeground(canvas: Canvas) {
-            super.onDrawForeground(canvas)
-            // slot.'s pills have no outline: the ground alone (beta14).
-        }
-    }.apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(6), dp(6), dp(14), dp(6))
+    // A rectangle like the square badge it carries (beta16): the in-game
+    // pill's ground, small corners, the badge flush with its left edge, a
+    // thin bar along its bottom (the game's progress, gold for an unlock).
+    private val card = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
         background = GradientDrawable().apply {
-            // slot.'s in-game pill: the same ground and opacity, fully rounded.
             setColor(Color.argb(224, 20, 22, 24))
-            cornerRadius = dp(30).toFloat()
+            cornerRadius = dp(4).toFloat()
         }
+        // The badge and the bar take the card's corners.
+        clipToOutline = true
         elevation = 0f
         isClickable = false
         isFocusable = false
         visibility = View.GONE
+    }
+    private val row = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(BADGE)
+        setPadding(0, 0, dp(14), 0)
+    }
+    private val bar = FrameLayout(activity).apply {
+        setBackgroundColor(Color.argb(31, 255, 255, 255))
+    }
+    private val barFill = View(activity).apply {
+        setBackgroundColor(accent)
+        pivotX = 0f
     }
     private val badge = ImageView(activity).apply {
         scaleType = ImageView.ScaleType.FIT_CENTER
@@ -146,14 +148,12 @@ internal class RaAchievementOverlay(
         setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 22f * unit)
         gravity = Gravity.CENTER
         setTextColor(accent)
-        background = GradientDrawable().apply {
-            setColor(Color.rgb(47, 43, 40))
-            cornerRadius = dp(14).toFloat()
-        }
+        setBackgroundColor(Color.rgb(47, 43, 40))
     }
     private val texts = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, dp(5), 0, dp(5))
     }
     private val heading = label(11f, accent).apply { letterSpacing = .05f }
     private val title = label(15f, ink).apply {
@@ -171,9 +171,9 @@ internal class RaAchievementOverlay(
         gravity = Gravity.CENTER_VERTICAL
     }
     private val subtitle = label(12f, secondary).apply { maxLines = 1; letterSpacing = .05f }
-    private val syncMark = label(15f, secondary).apply {
-        typeface = Typeface.DEFAULT
-        gravity = Gravity.CENTER
+    // An unlock's sync state, drawn in slot.'s line style rather than a
+    // font's symbols (beta16): sending, waiting to be online, synced.
+    private val syncMark = SyncMark(activity, secondary, Color.rgb(147, 205, 162)).apply {
         visibility = View.GONE
     }
     private val indicatorLayer = LinearLayout(activity).apply {
@@ -201,19 +201,9 @@ internal class RaAchievementOverlay(
     }
 
     init {
-        // The badge's corners follow the pill's round end.
-        badge.outlineProvider = object : android.view.ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: android.graphics.Outline) {
-                outline.setRoundRect(0, 0, view.width, view.height, dp(14).toFloat())
-            }
-        }
-        badge.clipToOutline = true
-        card.addView(badge, LinearLayout.LayoutParams(dp(46), dp(46)).apply {
-            rightMargin = dp(9)
-        })
-        card.addView(badgeFallback, LinearLayout.LayoutParams(dp(46), dp(46)).apply {
-            rightMargin = dp(9)
-        })
+        // Flush with the card's left edge, its full height.
+        row.addView(badge, LinearLayout.LayoutParams(dp(BADGE), dp(BADGE)))
+        row.addView(badgeFallback, LinearLayout.LayoutParams(dp(BADGE), dp(BADGE)))
         texts.addView(heading)
         // WRAP_CONTENT keeps the mode directly after SHORT titles even when
         // a long subtitle makes the notification card wider.
@@ -224,8 +214,11 @@ internal class RaAchievementOverlay(
         })
         texts.addView(gameLine, LinearLayout.LayoutParams(-1, -2))
         texts.addView(subtitle, LinearLayout.LayoutParams(-1, -2))
-        card.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        card.addView(syncMark, LinearLayout.LayoutParams(dp(22), dp(42)))
+        row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(TEXT_GAP) })
+        row.addView(syncMark, LinearLayout.LayoutParams(dp(SYNC), dp(SYNC)).apply { leftMargin = dp(SYNC_GAP) })
+        card.addView(row, LinearLayout.LayoutParams(-1, -2))
+        bar.addView(barFill, FrameLayout.LayoutParams(-1, -1))
+        card.addView(bar, LinearLayout.LayoutParams(-1, dp(BAR)))
         indicatorLayer.addView(progressRow, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(4) })
         indicatorLayer.addView(challengeRow, LinearLayout.LayoutParams(-2, -2))
         parent.addView(indicatorLayer, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
@@ -456,9 +449,16 @@ internal class RaAchievementOverlay(
         }
         syncMark.visibility = View.VISIBLE
         val synced = notice.syncSummary || notice.awardId in acknowledged
-        syncMark.text = if (synced) "✓" else if (notice.offlineEarned) "◷" else "↻"
-        syncMark.contentDescription = if (synced) "Synced" else "Sync pending"
-        syncMark.setTextColor(if (synced) Color.rgb(147, 205, 162) else secondary)
+        syncMark.state = when {
+            synced -> SyncMark.SYNCED
+            notice.offlineEarned -> SyncMark.WAITING
+            else -> SyncMark.SENDING
+        }
+        syncMark.contentDescription = when (syncMark.state) {
+            SyncMark.SYNCED -> "Synced"
+            SyncMark.WAITING -> "Syncs when online"
+            else -> "Sending"
+        }
     }
 
     fun acknowledge(id: Long, deferred: Boolean) {
@@ -531,63 +531,76 @@ internal class RaAchievementOverlay(
         val seq = ++serial
         val status = notice.title.trim()
         updateSyncMark(notice)
+        val hasBadge = notice.badge != null || notice.earned
+        // The game's progress, from the launch notice's own words.
+        val progress = if (notice.onlineMode != null) launchProgress(notice.detail) else null
+        modeLabel.visibility = View.GONE
         if (notice.earned) {
             heading.text = "ACHIEVEMENT EARNED"
             title.text = status.uppercase(Locale.ROOT)
-            modeLabel.visibility = View.GONE
             subtitle.text = notice.detail.uppercase(Locale.ROOT)
-            subtitle.visibility = if (notice.detail.isBlank()) View.GONE else View.VISIBLE
             badge.visibility = View.GONE
             badgeFallback.text = "★"
             badgeFallback.visibility = View.VISIBLE
-            loadBadge(notice.badge, seq)
         } else {
-            heading.text = "RETROACHIEVEMENTS"
-            title.text = status.uppercase(Locale.ROOT)
-            // Two independent single-line labels guarantee that the mode
-            // can never wrap below a long game title.
-            modeLabel.visibility = if (notice.onlineMode != null) View.VISIBLE else View.GONE
-            modeLabel.text = when (notice.onlineMode) {
-                true -> "ONLINE MODE"
-                false -> "OFFLINE MODE"
-                null -> ""
+            // The mode joins the heading: RETROACHIEVEMENTS · ONLINE (beta16).
+            val online = notice.onlineMode
+            heading.text = when (online) {
+                null -> "RETROACHIEVEMENTS"
+                else -> android.text.SpannableString(
+                    "RETROACHIEVEMENTS · " + if (online) "ONLINE" else "OFFLINE"
+                ).apply {
+                    if (!online) setSpan(android.text.style.ForegroundColorSpan(secondary),
+                        "RETROACHIEVEMENTS".length, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
             }
-            modeLabel.setTextColor(if (notice.onlineMode == true) accent else secondary)
-            subtitle.text = notice.detail.uppercase(Locale.ROOT)
-            subtitle.visibility = if (notice.detail.isBlank()) View.GONE else View.VISIBLE
+            title.text = status.uppercase(Locale.ROOT)
+            subtitle.text = (progress?.let { "${it.first} OF ${it.second} UNLOCKED" } ?: notice.detail)
+                .uppercase(Locale.ROOT)
             badge.visibility = View.GONE
             badgeFallback.text = "RA"
             badgeFallback.visibility = if (notice.badge != null) View.VISIBLE else View.GONE
-            loadBadge(notice.badge, seq)
+        }
+        subtitle.visibility = if (subtitle.text.isBlank()) View.GONE else View.VISIBLE
+        loadBadge(notice.badge, seq)
+        // Without a badge the text keeps the card's own margin.
+        (texts.layoutParams as LinearLayout.LayoutParams).leftMargin = dp(if (hasBadge) TEXT_GAP else 14)
+        // The bottom bar: gold all along for an unlock, the share unlocked
+        // for a game's start, none for a plain status line.
+        when {
+            notice.earned -> { bar.visibility = View.VISIBLE; barFill.scaleX = 1f }
+            progress != null -> {
+                bar.visibility = View.VISIBLE
+                barFill.scaleX = progress.first.toFloat() / progress.second
+            }
+            else -> bar.visibility = View.GONE
         }
         // Prefer the natural text width and enlarge only as far as the screen
-        // allows. Exceptionally long titles ellipsize rather than wrapping or
-        // shrinking the status mode out of view.
+        // allows. Exceptionally long titles ellipsize rather than wrapping.
         val maxWidth = (activity.resources.displayMetrics.widthPixels * .85f).toInt()
         val minWidth = minOf(dp(120), maxWidth)
         val textPixels = maxOf(
-            title.paint.measureText(title.text.toString()) +
-                if (modeLabel.visibility == View.VISIBLE)
-                    modeLabel.paint.measureText(modeLabel.text.toString()) + dp(8)
-                else 0f,
+            title.paint.measureText(title.text.toString()),
             subtitle.paint.measureText(subtitle.text.toString()),
             heading.paint.measureText(heading.text.toString())
         )
-        val otherContent = dp(6 + 14 + (if (notice.badge != null || notice.earned) 55 else 0) +
-            (if (notice.earned || notice.syncSummary) 22 else 0))
+        val otherContent = dp((if (hasBadge) BADGE + TEXT_GAP else 14) + 14 +
+            (if (syncMark.visibility == View.VISIBLE) SYNC + SYNC_GAP else 0))
         val desired = (textPixels + otherContent).toInt() + dp(4)
         (card.layoutParams as? FrameLayout.LayoutParams)?.let {
             it.width = desired.coerceIn(minWidth, maxWidth)
+            title.maxWidth = (it.width - otherContent).coerceAtLeast(1)
+            // Measured now, at its final width, and held at that height: a
+            // card that grew once on screen kept only its first height
+            // painted over a running game, its lower lines lost (beta16).
+            it.height = FrameLayout.LayoutParams.WRAP_CONTENT
             card.layoutParams = it
-            val modeWidth = if (modeLabel.visibility == View.VISIBLE)
-                kotlin.math.ceil(modeLabel.paint.measureText(modeLabel.text.toString()).toDouble()).toInt() + dp(8)
-                else 0
-            // Long titles ellipsize while the ON/OFFLINE MODE label remains
-            // fully visible on its own single line.
-            modeLabel.minWidth = (modeWidth - dp(6)).coerceAtLeast(0)
-            title.maxWidth = (it.width - otherContent - modeWidth).coerceAtLeast(1)
+            card.measure(
+                View.MeasureSpec.makeMeasureSpec(it.width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            it.height = card.measuredHeight
+            card.layoutParams = it
         }
-        val hasBadge = notice.badge != null || notice.earned
         val targetWidth = card.layoutParams.width
         cancelPopupMotion()
         // Views added to the frame since (dialogs, other overlays) would sit
@@ -598,8 +611,8 @@ internal class RaAchievementOverlay(
         card.visibility = View.VISIBLE
         card.post {
             if (seq != serial || destroyed) return@post
-            val h = maxOf(card.height, dp(if (hasBadge) 58 else 30))
-            val badgeWidth = minOf(targetWidth, dp(6 + 46 + 6))
+            val h = card.layoutParams.height.takeIf { it > 0 } ?: card.height
+            val badgeWidth = minOf(targetWidth, dp(BADGE))
             if (!hasBadge) {
                 // Text-only status/sync notices do not invent a badge.
                 card.translationY = 0f
@@ -642,6 +655,9 @@ internal class RaAchievementOverlay(
         // longer line): clip to its height now, never the first one measured,
         // or its bottom is cut off (beta14).
         card.clipBounds = if (fraction >= 1f) null else Rect(0, 0, visible, maxOf(h, card.height))
+        // Fully open: repaint all of it and the frame under it once, so no
+        // part stays as first painted over the game (beta16).
+        if (fraction >= 1f) (card.parent as? View)?.invalidate()
         // Mask, rather than scale, the already laid out text. This keeps
         // the font, mode label and badge pixels at their final dimensions.
         val offset = ((fullWidth - badgeWidth) * (1f - fraction) * .12f).toInt()
@@ -761,5 +777,76 @@ internal class RaAchievementOverlay(
         indicatorLoader.shutdownNow()
         indicatorLayer.visibility = View.GONE
         indicatorCache.evictAll()
+    }
+}
+
+// The card's sizes, in slot.'s canvas pixels (beta16).
+private const val BADGE = 58
+private const val TEXT_GAP = 12
+private const val SYNC = 20
+private const val SYNC_GAP = 10
+private const val BAR = 3
+
+/** "You have 3 of 16 achievements unlocked" -> (3, 16); null otherwise. */
+internal fun launchProgress(detail: String): Pair<Int, Int>? {
+    val match = Regex("""(\d+) of (\d+) achievements""", RegexOption.IGNORE_CASE).find(detail) ?: return null
+    val done = match.groupValues[1].toIntOrNull() ?: return null
+    val all = match.groupValues[2].toIntOrNull() ?: return null
+    return if (all > 0 && done in 0..all) done to all else null
+}
+
+/** An unlock's sync state in line strokes: a turning arrow (sending), a
+ *  clock (earned offline, sent once online), a check in a circle (synced). */
+internal class SyncMark(context: Context, private val grey: Int, private val green: Int) : View(context) {
+    companion object { const val SENDING = 0; const val WAITING = 1; const val SYNCED = 2 }
+    var state = SENDING
+        set(value) { if (field != value) { field = value; invalidate() } }
+    private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val oval = RectF()
+    override fun onDraw(canvas: Canvas) {
+        val size = minOf(width, height).toFloat()
+        if (size <= 0f) return
+        val cx = width / 2f
+        val cy = height / 2f
+        val r = size * .4f
+        pen.strokeWidth = size * .09f
+        pen.color = if (state == SYNCED) green else grey
+        when (state) {
+            SYNCED -> {
+                canvas.drawCircle(cx, cy, r, pen)
+                val path = android.graphics.Path().apply {
+                    moveTo(cx - r * .45f, cy + r * .02f)
+                    lineTo(cx - r * .12f, cy + r * .35f)
+                    lineTo(cx + r * .48f, cy - r * .3f)
+                }
+                canvas.drawPath(path, pen)
+            }
+            WAITING -> {
+                canvas.drawCircle(cx, cy, r, pen)
+                canvas.drawLine(cx, cy, cx, cy - r * .55f, pen)
+                canvas.drawLine(cx, cy, cx + r * .4f, cy, pen)
+            }
+            else -> {
+                oval.set(cx - r, cy - r, cx + r, cy + r)
+                // Clockwise from the top-right, an arrowhead at its end.
+                canvas.drawArc(oval, -50f, 290f, false, pen)
+                val end = Math.toRadians(240.0)
+                val tx = cx + r * Math.cos(end).toFloat()
+                val ty = cy + r * Math.sin(end).toFloat()
+                // Back along the turn (clockwise tangent reversed), spread
+                // either side of the circle.
+                val bx = Math.sin(end).toFloat()
+                val by = -Math.cos(end).toFloat()
+                val nx = Math.cos(end).toFloat()
+                val ny = Math.sin(end).toFloat()
+                val head = r * .5f
+                canvas.drawLine(tx, ty, tx + (bx + nx * .8f) * head, ty + (by + ny * .8f) * head, pen)
+                canvas.drawLine(tx, ty, tx + (bx - nx * .8f) * head, ty + (by - ny * .8f) * head, pen)
+            }
+        }
     }
 }
