@@ -822,7 +822,7 @@ impl Engine {
     /// A shelf's carts as the page shows them, the front one first: a
     /// shelf its chosen one, then the one before and after it, as the
     /// carousel shows them (face, or silhouette while it is drawn).
-    fn showcase_carts(&self, rack: usize) -> Vec<(slot_gfx::TexId, f32, Option<slot_ui::cartridge_shadow::CastShadow>,usize)> {
+    pub(super) fn showcase_carts(&self, rack: usize) -> Vec<(slot_gfx::TexId, f32, Option<slot_ui::cartridge_shadow::CastShadow>,usize)> {
         let Some(shelf) = self.shelves.get(rack) else { return Vec::new() };
         let picks = shelf.showcase_indices();
         picks.into_iter().filter_map(|i| {

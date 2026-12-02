@@ -1,0 +1,216 @@
+//! Native collection destination picker. Metadata writes stay on Android's
+//! worker, through the same organizer request and Slot Folder sync as before.
+use super::*;
+use crate::collection_editing::{self as edit, Choice};
+
+type Face = (slot_gfx::TexId,u32,u32);
+
+pub(super) struct CollectionPicker {
+    uri: String,
+    key: String,
+    choices: Vec<Choice>,
+    at: usize,
+    opened: Instant,
+    moved: Option<(Instant,i32)>,
+}
+
+pub(super) struct PickerFaces {
+    title: Face,
+    new: Face,
+    plus: Face,
+    empty: Face,
+    legend: [Face;2],
+}
+
+fn ease(t:f32)->f32 { let t=t.clamp(0.0,1.0); 1.0-(1.0-t).powi(3) }
+fn face(out:&mut Vec<Draw>, (tex,w,h):Face, cx:f32,cy:f32,max_w:f32,max_h:f32,alpha:f32) {
+    let k=(max_w/w.max(1) as f32).min(max_h/h.max(1) as f32).min(1.0);
+    let (w,h)=(w as f32*k,h as f32*k);
+    out.push(Draw::Tex{x:cx-w/2.0,y:cy-h/2.0,w,h,tex,alpha});
+}
+
+fn cells(n:usize,at:usize,width:f32)->Vec<(usize,f32)> {
+    if n==0 {return Vec::new();}
+    let count=n.min(3);
+    let pitch=(width/(count as f32+0.35)).min(200.0);
+    if n<=3 {
+        (0..n).map(|i|(i,width/2.0+(i as f32-(n-1) as f32/2.0)*pitch)).collect()
+    } else {
+        [-1,0,1].into_iter().map(|d|(edit::step_pick(at,d,n),width/2.0+d as f32*pitch)).collect()
+    }
+}
+
+impl Engine {
+    pub(super) fn open_collection_picker(&mut self, uri:String, key:String) {
+        let choices=edit::choices(self.organization.visible_collections()
+            .map(|c|(c.id.as_str(),&c.games)),std::slice::from_ref(&key),
+            self.organization.collections.len()<crate::organizer::MAX_COLLECTIONS);
+        if choices.is_empty() {
+            set_message("No available collections".into());
+            return;
+        }
+        let at=edit::opening_pick(&choices,self.last_collection_target.as_deref());
+        if self.collection_picker_faces.is_none() {
+            let mut make=|text:&str| {
+                let f=quick_value_face(text,true);
+                (self.gpu.create_face(&f),f.w,f.h)
+            };
+            let title=make("ADD TO COLLECTION");
+            let new=make("NEW COLLECTION");
+            let plus=make("+");
+            let empty=make("EMPTY");
+            let legend=[make("A  ADD     B  BACK"),make("B  ADD     A  BACK")];
+            self.collection_picker_faces=Some(PickerFaces{title,new,plus,empty,legend});
+        }
+        self.shelves[self.active].release_hold();
+        self.cancel_shelves_triggers();
+        self.collection_picker=Some(CollectionPicker{uri,key,choices,at,opened:Instant::now(),moved:None});
+    }
+
+    pub(super) fn collection_picker_key(&mut self,code:i32,pressed:bool)->bool {
+        if self.collection_picker.is_none() {return false;}
+        if !pressed {return true;}
+        let code=crate::controls::menu_action(code,self.controls.menu_swap_ab);
+        match code {
+            21|22 => {
+                let p=self.collection_picker.as_mut().unwrap();
+                let d=if code==21 {-1} else {1};
+                let next=edit::step_pick(p.at,d,p.choices.len());
+                if next!=p.at {p.at=next;p.moved=Some((Instant::now(),d));}
+            }
+            97|100|108|110 => {self.collection_picker=None;self.last_cart_navigation=Instant::now();}
+            96 => self.confirm_collection_picker(),
+            _ => {}
+        }
+        true
+    }
+
+    fn confirm_collection_picker(&mut self) {
+        let Some(p)=self.collection_picker.take() else {return;};
+        if self.selected_rom_uri().as_deref()!=Some(p.uri.as_str()) {return;}
+        match &p.choices[p.at] {
+            Choice::Collection(id) => {
+                let Some(c)=self.organization.collections.iter().find(|c|&c.id==id) else {return;};
+                if c.games.contains(&p.key) {return;}
+                let name=c.name.clone();
+                self.last_collection_target=Some(id.clone());
+                self.open_organizer(serde_json::json!({"page":"native_add","key":p.key,"id":id,"name":name}));
+            }
+            Choice::New => self.open_organizer(serde_json::json!({"page":"native_new","key":p.key})),
+        }
+        self.last_cart_navigation=Instant::now();
+    }
+
+    pub(super) fn collection_picker_touch(&mut self,action:u8,x:f32,y:f32)->bool {
+        let Some(p)=self.collection_picker.as_mut() else {return false;};
+        if !self.settings.touchscreen || action!=2 {return true;}
+        if y>0.89 { self.collection_picker=None;return true; }
+        if !(0.42..0.86).contains(&y) {return true;}
+        let width=out_w() as f32;
+        let hit=cells(p.choices.len(),p.at,width).into_iter()
+            .min_by(|a,b|(a.1-x*width).abs().total_cmp(&(b.1-x*width).abs()));
+        if let Some((i,_))=hit {
+            if i==p.at {self.confirm_collection_picker();}
+            else {p.at=i;p.moved=None;}
+        }
+        true
+    }
+
+    pub(super) fn tick_collection_picker(&mut self) {
+        if let Some(p)=&self.collection_picker {
+            if self.lid_covered || self.inserted || self.game.is_some()
+                || self.overlay!=ShelfOverlay::None
+                || self.selected_rom_uri().as_deref()!=Some(p.uri.as_str()) {
+                self.collection_picker=None;
+            }
+        }
+    }
+
+    pub(super) fn draw_collection_picker(&self,out:&mut Vec<Draw>) {
+        let (Some(p),Some(f))=(&self.collection_picker,&self.collection_picker_faces) else {return;};
+        let (w,h)=(out_w() as f32,OUT_H as f32);
+        let t=ease(p.opened.elapsed().as_secs_f32()/0.36);
+        let ink=menu_style::ink_map();
+        out.push(Draw::Ink(None));
+        out.push(Draw::Rect{x:0.0,y:0.0,w,h,colour:menu_style::menu_ground()});
+        out.push(Draw::Ink(ink));
+        face(out,f.title,w/2.0,h*0.075,w*0.86,23.0,t);
+        out.push(Draw::Ink(None));
+        let shelf=&self.shelves[self.active];
+        // Real source face and V6.5 shadow travel from their carousel pose.
+        shelf.draw_selected_centred(w/2.0,h*0.265,w*0.34,h*0.31,t,1.0,out);
+        let pitch=(w/(p.choices.len().min(3) as f32+0.35)).min(200.0);
+        let motion=if p.choices.len()>3 {
+            p.moved.map_or(0.0,|(at,d)|d as f32*pitch*(1.0-ease(at.elapsed().as_secs_f32()/0.22)))
+        } else {0.0};
+        for (index,cx0) in cells(p.choices.len(),p.at,w) {
+            let cx=cx0+motion;
+            let selected=index==p.at;
+            let base=h*0.73+(1.0-t)*h*0.15;
+            let front_h=(h*0.245).min(pitch*0.79)*if selected {1.0}else{0.87};
+            let choice=&p.choices[index];
+            let collection=match choice {
+                Choice::Collection(id)=>self.organization.collections.iter().find(|c|&c.id==id),
+                Choice::New=>None,
+            };
+            let carts=collection.map_or_else(Vec::new,|c|self.showcase_carts(COLLECTION_BASE+c.slot));
+            let max_aspect=carts.iter().map(|c|c.1).fold(1.0f32,f32::max);
+            let front_h=front_h.min(pitch*0.67/max_aspect);
+            if carts.is_empty() {
+                let box_w=(pitch*0.58).min(76.0);
+                let box_h=h*0.15;
+                let [r,g,b]=menu_style::pill_rgb().map(|x|x as f32/255.0);
+                let color=[r,g,b,t*if selected {1.0}else{0.65}];
+                for (x,y,bw,bh) in [(cx-box_w/2.0,base-box_h,box_w,2.0),
+                    (cx-box_w/2.0,base,box_w,2.0),(cx-box_w/2.0,base-box_h,2.0,box_h),
+                    (cx+box_w/2.0-2.0,base-box_h,2.0,box_h)] {
+                    out.push(Draw::Rect{x,y,w:bw,h:bh,colour:color});
+                }
+                out.push(Draw::Ink(ink));
+                face(out,if collection.is_some(){f.empty}else{f.plus},cx,base-box_h/2.0,box_w-8.0,24.0,t);
+                out.push(Draw::Ink(None));
+            } else {
+                let order:&[(usize,f32)]=match carts.len(){3=>&[(1,-1.0),(2,1.0),(0,0.0)],2=>&[(1,1.0),(0,0.0)],_=>&[(0,0.0)]};
+                for &(i,side) in order {
+                    let (tex,aspect,shadow,_)=carts[i];
+                    let ch=front_h*if side==0.0{1.0}else{0.88};
+                    let cw=ch*aspect;
+                    let turn=side*0.16;
+                    let x=cx+side*front_h*max_aspect*0.27-cw/2.0;
+                    let y=base-ch;
+                    if let Some(shadow)=shadow {out.push(shadow.draw_turned(x,y,cw,ch,t,turn));}
+                    out.push(Draw::Turned{x,y,w:cw,h:ch,tex,alpha:t,turn});
+                }
+            }
+            let label=collection.and_then(|c|self.collection_faces.get(c.slot))
+                .and_then(|f|f.as_ref()).map(|(_,_,label)|*label).unwrap_or(f.new);
+            let label_y=h*0.815;
+            out.push(Draw::Ink(ink));
+            face(out,label,cx,label_y,pitch-8.0,20.0,t*if selected{1.0}else{0.72});
+            out.push(Draw::Ink(None));
+            if selected {
+                let c=if ink.is_some(){[0.18,0.18,0.19,t]}else{[0.95,0.95,0.95,t]};
+                out.push(Draw::Rect{x:cx-18.0,y:label_y+15.0,w:36.0,h:2.0,colour:c});
+            }
+        }
+        out.push(Draw::Ink(ink));
+        face(out,f.legend[usize::from(self.controls.menu_swap_ab)],w/2.0,h*0.95,w*0.90,20.0,t);
+        out.push(Draw::Ink(None));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn small_rows_and_large_wrapping_picker_are_centred() {
+        for n in 1..=3 {
+            let row=cells(n,0,480.0);
+            assert_eq!(row.len(),n);
+            assert!((row.iter().map(|c|c.1).sum::<f32>()/n as f32-240.0).abs()<0.01);
+        }
+        let row=cells(5,0,480.0);
+        assert_eq!(row.iter().map(|c|c.0).collect::<Vec<_>>(),vec![4,0,1]);
+        assert_eq!(row[1].1,240.0);
+    }
+}

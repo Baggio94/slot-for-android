@@ -1674,6 +1674,9 @@ struct Engine {
     collection_faces: Vec<Option<(String, Printed, (slot_gfx::TexId, u32, u32))>>,
     collection_return: usize,
     organizer_hold: Option<(i32, Instant, String)>,
+    collection_picker: Option<collection_picker::CollectionPicker>,
+    collection_picker_faces: Option<collection_picker::PickerFaces>,
+    last_collection_target: Option<String>,
     active: usize,
     inserted: bool,
     progress: f32,
@@ -2672,6 +2675,9 @@ impl Engine {
             collection_faces,
             collection_return: if active < COLLECTION_BASE { active } else { 0 },
             organizer_hold: None,
+            collection_picker: None,
+            collection_picker_faces: None,
+            last_collection_target: None,
             active,
             inserted: false,
             progress: 0.0,
@@ -4635,6 +4641,7 @@ impl Engine {
                 }
             }
             Input::Reset => {
+                self.collection_picker = None;
                 self.organizer_hold = None;
                 self.reset_time_controls();
                 self.shelves_grid.reset();
@@ -4693,6 +4700,8 @@ impl Engine {
                 AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear();
             }
             Input::Suspend => {
+                self.collection_picker = None;
+                self.organizer_hold = None;
                 self.cancel_link_discovery();
                 if let Some(session) = self.game.as_mut() { session.end_multiplayer(); }
                 self.hud.set_link(LinkBadge::Off);
@@ -4731,6 +4740,7 @@ impl Engine {
             Input::LidCover(closed, now) => {
                 if closed == self.lid_covered { return; }
                 self.lid_covered = closed;
+                if closed {self.collection_picker=None;self.organizer_hold=None;}
                 self.lid_title_started = None;
                 // Animations are always on (Siham 2026-11-15).
                 if now { self.lid_t = if closed { 1.0 } else { 0.0 }; }
@@ -4964,7 +4974,9 @@ impl Engine {
             Input::PadKey { device, code, pressed, stick } =>
                 self.pad_key(device, code, pressed, stick),
             Input::Controllers(devices) => self.controllers_changed(devices),
-            Input::Touch(action, x, y, ms) => self.touch(action, x, y, ms),
+            Input::Touch(action, x, y, ms) => {
+                if !self.collection_picker_touch(action,x,y) {self.touch(action,x,y,ms);}
+            },
             Input::Key(code, pressed) => {
                 // A Map or Detect waits for a controller's button (pad_key);
                 // the slot. button cancels it.
@@ -4985,6 +4997,7 @@ impl Engine {
                     if code == 109 { self.select_physical = false; }
                     if code == self.controls.hotkeys.hotkey_button() { self.screen_hotkey_held = false; }
                 }
+                if self.collection_picker_key(code,pressed) {return;}
                 if self.organizer_button(code, pressed) { return; }
                 if self.game.is_some() && !self.controls.hotkeys.is_default()
                     && self.custom_hotkey(code, pressed) { return; }
@@ -6335,7 +6348,7 @@ impl Engine {
         }
         // All tiles use the same selected identity and neighbours,
         // including Favorites and Recents after a reorder.
-        if matches!(self.overlay, ShelfOverlay::Shelves { .. }) {
+        if matches!(self.overlay, ShelfOverlay::Shelves { .. }) || self.collection_picker.is_some() {
             for (sid,shelf) in self.shelves.iter().enumerate() {
                 for index in shelf.showcase_indices() {
                     if !priority.contains(&(sid,index)) { priority.push((sid,index)); }
@@ -8306,8 +8319,8 @@ impl Engine {
             if key == code && self.selected_rom_uri().as_deref() == Some(uri.as_str()) {
                 if since.elapsed() >= Duration::from_millis(450) {
                     let name = crate::organizer::game_id(self.current_cart_platform(), &uri);
-                    let page = if code == 100 { "membership" } else { "hide_game" };
-                    self.open_organizer(serde_json::json!({"page":page,"key":name}));
+                    if code==100 {self.open_collection_picker(uri,name);}
+                    else {self.open_organizer(serde_json::json!({"page":"hide_game","key":name}));}
                 } else if code == 100 {
                     self.toggle_favorite();
                 } else {
@@ -10528,6 +10541,7 @@ impl Engine {
         let phase_native_started = Instant::now();
         LINK_ACTIVE.store(self.game.as_ref().is_some_and(|game| game.linked()), Ordering::Release);
         self.tick_menu_repeat();
+        self.tick_collection_picker();
         // A game on screen, no menu or polaroid over it: Android keeps the
         // screen on (MainActivity.keepScreenOn).
         let unpaused = self.game.is_some() && matches!(self.overlay, ShelfOverlay::None)
@@ -11901,6 +11915,7 @@ impl Engine {
         crate::frame_watch::span(crate::frame_watch::SPAN_OVERLAY, overlay_at.elapsed());
         let chrome_at = Instant::now();
         self.draw_menu_task_pill(&mut commands);
+        self.draw_collection_picker(&mut commands);
         if cover_with_hold {
             let mut hold = Vec::with_capacity(commands.len() + 8);
             self.push_hold_scene(&mut hold);
@@ -11919,7 +11934,8 @@ impl Engine {
         // until the first scan starts (Siham 2026-11-09).
         let first_run = self.shelf_status == 0 && self.shelves.iter().all(|s| s.carts.is_empty());
         // Not over the shelves page: its tiles take the screen (3.0.1-beta12).
-        let chrome = self.progress == 0.0 && matches!(self.overlay, ShelfOverlay::None) && !first_run;
+        let chrome = self.progress == 0.0 && matches!(self.overlay, ShelfOverlay::None)
+            && self.collection_picker.is_none() && !first_run;
         let mut indicator_flags = 0;
         if chrome {
             indicator_flags |= 1; // show upper indicators
@@ -11998,7 +12014,7 @@ impl Engine {
             // The delete hold and the eject animate with no key held down
             // anew: dozing there made them stutter (Siham 2026-11-10).
             && self.triggers.hold.is_none() && self.triggers.ejecting.is_none()
-            && self.organizer_hold.is_none()
+            && self.organizer_hold.is_none() && self.collection_picker.is_none()
             // The RG Rotate's cover animation (clock and battery growing).
             && self.lid_t == if self.lid_covered { 1.0 } else { 0.0 }
             // A long title scrolling its passes (#119).
@@ -12674,6 +12690,7 @@ mod carousel_delete;
 mod touch;
 mod pokedaisy_hud;
 mod shelves_grid;
+mod collection_picker;
 use carousel_delete::VIDEO_RACK;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use jni_exports::exercise_session_graphics_recovery;

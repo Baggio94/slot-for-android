@@ -173,6 +173,15 @@ class MainActivity : Activity() {
         val target = runCatching { JSONObject(nativeOrganizerTarget() ?: "{}") }.getOrDefault(JSONObject())
         if (isDestroyed || isFinishing || nativeIsPlaying()) { nativeExternalReturn(); return }
         try {
+            when (target.optString("page")) {
+                "native_add" -> {
+                    applyNativeCollection(JSONObject().put("action","membership")
+                        .put("id",target.getString("id")).put("key",target.getString("key")),
+                        "Added to " + target.getString("name"))
+                    return
+                }
+                "native_new" -> { nameNativeCollection(target.getString("key")); return }
+            }
             LibraryOrganizerDialog(this, target, { nativeOrganizerRequest(it) }) { changed, shared ->
                 if (!isDestroyed) {
                     nativeExternalReturn()
@@ -189,6 +198,54 @@ class MainActivity : Activity() {
             SlotToast.makeText(this, "Couldn't open Collections.", Toast.LENGTH_SHORT).show()
         }
     }
+    // The native picker owns gamepad navigation and artwork. Only the name
+    // entry needs Android's keyboard; all writes use the existing JNI organizer.
+    private fun applyNativeCollection(command: JSONObject, message: String) {
+        Thread({
+            val result = runCatching { JSONObject(nativeOrganizerRequest(command.toString()) ?: "{}") }
+                .getOrElse { JSONObject().put("error","Collection unavailable") }
+            runOnUiThread {
+                if (!isDestroyed) {
+                    nativeExternalReturn()
+                    if (result.optBoolean("changed")) nativeTouchLibrary()
+                    wakeCarouselRender()
+                    if (result.optBoolean("sharedChanged")) slotFolder.sync(pull = false)
+                    val notice = if (result.has("data") && !result.has("error")) message
+                        else result.optString("error","Couldn't save collection.")
+                    SlotToast.makeText(this, notice, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }, "slot-collection-edit").start()
+    }
+
+    private fun nameNativeCollection(key: String) {
+        val input = EditText(this).apply {
+            isSingleLine = true
+            filters = arrayOf(android.text.InputFilter.LengthFilter(32))
+        }
+        var submitted = false
+        val dialog = android.app.AlertDialog.Builder(this).setTitle("New collection")
+            .setView(input).setNegativeButton("Cancel",null)
+            .setPositiveButton("Save",null).create()
+        dialog.setOnDismissListener {
+            if (!submitted && !isDestroyed) {nativeExternalReturn();wakeCarouselRender()}
+        }
+        dialog.setOnShowListener {
+            input.requestFocus()
+            dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val name=input.text.toString().trim()
+                if (name.isEmpty()) {input.error="Enter a collection name";return@setOnClickListener}
+                submitted=true
+                dialog.dismiss()
+                applyNativeCollection(JSONObject().put("action","create")
+                    .put("id",java.util.UUID.randomUUID().toString()).put("name",name).put("key",key),
+                    "Added to " + name)
+            }
+        }
+        dialog.show()
+    }
+
     external fun nativeConfigure(dataDir: String, libraryDir: String,
         isRetroidPocketClassic: Boolean)
     external fun nativePollLaunchUri(): String?
