@@ -809,6 +809,8 @@ fn dropped_frames_and_rewinds_reset_partial_hit_counts() {
             achievements: [(7, a)].into(),
             previous: None,
             warned_gap: false,
+            left: Default::default(),
+            completion: None,
         });
         let (notices, _) = mpsc::channel();
         let mut unsaved = BTreeMap::new();
@@ -932,6 +934,8 @@ fn unsaved_unlocks_retry_with_the_original_time_after_storage_recovers() {
         achievements: [(7, a)].into(),
         previous: None,
         warned_gap: false,
+        left: Default::default(),
+        completion: None,
     });
     let (notices, received) = mpsc::channel();
     let mut unsaved = BTreeMap::new();
@@ -1176,4 +1180,30 @@ fn home_console_hashes_skip_dump_headers_like_rcheevos() {
     assert_eq!(library::content_hash(&root.path().join("mslug.neo")).unwrap(), digest);
     std::fs::write(root.path().join("bad.neo"), &body).unwrap();
     assert!(library::content_hash(&root.path().join("bad.neo")).is_err());
+}
+
+#[test]
+fn unlocking_the_last_achievement_shows_the_game_completed() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Arc::new(Mutex::new(Store::open(root.path(), "Player").unwrap()));
+    let mut runtime = runtime::Runtime::new().unwrap();
+    let a = achievement("0xH000000=1");
+    runtime.activate(a.id, &a.definition);
+    let mut playing = Some(Playing {
+        generation: 1,
+        hash: "hash".into(),
+        console: 5,
+        runtime,
+        achievements: [(7, a)].into(),
+        previous: None,
+        warned_gap: false,
+        left: [7].into(),
+        completion: Some(("Game".into(), None, 1)),
+    });
+    let (notices, received) = mpsc::channel();
+    let mut unsaved = BTreeMap::new();
+    evaluate(frame(1, 0, 0), &mut playing, &store, &notices, &mut unsaved);
+    evaluate(frame(2, 0, 1), &mut playing, &store, &notices, &mut unsaved);
+    let kinds: Vec<NoticeKind> = received.try_iter().map(|n| n.kind).collect();
+    assert_eq!(kinds, [NoticeKind::Earned, NoticeKind::Completed]);
 }
