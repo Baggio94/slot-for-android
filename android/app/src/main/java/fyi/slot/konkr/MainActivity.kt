@@ -149,6 +149,7 @@ class MainActivity : Activity() {
     external fun nativeJournal(): String
     external fun nativeReloadAll()
     external fun nativeSetRommSync(state: Int)
+    external fun nativeSetRaPage(json: String)
     external fun nativeSetRommStates(state: Int)
     external fun nativeSetRomsMissing(missing: Boolean)
     external fun nativeExternalClose()
@@ -1457,6 +1458,12 @@ class MainActivity : Activity() {
                 40 -> saveScreenshot()
                 80 -> exportLogs()
                 91 -> openLibraryOrganizer()
+                // Menu > RetroAchievements is slot.'s page (beta15): what it shows,
+                // and its notice switches.
+                92 -> pushRaPage()
+                93 -> { RaIndicatorPrefs.toggle(this@MainActivity, "launch"); pushRaPage() }
+                94 -> { RaIndicatorPrefs.toggle(this@MainActivity, "progress"); pushRaPage() }
+                95 -> { RaIndicatorPrefs.toggle(this@MainActivity, "challenges"); pushRaPage() }
                 19 -> slotUpdater.check(true)
                 20 -> slotUpdater.openNotes()
                 21 -> installUpdate()
@@ -1483,6 +1490,7 @@ class MainActivity : Activity() {
                 nativeSetRommSync(RommSaves.state(this@MainActivity))
                 nativeSetRommStates(RommStates.state(this@MainActivity))
                 nativeSetSlotFolder(slotFolder.place())
+                pushRaPage()
                 nativeSetRomsMissing(romCardMissing())
                 slotFolder.cardCheck(resumed && nativeCanRefreshLibrary())
             }
@@ -1563,6 +1571,8 @@ class MainActivity : Activity() {
                             val isGameReady = !earned &&
                                 detail.startsWith("You have ") &&
                                 detail.contains(" achievements unlocked")
+                            // Menu > RetroAchievements > Game Start Notice (beta15).
+                            if (isGameReady && !RaIndicatorPrefs.enabled(this@MainActivity, "launch")) return@repeat
                             val uiNotice = RaAchievementOverlay.Notice(
                                 title = title,
                                 detail = detail,
@@ -4141,6 +4151,24 @@ class MainActivity : Activity() {
                         Toast.LENGTH_LONG).show()
                 }
             }
+        }
+    }
+
+    /** What Menu > RetroAchievements shows: no token, no URI, no ledger. */
+    private fun pushRaPage() {
+        try {
+            val user = RaAccount.configuredUser(filesDir).orEmpty()
+            val status = if (user.isEmpty()) "" else if (!hasValidatedInternet()) "Offline"
+                else retroAchievementsStatus()
+            nativeSetRaPage(JSONObject()
+                .put("user", user)
+                .put("status", status)
+                .put("launch", RaIndicatorPrefs.enabled(this, "launch"))
+                .put("progress", RaIndicatorPrefs.enabled(this, "progress"))
+                .put("challenges", RaIndicatorPrefs.enabled(this, "challenges"))
+                .toString())
+        } catch (error: Exception) {
+            SlotLog.w(TAG, "RetroAchievements page unavailable", error)
         }
     }
 

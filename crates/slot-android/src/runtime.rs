@@ -5581,15 +5581,15 @@ impl Engine {
                                         // Cart Studio's library page.
                                         1 => if self.open_cart_library() { ShelfOverlay::CartLibrary }
                                             else { ShelfOverlay::Menu { row } },
+                                        // RetroAchievements: slot.'s own page (beta15);
+                                        // its sign-in and dashboard stay Android's.
                                         2 => {
-                                            // Keep Menu rendered behind the RA dialog until
-                                            // Android has actually shown it, just like Apps.
-                                            // Closing the native overlay immediately flashes
-                                            // the carousel before Dialog.show() is reached.
-                                            UI_ACTION.lock().unwrap_or_else(|e| e.into_inner())
-                                                .push_back(3);
-                                            self.external_pending = true;
-                                            ShelfOverlay::Menu { row }
+                                            UI_ACTION.lock().unwrap_or_else(|e| e.into_inner()).push_back(92);
+                                            self.org_stack.clear();
+                                            self.org_return = ShelfOverlay::Menu { row };
+                                            self.org_page = organizer_ui::OrgPage::Ra;
+                                            self.menu_opened = Instant::now();
+                                            ShelfOverlay::Organizer { row: 0 }
                                         },
                                         3 => {
                                             UI_ACTION.lock().unwrap_or_else(|e| e.into_inner()).push_back(15);

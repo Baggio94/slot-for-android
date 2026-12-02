@@ -16,6 +16,9 @@ pub(super) enum OrgPage {
     Prefs,
     /// A system's tile on Shelves (X).
     System(String),
+    /// Menu > RetroAchievements (beta15): the account, its notices and a
+    /// way to its full dashboard.
+    Ra,
     /// A change that asks first (delete, storage switch).
     Confirm { title: String, text: String, button: &'static str, command: Value, notice: String },
 }
@@ -31,6 +34,10 @@ enum Act {
     Name(Option<(String, String)>),
     /// Go to the collection's own shelf.
     Shelf(usize),
+    /// One of Android's RetroAchievements windows (sign in, dashboard).
+    RaWindow,
+    /// A RetroAchievements notice turned on or off: its Android action and key.
+    RaToggle(i32, &'static str),
     Back,
     Nothing,
 }
@@ -43,6 +50,21 @@ fn row(label: impl Into<String>, value: impl Into<String>, act: Act) -> OrgRow {
 
 fn count(n: usize) -> String { n.to_string() }
 fn games(n: usize) -> String { if n == 1 { "1 game".into() } else { format!("{n} games") } }
+
+/// What Android last said about RetroAchievements (every 2 s, and at once
+/// after a change): the account, its state and the notices' switches.
+#[derive(Clone, Default, Debug, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct RaPage {
+    pub user: String,
+    pub status: String,
+    pub launch: bool,
+    pub progress: bool,
+    pub challenges: bool,
+}
+pub(crate) static RA_PAGE: std::sync::Mutex<Option<RaPage>> = std::sync::Mutex::new(None);
+
+fn on_off(on: bool) -> &'static str { if on { "ON" } else { "OFF" } }
 
 const CATEGORIES: [(&str, &str); 4] = [
     ("collections", "Collections"), ("hidden_games", "Hidden Games"),
@@ -108,8 +130,14 @@ impl Engine {
             OrgPage::HiddenCollections => "HIDDEN COLLECTIONS".into(),
             OrgPage::Prefs => "LIBRARY PREFERENCES".into(),
             OrgPage::System(key) => Platform::parse(key).map_or("SYSTEM".into(), |p| p.name().to_uppercase()),
+            OrgPage::Ra => "RETROACHIEVEMENTS".into(),
             OrgPage::Confirm { title, .. } => title.clone(),
         }
+    }
+
+    /// The path over the heading.
+    pub(super) fn org_path(&self) -> &'static str {
+        if self.org_page == OrgPage::Ra && self.org_stack.is_empty() { "Menu" } else { "Menu \u{203a} Library" }
     }
 
     pub(super) fn org_rows(&self) -> Vec<OrgRow> {
@@ -214,6 +242,31 @@ impl Engine {
                         if hidden { format!("{name} shown") } else { format!("{name} hidden") })));
                 out.push(row("Manage Library", "", Act::Open(OrgPage::Home)));
             }
+            OrgPage::Ra => match RA_PAGE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                None => {
+                    let mut wait = row("Loading…", "", Act::Nothing);
+                    wait.lit = false;
+                    out.push(wait);
+                }
+                Some(ra) if ra.user.is_empty() => {
+                    out.push(row("Sign In", "", Act::RaWindow));
+                    let mut note = row("Earn achievements in Casual mode.", "", Act::Nothing);
+                    note.lit = false;
+                    out.push(note);
+                }
+                Some(ra) => {
+                    let mut player = row("Player", ra.user.clone(), Act::Nothing);
+                    player.lit = false;
+                    out.push(player);
+                    let mut status = row("Status", ra.status.clone(), Act::Nothing);
+                    status.lit = false;
+                    out.push(status);
+                    out.push(row("Game Start Notice", on_off(ra.launch), Act::RaToggle(93, "launch")));
+                    out.push(row("Progress", on_off(ra.progress), Act::RaToggle(94, "progress")));
+                    out.push(row("Challenges", on_off(ra.challenges), Act::RaToggle(95, "challenges")));
+                    out.push(row("Achievements & Account", "", Act::RaWindow));
+                }
+            },
             OrgPage::Confirm { text, button, command, notice, .. } => {
                 let mut note = row(text.clone(), "", Act::Nothing);
                 note.lit = false;
@@ -268,9 +321,29 @@ impl Engine {
                         self.active = rack;
                         self.platform_shown_at = Some(Instant::now());
                     }
+                    Act::RaWindow => if !self.external_pending {
+                        // Kept behind Android's window until it shows, as before.
+                        UI_ACTION.lock().unwrap_or_else(|e| e.into_inner()).push_back(3);
+                        self.external_pending = true;
+                    },
+                    Act::RaToggle(action, key) => {
+                        // Shown at once; Android keeps it and says so again.
+                        if let Some(ra) = RA_PAGE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                            match key { "launch" => ra.launch = !ra.launch,
+                                "progress" => ra.progress = !ra.progress, _ => ra.challenges = !ra.challenges }
+                        }
+                        UI_ACTION.lock().unwrap_or_else(|e| e.into_inner()).push_back(action);
+                    }
                     Act::Back => self.org_back(),
                     Act::Nothing => {}
                 }
+            },
+            21 | 22 => if let Some(Act::RaToggle(action, key)) = rows.into_iter().nth(row).map(|r| r.act) {
+                if let Some(ra) = RA_PAGE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                    match key { "launch" => ra.launch = !ra.launch,
+                        "progress" => ra.progress = !ra.progress, _ => ra.challenges = !ra.challenges }
+                }
+                UI_ACTION.lock().unwrap_or_else(|e| e.into_inner()).push_back(action);
             },
             97 => self.org_back(),
             108 => self.overlay = ShelfOverlay::None,

@@ -1499,3 +1499,15 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeJournal(
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetStatusIconsWidth(
     _env: *mut c_void, _this: *mut c_void, width: jint,
 ) { STATUS_ICONS_W.store(width.clamp(0, 400) as u32, Ordering::Release); }
+
+/// Menu > RetroAchievements' page (beta15): the account and its notices,
+/// as JSON from Android ({"user","status","launch","progress","challenges"}).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetRaPage(
+    mut env: JNIEnv<'_>, _this: JObject<'_>, raw: JString<'_>,
+) {
+    let Ok(raw) = env.get_string(&raw).map(|s| s.to_string_lossy().into_owned()) else { return };
+    if let Ok(page) = serde_json::from_str::<super::organizer_ui::RaPage>(&raw) {
+        *super::organizer_ui::RA_PAGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(page);
+    }
+}

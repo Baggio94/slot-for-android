@@ -340,7 +340,7 @@ impl Engine {
             ShelfOverlay::LayoutPorts { .. } | ShelfOverlay::LayoutPort { .. } if game => "Game Menu \u{203a} Settings",
             ShelfOverlay::LayoutPorts { .. } | ShelfOverlay::LayoutPort { .. } => "Settings \u{203a} Systems",
             ShelfOverlay::Cheats { .. } => "Game Menu",
-            ShelfOverlay::Organizer { .. } => "Menu \u{203a} Library",
+            ShelfOverlay::Organizer { .. } => self.org_path(),
             _ => "",
         }
     }
