@@ -7,7 +7,9 @@ type Face = (slot_gfx::TexId,u32,u32);
 
 pub(super) struct CollectionPicker {
     uri: String,
-    key: String,
+    keys: Vec<String>,
+    multi: bool,
+    accepted: Option<Instant>,
     choices: Vec<Choice>,
     at: usize,
     opened: Instant,
@@ -42,8 +44,11 @@ fn cells(n:usize,at:usize,width:f32)->Vec<(usize,f32)> {
 
 impl Engine {
     pub(super) fn open_collection_picker(&mut self, uri:String, key:String) {
+        self.open_collection_picker_many(uri,vec![key],false);
+    }
+    pub(super) fn open_collection_picker_many(&mut self,uri:String,keys:Vec<String>,multi:bool) {
         let choices=edit::choices(self.organization.visible_collections()
-            .map(|c|(c.id.as_str(),&c.games)),std::slice::from_ref(&key),
+            .map(|c|(c.id.as_str(),&c.games)),&keys,
             self.organization.collections.len()<crate::organizer::MAX_COLLECTIONS);
         if choices.is_empty() {
             set_message("No available collections".into());
@@ -64,12 +69,12 @@ impl Engine {
         }
         self.shelves[self.active].release_hold();
         self.cancel_shelves_triggers();
-        self.collection_picker=Some(CollectionPicker{uri,key,choices,at,opened:Instant::now(),moved:None});
+        self.collection_picker=Some(CollectionPicker{uri,keys,multi,choices,at,opened:Instant::now(),moved:None,accepted:None});
     }
 
     pub(super) fn collection_picker_key(&mut self,code:i32,pressed:bool)->bool {
         if self.collection_picker.is_none() {return false;}
-        if !pressed {return true;}
+        if !pressed || self.collection_picker.as_ref().is_some_and(|p|p.accepted.is_some()) {return true;}
         let code=crate::controls::menu_action(code,self.controls.menu_swap_ab);
         match code {
             21|22 => {
@@ -78,33 +83,44 @@ impl Engine {
                 let next=edit::step_pick(p.at,d,p.choices.len());
                 if next!=p.at {p.at=next;p.moved=Some((Instant::now(),d));}
             }
-            97|100|108|110 => {self.collection_picker=None;self.last_cart_navigation=Instant::now();}
+            97|100|108|110 => self.cancel_collection_picker(),
             96 => self.confirm_collection_picker(),
             _ => {}
         }
         true
     }
 
+    fn cancel_collection_picker(&mut self) {
+        if let Some(p)=self.collection_picker.take() {
+            if p.multi {self.collection_edit=Some(super::collection_session::EditMode::Select{keys:p.keys,action:None});}
+        }
+        self.last_cart_navigation=Instant::now();
+    }
+
     fn confirm_collection_picker(&mut self) {
+        if let Some(p)=self.collection_picker.as_mut() {if p.accepted.is_none(){p.accepted=Some(Instant::now());}}
+    }
+
+    fn finish_collection_picker(&mut self) {
         let Some(p)=self.collection_picker.take() else {return;};
         if self.selected_rom_uri().as_deref()!=Some(p.uri.as_str()) {return;}
         match &p.choices[p.at] {
             Choice::Collection(id) => {
                 let Some(c)=self.organization.collections.iter().find(|c|&c.id==id) else {return;};
-                if c.games.contains(&p.key) {return;}
+                if p.keys.iter().all(|key|c.games.contains(key)) {return;}
                 let name=c.name.clone();
                 self.last_collection_target=Some(id.clone());
-                self.open_organizer(serde_json::json!({"page":"native_add","key":p.key,"id":id,"name":name}));
+                self.open_organizer(serde_json::json!({"page":"native_add","keys":p.keys,"id":id,"name":name}));
             }
-            Choice::New => self.open_organizer(serde_json::json!({"page":"native_new","key":p.key})),
+            Choice::New => self.open_organizer(serde_json::json!({"page":"native_new","keys":p.keys})),
         }
         self.last_cart_navigation=Instant::now();
     }
 
     pub(super) fn collection_picker_touch(&mut self,action:u8,x:f32,y:f32)->bool {
         let Some(p)=self.collection_picker.as_mut() else {return false;};
-        if !self.settings.touchscreen || action!=2 {return true;}
-        if y>0.89 { self.collection_picker=None;return true; }
+        if !self.settings.touchscreen || action!=2 || p.accepted.is_some() {return true;}
+        if y>0.89 { self.cancel_collection_picker();return true; }
         if !(0.42..0.86).contains(&y) {return true;}
         let width=out_w() as f32;
         let hit=cells(p.choices.len(),p.at,width).into_iter()
@@ -117,6 +133,9 @@ impl Engine {
     }
 
     pub(super) fn tick_collection_picker(&mut self) {
+        if self.collection_picker.as_ref().and_then(|p|p.accepted).is_some_and(|at|at.elapsed()>=Duration::from_millis(360)) {
+            self.finish_collection_picker();return;
+        }
         if let Some(p)=&self.collection_picker {
             if self.lid_covered || self.inserted || self.game.is_some()
                 || self.overlay!=ShelfOverlay::None
@@ -138,7 +157,10 @@ impl Engine {
         out.push(Draw::Ink(None));
         let shelf=&self.shelves[self.active];
         // Real source face and V6.5 shadow travel from their carousel pose.
-        shelf.draw_selected_centred(w/2.0,h*0.265,w*0.34,h*0.31,t,1.0,out);
+        let accepted=p.accepted.map_or(0.0,|at|ease(at.elapsed().as_secs_f32()/0.36));
+        let target_x=cells(p.choices.len(),p.at,w).into_iter().find(|(i,_)|*i==p.at).map(|(_,x)|x).unwrap_or(w/2.0);
+        shelf.draw_selected_centred(w/2.0+(target_x-w/2.0)*accepted,h*(0.265+0.38*accepted),
+            w*0.34*(1.0-0.65*accepted),h*0.31*(1.0-0.65*accepted),t,1.0-accepted,out);
         let pitch=(w/(p.choices.len().min(3) as f32+0.35)).min(200.0);
         let motion=if p.choices.len()>3 {
             p.moved.map_or(0.0,|(at,d)|d as f32*pitch*(1.0-ease(at.elapsed().as_secs_f32()/0.22)))

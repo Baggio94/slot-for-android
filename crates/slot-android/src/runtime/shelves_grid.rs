@@ -199,7 +199,16 @@ impl Engine {
         let mut order = shelf_order(|rack| self.shelves.get(rack).is_some_and(|s| !s.carts.is_empty()),
             self.settings.show_recents);
         let lead = order.iter().take_while(|&&r| r == RECENTS_RACK || r == FAVORITES_RACK).count();
-        order.splice(lead..lead, self.collection_order());
+        use crate::organizer::ShelfMode;
+        match self.organization.shelf_mode {
+            ShelfMode::All=>{order.splice(lead..lead,self.collection_order());}
+            ShelfMode::Systems=>{}
+            ShelfMode::Collections=>{
+                let mut selected=order[..lead].to_vec();
+                selected.extend(self.collection_order());
+                if !selected.is_empty() {order=selected;}
+            }
+        }
         order
     }
 
@@ -319,6 +328,8 @@ impl Engine {
             96 => self.close_shelves(order[current], true),
             97 | 108 => self.close_shelves(rack, false),
             99 => self.organizer_tile(order[current]),
+            100 => self.confirm_hide_shelf(order[current]),
+            109 if order[current]>=COLLECTION_BASE => self.begin_move_collection(order[current]),
             19..=22 | 102 | 103 => {
                 let layout = self.shelves_layout(&order);
                 let next = move_tile(&layout.cells, current, key);

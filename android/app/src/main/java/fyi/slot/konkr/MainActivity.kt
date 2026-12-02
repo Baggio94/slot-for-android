@@ -176,11 +176,12 @@ class MainActivity : Activity() {
             when (target.optString("page")) {
                 "native_add" -> {
                     applyNativeCollection(JSONObject().put("action","membership")
-                        .put("id",target.getString("id")).put("key",target.getString("key")),
+                        .put("id",target.getString("id")).put("keys",target.getJSONArray("keys")),
                         "Added to " + target.getString("name"))
                     return
                 }
-                "native_new" -> { nameNativeCollection(target.getString("key")); return }
+                "native_new" -> { nameNativeCollection(target.getJSONArray("keys")); return }
+                "native_edit" -> { applyNativeCollection(target.getJSONObject("command"),target.getString("notice")); return }
             }
             LibraryOrganizerDialog(this, target, { nativeOrganizerRequest(it) }) { changed, shared ->
                 if (!isDestroyed) {
@@ -218,7 +219,7 @@ class MainActivity : Activity() {
         }, "slot-collection-edit").start()
     }
 
-    private fun nameNativeCollection(key: String) {
+    private fun nameNativeCollection(keys: JSONArray) {
         val input = EditText(this).apply {
             isSingleLine = true
             filters = arrayOf(android.text.InputFilter.LengthFilter(32))
@@ -239,7 +240,7 @@ class MainActivity : Activity() {
                 submitted=true
                 dialog.dismiss()
                 applyNativeCollection(JSONObject().put("action","create")
-                    .put("id",java.util.UUID.randomUUID().toString()).put("name",name).put("key",key),
+                    .put("id",java.util.UUID.randomUUID().toString()).put("name",name).put("keys",keys),
                     "Added to " + name)
             }
         }

@@ -43,6 +43,7 @@ internal class LibraryOrganizerDialog(
     private var scopes = JSONObject()
     private var games = emptyList<Game>()
     private var systems = emptyList<Pair<String, String>>()
+    private var wallpapers = emptyList<String>()
     private var rows = emptyList<Row>()
     private var changed = false
     private var sharedChanged = false
@@ -255,6 +256,8 @@ internal class LibraryOrganizerDialog(
                     games = (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map {
                         Game(it.optString("key"), it.optString("title"), it.optString("system"), it.optString("systemName"))
                     }.sortedBy { it.title.lowercase(java.util.Locale.ROOT) }
+                    val wp=result.optJSONArray("wallpapers") ?: JSONArray()
+                    wallpapers=(0 until wp.length()).map { wp.optString(it) }.filter { it.isNotBlank() }
                     val s = result.optJSONArray("systems") ?: JSONArray()
                     systems = (0 until s.length()).mapNotNull { s.optJSONObject(it) }.map {
                         it.optString("key") to it.optString("name")
@@ -309,6 +312,8 @@ internal class LibraryOrganizerDialog(
             "hidden_systems" -> "Hidden Systems"
             "hidden_collections" -> "Hidden Collections"
             "scope" -> "Library Preferences"
+            "wallpaper" -> "Collection Wallpaper"
+            "shelf_mode" -> "Shelf Mode"
             "add_games" -> "Collection Games"
             "all_games" -> "Hide Games"
             else -> "Collections & Visibility"
@@ -333,6 +338,7 @@ internal class LibraryOrganizerDialog(
         when (p.kind) {
             "home" -> {
                 add("Collections", all.size.toString()) { open(Page("collections")) }
+                add("Shelf Mode", data.optString("shelf_mode","all").replaceFirstChar { it.uppercase() }) { open(Page("shelf_mode")) }
                 add("Hide Games") { open(Page("all_games")) }
                 add("Hidden Games", hiddenGames.size.toString()) { open(Page("hidden_games")) }
                 add("Hidden Systems", hiddenSystems.size.toString()) { open(Page("hidden_systems")) }
@@ -352,6 +358,10 @@ internal class LibraryOrganizerDialog(
                 val hidden = id in hiddenCollections
                 add("Games", members(c).size.toString()) { open(Page("add_games", id)) }
                 add("Rename") { askName(c, null) }
+                add("Sort", if(c.isNull("game_order")) "Alphabetical" else "Custom Order") {
+                    read(cmd("alphabetical","id" to id))
+                }
+                add("Wallpaper") {open(Page("wallpaper",id))}
                 add("Move Earlier") { read(cmd("move", "id" to id, "direction" to -1)) }
                 add("Move Later") { read(cmd("move", "id" to id, "direction" to 1)) }
                 add(if (hidden) "Show Collection" else "Hide Collection") {
@@ -368,6 +378,19 @@ internal class LibraryOrganizerDialog(
                             }
                         }.show()
                 }
+            }
+            "shelf_mode" -> {
+                for ((mode,label) in listOf("all" to "All","systems" to "Systems","collections" to "Collections")) {
+                    add(label,if(data.optString("shelf_mode","all")==mode) "Selected" else "") {
+                        read(cmd("shelf_mode","mode" to mode))
+                    }
+                }
+            }
+            "wallpaper" -> {
+                for ((mode,label) in listOf("general" to "General","none" to "None","slot" to "slot.")) {
+                    add(label) {read(cmd("wallpaper","id" to p.key,"mode" to mode))}
+                }
+                for (file in wallpapers) add(file) {read(cmd("wallpaper","id" to p.key,"mode" to "file","file" to file))}
             }
             "membership" -> {
                 add(title(p.key), "Game") {}

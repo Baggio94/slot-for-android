@@ -1025,7 +1025,7 @@ impl Shelf {
         clear: Option<[f32; 2]>,
         out: &mut Vec<Draw>,
     ) {
-        self.draw_row_filtered(hidden,shake,recede,dim,clear,&[],None,out);
+        self.draw_row_filtered(hidden,shake,recede,dim,clear,&[],None,&[],out);
     }
 
     /// Exact resting row geometry, by offset and cart identity. A two-cart
@@ -1069,17 +1069,21 @@ impl Shelf {
     /// A morph owns the skipped copies and their cast shadows. Draw every
     /// other cart normally, including stars and loading silhouettes.
     pub fn draw_row_except(&self,skip:&[i32],dim:f32,out:&mut Vec<Draw>) {
-        self.draw_row_filtered(None,0.0,0.0,dim,None,skip,None,out);
+        self.draw_row_filtered(None,0.0,0.0,dim,None,skip,None,&[],out);
     }
 
     /// Same geometry, cache and materials as the resting carousel. Only
     /// the selected cart turns; its label star and cast shadow follow it.
     pub fn draw_row_editing(&self, turn: f32, neighbor_dim: f32, dim: f32, out: &mut Vec<Draw>) {
-        self.draw_row_filtered(None,0.0,0.0,dim,None,&[],Some((turn,neighbor_dim)),out);
+        self.draw_row_filtered(None,0.0,0.0,dim,None,&[],Some((turn,neighbor_dim)),&[],out);
+    }
+
+    pub fn draw_row_selected(&self,turns:&[(usize,f32)],dim:f32,out:&mut Vec<Draw>) {
+        self.draw_row_filtered(None,0.0,0.0,dim,None,&[],None,turns,out);
     }
 
     fn draw_row_filtered(&self,hidden:Option<&str>,shake:f32,recede:f32,dim:f32,
-        clear:Option<[f32;2]>,skip:&[i32],editing:Option<(f32,f32)>,out:&mut Vec<Draw>) {
+        clear:Option<[f32;2]>,skip:&[i32],editing:Option<(f32,f32)>,turns:&[(usize,f32)],out:&mut Vec<Draw>) {
         let recede = recede.clamp(0.0, 1.0);
         let dim = dim.clamp(0.0, 1.0);
         let target = self.scroll_target();
@@ -1133,7 +1137,8 @@ impl Shelf {
             let body = self.shells.get(i).copied().unwrap_or_else(|| body_of(cart));
             let y = body_foot_y(body) - h + dy;
             let (turn, neighbor) = editing.unwrap_or((0.0,1.0));
-            let turn = if slot == 0 { turn } else { 0.0 };
+            let turn = turns.iter().find(|(index,_)|*index==i).map(|(_,turn)|*turn)
+                .unwrap_or(if slot==0{turn}else{0.0});
             let dim = if slot == 0 { dim } else { dim * neighbor };
             let centre = (x+w/2.0,y+h/2.0);
             let cart_draw_start = out.len();

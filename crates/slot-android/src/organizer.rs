@@ -26,7 +26,13 @@ pub struct Collection {
     /// order over portable IDs, including temporarily unavailable games.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub game_order: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wallpaper: Option<crate::settings::WallpaperPick>,
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShelfMode { #[default] All, Systems, Collections }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -35,6 +41,7 @@ pub struct Data {
     pub hidden_games: BTreeSet<String>,
     pub hidden_systems: BTreeSet<String>,
     pub hidden_collections: BTreeSet<String>,
+    pub shelf_mode: ShelfMode,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,10 +51,11 @@ pub struct Scopes {
     pub hidden_games: bool,
     pub hidden_systems: bool,
     pub hidden_collections: bool,
+    pub shelf_mode: ShelfMode,
 }
 impl Default for Scopes {
     fn default() -> Self {
-        Self { collections: true, hidden_games: false, hidden_systems: false, hidden_collections: false }
+        Self { collections: true, hidden_games: false, hidden_systems: false, hidden_collections: false, shelf_mode:ShelfMode::All }
     }
 }
 
@@ -74,6 +82,7 @@ fn effective(shared: &Data, local: &Data, scopes: &Scopes) -> Data {
         hidden_games: if scopes.hidden_games { shared.hidden_games.clone() } else { local.hidden_games.clone() },
         hidden_systems: if scopes.hidden_systems { shared.hidden_systems.clone() } else { local.hidden_systems.clone() },
         hidden_collections: if scopes.hidden_collections { shared.hidden_collections.clone() } else { local.hidden_collections.clone() },
+        shelf_mode:scopes.shelf_mode,
     };
     let mut ids = HashSet::new();
     let mut slots = HashSet::new();
@@ -234,6 +243,12 @@ fn mutate(shared: &mut Data, local: &mut Data, scopes: &mut Scopes, cmd: &Value)
             "hidden_collections" => scopes.hidden_collections = enabled,
             _ => return Err(io::Error::other("Unknown category")),
         },
+        "shelf_mode" => {
+            scopes.shelf_mode = match field(cmd,"mode")? {
+                "all"=>ShelfMode::All,"systems"=>ShelfMode::Systems,"collections"=>ShelfMode::Collections,
+                _=>return Err(io::Error::other("Unknown shelf mode")),
+            };
+        }
         "hide_game" => {
             let keys = game_keys(cmd, true)?;
             let data = if scopes.hidden_games { shared } else { local };
@@ -251,7 +266,7 @@ fn mutate(shared: &mut Data, local: &mut Data, scopes: &mut Scopes, cmd: &Value)
             let data = if scopes.hidden_collections { shared } else { local };
             set(&mut data.hidden_collections, id, enabled);
         }
-        "create" | "rename" | "delete" | "move" | "membership" | "order_games" | "alphabetical" => {
+        "create" | "rename" | "delete" | "move" | "membership" | "order_games" | "alphabetical" | "wallpaper" | "order_collections" => {
             let data = if scopes.collections { shared } else { local };
             let id = field(cmd, "id")?;
             if id.len() > 80 || id.chars().any(char::is_control) { return Err(io::Error::other("Invalid collection")); }
@@ -290,6 +305,35 @@ fn mutate(shared: &mut Data, local: &mut Data, scopes: &mut Scopes, cmd: &Value)
                     }
                     "order_games" => data.collections[index].reorder_visible(game_keys(cmd, true)?)?,
                     "alphabetical" => data.collections[index].game_order = None,
+                    "wallpaper" => {
+                        use crate::settings::WallpaperPick as W;
+                        let pick=match field(cmd,"mode")? {
+                            "general"=>None,"none"=>Some(W::None),"slot"=>Some(W::Slot),
+                            "file"=>{
+                                let file=field(cmd,"file")?;
+                                if file.len()>255 || file.contains('/') || file.contains('\\') || file.starts_with('.')
+                                    || !file.to_ascii_lowercase().ends_with(".png") {
+                                    return Err(io::Error::other("Invalid wallpaper"));
+                                }
+                                Some(W::File(file.into()))
+                            }
+                            _=>return Err(io::Error::other("Unknown wallpaper")),
+                        };
+                        data.collections[index].wallpaper=pick;
+                    }
+                    "order_collections" => {
+                        let order=game_keys(cmd,true)?;
+                        let known:HashSet<_>=data.collections.iter().map(|c|c.id.as_str()).collect();
+                        if order.iter().any(|id|!known.contains(id.as_str())) {
+                            return Err(io::Error::other("Unknown collection"));
+                        }
+                        let wanted:HashSet<_>=order.iter().map(String::as_str).collect();
+                        let replacements:Vec<_>=order.iter().filter_map(|id|data.collections.iter().find(|c|&c.id==id).cloned()).collect();
+                        let mut replacements=replacements.into_iter();
+                        for c in &mut data.collections {
+                            if wanted.contains(c.id.as_str()) {*c=replacements.next().unwrap();}
+                        }
+                    }
                     _ => unreachable!(),
                 }
             }
@@ -322,6 +366,7 @@ pub fn request(root: &Path, raw: &str) -> io::Result<Value> {
     let mut result = json!({"data": view, "scopes": scopes,
         "changed": shared_changed || local_changed || scope_changed, "sharedChanged": shared_changed});
     if cmd.get("catalog").and_then(Value::as_bool) == Some(true) {
+        result["wallpapers"]=json!(crate::wallpaper::list(root));
         let library = crate::library::LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
         let games: Vec<Value> = library.entries.iter().flatten().filter_map(|entry| {
             let platform = Platform::parse(&entry.platform)?;
@@ -378,7 +423,7 @@ mod tests {
         assert_eq!(carts.iter().filter(|cart| view.hidden(cart,&keys)).count(),1);
         view.collections.push(Collection { id:"a".into(),slot:0,name:"A".into(),
             games:[key.clone(),identity(Platform::Gba,c,"fallback")].into_iter().collect(),
-            game_order:None });
+            game_order:None,wallpaper:None });
         let visible: Vec<Cart> = carts.iter().filter(|cart| !view.hidden(cart,&keys)).cloned().collect();
         assert_eq!(view.racks(&[visible.as_slice()])[0].len(),1);
         assert_eq!(view.collections[0].games.len(),2);
@@ -416,6 +461,23 @@ mod tests {
         mutate(&mut shared,&mut local,&mut scopes,&json!({"action":"alphabetical","id":"a"})).unwrap();
         assert_eq!(shared.collections[0].game_order,None);
         assert_eq!(shared.collections[0].games.len(),6);
+    }
+    #[test]
+    fn shelf_mode_is_local_and_wallpaper_follows_collection_id() {
+        let (mut shared,mut local,mut scopes)=(Data::default(),Data::default(),Scopes::default());
+        for command in [
+            json!({"action":"create","id":"a","name":"A"}),
+            json!({"action":"create","id":"b","name":"B"}),
+            json!({"action":"wallpaper","id":"a","mode":"file","file":"Pokemon.png"}),
+            json!({"action":"rename","id":"a","name":"New A"}),
+            json!({"action":"order_collections","id":"a","keys":["b","a"]}),
+            json!({"action":"shelf_mode","mode":"collections"}),
+        ] {mutate(&mut shared,&mut local,&mut scopes,&command).unwrap();}
+        assert_eq!(shared.collections[1].id,"a");
+        assert_eq!(shared.collections[1].wallpaper,Some(crate::settings::WallpaperPick::File("Pokemon.png".into())));
+        assert_eq!(effective(&shared,&local,&scopes).shelf_mode,ShelfMode::Collections);
+        assert_eq!(shared.shelf_mode,ShelfMode::All);
+        assert!(mutate(&mut shared,&mut local,&mut scopes,&json!({"action":"wallpaper","id":"a","mode":"file","file":"../bad.png"})).is_err());
     }
     #[test]
     fn reorder_and_rename_keep_slots_and_memberships() {

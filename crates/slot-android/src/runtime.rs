@@ -1675,6 +1675,8 @@ struct Engine {
     collection_return: usize,
     organizer_hold: Option<(i32, Instant, String)>,
     collection_picker: Option<collection_picker::CollectionPicker>,
+    collection_edit:Option<collection_session::EditMode>,
+    collection_edit_faces:Option<collection_session::EditFaces>,
     collection_picker_faces: Option<collection_picker::PickerFaces>,
     last_collection_target: Option<String>,
     active: usize,
@@ -2654,6 +2656,15 @@ impl Engine {
         let active=saved_focus.as_ref().and_then(|focus|restore_saved_focus(&mut shelves,focus))
             .unwrap_or_else(||shelves.iter().position(|s|!s.carts.is_empty()).unwrap_or(0));
         let active = gba_before_video(&shelves, active);
+        let active=match organization.shelf_mode {
+            crate::organizer::ShelfMode::Systems if active>=COLLECTION_BASE=>
+                shelves[..COLLECTION_BASE].iter().position(|s|!s.carts.is_empty()).unwrap_or(active),
+            crate::organizer::ShelfMode::Collections if active!=RECENTS_RACK && active!=FAVORITES_RACK && active<COLLECTION_BASE=>
+                organization.visible_collections().map(|c|COLLECTION_BASE+c.slot)
+                    .find(|&r|!shelves[r].carts.is_empty())
+                    .or_else(||[RECENTS_RACK,FAVORITES_RACK].into_iter().find(|&r|!shelves[r].carts.is_empty())).unwrap_or(active),
+            _=>active,
+        };
         let now = Instant::now();
         let has_multiple_systems = shelves.iter().filter(|s| !s.carts.is_empty()).count() > 1;
         steps.mark("rest");
@@ -2676,6 +2687,8 @@ impl Engine {
             collection_return: if active < COLLECTION_BASE { active } else { 0 },
             organizer_hold: None,
             collection_picker: None,
+            collection_edit:None,
+            collection_edit_faces:None,
             collection_picker_faces: None,
             last_collection_target: None,
             active,
@@ -2999,7 +3012,7 @@ impl Engine {
         // A shelf's own wallpaper, and General's Default: each shelf has its
         // own mosaic. Each with the look it shows (Blur, Halo).
         let jobs: Vec<(usize, WallpaperPick, crate::settings::WallpaperLook)> = order.into_iter()
-            .filter_map(|i| self.settings.shelf_wallpaper(i).cloned()
+            .filter_map(|i| self.effective_shelf_wallpaper(i).cloned()
                 .or_else(|| self.settings.wallpaper.is_mosaic().then(|| self.settings.wallpaper.clone()))
                 .map(|pick| (i, pick, self.settings.look_on(i))))
             .filter(|(_, pick, _)| matches!(pick, WallpaperPick::Default | WallpaperPick::Blur
@@ -3073,11 +3086,16 @@ impl Engine {
     /// own pick, or its mosaic for General's Default), else General's; with
     /// how much its Tint shades it (an image only) and its top line's
     /// luma. None for Wallpaper None, the theme's ground.
+    fn effective_shelf_wallpaper(&self,rack:usize)->Option<&crate::settings::WallpaperPick> {
+        if let Some(slot)=rack.checked_sub(COLLECTION_BASE) {
+            self.organization.collection(slot).and_then(|c|c.wallpaper.as_ref())
+        } else {self.settings.shelf_wallpaper(rack)}
+    }
     fn active_wallpaper(&self) -> Option<(slot_gfx::TexId, f32, Option<f32>)> {
         use crate::settings::WallpaperPick;
         let shelf = self.active;
-        if *self.settings.wallpaper_on(shelf) == WallpaperPick::None { return None; }
-        if (self.settings.shelf_wallpaper(shelf).is_some() || self.settings.wallpaper.is_mosaic())
+        if *self.effective_shelf_wallpaper(shelf).unwrap_or(&self.settings.wallpaper) == WallpaperPick::None { return None; }
+        if (self.effective_shelf_wallpaper(shelf).is_some() || self.settings.wallpaper.is_mosaic())
             && self.shelf_wallpaper_ready.get(shelf).copied().unwrap_or(false) {
             if let Some(tex) = self.shelf_wallpaper_texs.get(shelf).copied().flatten() {
                 let personal = self.shelf_wallpaper_personal.get(shelf).copied().unwrap_or(false);
@@ -3092,7 +3110,7 @@ impl Engine {
 
     /// The shelf on screen shows Wallpaper None: the theme's own colour.
     fn wallpaper_none(&self) -> bool {
-        *self.settings.wallpaper_on(self.active) == crate::settings::WallpaperPick::None
+        *self.effective_shelf_wallpaper(self.active).unwrap_or(&self.settings.wallpaper) == crate::settings::WallpaperPick::None
     }
 
     /// The status bar's top line is inked black on a light wallpaper, white
@@ -4642,6 +4660,7 @@ impl Engine {
             }
             Input::Reset => {
                 self.collection_picker = None;
+                self.collection_edit = None;
                 self.organizer_hold = None;
                 self.reset_time_controls();
                 self.shelves_grid.reset();
@@ -4701,6 +4720,7 @@ impl Engine {
             }
             Input::Suspend => {
                 self.collection_picker = None;
+                self.collection_edit = None;
                 self.organizer_hold = None;
                 self.cancel_link_discovery();
                 if let Some(session) = self.game.as_mut() { session.end_multiplayer(); }
@@ -4740,7 +4760,7 @@ impl Engine {
             Input::LidCover(closed, now) => {
                 if closed == self.lid_covered { return; }
                 self.lid_covered = closed;
-                if closed {self.collection_picker=None;self.organizer_hold=None;}
+                if closed {self.collection_picker=None;self.collection_edit=None;self.organizer_hold=None;}
                 self.lid_title_started = None;
                 // Animations are always on (Siham 2026-11-15).
                 if now { self.lid_t = if closed { 1.0 } else { 0.0 }; }
@@ -4975,7 +4995,7 @@ impl Engine {
                 self.pad_key(device, code, pressed, stick),
             Input::Controllers(devices) => self.controllers_changed(devices),
             Input::Touch(action, x, y, ms) => {
-                if !self.collection_picker_touch(action,x,y) {self.touch(action,x,y,ms);}
+                if !self.collection_picker_touch(action,x,y) && !self.collection_edit_touch(action,x,y) {self.touch(action,x,y,ms);}
             },
             Input::Key(code, pressed) => {
                 // A Map or Detect waits for a controller's button (pad_key);
@@ -4997,7 +5017,7 @@ impl Engine {
                     if code == 109 { self.select_physical = false; }
                     if code == self.controls.hotkeys.hotkey_button() { self.screen_hotkey_held = false; }
                 }
-                if self.collection_picker_key(code,pressed) {return;}
+                if self.collection_picker_key(code,pressed) || self.collection_edit_key(code,pressed) {return;}
                 if self.organizer_button(code, pressed) { return; }
                 if self.game.is_some() && !self.controls.hotkeys.is_default()
                     && self.custom_hotkey(code, pressed) { return; }
@@ -8120,8 +8140,9 @@ impl Engine {
             if let Some((rack,uri))=self.focus_seen.as_ref() {
                 if let Some(root)=Self::recents_root() {
                     let focus=crate::selection::Focus { rack:*rack,uri:uri.clone() };
+                    let id=rack.checked_sub(COLLECTION_BASE).and_then(|slot|self.organization.collection(slot)).map(|c|c.id.clone());
                     crate::later_write::write(root.join("selection"), move || {
-                        if let Err(err)=crate::selection::store(&root,&focus) {
+                        if let Err(err)=crate::selection::store_for_collection(&root,&focus,id.as_deref()) {
                             crate::log_warn(&format!("last selection could not persist: {err}"));
                         }
                     });
@@ -8251,7 +8272,19 @@ impl Engine {
                 }
             }
         }
+        let wallpaper_changed=(0..COLLECTION_COUNT).any(|slot| {
+            let old=self.organization.collection(slot);
+            let new=next.collection(slot);
+            old.map(|c|(&c.id,&c.wallpaper))!=new.map(|c|(&c.id,&c.wallpaper))
+        });
+        if wallpaper_changed {
+            for slot in 0..COLLECTION_COUNT {
+                let rack=COLLECTION_BASE+slot;
+                if let Some(ready)=self.shelf_wallpaper_ready.get_mut(rack) {*ready=false;}
+            }
+        }
         self.organization = next;
+        if wallpaper_changed {self.reload_shelf_wallpapers(Self::recents_root().as_deref());}
         let order = self.shelf_grid_order();
         if previous_order != order {
             // Preserve a valid open page and all no-op refresh transitions.
@@ -8267,9 +8300,12 @@ impl Engine {
                 }
             }
         }
-        if self.shelves[self.active].carts.is_empty() {
-            self.active = next_nonempty_shelf(&self.shelves, self.active, 1);
-            self.platform_shown_at = Some(Instant::now());
+        if self.shelves[self.active].carts.is_empty() ||
+            (self.organization.shelf_mode!=crate::organizer::ShelfMode::All && !order.contains(&self.active)
+                && !(self.active==VIDEO_RACK && order.contains(&0))) {
+            if let Some(&first)=order.first() {self.active=self.video_landing(first);}
+            else {self.active=next_nonempty_shelf(&self.shelves,self.active,1);}
+            self.platform_shown_at=Some(Instant::now());
         }
     }
 
@@ -8319,8 +8355,10 @@ impl Engine {
             if key == code && self.selected_rom_uri().as_deref() == Some(uri.as_str()) {
                 if since.elapsed() >= Duration::from_millis(450) {
                     let name = crate::organizer::game_id(self.current_cart_platform(), &uri);
-                    if code==100 {self.open_collection_picker(uri,name);}
-                    else {self.open_organizer(serde_json::json!({"page":"hide_game","key":name}));}
+                    if code==100 {
+                        if self.active>=COLLECTION_BASE {self.confirm_remove_current(vec![name],None);}
+                        else {self.open_collection_picker(uri,name);}
+                    } else {self.begin_collection_selection(name);}
                 } else if code == 100 {
                     self.toggle_favorite();
                 } else {
@@ -8426,7 +8464,8 @@ impl Engine {
         // Launches may immediately leave the shelf renderer. Flush the selected
         // game identity now, rather than relying on a 500ms idle debounce.
         let focus=crate::selection::Focus {rack:self.active,uri:uri.clone()};
-        if let Err(err)=crate::selection::store(&root,&focus) {
+        let id=self.active.checked_sub(COLLECTION_BASE).and_then(|slot|self.organization.collection(slot)).map(|c|c.id.as_str());
+        if let Err(err)=crate::selection::store_for_collection(&root,&focus,id) {
             crate::log_warn(&format!("launch shelf-focus save failed: {err}"));
         } else {
             self.focus_seen=Some((focus.rack,focus.uri));
@@ -10542,6 +10581,7 @@ impl Engine {
         LINK_ACTIVE.store(self.game.as_ref().is_some_and(|game| game.linked()), Ordering::Release);
         self.tick_menu_repeat();
         self.tick_collection_picker();
+        self.tick_collection_edit();
         // A game on screen, no menu or polaroid over it: Android keeps the
         // screen on (MainActivity.keepScreenOn).
         let unpaused = self.game.is_some() && matches!(self.overlay, ShelfOverlay::None)
@@ -11645,6 +11685,7 @@ impl Engine {
         });
         // A title too long for a narrow screen scrolls (#119).
         let (title_shift, _) = self.title_scroll();
+        let edit_turns=self.collection_edit_turns();
         let lifted = self.shelves[self.active].selected_rect().map(|(x, y, w, h)| self.lifted([x, y, w, h]));
         let mut studio_return = Vec::new();
         self.draw_studio_return(&mut studio_return);
@@ -11726,7 +11767,9 @@ impl Engine {
                 // while it changes; one row only otherwise).
                 let grey = missing_mix;
                 if grey < 1.0 {
-                    if let Some((turn,dim)) = edit_motion.filter(|_|hidden.is_none()) {
+                    if !edit_turns.is_empty() && hidden.is_none() {
+                        shelf.draw_row_selected(&edit_turns,1.0,&mut commands);
+                    } else if let Some((turn,dim)) = edit_motion.filter(|_|hidden.is_none()) {
                         shelf.draw_row_editing(turn,dim,1.0,&mut commands);
                     } else { shelf.draw_row(hidden, shake, 0.0, 1.0, &mut commands); }
                     if let Some([x, y, w, h]) = lifted.filter(|_| press_lift > 0.0 && !flight_hides) {
@@ -11737,7 +11780,9 @@ impl Engine {
                 }
                 if grey > 0.0 {
                     commands.push(Draw::Ink(Some(missing_ink)));
-                    if let Some((turn,dim)) = edit_motion.filter(|_|hidden.is_none()) {
+                    if !edit_turns.is_empty() && hidden.is_none() {
+                        shelf.draw_row_selected(&edit_turns,grey,&mut commands);
+                    } else if let Some((turn,dim)) = edit_motion.filter(|_|hidden.is_none()) {
                         shelf.draw_row_editing(turn,dim,grey,&mut commands);
                     } else { shelf.draw_row(hidden, shake, 0.0, grey, &mut commands); }
                     if let Some([x, y, w, h]) = lifted.filter(|_| press_lift > 0.0 && !flight_hides) {
@@ -11915,6 +11960,7 @@ impl Engine {
         crate::frame_watch::span(crate::frame_watch::SPAN_OVERLAY, overlay_at.elapsed());
         let chrome_at = Instant::now();
         self.draw_menu_task_pill(&mut commands);
+        self.draw_collection_edit(&mut commands);
         self.draw_collection_picker(&mut commands);
         if cover_with_hold {
             let mut hold = Vec::with_capacity(commands.len() + 8);
@@ -11935,7 +11981,7 @@ impl Engine {
         let first_run = self.shelf_status == 0 && self.shelves.iter().all(|s| s.carts.is_empty());
         // Not over the shelves page: its tiles take the screen (3.0.1-beta12).
         let chrome = self.progress == 0.0 && matches!(self.overlay, ShelfOverlay::None)
-            && self.collection_picker.is_none() && !first_run;
+            && self.collection_picker.is_none() && self.collection_edit.is_none() && !first_run;
         let mut indicator_flags = 0;
         if chrome {
             indicator_flags |= 1; // show upper indicators
@@ -12014,7 +12060,7 @@ impl Engine {
             // The delete hold and the eject animate with no key held down
             // anew: dozing there made them stutter (Siham 2026-11-10).
             && self.triggers.hold.is_none() && self.triggers.ejecting.is_none()
-            && self.organizer_hold.is_none() && self.collection_picker.is_none()
+            && self.organizer_hold.is_none() && self.collection_picker.is_none() && self.collection_edit.is_none()
             // The RG Rotate's cover animation (clock and battery growing).
             && self.lid_t == if self.lid_covered { 1.0 } else { 0.0 }
             // A long title scrolling its passes (#119).
@@ -12691,6 +12737,7 @@ mod touch;
 mod pokedaisy_hud;
 mod shelves_grid;
 mod collection_picker;
+mod collection_session;
 use carousel_delete::VIDEO_RACK;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use jni_exports::exercise_session_graphics_recovery;

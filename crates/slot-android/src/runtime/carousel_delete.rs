@@ -132,6 +132,14 @@ impl Engine {
     /// the next shelf with carts, landing on GBA Video when it was the one
     /// used last, or when the GBA shelf itself is empty.
     pub(super) fn next_shelf(&self, from: usize, delta: i32) -> usize {
+        if self.organization.shelf_mode != crate::organizer::ShelfMode::All {
+            let row=self.shelf_grid_order();
+            if !row.is_empty() {
+                let from=if from==VIDEO_RACK && !row.contains(&VIDEO_RACK) {0}else{from};
+                let at=row.iter().position(|&r|r==from).unwrap_or(if delta>0{row.len()-1}else{0});
+                return self.video_landing(row[(at as i64+i64::from(delta)).rem_euclid(row.len() as i64) as usize]);
+            }
+        }
         if from >= COLLECTION_BASE {
             let order = self.collection_order();
             if !order.is_empty() {
@@ -145,6 +153,7 @@ impl Engine {
     }
 
     fn flip_collection_group(&mut self, side: usize) {
+        if self.organization.shelf_mode!=crate::organizer::ShelfMode::All {return;}
         let order = self.collection_order();
         let target = if self.active >= COLLECTION_BASE {
             let last = self.collection_return.min(COLLECTION_BASE - 1);
