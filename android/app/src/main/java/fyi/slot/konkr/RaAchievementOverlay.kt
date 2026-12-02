@@ -465,6 +465,7 @@ internal class RaAchievementOverlay(
         if (id <= 0L || !acknowledged.add(id)) return
         while (acknowledged.size > 256) acknowledged.remove(acknowledged.first())
         val wasOffline = offlineEarned.remove(id)
+        (activity as? MainActivity)?.nativeRaPopupAck(id)
         currentNotice?.takeIf { it.awardId == id }?.let { updateSyncMark(it) }
         if (deferred || wasOffline) {
             deferredCount++
@@ -500,6 +501,20 @@ internal class RaAchievementOverlay(
             notice.awardId !in acknowledged) {
             offlineEarned.add(notice.awardId)
             while (offlineEarned.size > 256) offlineEarned.remove(offlineEarned.first())
+        }
+        // slot. draws the popup itself, in the frame, as RetroArch does
+        // (beta16): an Android view over the game was not always repainted.
+        (activity as? MainActivity)?.let { main ->
+            val json = JSONObject()
+                .put("title", notice.title).put("detail", notice.detail)
+                .put("earned", notice.earned).put("badge", notice.badge ?: "")
+                .put("awardId", notice.awardId).put("offlineEarned", notice.offlineEarned)
+                .put("syncSummary", notice.syncSummary)
+            notice.onlineMode?.let { json.put("online", it) }
+            main.nativeRaPopup(json.toString())
+            // Shown on the shelf too: keep it drawing while it plays.
+            main.wakeCarouselFor(6000L)
+            return
         }
         // Keep real unlocked rewards over ordinary status updates if busy.
         if (queue.size >= 12) {
@@ -703,6 +718,7 @@ internal class RaAchievementOverlay(
      */
     fun dismissGameLaunchNotices() {
         if (destroyed) return
+        (activity as? MainActivity)?.nativeRaPopupDismissLaunch()
         queue.removeAll { it.onlineMode != null }
         if (currentNotice?.onlineMode == null) return
         // Invalidate delayed fades and pending asynchronous icon loads.

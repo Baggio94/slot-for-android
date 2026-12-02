@@ -92,7 +92,7 @@ fn task_face(words: &str, more: usize, progress: Option<f32>, problem: bool, suc
 }
 
 /// Straight-alpha "over" of `colour` at `a`.
-fn over(rgba: &mut [u8], tw: u32, x: u32, y: u32, colour: [u8; 3], a: f32) {
+pub(crate) fn over(rgba: &mut [u8], tw: u32, x: u32, y: u32, colour: [u8; 3], a: f32) {
     if a <= 0.0 { return; }
     let o = ((y * tw + x) * 4) as usize;
     let a = (a.clamp(0.0, 1.0) * 255.0).round() as u32;
@@ -126,7 +126,7 @@ pub enum FeedbackGlyph { Info, Check, Warning, Grid, Screen, Palette, Sun, Speed
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FeedbackTone { Game, ShelfLight, ShelfDark }
 
-fn segment_distance(x: f32, y: f32, a: [f32; 2], b: [f32; 2]) -> f32 {
+pub(crate) fn segment_distance(x: f32, y: f32, a: [f32; 2], b: [f32; 2]) -> f32 {
     let dx = b[0] - a[0];
     let dy = b[1] - a[1];
     let t = (((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy).max(0.001)).clamp(0.0, 1.0);

@@ -49,6 +49,7 @@ pub mod menu_style;
 mod button_art;
 mod hold_ring;
 mod task_pill;
+mod ra_card;
 mod toast;
 
 pub use backdrop::{bezel_face, blur_background, blur_background_native, default_background, default_background_native, draw_backdrop, draw_ground_tinted, top_line_luma, wallpaper_face, wallpaper_face_native, LIGHT_WALLPAPER};
@@ -124,5 +125,7 @@ pub use sticker::{
 };
 pub use button_art::{key_art, BUTTON_H};
 pub use hold_ring::{hold_ring_face, HOLD_RING};
+pub use ra_card::{ra_card_face, ra_card_width, ra_card_motion, ra_line_alpha, RaCard, RaBadge, RaSync,
+    RA_BADGE, RA_BAR, RA_CARD_H, RA_PHASE_MS, RA_HOLD_MS, RA_TOTAL_MS, RA_LINE_TOTAL_MS};
 pub use task_pill::{task_pill_face, task_pill_success_face, feedback_pill_face, shelf_feedback_mix, FeedbackGlyph, FeedbackTone, TASK_PILL_H, FEEDBACK_PILL_H, FEEDBACK_TEXT_PX};
 pub use toast::{toast_box, toast_face, toast_rect, Toast};

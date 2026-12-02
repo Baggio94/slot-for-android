@@ -150,6 +150,10 @@ class MainActivity : Activity() {
     external fun nativeReloadAll()
     external fun nativeSetRommSync(state: Int)
     external fun nativeSetRaPage(json: String)
+    /** The RetroAchievements popup, drawn by slot. in the frame (beta16). */
+    external fun nativeRaPopup(json: String)
+    external fun nativeRaPopupAck(id: Long)
+    external fun nativeRaPopupDismissLaunch()
     external fun nativeSetRommStates(state: Int)
     external fun nativeSetRomsMissing(missing: Boolean)
     external fun nativeExternalClose()

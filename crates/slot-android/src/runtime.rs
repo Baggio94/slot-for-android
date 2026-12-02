@@ -1696,6 +1696,8 @@ struct Engine {
     org_return: ShelfOverlay,
     org_scopes: Option<crate::organizer::Scopes>,
     org_wallpapers: Vec<String>,
+    /// The RetroAchievements popup slot. draws in the frame (beta16).
+    ra_popup: ra_popup::Popups,
     /// A held B that already opened the other Shelves.
     shelves_back_fired: bool,
     collection_picker: Option<collection_picker::CollectionPicker>,
@@ -2712,6 +2714,7 @@ impl Engine {
             org_return: ShelfOverlay::None,
             org_scopes: None,
             org_wallpapers: Vec::new(),
+            ra_popup: Default::default(),
             shelves_back_fired: false,
             collection_picker: None,
             collection_edit:None,
@@ -11284,6 +11287,7 @@ impl Engine {
             if matches!(self.overlay, ShelfOverlay::Multiplayer) || self.screen_panel() {
                 self.hud.draw(self.born.elapsed().as_millis() as u64, &mut commands);
             }
+            self.draw_ra_popup(&mut commands);
             self.gpu.fit(self.size);
             self.gpu.begin_frame();
             self.gpu.draw_list(&commands);
@@ -11714,6 +11718,7 @@ impl Engine {
             commands.extend_from_slice(&footer_draws);
             commands.append(&mut low_battery);
             self.hud.draw_in(self.born.elapsed().as_millis() as u64, self.gpu.hud_game_rect(), &mut commands);
+            self.draw_ra_popup(&mut commands);
             frame_phases.submit_build_us = build_started.elapsed().as_micros() as u64;
             let draw_started = Instant::now();
             self.gpu.draw_list(&commands);
@@ -12210,6 +12215,7 @@ impl Engine {
         }
         SHELF_INDICATOR_FLAGS.store(indicator_flags, Ordering::Release);
         crate::frame_watch::span(crate::frame_watch::SPAN_CHROME, chrome_at.elapsed());
+        self.draw_ra_popup(&mut commands);
         let gpu_at = Instant::now();
         self.gpu.fit(self.size);
         self.gpu.begin_frame();
@@ -12911,6 +12917,7 @@ mod shelves_grid;
 mod collection_picker;
 mod collection_session;
 mod organizer_ui;
+mod ra_popup;
 use carousel_delete::VIDEO_RACK;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use jni_exports::exercise_session_graphics_recovery;

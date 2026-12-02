@@ -1393,6 +1393,37 @@ pub extern "system" fn Java_fyi_slot_konkr_GameKeys_nativeGameKey(
     env.new_string(name).map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
+/// A RetroAchievements popup to draw (beta16): Android's notice as JSON.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeRaPopup(
+    mut env: JNIEnv<'_>, _this: JObject<'_>, raw: JString<'_>,
+) {
+    let Ok(raw) = env.get_string(&raw).map(|s| s.to_string_lossy().into_owned()) else { return };
+    if raw.len() > 8 * 1024 { return; }
+    if let Ok(notice) = serde_json::from_str::<super::ra_popup::Notice>(&raw) {
+        super::ra_popup::RA_POPUP_IN.lock().unwrap_or_else(|e| e.into_inner())
+            .push_back(super::ra_popup::PopupMsg::Show(notice));
+    }
+}
+
+/// An unlock RetroAchievements has confirmed: its mark turns to synced.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeRaPopupAck(
+    _env: *mut c_void, _this: *mut c_void, id: i64,
+) {
+    super::ra_popup::RA_POPUP_IN.lock().unwrap_or_else(|e| e.into_inner())
+        .push_back(super::ra_popup::PopupMsg::Ack(id));
+}
+
+/// The game is gone: its start notice leaves, unlocks stay.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeRaPopupDismissLaunch(
+    _env: *mut c_void, _this: *mut c_void,
+) {
+    super::ra_popup::RA_POPUP_IN.lock().unwrap_or_else(|e| e.into_inner())
+        .push_back(super::ra_popup::PopupMsg::DismissLaunch);
+}
+
 /// Where the slot. folder is (Library's first row): 0 none, 1 internal
 /// storage, 2 SD card.
 #[unsafe(no_mangle)]

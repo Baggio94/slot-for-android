@@ -1,0 +1,222 @@
+//! The RetroAchievements popup drawn by slot. in the frame (3.2.3-beta16),
+//! as RetroArch draws its own (gfx_widget_achievement_popup.c): Android
+//! decides what to show (launch, unlock, sync) and hands it over; slot.
+//! queues it, draws it over the game or the shelf and plays its motion.
+use super::*;
+use std::collections::VecDeque;
+
+/// What Android hands over, oldest first; drained by the frame.
+pub(crate) static RA_POPUP_IN: Mutex<VecDeque<PopupMsg>> = Mutex::new(VecDeque::new());
+
+pub(crate) enum PopupMsg { Show(Notice), Ack(i64), DismissLaunch }
+
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct Notice {
+    pub title: String,
+    pub detail: String,
+    pub earned: bool,
+    pub badge: String,
+    /// A game's start: Android's validated internet then.
+    pub online: Option<bool>,
+    pub award_id: i64,
+    pub offline_earned: bool,
+    pub sync_summary: bool,
+}
+
+struct Showing {
+    notice: Notice,
+    started: Instant,
+    /// Faded out early: a game's start notice once the game is ejected.
+    ending: Option<Instant>,
+    picture: Option<(Vec<u8>, u32, u32)>,
+    tries: u8,
+    next_try: Instant,
+}
+
+#[derive(Default)]
+pub(super) struct Popups {
+    queue: VecDeque<Notice>,
+    acked: VecDeque<i64>,
+    now: Option<Showing>,
+    face: Option<(slot_gfx::TexId, u32, u32)>,
+    key: String,
+}
+
+const QUEUE: usize = 12;
+const LEAVE_MS: u64 = 130;
+
+/// "You have 3 of 16 achievements unlocked" -> (3, 16).
+pub(crate) fn launch_progress(detail: &str) -> Option<(u32, u32)> {
+    let words: Vec<&str> = detail.split_whitespace().collect();
+    words.windows(4).find_map(|w| {
+        (w[1].eq_ignore_ascii_case("of") && w[3].to_ascii_lowercase().starts_with("achievement")).then_some(())?;
+        let done: u32 = w[0].parse().ok()?;
+        let all: u32 = w[2].parse().ok()?;
+        (all > 0 && done <= all).then_some((done, all))
+    })
+}
+
+/// Only RA's own cached badges: Saves/RetroAchievements/.../badges/NAME.png,
+/// small and at most 256 square, as Android checked them.
+fn badge_picture(path: &str) -> Option<(Vec<u8>, u32, u32)> {
+    let path = std::path::Path::new(path).canonicalize().ok()?;
+    let name = path.file_name()?.to_str()?;
+    let stem = name.strip_suffix(".png")?;
+    if stem.is_empty() || stem.len() > 64 || !stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { return None; }
+    if path.parent()?.file_name()?.to_str()? != "badges" { return None; }
+    if !path.to_str()?.contains("/Saves/RetroAchievements/") { return None; }
+    let len = std::fs::metadata(&path).ok()?.len();
+    if !(1..=128 * 1024).contains(&len) { return None; }
+    let (rgba, w, h) = slot_ui::decode_png(&std::fs::read(&path).ok()?)?;
+    (w <= 256 && h <= 256).then_some((rgba, w, h))
+}
+
+impl Popups {
+    fn take(&mut self) {
+        let msgs: Vec<PopupMsg> = RA_POPUP_IN.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
+        for msg in msgs {
+            match msg {
+                PopupMsg::Show(notice) => {
+                    // Keep real unlocks over ordinary status lines if busy.
+                    if self.queue.len() >= QUEUE {
+                        match self.queue.iter().position(|n| !n.earned) {
+                            Some(at) => { self.queue.remove(at); }
+                            None => { self.queue.pop_front(); }
+                        }
+                    }
+                    self.queue.push_back(notice);
+                }
+                PopupMsg::Ack(id) => {
+                    if !self.acked.contains(&id) {
+                        self.acked.push_back(id);
+                        if self.acked.len() > 256 { self.acked.pop_front(); }
+                    }
+                }
+                PopupMsg::DismissLaunch => {
+                    self.queue.retain(|n| n.online.is_none());
+                    if let Some(now) = self.now.as_mut().filter(|s| s.notice.online.is_some() && s.ending.is_none()) {
+                        now.ending = Some(Instant::now());
+                    }
+                }
+            }
+        }
+    }
+
+    fn with_badge(n: &Notice) -> bool { n.earned || !n.badge.is_empty() }
+
+    fn sync(&self, n: &Notice) -> Option<slot_ui::RaSync> {
+        if !n.earned && !n.sync_summary { return None; }
+        Some(if n.sync_summary || self.acked.contains(&n.award_id) { slot_ui::RaSync::Synced }
+            else if n.offline_earned { slot_ui::RaSync::Waiting }
+            else { slot_ui::RaSync::Sending })
+    }
+}
+
+impl Engine {
+    /// The popup over whatever the frame shows, last, so nothing covers it.
+    pub(super) fn draw_ra_popup(&mut self, out: &mut Vec<Draw>) {
+        self.ra_popup.take();
+        let now = Instant::now();
+        // Done (or faded out early): the next one starts at once.
+        loop {
+            let done = self.ra_popup.now.as_ref().is_some_and(|s| {
+                let total = if Popups::with_badge(&s.notice) { slot_ui::RA_TOTAL_MS } else { slot_ui::RA_LINE_TOTAL_MS };
+                s.started.elapsed().as_millis() as u64 >= total
+                    || s.ending.is_some_and(|at| at.elapsed().as_millis() as u64 >= LEAVE_MS)
+            });
+            if done { self.ra_popup.now = None; }
+            if self.ra_popup.now.is_some() { break; }
+            let Some(notice) = self.ra_popup.queue.pop_front() else { return };
+            self.ra_popup.now = Some(Showing { notice, started: now, ending: None, picture: None, tries: 0, next_try: now });
+        }
+        // Its picture: RA may still be downloading it; a few tries, spaced.
+        if let Some(s) = self.ra_popup.now.as_mut() {
+            if s.picture.is_none() && !s.notice.badge.is_empty() && s.tries < 7 && now >= s.next_try {
+                s.tries += 1;
+                s.next_try = now + Duration::from_millis(350);
+                s.picture = badge_picture(&s.notice.badge);
+            }
+        }
+        let Some(s) = self.ra_popup.now.as_ref() else { return };
+        let n = &s.notice;
+        let sync = self.ra_popup.sync(n);
+        let progress = n.online.and(launch_progress(&n.detail));
+        let subtitle = match progress {
+            Some((done, all)) if !n.earned => format!("{done} of {all} unlocked"),
+            _ => n.detail.clone(),
+        };
+        let badge = match (&s.picture, n.earned, Popups::with_badge(n)) {
+            (Some((rgba, w, h)), _, _) => slot_ui::RaBadge::Image(rgba, *w, *h),
+            (None, true, _) => slot_ui::RaBadge::Star,
+            (None, false, true) => slot_ui::RaBadge::Ra,
+            _ => slot_ui::RaBadge::None,
+        };
+        let card = slot_ui::RaCard {
+            heading: if n.earned { "ACHIEVEMENT EARNED" } else { "RETROACHIEVEMENTS" },
+            online: if n.earned { None } else { n.online },
+            title: &n.title,
+            subtitle: &subtitle,
+            bar: if n.earned { Some(1.0) } else { progress.map(|(d, a)| d as f32 / a as f32) },
+            sync,
+            badge,
+        };
+        let max_w = (out_w() as f32 * 0.85) as u32;
+        let key = format!("{}|{}|{}|{:?}|{:?}|{}|{}", n.title, subtitle, n.earned, n.online, sync,
+            s.picture.is_some(), max_w);
+        if key != self.ra_popup.key || self.ra_popup.face.is_none() {
+            let face = slot_ui::ra_card_face(&card, slot_ui::ra_card_width(&card, max_w));
+            let tex = match self.ra_popup.face {
+                Some((tex, _, _)) => { self.gpu.update_face(tex, &face); tex }
+                None => self.gpu.create_face(&face),
+            };
+            self.ra_popup.face = Some((tex, face.w, face.h));
+            self.ra_popup.key = key;
+        }
+        let Some((tex, w, h)) = self.ra_popup.face else { return };
+        let (w, h) = (w as f32, h as f32);
+        let ms = s.started.elapsed().as_millis() as u64;
+        let leave = s.ending.map_or(1.0, |at| 1.0 - (at.elapsed().as_millis() as f32 / LEAVE_MS as f32).min(1.0));
+        let (x, margin) = (12.0, 12.0);
+        out.push(Draw::Ink(None));
+        if Popups::with_badge(n) {
+            // RetroArch's motion: down, unfold, hold, fold, up.
+            let (slide, unfold) = slot_ui::ra_card_motion(ms);
+            let y = margin - (h + margin + 2.0) * (1.0 - slide);
+            let visible = slot_ui::RA_BADGE as f32 + (w - slot_ui::RA_BADGE as f32) * unfold;
+            out.push(Draw::Span(Some(slot_gfx::Span { left: x, right: x + visible, feather_left: 0.0, feather_right: 0.0 })));
+            out.push(Draw::Tex { x, y: y.round(), w, h, tex, alpha: leave });
+            out.push(Draw::Span(None));
+        } else {
+            out.push(Draw::Tex { x, y: margin, w, h, tex, alpha: slot_ui::ra_line_alpha(ms) * leave });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_launch_notices_count() {
+        assert_eq!(launch_progress("You have 1 of 16 achievements unlocked"), Some((1, 16)));
+        assert_eq!(launch_progress("You have 0 of 42 achievements unlocked."), Some((0, 42)));
+        assert_eq!(launch_progress("You have 0 of 0 achievements unlocked"), None);
+        assert_eq!(launch_progress("This game has no achievements"), None);
+        assert_eq!(launch_progress("You have 5 of 3 achievements unlocked"), None);
+    }
+
+    #[test]
+    fn android_hands_over_its_notice_as_json() {
+        let n: Notice = serde_json::from_str(r#"{"title":"Sky High","detail":"Reach stage 4","earned":true,
+            "badge":"","awardId":7,"offlineEarned":true,"syncSummary":false}"#).unwrap();
+        assert!(n.earned && n.offline_earned && n.award_id == 7 && n.online.is_none());
+        let mut p = Popups::default();
+        assert_eq!(p.sync(&n), Some(slot_ui::RaSync::Waiting));
+        p.acked.push_back(7);
+        assert_eq!(p.sync(&n), Some(slot_ui::RaSync::Synced));
+        let start: Notice = serde_json::from_str(r#"{"title":"After Burner","detail":"","online":true}"#).unwrap();
+        assert_eq!(start.online, Some(true));
+        assert_eq!(p.sync(&start), None);
+    }
+}
