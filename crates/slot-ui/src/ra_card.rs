@@ -19,6 +19,37 @@ const EDGE: u32 = 14;
 const SYNC: u32 = 20;
 const SYNC_GAP: u32 = 10;
 const RADIUS: f32 = 4.0;
+const DOT_R: f32 = 2.3;
+/// The three dots' centres from the mark's centre, and their still
+/// opacity (the pulse's resting look, for the previews).
+const RA_DOTS: [(f32, f32); 3] = [(-6.0, 0.0), (0.0, 0.0), (6.0, 0.0)];
+const RA_DOT_STILL: [f32; 3] = [1.0, 0.7, 0.4];
+
+/// Where the sync mark's dots go on a card `w` wide, from its left and top.
+pub fn ra_dots(w: u32) -> [(f32, f32); 3] {
+    let (cx, cy) = ((w - EDGE - SYNC / 2) as f32, RA_BADGE as f32 / 2.0);
+    RA_DOTS.map(|(dx, dy)| (cx + dx, cy + dy))
+}
+
+/// One dot of the sending mark, to draw pulsing: a disc 2*DOT_R across
+/// centred in an 8 x 8 face.
+pub fn ra_dot_face() -> CartFace {
+    let mut c = Canvas::new(8, 8);
+    let s = density::scale();
+    for y in 0..c.th {
+        for x in 0..c.tw {
+            let d = ((x as f32 + 0.5) / s - 4.0).hypot((y as f32 + 0.5) / s - 4.0) - DOT_R;
+            over(&mut c.rgba, c.tw, x, y, MUTED, (0.5 - d).clamp(0.0, 1.0));
+        }
+    }
+    c.into_cart()
+}
+
+/// Dot `i`'s opacity `ms` into sending: each brightens in turn (0.9 s).
+pub fn ra_dot_alpha(i: usize, ms: u64) -> f32 {
+    let t = ((ms % 900) as f32 / 900.0 - i as f32 / 3.0).rem_euclid(1.0);
+    0.3 + 0.7 * (1.0 - (t * 3.0 - 0.5).abs().min(1.0))
+}
 
 const GROUND: [u8; 3] = [20, 22, 24];
 const GROUND_ALPHA: f32 = 0.88;
@@ -28,9 +59,11 @@ const GOLD: [u8; 3] = [210, 188, 134];
 const GREEN: [u8; 3] = [147, 205, 162];
 const BADGE_GROUND: [u8; 3] = [47, 43, 40];
 
-/// Where an unlock is on its way to RetroAchievements.
+/// Where an unlock is on its way to RetroAchievements: sending (three
+/// dots), waiting to be online (a clock), synced (a check). Pulsing keeps
+/// the dots' room empty for the caller to draw them pulsing (ra_dot_face).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum RaSync { Sending, Waiting, Synced }
+pub enum RaSync { Sending, Pulsing, Waiting, Synced }
 
 /// The badge square: the game's or the achievement's image (straight RGBA
 /// texels), else a star (an unlock) or RA (a game) until it arrives; None
@@ -109,26 +142,21 @@ fn sync_mark(c: &mut Canvas, sync: RaSync, cx: f32, cy: f32) {
             let py = (y as f32 + 0.5) / s - cy;
             let ring = (px.hypot(py) - r).abs();
             let d = match sync {
+                RaSync::Pulsing => f32::MAX,
+                RaSync::Sending => {
+                    // Three dots across, fading towards the last.
+                    let a = RA_DOTS.iter().zip(RA_DOT_STILL).map(|((dx, dy), still)|
+                        (0.5 - ((px - dx).hypot(py - dy) - DOT_R)).clamp(0.0, 1.0) * still)
+                        .fold(0.0f32, f32::max);
+                    over(&mut c.rgba, c.tw, x, y, colour, a);
+                    continue;
+                }
                 RaSync::Synced => ring
                     .min(segment_distance(px, py, [-0.45 * r, 0.02 * r], [-0.12 * r, 0.35 * r]))
                     .min(segment_distance(px, py, [-0.12 * r, 0.35 * r], [0.48 * r, -0.3 * r])),
                 RaSync::Waiting => ring
                     .min(segment_distance(px, py, [0.0, 0.0], [0.0, -0.55 * r]))
                     .min(segment_distance(px, py, [0.0, 0.0], [0.4 * r, 0.0])),
-                RaSync::Sending => {
-                    // Clockwise from the top right round to the top left,
-                    // an arrowhead at its end.
-                    let angle = py.atan2(px).to_degrees().rem_euclid(360.0);
-                    let on_arc = !(240.0..310.0).contains(&angle);
-                    let end = 240f32.to_radians();
-                    let (tx, ty) = (r * end.cos(), r * end.sin());
-                    let (bx, by) = (end.sin(), -end.cos());
-                    let (nx, ny) = (end.cos(), end.sin());
-                    let head = r * 0.5;
-                    let arc = if on_arc { ring } else { f32::MAX };
-                    arc.min(segment_distance(px, py, [tx, ty], [tx + (bx + nx * 0.8) * head, ty + (by + ny * 0.8) * head]))
-                        .min(segment_distance(px, py, [tx, ty], [tx + (bx - nx * 0.8) * head, ty + (by - ny * 0.8) * head]))
-                }
             };
             over(&mut c.rgba, c.tw, x, y, colour, (stroke / 2.0 - d + 0.5).clamp(0.0, 1.0));
         }
@@ -256,15 +284,21 @@ pub const RA_LINE_TOTAL_MS: u64 = 2 * RA_LINE_FADE_MS + 1750;
 
 fn out_quad(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); 1.0 - (1.0 - t) * (1.0 - t) }
 
-/// (slide down 0..1, unfold 0..1) `ms` into a badge card's showing.
-pub fn ra_card_motion(ms: u64) -> (f32, f32) {
+/// When a card folds by default: after sliding down, unfolding and its hold.
+pub const RA_FOLD_MS: u64 = 2 * RA_PHASE_MS + RA_HOLD_MS;
+
+/// (slide down 0..1, unfold 0..1) `ms` into a badge card's showing, when
+/// it folds at `fold_at` (RA_FOLD_MS, or later while an unlock is sent).
+/// It is gone at fold_at + 2 phases.
+pub fn ra_card_motion(ms: u64, fold_at: u64) -> (f32, f32) {
     let p = RA_PHASE_MS;
+    let fold_at = fold_at.max(2 * p);
     let t = |from: u64| out_quad((ms.saturating_sub(from)) as f32 / p as f32);
     if ms < p { (t(0), 0.0) }
     else if ms < 2 * p { (1.0, t(p)) }
-    else if ms < 2 * p + RA_HOLD_MS { (1.0, 1.0) }
-    else if ms < 3 * p + RA_HOLD_MS { (1.0, 1.0 - t(2 * p + RA_HOLD_MS)) }
-    else { (1.0 - t(3 * p + RA_HOLD_MS), 0.0) }
+    else if ms < fold_at { (1.0, 1.0) }
+    else if ms < fold_at + p { (1.0, 1.0 - t(fold_at)) }
+    else { (1.0 - t(fold_at + p), 0.0) }
 }
 
 /// A plain line's opacity `ms` into its showing.
@@ -281,13 +315,15 @@ mod tests {
 
     #[test]
     fn the_card_runs_retroarchs_five_phases() {
-        assert_eq!(ra_card_motion(0), (0.0, 0.0));
-        assert_eq!(ra_card_motion(RA_PHASE_MS), (1.0, 0.0));
-        assert_eq!(ra_card_motion(2 * RA_PHASE_MS + 100), (1.0, 1.0));
-        let (slide, unfold) = ra_card_motion(3 * RA_PHASE_MS + RA_HOLD_MS);
-        assert_eq!((slide, unfold), (1.0, 0.0));
-        assert!(ra_card_motion(RA_TOTAL_MS).0 <= 0.001);
+        let f = RA_FOLD_MS;
+        assert_eq!(ra_card_motion(0, f), (0.0, 0.0));
+        assert_eq!(ra_card_motion(RA_PHASE_MS, f), (1.0, 0.0));
+        assert_eq!(ra_card_motion(2 * RA_PHASE_MS + 100, f), (1.0, 1.0));
+        assert_eq!(ra_card_motion(3 * RA_PHASE_MS + RA_HOLD_MS, f), (1.0, 0.0));
+        assert!(ra_card_motion(RA_TOTAL_MS, f).0 <= 0.001);
         assert_eq!(RA_TOTAL_MS, 5320);
+        // Held open while an unlock is sent: still open past the usual fold.
+        assert_eq!(ra_card_motion(f + 2000, f + 3000), (1.0, 1.0));
     }
 
     #[test]
@@ -300,6 +336,12 @@ mod tests {
         let face = ra_card_face(&card, w);
         assert_eq!((face.w, face.h), (w, RA_CARD_H));
         assert!(face.rgba.chunks(4).any(|p| p[3] > 200));
+        for sync in [RaSync::Pulsing, RaSync::Waiting, RaSync::Synced] {
+            let face = ra_card_face(&RaCard { sync: Some(sync), ..card }, w);
+            assert_eq!(face.w, w);
+        }
+        assert!(ra_dot_alpha(0, 150) > ra_dot_alpha(2, 150));
+        assert!(ra_dots(w)[2].0 < w as f32);
         let long = RaCard { title: "A very long achievement name to see the card at its widest on a screen", ..card };
         assert_eq!(ra_card_width(&long, 400), 400);
     }

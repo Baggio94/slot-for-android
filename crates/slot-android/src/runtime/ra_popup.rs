@@ -22,11 +22,20 @@ pub(crate) struct Notice {
     pub award_id: i64,
     pub offline_earned: bool,
     pub sync_summary: bool,
+    /// Every achievement of the game unlocked: its completion card.
+    pub completed: bool,
 }
 
 struct Showing {
     notice: Notice,
-    started: Instant,
+    /// Taken from the queue; it starts once its picture is in, or after
+    /// PICTURE_WAIT without it (RetroArch waits for the badge too).
+    taken: Instant,
+    started: Option<Instant>,
+    /// When it folds, in ms from its start: later while an unlock is still
+    /// being sent and nothing waits (beta16), at most MAX_SHOW in all.
+    fold_at: u64,
+    synced_seen: bool,
     /// Faded out early: a game's start notice once the game is ejected.
     ending: Option<Instant>,
     picture: Option<(Vec<u8>, u32, u32)>,
@@ -40,11 +49,19 @@ pub(super) struct Popups {
     acked: VecDeque<i64>,
     now: Option<Showing>,
     face: Option<(slot_gfx::TexId, u32, u32)>,
+    dot: Option<(slot_gfx::TexId, u32, u32)>,
     key: String,
 }
 
 const QUEUE: usize = 12;
 const LEAVE_MS: u64 = 130;
+const PICTURE_WAIT: Duration = Duration::from_millis(1000);
+const PICTURE_RETRY: Duration = Duration::from_millis(100);
+/// An unlock being sent stays open until it is synced, up to this long
+/// from its start, slide-out included.
+const MAX_SHOW: u64 = 10_000;
+/// The check stays this long once it comes, before the card folds.
+const CHECK_SHOWN: u64 = 900;
 
 /// "You have 3 of 16 achievements unlocked" -> (3, 16).
 pub(crate) fn launch_progress(detail: &str) -> Option<(u32, u32)> {
@@ -103,7 +120,7 @@ impl Popups {
         }
     }
 
-    fn with_badge(n: &Notice) -> bool { n.earned || !n.badge.is_empty() }
+    fn with_badge(n: &Notice) -> bool { n.earned || n.completed || !n.badge.is_empty() }
 
     fn sync(&self, n: &Notice) -> Option<slot_ui::RaSync> {
         if !n.earned && !n.sync_summary { return None; }
@@ -125,29 +142,54 @@ impl Popups {
     pub(super) fn draw(&mut self, gpu: &mut Compositor, out: &mut Vec<Draw>) {
         self.take();
         let now = Instant::now();
-        // Done (or faded out early): the next one starts at once.
+        let waiting = !self.queue.is_empty();
+        // Done (or faded out early): the next one is taken at once.
         loop {
             let done = self.now.as_ref().is_some_and(|s| {
-                let total = if Popups::with_badge(&s.notice) { slot_ui::RA_TOTAL_MS } else { slot_ui::RA_LINE_TOTAL_MS };
-                s.started.elapsed().as_millis() as u64 >= total
-                    || s.ending.is_some_and(|at| at.elapsed().as_millis() as u64 >= LEAVE_MS)
+                let Some(started) = s.started else { return false };
+                let ms = started.elapsed().as_millis() as u64;
+                let end = if Popups::with_badge(&s.notice) { s.fold_at + 2 * slot_ui::RA_PHASE_MS }
+                    else { slot_ui::RA_LINE_TOTAL_MS };
+                ms >= end || s.ending.is_some_and(|at| at.elapsed().as_millis() as u64 >= LEAVE_MS)
             });
             if done { self.now = None; }
             if self.now.is_some() { break; }
             let Some(notice) = self.queue.pop_front() else { return };
-            self.now = Some(Showing { notice, started: now, ending: None, picture: None, tries: 0, next_try: now });
+            self.now = Some(Showing { notice, taken: now, started: None, fold_at: slot_ui::RA_FOLD_MS,
+                synced_seen: false, ending: None, picture: None, tries: 0, next_try: now });
         }
-        // Its picture: RA may still be downloading it; a few tries, spaced.
-        if let Some(s) = self.now.as_mut() {
-            if s.picture.is_none() && !s.notice.badge.is_empty() && s.tries < 7 && now >= s.next_try {
-                s.tries += 1;
-                s.next_try = now + Duration::from_millis(350);
-                s.picture = badge_picture(&s.notice.badge);
+        let sync = self.now.as_ref().and_then(|s| self.sync(&s.notice));
+        let Some(s) = self.now.as_mut() else { return };
+        // Its picture: RA may still be downloading it. Before the start,
+        // every 100 ms for up to a second; after, a few spaced tries.
+        if s.picture.is_none() && !s.notice.badge.is_empty() && now >= s.next_try
+            && (s.started.is_none() || s.tries < 12) {
+            s.tries += 1;
+            s.next_try = now + if s.started.is_none() { PICTURE_RETRY } else { Duration::from_millis(350) };
+            s.picture = badge_picture(&s.notice.badge);
+        }
+        if s.started.is_none() {
+            if s.picture.is_some() || s.notice.badge.is_empty() || now >= s.taken + PICTURE_WAIT {
+                s.started = Some(now);
+            } else { return; }
+        }
+        let ms = s.started.map_or(0, |at| at.elapsed().as_millis() as u64);
+        // Sending and nothing waiting: hold it open for the check; once it
+        // comes, keep it a moment, then fold.
+        let open_end = |fold_at: u64| fold_at + 2 * slot_ui::RA_PHASE_MS;
+        if sync == Some(slot_ui::RaSync::Synced) && !s.synced_seen {
+            s.synced_seen = true;
+            // Synced late in its hold (or while held open): the check
+            // still shows a moment before it folds.
+            if ms <= s.fold_at && ms + CHECK_SHOWN > s.fold_at {
+                s.fold_at = (ms + CHECK_SHOWN).min(MAX_SHOW - 2 * slot_ui::RA_PHASE_MS).max(s.fold_at);
             }
         }
-        let Some(s) = self.now.as_ref() else { return };
+        if sync == Some(slot_ui::RaSync::Sending) && !waiting && ms >= s.fold_at
+            && open_end(ms) <= MAX_SHOW && s.ending.is_none() {
+            s.fold_at = ms;
+        }
         let n = &s.notice;
-        let sync = self.sync(n);
         let progress = n.online.and(launch_progress(&n.detail));
         let subtitle = match progress {
             Some((done, all)) if !n.earned => format!("{done} of {all} unlocked"),
@@ -159,20 +201,23 @@ impl Popups {
             (None, false, true) => slot_ui::RaBadge::Ra,
             _ => slot_ui::RaBadge::None,
         };
+        // The sending dots pulse: drawn apart, their room left in the card.
+        let drawn_sync = sync.map(|v| if v == slot_ui::RaSync::Sending { slot_ui::RaSync::Pulsing } else { v });
         let card = slot_ui::RaCard {
-            heading: if n.earned { "ACHIEVEMENT EARNED" } else { "RETROACHIEVEMENTS" },
-            online: if n.earned { None } else { n.online },
+            heading: if n.completed { "GAME COMPLETED" } else if n.earned { "ACHIEVEMENT EARNED" } else { "RETROACHIEVEMENTS" },
+            online: if n.earned || n.completed { None } else { n.online },
             title: &n.title,
             subtitle: &subtitle,
-            bar: if n.earned { Some(1.0) } else { progress.map(|(d, a)| d as f32 / a as f32) },
-            sync,
+            bar: if n.earned || n.completed { Some(1.0) } else { progress.map(|(d, a)| d as f32 / a as f32) },
+            sync: drawn_sync,
             badge,
         };
         let max_w = (out_w() as f32 * 0.85) as u32;
-        let key = format!("{}|{}|{}|{:?}|{:?}|{}|{}", n.title, subtitle, n.earned, n.online, sync,
-            s.picture.is_some(), max_w);
+        let key = format!("{}|{}|{}|{}|{:?}|{:?}|{}|{}", n.title, subtitle, n.earned, n.completed, n.online,
+            drawn_sync, s.picture.is_some(), max_w);
+        let card_w = slot_ui::ra_card_width(&card, max_w);
         if key != self.key || self.face.is_none() {
-            let face = slot_ui::ra_card_face(&card, slot_ui::ra_card_width(&card, max_w));
+            let face = slot_ui::ra_card_face(&card, card_w);
             let tex = match self.face {
                 Some((tex, _, _)) => { gpu.update_face(tex, &face); tex }
                 None => gpu.create_face(&face),
@@ -180,19 +225,32 @@ impl Popups {
             self.face = Some((tex, face.w, face.h));
             self.key = key;
         }
+        if self.dot.is_none() {
+            let face = slot_ui::ra_dot_face();
+            self.dot = Some((gpu.create_face(&face), face.w, face.h));
+        }
         let Some((tex, w, h)) = self.face else { return };
+        let Some(s) = self.now.as_ref() else { return };
         let (w, h) = (w as f32, h as f32);
-        let ms = s.started.elapsed().as_millis() as u64;
         let leave = s.ending.map_or(1.0, |at| 1.0 - (at.elapsed().as_millis() as f32 / LEAVE_MS as f32).min(1.0));
         let (x, margin) = (12.0, 12.0);
         out.push(Draw::Ink(None));
-        if Popups::with_badge(n) {
+        if Popups::with_badge(&s.notice) {
             // RetroArch's motion: down, unfold, hold, fold, up.
-            let (slide, unfold) = slot_ui::ra_card_motion(ms);
-            let y = margin - (h + margin + 2.0) * (1.0 - slide);
+            let (slide, unfold) = slot_ui::ra_card_motion(ms, s.fold_at);
+            let y = (margin - (h + margin + 2.0) * (1.0 - slide)).round();
             let visible = slot_ui::RA_BADGE as f32 + (w - slot_ui::RA_BADGE as f32) * unfold;
             out.push(Draw::Span(Some(slot_gfx::Span { left: x, right: x + visible, feather_left: 0.0, feather_right: 0.0 })));
-            out.push(Draw::Tex { x, y: y.round(), w, h, tex, alpha: leave });
+            out.push(Draw::Tex { x, y, w, h, tex, alpha: leave });
+            if sync == Some(slot_ui::RaSync::Sending) {
+                if let Some((dot, dw, dh)) = self.dot {
+                    let (dw, dh) = (dw as f32, dh as f32);
+                    for (i, (cx, cy)) in slot_ui::ra_dots(card_w).into_iter().enumerate() {
+                        out.push(Draw::Tex { x: x + cx - dw / 2.0, y: y + cy - dh / 2.0, w: dw, h: dh, tex: dot,
+                            alpha: slot_ui::ra_dot_alpha(i, ms) * leave });
+                    }
+                }
+            }
             out.push(Draw::Span(None));
         } else {
             out.push(Draw::Tex { x, y: margin, w, h, tex, alpha: slot_ui::ra_line_alpha(ms) * leave });

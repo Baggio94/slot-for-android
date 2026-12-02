@@ -64,6 +64,8 @@ internal class RaAchievementOverlay(
         val offlineEarned: Boolean = false,
         val syncSummary: Boolean = false,
         val syncedCount: Int = 0,
+        /** Every achievement of the game unlocked (beta16). */
+        val completed: Boolean = false,
     )
 
     private val handler = Handler(Looper.getMainLooper())
@@ -510,6 +512,7 @@ internal class RaAchievementOverlay(
                 .put("earned", notice.earned).put("badge", notice.badge ?: "")
                 .put("awardId", notice.awardId).put("offlineEarned", notice.offlineEarned)
                 .put("syncSummary", notice.syncSummary)
+                .put("completed", notice.completed)
             notice.onlineMode?.let { json.put("online", it) }
             main.nativeRaPopup(json.toString())
             // Shown on the shelf too: keep it drawing while it plays.

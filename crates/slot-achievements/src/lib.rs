@@ -176,6 +176,9 @@ impl Status {
 pub enum NoticeKind {
     Status,
     Earned,
+    /// Every achievement of the game now unlocked (RetroArch's completion
+    /// placard), shown with the game's icon (3.2.3-beta16).
+    Completed,
     Synced { id: u32, deferred: bool },
 }
 
@@ -420,7 +423,7 @@ impl Service {
     pub fn take_notice(&self) -> Option<Notice> {
         while let Ok(notice) = self.notices.try_recv() {
             // Earned notices survive an eject; stale loading notices do not.
-            if notice.kind == NoticeKind::Earned
+            if matches!(notice.kind, NoticeKind::Earned | NoticeKind::Completed)
                 || notice.generation == 0
                 || notice.generation == self.current.load(Ordering::Acquire)
             {
@@ -439,6 +442,11 @@ struct Playing {
     achievements: BTreeMap<u32, storage::Achievement>,
     previous: Option<(u64, u64)>,
     warned_gap: bool,
+    /// The achievements still to unlock, and the game's title, icon and
+    /// count for its completion card; None when it cannot be completed
+    /// here (some unsupported) or already was.
+    left: std::collections::BTreeSet<u32>,
+    completion: Option<(String, Option<PathBuf>, usize)>,
 }
 
 fn run(
@@ -673,6 +681,9 @@ fn run(
                 }
             }
             drop(store);
+            let left: std::collections::BTreeSet<u32> = achievements.keys().copied().collect();
+            let completion = (prepared.game.id != 0 && unsupported == 0 && total > 0 && !left.is_empty())
+                .then(|| (prepared.game.title.clone(), game_icon.clone(), total));
             log(&format!("tracking {} achievements ({unsupported} unsupported) after {} ms",
                 achievements.len(), activating.elapsed().as_millis()));
             let title = if prepared.game.id == 0 {
@@ -703,6 +714,8 @@ fn run(
                 achievements,
                 previous: None,
                 warned_gap: false,
+                left,
+                completion,
             });
             // Activating a large set takes over a second on the device
             // (Pokémon Emerald: 197 achievements). Frames queued meanwhile
@@ -823,6 +836,20 @@ fn evaluate(
                         Ok(true) => {
                             log(&format!("unlock {id} earned"));
                             let _ = notices.send(notice);
+                            game.left.remove(&id);
+                            if game.left.is_empty() {
+                                if let Some((title, icon, total)) = game.completion.take() {
+                                    log("game completed");
+                                    let _ = notices.send(Notice {
+                                        badge: icon,
+                                        generation: game.generation,
+                                        title,
+                                        detail: format!("All {total} achievements unlocked"),
+                                        kind: NoticeKind::Completed,
+                                        award_id: None,
+                                    });
+                                }
+                            }
                         }
                         Ok(false) => {}
                         Err(error) => {

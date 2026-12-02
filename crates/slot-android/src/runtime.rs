@@ -10828,6 +10828,9 @@ impl Engine {
                         notice.badge.as_deref(),
                     )).unwrap_or_default();
                     if let Some(id) = notice.award_id { value["awardId"] = serde_json::json!(id); }
+                    if notice.kind == slot_achievements::NoticeKind::Completed {
+                        value["completed"] = serde_json::json!(true);
+                    }
                     value.to_string()
                 };
                 let mut queue = RA_NOTICES.lock().unwrap_or_else(|e| e.into_inner());

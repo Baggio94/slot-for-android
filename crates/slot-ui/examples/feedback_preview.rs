@@ -150,7 +150,7 @@ fn ra_popups(dir: &Path) {
         badge[((y * 64 + x) * 4) as usize..((y * 64 + x) * 4 + 4) as usize].copy_from_slice(&c);
     }}
     let image = RaBadge::Image(&badge, 64, 64);
-    let cards: [(RaCard, &str); 7] = [
+    let cards: [(RaCard, &str); 8] = [
         (RaCard { heading: "RETROACHIEVEMENTS", online: Some(true), title: "After Burner", subtitle: "3 of 34 unlocked",
             bar: Some(3.0 / 34.0), sync: None, badge: image }, "game start, online"),
         (RaCard { heading: "RETROACHIEVEMENTS", online: Some(false), title: "Balloon Kid", subtitle: "1 of 16 unlocked",
@@ -164,6 +164,8 @@ fn ra_popups(dir: &Path) {
         (RaCard { heading: "ACHIEVEMENT EARNED", online: None, title: "A very long achievement name to check the ellipsis",
             subtitle: "A long description, to see how the card behaves at its widest on this screen",
             bar: Some(1.0), sync: Some(RaSync::Synced), badge: image }, "longest"),
+        (RaCard { heading: "GAME COMPLETED", online: None, title: "After Burner", subtitle: "All 34 achievements unlocked",
+            bar: Some(1.0), sync: None, badge: image }, "every achievement unlocked"),
         (RaCard { heading: "RETROACHIEVEMENTS", online: None, title: "3 achievements synced", subtitle: "",
             bar: None, sync: Some(RaSync::Synced), badge: RaBadge::None }, "plain line"),
     ];
@@ -193,7 +195,7 @@ fn ra_popups(dir: &Path) {
     for (i, ms) in times.iter().enumerate() {
         let y0 = gap + i as u32 * (frame.1 + gap);
         game_scene(&mut sheet, gap, y0, frame.0, frame.1);
-        let (slide, unfold) = ra_card_motion(*ms);
+        let (slide, unfold) = ra_card_motion(*ms, slot_ui::RA_FOLD_MS);
         let top = 12.0 - (f.h as f32 + 14.0) * (1.0 - slide);
         let visible = RA_BADGE as f32 + (w - RA_BADGE) as f32 * unfold;
         let cut = ((visible * density::scale()).round() as u32).min(fw);

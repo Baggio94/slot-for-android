@@ -1584,7 +1584,8 @@ class MainActivity : Activity() {
                                 badge = notice.optString("badge", "").takeIf { it.isNotBlank() },
                                 onlineMode = if (isGameReady) hasValidatedInternet() else null,
                                 awardId = notice.optLong("awardId", 0L),
-                                offlineEarned = earned && !hasValidatedInternet()
+                                offlineEarned = earned && !hasValidatedInternet(),
+                                completed = notice.optBoolean("completed", false)
                             )
                             if (isGameReady && !gameActive) {
                                 // During the cartridge seating/CRT animation,
