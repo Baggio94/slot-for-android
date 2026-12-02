@@ -43,6 +43,9 @@ enum Act {
     RaWindow,
     /// Android's slot. folder choice (internal storage, SD card, none).
     FolderPlace,
+    /// A list kept in the slot. folder for every handheld (Shared) or on
+    /// this one (Local), switched at once with ← → or A (beta16.1).
+    Scope(&'static str, &'static str, bool),
     /// A RetroAchievements notice turned on or off: its Android action and key.
     RaToggle(i32, &'static str),
     Back,
@@ -72,6 +75,18 @@ pub(crate) struct RaPage {
 pub(crate) static RA_PAGE: std::sync::Mutex<Option<RaPage>> = std::sync::Mutex::new(None);
 
 fn on_off(on: bool) -> &'static str { if on { "ON" } else { "OFF" } }
+
+/// The slot. folder's place; on a narrow screen (the RG Rotate) Internal
+/// Storage reads Internal, as Library's value did.
+fn place_name(place: u8, narrow: bool) -> &'static str {
+    match place { 1 if narrow => "Internal", 1 => "Internal Storage", 2 => "SD Card", _ => "None" }
+}
+
+/// A list's row label; Hidden Collections is shortened where its value
+/// would not fit beside it (the RG Rotate).
+fn scope_label(name: &'static str, narrow: bool) -> &'static str {
+    if narrow && name == "Hidden Collections" { "Hid. Collections" } else { name }
+}
 
 const CATEGORIES: [(&str, &str); 4] = [
     ("collections", "Collections"), ("hidden_games", "Hidden Games"),
@@ -158,15 +173,24 @@ impl Engine {
                 "collections" => scopes.collections, "hidden_games" => scopes.hidden_games,
                 "hidden_systems" => scopes.hidden_systems, _ => scopes.hidden_collections,
             };
-            let (now, other) = if shared { ("Shared", "This Handheld") } else { ("This Handheld", "Shared") };
-            out.push(row(name, now, Act::Open(OrgPage::Confirm {
-                title: "CHANGE STORAGE".into(),
-                text: format!("{name}: switch to {other}? Both sets are kept. Nothing is copied or deleted."),
-                button: "Switch",
-                command: json!({"action":"scope","category":category,"enabled":!shared}),
-                notice: "Preference saved".into(),
-            })));
+            out.push(row(scope_label(name, out_w() < 600), if shared { "Shared" } else { "Local" },
+                Act::Scope(category, name, shared)));
         }
+    }
+
+    /// Shared ⇄ Local at once: both sets are kept, nothing is copied or
+    /// deleted, so another press brings the other back (beta16.1). The
+    /// value turns at once; the worker saves it and says so.
+    fn switch_scope(&mut self, category: &str, name: &str, shared: bool) {
+        if let Some(scopes) = self.org_scopes.as_mut() {
+            match category {
+                "collections" => scopes.collections = !shared, "hidden_games" => scopes.hidden_games = !shared,
+                "hidden_systems" => scopes.hidden_systems = !shared, _ => scopes.hidden_collections = !shared,
+            }
+        }
+        self.open_organizer(json!({"page":"native_edit",
+            "notice": format!("{name}: {}", if shared { "Local" } else { "Shared" }),
+            "command": {"action":"scope","category":category,"enabled":!shared}}));
     }
 
     pub(super) fn org_rows(&self) -> Vec<OrgRow> {
@@ -257,22 +281,14 @@ impl Engine {
                     Act::Command(json!({"action":"hide_collection","id":id,"enabled":false}), format!("{name} shown"))));
             },
             OrgPage::Folder => {
-                let copying = SLOT_FOLDER_COPY.load(Ordering::Acquire);
-                let place = match SLOT_FOLDER.load(Ordering::Acquire) {
-                    1 => "Internal Storage", 2 => "SD Card", _ => "None",
+                // Its place, or its first copy as Library's row showed it.
+                let value = match SLOT_FOLDER_COPY.load(Ordering::Acquire) {
+                    101 => "Preparing".to_owned(),
+                    100 => "Finalizing".to_owned(),
+                    n if n >= 0 => format!("Copying {n}%"),
+                    _ => place_name(SLOT_FOLDER.load(Ordering::Acquire), out_w() < 600).to_owned(),
                 };
-                out.push(row("Location", place, Act::FolderPlace));
-                if copying >= 0 {
-                    let mut copy = row("First Copy", if copying >= 100 { "Finishing".to_owned() }
-                        else { format!("{copying}%") }, Act::Nothing);
-                    copy.lit = false;
-                    out.push(copy);
-                }
-                let mut note = row(if SLOT_FOLDER.load(Ordering::Acquire) == 0 {
-                    "Pick a folder to keep slot.'s data for every handheld."
-                } else { "Shared lists follow the folder to every handheld." }, "", Act::Nothing);
-                note.lit = false;
-                out.push(note);
+                out.push(row("Location", value, Act::FolderPlace));
                 self.scope_rows(&mut out);
             }
             OrgPage::System(key) => {
@@ -362,6 +378,7 @@ impl Engine {
                         self.active = rack;
                         self.platform_shown_at = Some(Instant::now());
                     }
+                    Act::Scope(category, name, shared) => self.switch_scope(category, name, shared),
                     Act::FolderPlace => if !self.external_pending {
                         // The same Android choice as before (beta16): its
                         // picker and copy are unchanged; the page updates
@@ -386,12 +403,16 @@ impl Engine {
                     Act::Nothing => {}
                 }
             },
-            21 | 22 => if let Some(Act::RaToggle(action, key)) = rows.into_iter().nth(row).map(|r| r.act) {
-                if let Some(ra) = RA_PAGE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                    match key { "launch" => ra.launch = !ra.launch,
-                        "progress" => ra.progress = !ra.progress, _ => ra.challenges = !ra.challenges }
+            21 | 22 => match rows.into_iter().nth(row).map(|r| r.act) {
+                Some(Act::RaToggle(action, key)) => {
+                    if let Some(ra) = RA_PAGE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                        match key { "launch" => ra.launch = !ra.launch,
+                            "progress" => ra.progress = !ra.progress, _ => ra.challenges = !ra.challenges }
+                    }
+                    UI_ACTION.lock().unwrap_or_else(|e| e.into_inner()).push_back(action);
                 }
-                UI_ACTION.lock().unwrap_or_else(|e| e.into_inner()).push_back(action);
+                Some(Act::Scope(category, name, shared)) => self.switch_scope(category, name, shared),
+                _ => {}
             },
             97 => self.org_back(),
             108 => self.overlay = ShelfOverlay::None,
@@ -414,6 +435,25 @@ fn wallpaper_name(pick: Option<&crate::settings::WallpaperPick>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn slot_folder_rows_fit_the_rg_rotate() {
+        // draw_controls' arithmetic on the Rotate's 480 canvas pixels: the
+        // value's window beside its label, the value up to 10 % smaller.
+        let width = 480.0;
+        let pad = slot_ui::MENU_PAD as f32 * 0.79;
+        let w = |text: &str| slot_ui::quick_face_width(text) as f32 * 0.79;
+        let mut rows = vec![("Location", place_name(1, true)), ("Location", place_name(2, true)),
+            ("Location", "Copying 100%"), ("Location", "Finalizing"), ("Location", "Preparing")];
+        for (_, name) in CATEGORIES {
+            rows.push((scope_label(name, true), "Shared"));
+            rows.push((scope_label(name, true), "Local"));
+        }
+        for (label, value) in rows {
+            let window = (width - 34.0 - (37.0 + w(label) - pad + 18.0)).max(60.0);
+            assert!(w(value) * 0.9 <= window, "{label} / {value}: {} > {window}", w(value) * 0.9);
+        }
+    }
+
     #[test]
     fn wallpaper_names_read_as_in_the_menu() {
         use crate::settings::WallpaperPick as W;

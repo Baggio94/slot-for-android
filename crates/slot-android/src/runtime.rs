@@ -1619,6 +1619,8 @@ fn percent_value(percent: u8) -> usize {
 /// BIOS, Saves & States, RomM Server, Refresh Library.
 const LIBRARY_ROWS: [usize; 7] = [149, 6, 24, 150, 135, 9, 190];
 const LIBRARY_SLOT_ROW: usize = 0;
+/// Library's slot. Folder row once showed its place and copy (beta16.1: no).
+const SHOW_FOLDER_ON_LIBRARY: bool = false;
 /// Wallpapers > Collections (MENU_TEXT 192).
 const WALLPAPER_COLLECTIONS_ROW: usize = 192;
 const LIBRARY_SAVES_ROW: usize = 3;
@@ -9464,6 +9466,9 @@ impl Engine {
     /// Library's values: the slot. folder's place (nothing without one);
     /// COPYING n% while its first copy runs. (row, face, toggle)
     fn library_value_faces(&self) -> Vec<(usize, (slot_gfx::TexId, u32, u32), bool)> {
+        // Its place and first copy show on its own page's Location row, the
+        // copy in the task pill too (beta16.1): none on Library's row.
+        if !SHOW_FOLDER_ON_LIBRARY { return Vec::new(); }
         if SLOT_FOLDER_COPY.load(Ordering::Acquire) >= 0 {
             return vec![(LIBRARY_SLOT_ROW, self.slot_copy_face, false)];
         }
