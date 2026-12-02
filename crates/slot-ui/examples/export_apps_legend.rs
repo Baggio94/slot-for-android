@@ -57,6 +57,8 @@ fn export(destination: &std::path::Path) -> Result<(), Box<dyn std::error::Error
         // Pixel-identical to Rust's Library/Settings heading textures.
         ("heading-apps.png", heading("APPS")),
         ("heading-ra.png", heading("RETROACHIEVEMENTS")),
+        // Menu > RetroAchievements > Achievements & Account (beta16).
+        ("heading-achievements-account.png", heading("ACHIEVEMENTS & ACCOUNT")),
         ("heading-save-conflict.png", heading("SAVE CONFLICT")),
         ("heading-save-state.png", heading("SAVE STATE")),
         ("heading-sign-out.png", heading("SIGN OUT")),

@@ -151,7 +151,7 @@ internal object SlotUi {
                 "APPS", "RETROACHIEVEMENTS" -> "MENU"
                 "ROMM", "SLOT. FOLDER", "OLD SLOT FOLDER", "BIOS FOLDER" -> "MENU › LIBRARY"
                 "FILTER" -> "LIBRARY › ROMM"
-                "SIGN OUT" -> "MENU › RETROACHIEVEMENTS"
+                "SIGN OUT", "ACHIEVEMENTS & ACCOUNT" -> "MENU › RETROACHIEVEMENTS"
                 "SAVES ALREADY IN THIS FOLDER", "STATES ALREADY IN THIS FOLDER" ->
                     "LIBRARY › SAVES & STATES"
                 "SLEEP WHEN CLOSED" -> "SETTINGS › HANDHELD"

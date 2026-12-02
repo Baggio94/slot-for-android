@@ -70,13 +70,8 @@ internal class RaPanelDialog(
                     }
                     return true
                 }
-                KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_R1 -> {
-                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                        RaIndicatorPrefs.toggle(activity, if (keyCode == KeyEvent.KEYCODE_BUTTON_L1) "progress" else "challenges")
-                        refreshIndicatorControls()
-                    }
-                    return true
-                }
+                // Progress and Challenges are switched on slot.'s own
+                // RetroAchievements page now (beta16): no shortcut here.
                 KeyEvent.KEYCODE_BUTTON_A -> return true
             }
             return super.dispatchKeyEvent(event)
@@ -85,7 +80,6 @@ internal class RaPanelDialog(
     private lateinit var content: LinearLayout
     private lateinit var loading: TextView
     private lateinit var actions: LinearLayout
-    private lateinit var indicatorControls: LinearLayout
     private lateinit var scroll: ScrollView
 
     private fun text(message: String, px: Float, color: Int = ink) = TextView(activity).apply {
@@ -142,26 +136,6 @@ internal class RaPanelDialog(
         }
     }
 
-    private fun refreshIndicatorControls() {
-        if (!::indicatorControls.isInitialized) return
-        indicatorControls.removeAllViews()
-        for ((key, pref, name) in listOf(
-            Triple("L1", "progress", "PROGRESS"),
-            Triple("R1", "challenges", "CHALLENGES")
-        )) {
-            val enabled = RaIndicatorPrefs.enabled(activity, pref)
-            val hint = SlotUi.nativeHint(activity, key, "$name ${if (enabled) "ON" else "OFF"}").apply {
-                isFocusable = false
-                isClickable = true
-                setOnClickListener {
-                    RaIndicatorPrefs.toggle(activity, pref)
-                    refreshIndicatorControls()
-                }
-            }
-            indicatorControls.addView(hint, LinearLayout.LayoutParams(0, dp(33), 1f))
-        }
-    }
-
     fun show() {
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -170,7 +144,7 @@ internal class RaPanelDialog(
                 SlotUi.menuPixel(activity, 32), dp(12))
             setBackgroundColor(SlotUi.menuBackground)
         }
-        root.addView(SlotUi.menuHeader(activity, "RETROACHIEVEMENTS"),
+        root.addView(SlotUi.menuHeader(activity, "ACHIEVEMENTS & ACCOUNT"),
             LinearLayout.LayoutParams(-1, SlotUi.menuPixel(activity, 50)))
         root.addView(View(activity), LinearLayout.LayoutParams(-1,
             SlotUi.menuPixel(activity, 18)))
@@ -202,11 +176,6 @@ internal class RaPanelDialog(
         scroll.addView(content)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(separator(), LinearLayout.LayoutParams(-1, dp(1)))
-        indicatorControls = LinearLayout(activity).apply {
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        root.addView(indicatorControls, LinearLayout.LayoutParams(-1, -2))
-        refreshIndicatorControls()
         actions = LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
             orientation = LinearLayout.HORIZONTAL
