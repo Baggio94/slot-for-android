@@ -11718,7 +11718,7 @@ impl Engine {
             commands.extend_from_slice(&footer_draws);
             commands.append(&mut low_battery);
             self.hud.draw_in(self.born.elapsed().as_millis() as u64, self.gpu.hud_game_rect(), &mut commands);
-            self.draw_ra_popup(&mut commands);
+            self.ra_popup.draw(&mut self.gpu, &mut commands);
             frame_phases.submit_build_us = build_started.elapsed().as_micros() as u64;
             let draw_started = Instant::now();
             self.gpu.draw_list(&commands);

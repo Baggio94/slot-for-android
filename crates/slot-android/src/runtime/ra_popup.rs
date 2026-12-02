@@ -116,31 +116,38 @@ impl Popups {
 impl Engine {
     /// The popup over whatever the frame shows, last, so nothing covers it.
     pub(super) fn draw_ra_popup(&mut self, out: &mut Vec<Draw>) {
-        self.ra_popup.take();
+        self.ra_popup.draw(&mut self.gpu, out);
+    }
+}
+
+impl Popups {
+    /// As Engine::draw_ra_popup, for a frame that holds the game session.
+    pub(super) fn draw(&mut self, gpu: &mut Compositor, out: &mut Vec<Draw>) {
+        self.take();
         let now = Instant::now();
         // Done (or faded out early): the next one starts at once.
         loop {
-            let done = self.ra_popup.now.as_ref().is_some_and(|s| {
+            let done = self.now.as_ref().is_some_and(|s| {
                 let total = if Popups::with_badge(&s.notice) { slot_ui::RA_TOTAL_MS } else { slot_ui::RA_LINE_TOTAL_MS };
                 s.started.elapsed().as_millis() as u64 >= total
                     || s.ending.is_some_and(|at| at.elapsed().as_millis() as u64 >= LEAVE_MS)
             });
-            if done { self.ra_popup.now = None; }
-            if self.ra_popup.now.is_some() { break; }
-            let Some(notice) = self.ra_popup.queue.pop_front() else { return };
-            self.ra_popup.now = Some(Showing { notice, started: now, ending: None, picture: None, tries: 0, next_try: now });
+            if done { self.now = None; }
+            if self.now.is_some() { break; }
+            let Some(notice) = self.queue.pop_front() else { return };
+            self.now = Some(Showing { notice, started: now, ending: None, picture: None, tries: 0, next_try: now });
         }
         // Its picture: RA may still be downloading it; a few tries, spaced.
-        if let Some(s) = self.ra_popup.now.as_mut() {
+        if let Some(s) = self.now.as_mut() {
             if s.picture.is_none() && !s.notice.badge.is_empty() && s.tries < 7 && now >= s.next_try {
                 s.tries += 1;
                 s.next_try = now + Duration::from_millis(350);
                 s.picture = badge_picture(&s.notice.badge);
             }
         }
-        let Some(s) = self.ra_popup.now.as_ref() else { return };
+        let Some(s) = self.now.as_ref() else { return };
         let n = &s.notice;
-        let sync = self.ra_popup.sync(n);
+        let sync = self.sync(n);
         let progress = n.online.and(launch_progress(&n.detail));
         let subtitle = match progress {
             Some((done, all)) if !n.earned => format!("{done} of {all} unlocked"),
@@ -164,16 +171,16 @@ impl Engine {
         let max_w = (out_w() as f32 * 0.85) as u32;
         let key = format!("{}|{}|{}|{:?}|{:?}|{}|{}", n.title, subtitle, n.earned, n.online, sync,
             s.picture.is_some(), max_w);
-        if key != self.ra_popup.key || self.ra_popup.face.is_none() {
+        if key != self.key || self.face.is_none() {
             let face = slot_ui::ra_card_face(&card, slot_ui::ra_card_width(&card, max_w));
-            let tex = match self.ra_popup.face {
-                Some((tex, _, _)) => { self.gpu.update_face(tex, &face); tex }
-                None => self.gpu.create_face(&face),
+            let tex = match self.face {
+                Some((tex, _, _)) => { gpu.update_face(tex, &face); tex }
+                None => gpu.create_face(&face),
             };
-            self.ra_popup.face = Some((tex, face.w, face.h));
-            self.ra_popup.key = key;
+            self.face = Some((tex, face.w, face.h));
+            self.key = key;
         }
-        let Some((tex, w, h)) = self.ra_popup.face else { return };
+        let Some((tex, w, h)) = self.face else { return };
         let (w, h) = (w as f32, h as f32);
         let ms = s.started.elapsed().as_millis() as u64;
         let leave = s.ending.map_or(1.0, |at| 1.0 - (at.elapsed().as_millis() as f32 / LEAVE_MS as f32).min(1.0));
