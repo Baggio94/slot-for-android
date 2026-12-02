@@ -507,6 +507,27 @@ pub fn shelf_feedback_y(height: f32) -> f32 {
     SLOT_NAME_Y + HINT_H as f32 - (crate::plate::TITLE_LINE_H as f32 + height) / 2.0
 }
 
+/// Fit the feedback to the actual gap between the cartridge foot and the
+/// physical slot. Returns (y, height), including a small margin on both sides.
+pub fn shelf_feedback_gap(foot: f32, height: f32) -> (f32,f32) {
+    let top=(foot+3.0).clamp(0.0,BAND_Y-3.0);
+    let bottom=BAND_Y-3.0;
+    let h=height.max(0.0).min((bottom-top).max(0.0));
+    (top+(bottom-top-h)*0.5,h)
+}
+
+#[cfg(test)]
+#[test]
+fn feedback_fits_variable_cartridge_feet() {
+    for foot in [340.0,365.0,385.0,400.0,415.0] {
+        let (y,h)=shelf_feedback_gap(foot,17.0);
+        assert!(y>=foot+3.0 && y+h<=BAND_Y-3.0);
+        assert!(h<=17.0 && h>=0.0);
+        assert!(((y+h*0.5)-(foot+BAND_Y)*0.5).abs()<0.01);
+    }
+    assert_eq!(shelf_feedback_gap(BAND_Y,17.0).1,0.0);
+}
+
 pub fn draw_slot_title(title: Printed, alpha: f32, out: &mut Vec<Draw>) {
     let (Some(tex), true) = (title.face, alpha > 0.0) else { return };
     let (w, h) = (title.w as f32, crate::plate::TITLE_LINE_H as f32);

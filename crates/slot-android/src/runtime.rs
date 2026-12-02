@@ -6368,7 +6368,7 @@ impl Engine {
         }
         // All tiles use the same selected identity and neighbours,
         // including Favorites and Recents after a reorder.
-        if matches!(self.overlay, ShelfOverlay::Shelves { .. }) || self.collection_picker.is_some() {
+        if matches!(self.overlay, ShelfOverlay::Shelves { .. }) || self.shelves_grid.animating() || self.collection_picker.is_some() {
             for (sid,shelf) in self.shelves.iter().enumerate() {
                 for index in shelf.showcase_indices() {
                     if !priority.contains(&(sid,index)) { priority.push((sid,index)); }
@@ -8273,9 +8273,11 @@ impl Engine {
             }
         }
         let wallpaper_changed=(0..COLLECTION_COUNT).any(|slot| {
-            let old=self.organization.collection(slot);
-            let new=next.collection(slot);
-            old.map(|c|(&c.id,&c.wallpaper))!=new.map(|c|(&c.id,&c.wallpaper))
+            let old=self.organization.collection(slot).and_then(|c|c.wallpaper.as_ref().map(|w|(&c.id,w)));
+            let new=next.collection(slot).and_then(|c|c.wallpaper.as_ref().map(|w|(&c.id,w)));
+            // A collection without an override inherits General's wallpaper.
+            // Adding/removing it does not require decoding every shelf again.
+            old!=new
         });
         if wallpaper_changed {
             for slot in 0..COLLECTION_COUNT {
@@ -9129,13 +9131,36 @@ impl Engine {
 
     // Prepare before borrowing the shelf for drawing. Rasterize only when
     // text, width or palette changes; retain one texture between messages.
+    fn footer_feedback_menu(&self) -> bool {
+        matches!(self.overlay,
+            ShelfOverlay::Menu{..} | ShelfOverlay::Library{..} | ShelfOverlay::SavesStates{..}
+            | ShelfOverlay::Settings{..} | ShelfOverlay::ScreenSettings{..}
+            | ShelfOverlay::ScreenSystemSettings{..} | ShelfOverlay::GameplaySettings{..}
+            | ShelfOverlay::EmulationSettings{..} | ShelfOverlay::InterfaceSettings{..}
+            | ShelfOverlay::RotateSettings{..} | ShelfOverlay::GeneralSettings{..}
+            | ShelfOverlay::WallpaperSettings{..} | ShelfOverlay::About{..}
+            | ShelfOverlay::ControlsSettings{..} | ShelfOverlay::ControlsPort{..}
+            | ShelfOverlay::LayoutPorts{..} | ShelfOverlay::LayoutPort{..}
+            | ShelfOverlay::Hotkeys{..} | ShelfOverlay::CartStudio
+            | ShelfOverlay::CartLibrary | ShelfOverlay::Romm)
+    }
+
+    fn menu_feedback_alpha(&self) -> f32 {
+        if !self.footer_feedback_menu() || self.game.is_some() {return 1.0;}
+        self.shelf_toast.as_ref().map_or(1.0, |(_,long,at)|
+            slot_ui::shelf_feedback_mix(at.elapsed().as_millis() as u64,
+                if *long {3500}else{2000}).0)
+    }
+
     fn prepare_shelf_toast(&mut self) -> (f32, Option<Draw>) {
+        let menu = self.footer_feedback_menu();
         let eligible = self.game.is_none() && !self.inserted && self.progress == 0.0
-            && matches!(self.overlay, ShelfOverlay::None | ShelfOverlay::Core)
+            && (matches!(self.overlay, ShelfOverlay::None | ShelfOverlay::Core) || menu)
+            && self.collection_picker.is_none() && self.collection_edit.is_none()
             && !self.external_pending && !self.lid_covered && self.lid_t == 0.0
             && !self.shelves_grid.animating() && self.triggers.hold.is_none()
             && self.triggers.ejecting.is_none()
-            && self.shelves.iter().any(|s| !s.carts.is_empty())
+            && (menu || self.shelves.iter().any(|s| !s.carts.is_empty()))
             && !self.studio_flight_hides_cart();
         SHELF_TOAST_ALLOWED.store(eligible, Ordering::Release);
         if !eligible {
@@ -9164,7 +9189,7 @@ impl Engine {
             return (1.0, None);
         }
         let (title, opacity) = slot_ui::shelf_feedback_mix(elapsed, hold_ms);
-        let light = self.shelf_ink().is_some();
+        let light = if menu {self.menu_ink().is_some()} else {self.shelf_ink().is_some()};
         let tone = if light { slot_ui::FeedbackTone::ShelfLight } else { slot_ui::FeedbackTone::ShelfDark };
         let max_w = out_w().saturating_sub(24).min(620);
         let key = format!("{words}|{long}|{light}|{max_w}");
@@ -9178,13 +9203,23 @@ impl Engine {
             self.shelf_toast_face = Some((tex, face.w, face.h));
             self.shelf_toast_key = key;
         }
-        let draw = self.shelf_toast_face.filter(|_| opacity > 0.0).map(|(tex, w, h)| Draw::Tex {
-            x: (out_w() as f32 - w as f32) / 2.0,
-            y: if self.picker.is_some() { 386.0 + (HINT_H as f32 - h as f32) / 2.0 }
-                else { slot_ui::shelf_feedback_y(h as f32) },
-            w: w as f32, h: h as f32, tex, alpha: opacity,
+        let draw = self.shelf_toast_face.filter(|_| opacity > 0.0).and_then(|(tex, w, h)| {
+            let (w,h)=(w as f32,h as f32);
+            let (y,draw_h)=if menu {(self.legend_y()+(HINT_H as f32-h)/2.0,h)}
+                else if self.picker.is_some() {(386.0+(HINT_H as f32-h)/2.0,h)}
+                else {
+                    let left=(out_w() as f32-w)/2.0;
+                    let foot=self.shelves[self.active].transition_poses().into_iter()
+                        .filter(|(_,_,[x,_,cw,_])| *x < left+w && *x+*cw>left)
+                        .map(|(_,_,[_,y,_,ch])|y+ch).fold(0.0f32,f32::max);
+                    if foot>0.0 {slot_ui::shelf_feedback_gap(foot,h)}
+                    else {(slot_ui::shelf_feedback_y(h),h)}
+                };
+            if draw_h<=0.0 {return None;}
+            let draw_w=w*(draw_h/h).min(1.0);
+            Some(Draw::Tex{x:(out_w() as f32-draw_w)/2.0,y,w:draw_w,h:draw_h,tex,alpha:opacity})
         });
-        (title, draw)
+        (if menu {1.0}else{title}, draw)
     }
 
     fn refresh_selected_title(&mut self) {
@@ -10055,6 +10090,20 @@ impl Engine {
         let start = out.len();
         self.pill_band.set(None);
         self.draw_overlay_page(out);
+        // All ordinary full-screen menu legends share this line, including
+        // Cart Studio and RomM. Fade only the hint sprites, not menu rows
+        // or the footer background. No input state is changed.
+        let hints_alpha=self.menu_feedback_alpha();
+        if hints_alpha<1.0 {
+            let legend=self.legend_y();
+            for draw in &mut out[start..] {
+                if let Draw::Tex {y,h,alpha,..}=draw {
+                    if (*y-legend).abs()<0.5 && (*h-HINT_H as f32).abs()<0.5 {
+                        *alpha*=hints_alpha;
+                    }
+                }
+            }
+        }
         if ink.is_some() {
             self.theme_hints(start, out);
             out.push(Draw::Ink(None));
@@ -10587,7 +10636,8 @@ impl Engine {
         let unpaused = self.game.is_some() && matches!(self.overlay, ShelfOverlay::None)
             && self.polaroids.is_none() && !self.exiting_screen && !self.lid_covered;
         GAME_UNPAUSED.store(unpaused, Ordering::Release);
-        if self.game.is_some() || self.inserted || !matches!(self.overlay, ShelfOverlay::None | ShelfOverlay::Core) {
+        if self.game.is_some() || self.inserted ||
+            (!matches!(self.overlay, ShelfOverlay::None | ShelfOverlay::Core) && !self.footer_feedback_menu()) {
             SHELF_TOAST_ALLOWED.store(false, Ordering::Release);
             self.shelf_toast = None;
         }
@@ -10617,8 +10667,10 @@ impl Engine {
         let cart_transition = self.exiting_screen || self.eject_hold_remaining > 0.0
             || (self.game.is_none() && (self.inserted || self.progress > 0.0));
         let active_wallpaper_ready = self.shelf_wallpaper_ready.get(self.active).copied().unwrap_or(false);
-        if !self.poll_wallpaper() && !(cart_transition && active_wallpaper_ready) {
-            self.poll_shelf_wallpapers();
+        if !self.shelves_grid.animating() {
+            if !self.poll_wallpaper() && !(cart_transition && active_wallpaper_ready) {
+                self.poll_shelf_wallpapers();
+            }
         }
         crate::frame_watch::part(crate::frame_watch::PART_WALLPAPER, wallpaper_at.elapsed());
         let before_at = Instant::now();
@@ -11693,6 +11745,7 @@ impl Engine {
         // shelf is borrowed.
         let (missing_ink, cart_ink) = (self.missing_ink(), self.cart_ink());
         let (title_feedback_alpha, feedback_draw) = self.prepare_shelf_toast();
+        let menu_feedback=self.footer_feedback_menu();
         crate::frame_watch::span(crate::frame_watch::SPAN_STATE, state_at.elapsed());
         let shelf_at = Instant::now();
         let shelf = &mut self.shelves[self.active];
@@ -11844,7 +11897,7 @@ impl Engine {
                     slot_ui::draw_slot_title_scrolled(self.selected_title_face,alpha,title_shift,&mut commands);
                 }
                 if shelf_ink.is_some() { commands.push(Draw::Ink(None)); }
-                if self.picker.is_none() {
+                if self.picker.is_none() && !menu_feedback {
                     if let Some(draw) = feedback_draw { commands.push(draw); }
                 }
                 commands.append(&mut studio_return);
@@ -11954,7 +12007,7 @@ impl Engine {
         self.draw_overlay_with_row(&mut commands,(self.lid_t==0.0 && self.progress==0.0 && self.picker.is_none()
             && press_lift==0.0 && !flight_hides && missing_mix==0.0
             && self.refusal.is_none() && ejecting_stem.is_none()).then_some(lid_row.clone()));
-        if self.picker.is_some() {
+        if self.picker.is_some() || self.footer_feedback_menu() {
             if let Some(draw) = feedback_draw { commands.push(draw); }
         }
         crate::frame_watch::span(crate::frame_watch::SPAN_OVERLAY, overlay_at.elapsed());
@@ -12044,6 +12097,7 @@ impl Engine {
         self.gpu.begin_frame();
         self.gpu.draw_list(&commands);
         self.gpu.end_frame(self.size);
+        self.shelves_grid.presented();
         crate::frame_watch::part(crate::frame_watch::PART_GPU, gpu_at.elapsed());
         // Idle throttle is an output-only pacing hint; never change upstream
         // animation timings, input handling, or cartridge prefetch priorities.

@@ -61,6 +61,34 @@ internal class LibraryOrganizerDialog(
     private lateinit var search: EditText
     private lateinit var header: LinearLayout
     private lateinit var adapter: BaseAdapter
+    private lateinit var footerHints: LinearLayout
+    private lateinit var footerNotice: TextView
+    private var feedbackEpoch = 0
+
+    private fun footerFeedback(message: String) {
+        if (closed || !::footerNotice.isInitialized) return
+        val epoch=++feedbackEpoch
+        footerHints.animate().cancel()
+        footerNotice.animate().cancel()
+        footerNotice.text=message.uppercase(java.util.Locale.ROOT)
+        footerNotice.alpha=0f
+        footerNotice.visibility=View.VISIBLE
+        footerHints.animate().alpha(0f).setDuration(100).withEndAction {
+            if (!closed && epoch==feedbackEpoch) {
+                footerNotice.animate().alpha(1f).setDuration(180).start()
+                footerNotice.postDelayed({
+                    if (!closed && epoch==feedbackEpoch) {
+                        footerNotice.animate().alpha(0f).setDuration(180).withEndAction {
+                            if (!closed && epoch==feedbackEpoch) {
+                                footerNotice.visibility=View.INVISIBLE
+                                footerHints.animate().alpha(1f).setDuration(150).start()
+                            }
+                        }.start()
+                    }
+                }, 2180L)
+            }
+        }.start()
+    }
     private fun px(value: Int) = SlotUi.menuPixel(activity, value)
     private fun label(text: String, size: Int, color: Int = SlotUi.menuInk) =
         SlotUi.label(activity, text, size.toFloat(), color).apply {
@@ -207,7 +235,26 @@ internal class LibraryOrganizerDialog(
                 }
             }, LinearLayout.LayoutParams(0, px(32), 1f))
         }
-        root.addView(footer)
+        footerHints=footer
+        val footerFrame=android.widget.FrameLayout(activity)
+        footerFrame.addView(footer, android.widget.FrameLayout.LayoutParams(-1,-1))
+        footerNotice=label("",12).apply {
+            gravity=Gravity.CENTER
+            isSingleLine=true
+            ellipsize=TextUtils.TruncateAt.END
+            setPadding(px(12),0,px(12),0)
+            background=android.graphics.drawable.GradientDrawable().apply {
+                setColor(if (android.graphics.Color.red(SlotUi.menuBackground)>128) 0x18202226 else 0x24FFFFFF)
+                cornerRadius=px(16).toFloat()
+            }
+            visibility=View.INVISIBLE
+            alpha=0f
+        }
+        footerFrame.addView(footerNotice,android.widget.FrameLayout.LayoutParams(-2,px(25),Gravity.CENTER).apply {
+            leftMargin=px(4)
+            rightMargin=px(4)
+        })
+        root.addView(footerFrame,LinearLayout.LayoutParams(-1,px(32)))
         dialog.setContentView(root)
         dialog.setOnDismissListener {
             closed = true
@@ -247,6 +294,7 @@ internal class LibraryOrganizerDialog(
                 if (result.has("error") || !result.has("data")) {
                     status.text = result.optString("error", "Library organizer unavailable")
                     status.visibility = View.VISIBLE
+                    footerFeedback(status.text.toString())
                     return@runOnUiThread
                 }
                 data = result.optJSONObject("data") ?: JSONObject()
@@ -270,7 +318,23 @@ internal class LibraryOrganizerDialog(
                     else -> 0
                 }
                 after()
-                if (!closed) render()
+                if (!closed) {
+                    render()
+                    if (!catalog && result.optBoolean("changed")) {
+                        val notice=when(command.optString("action")) {
+                            "create" -> "Collection created"
+                            "rename" -> "Collection renamed"
+                            "delete" -> "Collection removed"
+                            "membership" -> if(command.optBoolean("enabled",true)) "Added to collection" else "Removed from collection"
+                            "hide_game","hide_system","hide_collection" -> if(command.optBoolean("enabled",true)) "Hidden" else "Restored"
+                            "wallpaper" -> "Wallpaper saved"
+                            "shelf_mode" -> "Shelf mode saved"
+                            "scope" -> "Preference saved"
+                            else -> "Saved"
+                        }
+                        footerFeedback(notice)
+                    }
+                }
             }
         }
     }

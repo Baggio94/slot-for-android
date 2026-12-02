@@ -81,6 +81,10 @@ pub(super) struct GridState {
     // Input can arrive before face uploads and GPU preparation. Start the
     // 280ms morph when its first frame is prepared, not during that work.
     first_frame: bool,
+    // Advance only after a frame was actually drawn. Texture uploads or
+    // a library revision must not consume the entire visible morph.
+    presented_at: Option<Instant>,
+    presented_ms: f32,
     closing_highlight: Option<usize>,
     closing_scroll: Option<f32>,
     pending_close: Option<(usize,bool)>,
@@ -92,9 +96,9 @@ pub(super) struct GridState {
 }
 
 impl GridState {
-    fn blend(&self, to: f32, at: Instant) -> f32 {
+    fn blend(&self, to: f32, _at: Instant) -> f32 {
         if self.first_frame { self.blend_start }
-        else { morph_blend(self.blend_start, to, at.elapsed().as_secs_f32()*1000.0) }
+        else { morph_blend(self.blend_start, to, self.presented_ms) }
     }
 
     pub(super) fn animating(&self) -> bool {
@@ -102,11 +106,24 @@ impl GridState {
             || self.opened.is_some_and(|at| self.closing.is_none() && self.blend(1.0, at) < 1.0)
     }
 
-    fn presented(&mut self) {
-        if !std::mem::take(&mut self.first_frame) { return; }
-        let now = Instant::now();
-        if let Some((rack, _)) = self.closing { self.closing = Some((rack, now)); }
-        else if self.opened.is_some() { self.opened = Some(now); }
+    pub(super) fn presented(&mut self) {
+        self.presented_at(Instant::now());
+    }
+
+    fn presented_at(&mut self, now: Instant) {
+        if std::mem::take(&mut self.first_frame) {
+            self.presented_ms=0.0;
+            self.presented_at=Some(now);
+            if let Some((rack, _)) = self.closing { self.closing = Some((rack, now)); }
+            else if self.opened.is_some() { self.opened = Some(now); }
+            return;
+        }
+        if !self.animating() {return;}
+        let elapsed=self.presented_at.replace(now).map_or(0.0,|at|
+            now.saturating_duration_since(at).as_secs_f32()*1000.0);
+        // Preserve the usual timing at 60/120Hz, but never jump straight
+        // through a transition on a single late frame (e.g. a new collection).
+        self.presented_ms=(self.presented_ms+elapsed.min(48.0)).min(MORPH_MS);
     }
 
     pub(super) fn reset(&mut self) {
@@ -114,6 +131,8 @@ impl GridState {
         self.closing = None;
         self.blend_start = 0.0;
         self.first_frame = false;
+        self.presented_at=None;
+        self.presented_ms=0.0;
         self.closing_highlight = None;
         self.closing_scroll = None;
         self.pending_close = None;
@@ -559,7 +578,6 @@ impl Engine {
         if !open {
             if self.shelves_grid.closing.is_some() && self.shelves_grid.animating() {
                 self.prepare_showcase();
-                self.shelves_grid.presented();
             }
             return;
         }
@@ -587,7 +605,6 @@ impl Engine {
             ]);
         }
         self.prepare_showcase();
-        self.shelves_grid.presented();
     }
 
     pub(super) fn draw_shelves_overlay(&self, out: &mut Vec<Draw>,row:Option<std::ops::Range<usize>>) -> bool {
@@ -1289,6 +1306,26 @@ mod morph_tests {
         state.presented();
         assert!(state.closing.unwrap().1 > old);
         assert!(state.animating());
+    }
+
+    #[test]
+    fn expensive_frames_cannot_skip_a_morph() {
+        let start=Instant::now();
+        let mut state=GridState { opened:Some(start),first_frame:true,..Default::default() };
+        state.presented_at(start);
+        state.presented_at(start+Duration::from_secs(2));
+        let mid=state.blend(1.0,start);
+        assert!(mid>0.0 && mid<0.5);
+        for i in 1..=16 {
+            state.presented_at(start+Duration::from_secs(2)+Duration::from_millis(i*20));
+        }
+        assert_eq!(state.blend(1.0,start),1.0);
+        state.blend_start=1.0;
+        state.closing=Some((0,start));
+        state.first_frame=true;
+        state.presented_at(start+Duration::from_secs(3));
+        state.presented_at(start+Duration::from_secs(5));
+        assert!(state.blend(0.0,start)>0.5);
     }
 
     #[test]
