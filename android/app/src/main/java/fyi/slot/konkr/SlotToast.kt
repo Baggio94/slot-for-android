@@ -37,22 +37,24 @@ internal object SlotToast {
         context: Context, message: CharSequence, duration: Int, raCompact: Boolean
     ): Toast {
         val friendly = userMessage(message.toString())
-        val density = context.resources.displayMetrics.density
-        fun dp(value: Int) = (value * density + 0.5f).toInt()
+        // slot.'s canvas pixels (480 high), like its own pills (beta14).
+        val unit = SlotUi.canvasScale(context)
+        fun dp(value: Int) = (value * unit + 0.5f).toInt()
 
         return try {
             // Mirror Slot's in-game SAVE STATE / STATE LOADED alerts:
             // flat charcoal plate, quiet hairline, wide-tracked Open Sans.
             val background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                setColor(SlotUi.background)
-                cornerRadius = dp(if (raCompact) 8 else 32).toFloat()
+                // The in-game pill's ground: fully rounded, no hairline.
+                setColor(android.graphics.Color.argb(224, 20, 22, 24))
+                cornerRadius = dp(40).toFloat()
             }
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                if (raCompact) setPadding(dp(11), dp(6), dp(13), dp(6))
-                else setPadding(dp(14), dp(4), dp(14), dp(4))
+                if (raCompact) setPadding(dp(8), dp(5), dp(14), dp(5))
+                else setPadding(dp(14), dp(5), dp(14), dp(5))
                 this.background = background
                 elevation = 0f
             }
@@ -61,14 +63,15 @@ internal object SlotToast {
                 contentDescription = "slot."
                 scaleType = ImageView.ScaleType.FIT_CENTER
             }
-            val logoSize = if (raCompact) 23 else 32
+            val logoSize = if (raCompact) 18 else 24
             // The compact carousel-style fallback needs no launcher logo.
             if (raCompact) row.addView(logo, LinearLayout.LayoutParams(dp(logoSize), dp(logoSize)).apply {
                 rightMargin = dp(9)
             })
             val text = TextView(context).apply {
-                this.text = friendly.uppercase(java.util.Locale.ROOT)
-                textSize = if (raCompact) 12.5f else 11.5f
+                // As written, like slot.'s pills, at their text size.
+                this.text = friendly
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 15f * unit)
                 includeFontPadding = false
                 gravity = Gravity.CENTER
                 maxWidth = (context.resources.displayMetrics.widthPixels - dp(48)).coerceAtLeast(dp(100))
