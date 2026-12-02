@@ -1281,6 +1281,27 @@ mod konkr_navigation_tests {
         }
     }
 
+    #[test]
+    fn the_core_picker_opens_and_closes_on_the_cart_the_shelf_draws() {
+        // The picker's board grows out of shelf_cart_body(selected_at) and
+        // shrinks back into it; the shelf then draws selected_rect. Equal,
+        // or the cart jumps as the picker closes (Siham, 3.2.3-beta14).
+        for platform in [Platform::Gba, Platform::Gb, Platform::Gbc, Platform::Nes, Platform::Snes,
+            Platform::Md, Platform::NeoGeo, Platform::Pce, Platform::Pico8] {
+            let shelf = Shelf::new((0..5).map(|i| {
+                let mut cart = cart(&format!("game{i}"));
+                cart.platform = platform;
+                cart
+            }).collect());
+            let (x, scale) = shelf.selected_at();
+            let picker = crate::board::shelf_cart_body(body_of(&shelf.carts[shelf.index]), x, scale);
+            let (sx, sy, sw, sh) = shelf.selected_rect().unwrap();
+            for (a, b) in [(picker.x, sx), (picker.y, sy), (picker.w, sw), (picker.h, sh)] {
+                assert!((a - b).abs() < 0.01, "{platform:?}: picker {picker:?} vs shelf {:?}", (sx, sy, sw, sh));
+            }
+        }
+    }
+
     fn cart(name: &str) -> Cart {
         Cart {
             platform: slot_store::Platform::Gba,
