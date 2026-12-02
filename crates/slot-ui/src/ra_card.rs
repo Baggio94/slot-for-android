@@ -243,6 +243,92 @@ pub fn ra_card_face(card: &RaCard, w: u32) -> CartFace {
     c.into_cart()
 }
 
+/// RetroArch's bottom-right indicators (gfx_widget_leaderboard_display.c):
+/// a badge 4 spacings square, a spacing being 1/64 of the screen's short
+/// side; here at slot.'s 480-high canvas.
+pub const RA_SPACING: f32 = 480.0 / 64.0;
+pub const RA_INDICATOR: u32 = 30;
+/// RetroArch keeps the progress tracker 2 s after each update.
+pub const RA_PROGRESS_MS: u64 = 2000;
+
+fn put_picture(c: &mut Canvas, rgba: &[u8], iw: u32, ih: u32, side: u32, grey: bool) {
+    if rgba.len() < (iw * ih * 4) as usize || iw == 0 || ih == 0 { return; }
+    let side = density::px(side);
+    let fitted = crate::native_assets::resample(rgba, iw, ih, side, side);
+    for y in 0..side.min(c.th) {
+        for x in 0..side.min(c.tw) {
+            let o = ((y * side + x) * 4) as usize;
+            let mut rgb = [fitted[o], fitted[o + 1], fitted[o + 2]];
+            if grey {
+                // Locked, as RetroArch shows a badge not yet earned.
+                let l = (0.30 * rgb[0] as f32 + 0.59 * rgb[1] as f32 + 0.11 * rgb[2] as f32) * 0.75;
+                rgb = [l as u8; 3];
+            }
+            over(&mut c.rgba, c.tw, x, y, rgb, fitted[o + 3] as f32 / 255.0);
+        }
+    }
+}
+
+fn round_corners(c: &mut Canvas) {
+    let s = density::scale();
+    let (cw, ch) = (c.tw as f32 / s, c.th as f32 / s);
+    for y in 0..c.th {
+        for x in 0..c.tw {
+            let fx = (x as f32 + 0.5) / s;
+            let fy = (y as f32 + 0.5) / s;
+            let dx = fx - fx.clamp(RADIUS, cw - RADIUS);
+            let dy = fy - fy.clamp(RADIUS, ch - RADIUS);
+            let cover = (RADIUS - dx.hypot(dy) + 0.5).clamp(0.0, 1.0);
+            if cover < 1.0 {
+                let o = ((y * c.tw + x) * 4 + 3) as usize;
+                c.rgba[o] = (c.rgba[o] as f32 * cover).round() as u8;
+            }
+        }
+    }
+}
+
+/// A challenge's badge (or its progress's, `locked`): RA_INDICATOR square,
+/// small round corners; a gold star on the badge ground until it arrives.
+pub fn ra_indicator_badge(picture: Option<(&[u8], u32, u32)>, locked: bool) -> CartFace {
+    let mut c = Canvas::new(RA_INDICATOR, RA_INDICATOR);
+    for y in 0..c.th { for x in 0..c.tw { over(&mut c.rgba, c.tw, x, y, BADGE_GROUND, 1.0); } }
+    match picture {
+        Some((rgba, w, h)) => put_picture(&mut c, rgba, w, h, RA_INDICATOR, locked),
+        None => star(&mut c, RA_INDICATOR as f32 / 2.0, RA_INDICATOR as f32 / 2.0, 7.0),
+    }
+    round_corners(&mut c);
+    c.into_cart()
+}
+
+/// The progress tracker: its badge, locked, flush left, then "45/100" over
+/// a thin gold bar of the share done, on the in-game pill's ground.
+pub fn ra_progress_face(text: &str, picture: Option<(&[u8], u32, u32)>) -> CartFace {
+    let share = text.split_once('/').and_then(|(a, b)| {
+        let (a, b): (f32, f32) = (a.trim().parse().ok()?, b.trim().split_whitespace().next()?.parse().ok()?);
+        (b > 0.0).then(|| (a / b).clamp(0.0, 1.0))
+    });
+    let words_w = natural(text, 13.0).ceil() as u32 + 2;
+    let w = RA_INDICATOR + 8 + words_w + 10;
+    let mut c = Canvas::new(w, RA_INDICATOR);
+    for y in 0..c.th { for x in 0..c.tw { over(&mut c.rgba, c.tw, x, y, GROUND, GROUND_ALPHA); } }
+    let badge = ra_indicator_badge(picture, true);
+    let (bw, bh) = density::texels(badge.w, badge.h, badge.rgba.len());
+    c.blit_texels(&badge.rgba, bw, bh, 0, 0);
+    words(&mut c, text, 13.0, RA_INDICATOR + 8, 0, RA_INDICATOR - RA_BAR, words_w + 4, INK);
+    if let Some(share) = share {
+        let (x0, x1) = (density::px(RA_INDICATOR), c.tw);
+        let gold = x0 + ((x1 - x0) as f32 * share).round() as u32;
+        for y in density::px(RA_INDICATOR - RA_BAR)..c.th {
+            for x in x0..x1 {
+                if x < gold { over(&mut c.rgba, c.tw, x, y, GOLD, 1.0); }
+                else { over(&mut c.rgba, c.tw, x, y, [255, 255, 255], 0.12); }
+            }
+        }
+    }
+    round_corners(&mut c);
+    c.into_cart()
+}
+
 /// A five-pointed star outline filled in gold, radius `r`, at `cx`, `cy`.
 fn star(c: &mut Canvas, cx: f32, cy: f32, r: f32) {
     let s = density::scale();
@@ -342,6 +428,10 @@ mod tests {
         }
         assert!(ra_dot_alpha(0, 150) > ra_dot_alpha(2, 150));
         assert!(ra_dots(w)[2].0 < w as f32);
+        let tracker = ra_progress_face("45/100", None);
+        assert_eq!(tracker.h, RA_INDICATOR);
+        assert!(tracker.w > RA_INDICATOR + 30);
+        assert_eq!(ra_indicator_badge(None, false).w, RA_INDICATOR);
         let long = RaCard { title: "A very long achievement name to see the card at its widest on a screen", ..card };
         assert_eq!(ra_card_width(&long, 400), 400);
     }

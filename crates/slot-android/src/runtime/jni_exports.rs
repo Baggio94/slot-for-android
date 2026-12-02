@@ -1415,6 +1415,15 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeRaPopupAck(
         .push_back(super::ra_popup::PopupMsg::Ack(id));
 }
 
+/// Menu > RetroAchievements' Progress and Challenges switches (beta16).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetRaIndicatorPrefs(
+    _env: *mut c_void, _this: *mut c_void, progress: u8, challenges: u8,
+) {
+    super::ra_popup::RA_SHOW_PROGRESS.store(progress != 0, Ordering::Release);
+    super::ra_popup::RA_SHOW_CHALLENGES.store(challenges != 0, Ordering::Release);
+}
+
 /// The game is gone: its start notice leaves, unlocks stay.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeRaPopupDismissLaunch(

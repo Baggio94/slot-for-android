@@ -212,4 +212,23 @@ fn ra_popups(dir: &Path) {
         sheet.blit_texels(gap + px(12), y0 + dy, &part, cut, rows);
     }
     sheet.save(dir, "ra_popup_motion.png");
+
+    // The bottom-right indicators, as RetroArch places them: the challenges'
+    // badges in a row, the progress tracker above them.
+    let mut sheet = Sheet::new(sw + gap * 2, sh + gap * 2);
+    sheet.fill(0, sheet.h, [24, 24, 26]);
+    game_scene(&mut sheet, gap, gap, sw, sh);
+    let s = slot_ui::RA_SPACING;
+    let side = slot_ui::RA_INDICATOR as f32;
+    let mut y = screen.1 as f32 - side - s;
+    let mut x = screen.0 as f32;
+    for i in 0..3 {
+        x -= side + s;
+        let f = slot_ui::ra_indicator_badge(if i == 1 { None } else { Some((&badge, 64, 64)) }, false);
+        sheet.blit(gap + px(x as u32), gap + px(y as u32), &f.rgba, f.w, f.h);
+    }
+    let f = slot_ui::ra_progress_face("45/100", Some((&badge, 64, 64)));
+    y -= f.h as f32 + s;
+    sheet.blit(gap + px((screen.0 as f32 - f.w as f32 - s) as u32), gap + px(y as u32), &f.rgba, f.w, f.h);
+    sheet.save(dir, "ra_indicators.png");
 }

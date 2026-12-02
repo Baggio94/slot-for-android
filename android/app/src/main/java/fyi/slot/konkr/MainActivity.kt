@@ -154,6 +154,7 @@ class MainActivity : Activity() {
     external fun nativeRaPopup(json: String)
     external fun nativeRaPopupAck(id: Long)
     external fun nativeRaPopupDismissLaunch()
+    external fun nativeSetRaIndicatorPrefs(progress: Boolean, challenges: Boolean)
     external fun nativeSetRommStates(state: Int)
     external fun nativeSetRomsMissing(missing: Boolean)
     external fun nativeExternalClose()
@@ -4161,6 +4162,9 @@ class MainActivity : Activity() {
 
     /** What Menu > RetroAchievements shows: no token, no URI, no ledger. */
     private fun pushRaPage() {
+        // slot. draws the progress tracker and challenges itself (beta16).
+        nativeSetRaIndicatorPrefs(RaIndicatorPrefs.enabled(this, "progress"),
+            RaIndicatorPrefs.enabled(this, "challenges"))
         try {
             val user = RaAccount.configuredUser(filesDir).orEmpty()
             val status = if (user.isEmpty()) "" else if (!hasValidatedInternet()) "Offline"

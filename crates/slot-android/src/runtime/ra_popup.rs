@@ -51,6 +51,8 @@ pub(super) struct Popups {
     face: Option<(slot_gfx::TexId, u32, u32)>,
     dot: Option<(slot_gfx::TexId, u32, u32)>,
     key: String,
+    /// The progress tracker and challenges, at the bottom right.
+    pub(super) indicators: Indicators,
 }
 
 const QUEUE: usize = 12;
@@ -283,5 +285,125 @@ mod tests {
         let start: Notice = serde_json::from_str(r#"{"title":"After Burner","detail":"","online":true}"#).unwrap();
         assert_eq!(start.online, Some(true));
         assert_eq!(p.sync(&start), None);
+    }
+}
+
+/// Menu > RetroAchievements' Progress and Challenges switches, as Android
+/// keeps them (pushRaPage).
+pub(crate) static RA_SHOW_PROGRESS: AtomicBool = AtomicBool::new(true);
+pub(crate) static RA_SHOW_CHALLENGES: AtomicBool = AtomicBool::new(true);
+
+type Tex = (slot_gfx::TexId, u32, u32);
+
+/// The bottom-right indicators, drawn by slot. as RetroArch draws them
+/// (gfx_widget_leaderboard_display.c, beta16): the challenges' badges in a
+/// row at the bottom right, the progress tracker above them for 2 s after
+/// each change, its badge locked.
+#[derive(Default)]
+pub(super) struct Indicators {
+    progress: Option<(u32, String, String)>,
+    progress_since: Option<Instant>,
+    progress_until: Option<Instant>,
+    challenges: Vec<(u32, String, Instant)>,
+    pictures: std::collections::HashMap<String, (Option<(Vec<u8>, u32, u32)>, Instant, u8)>,
+    /// One texture per place in the row (six at most), redrawn only when
+    /// what it shows changes: slot. never frees a texture, so none is made
+    /// per frame.
+    badges: Vec<(Tex, String)>,
+    tracker: Option<Tex>,
+    tracker_key: String,
+}
+
+const FADE_MS: f32 = 160.0;
+
+impl Indicators {
+    pub(super) fn set(&mut self, snapshot: &slot_achievements::IndicatorSnapshot) {
+        let now = Instant::now();
+        let path = |b: &Option<std::path::PathBuf>| b.as_ref().map_or(String::new(), |p| p.to_string_lossy().into_owned());
+        let next = snapshot.progress.as_ref().map(|p| (p.id, path(&p.badge), p.text.clone()));
+        if next.is_some() && next != self.progress {
+            if self.progress_until.is_none_or(|until| now >= until)
+                || self.progress.as_ref().map(|p| p.0) != next.as_ref().map(|p| p.0) {
+                self.progress_since = Some(now);
+            }
+            self.progress = next;
+            self.progress_until = Some(now + Duration::from_millis(slot_ui::RA_PROGRESS_MS));
+        }
+        let old = std::mem::take(&mut self.challenges);
+        let mut seen = std::collections::HashSet::new();
+        for c in snapshot.challenges.iter().take(6) {
+            if !seen.insert(c.id) { continue; }
+            let since = old.iter().find(|o| o.0 == c.id).map_or(now, |o| o.2);
+            self.challenges.push((c.id, path(&c.badge), since));
+        }
+    }
+
+    /// Its picture, read at most every 400 ms until it is there (RA may
+    /// still be downloading it), a dozen times at most.
+    fn picture(&mut self, path: &str) -> Option<&(Vec<u8>, u32, u32)> {
+        if path.is_empty() { return None; }
+        let now = Instant::now();
+        let entry = self.pictures.entry(path.to_owned()).or_insert((None, now, 0));
+        if entry.0.is_none() && entry.2 < 12 && now >= entry.1 {
+            entry.0 = badge_picture(path);
+            entry.1 = now + Duration::from_millis(400);
+            entry.2 += 1;
+        }
+        entry.0.as_ref()
+    }
+
+    pub(super) fn draw(&mut self, gpu: &mut Compositor, out: &mut Vec<Draw>) {
+        let now = Instant::now();
+        let s = slot_ui::RA_SPACING;
+        let side = slot_ui::RA_INDICATOR as f32;
+        let mut y = OUT_H as f32;
+        let fade = |since: Instant| (since.elapsed().as_millis() as f32 / FADE_MS).min(1.0);
+        if self.pictures.len() > 64 { self.pictures.clear(); }
+        out.push(Draw::Ink(None));
+        out.push(Draw::Span(None));
+        if RA_SHOW_CHALLENGES.load(Ordering::Acquire) && !self.challenges.is_empty() {
+            y -= side + s;
+            let mut x = out_w() as f32;
+            for (i, (_, path, since)) in self.challenges.clone().into_iter().enumerate() {
+                x -= side + s;
+                let has = self.picture(&path).is_some();
+                // Its place is kept while its picture comes (RetroArch).
+                if !has && !path.is_empty() && since.elapsed() < Duration::from_millis(600) { continue; }
+                let key = format!("{path}|{has}");
+                while self.badges.len() <= i {
+                    let face = slot_ui::ra_indicator_badge(None, false);
+                    self.badges.push(((gpu.create_face(&face), face.w, face.h), String::new()));
+                }
+                if self.badges[i].1 != key {
+                    let face = slot_ui::ra_indicator_badge(self.picture(&path).map(|(rgba, w, h)| (&rgba[..], *w, *h)), false);
+                    gpu.update_face(self.badges[i].0 .0, &face);
+                    self.badges[i].1 = key;
+                }
+                let (tex, w, h) = self.badges[i].0;
+                out.push(Draw::Tex { x, y, w: w as f32, h: h as f32, tex, alpha: fade(since) });
+            }
+        }
+        let showing = self.progress_until.is_some_and(|until| now < until);
+        if RA_SHOW_PROGRESS.load(Ordering::Acquire) && showing {
+            if let Some((_, path, text)) = self.progress.clone() {
+                let key = format!("{text}|{path}|{}", self.picture(&path).is_some());
+                if key != self.tracker_key || self.tracker.is_none() {
+                    let face = slot_ui::ra_progress_face(&text, self.picture(&path).map(|(rgba, w, h)| (&rgba[..], *w, *h)));
+                    let tex = match self.tracker {
+                        Some((tex, _, _)) => { gpu.update_face(tex, &face); tex }
+                        None => gpu.create_face(&face),
+                    };
+                    self.tracker = Some((tex, face.w, face.h));
+                    self.tracker_key = key;
+                }
+                if let Some((tex, w, h)) = self.tracker {
+                    let (w, h) = (w as f32, h as f32);
+                    y -= h + s;
+                    let left = self.progress_until.map_or(0.0, |until| until.saturating_duration_since(now).as_millis() as f32);
+                    let alpha = self.progress_since.map_or(1.0, fade).min((left / FADE_MS).min(1.0));
+                    out.push(Draw::Tex { x: out_w() as f32 - w - s, y, w, h, tex, alpha });
+                }
+            }
+        }
     }
 }

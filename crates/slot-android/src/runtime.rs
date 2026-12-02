@@ -10812,9 +10812,8 @@ impl Engine {
                 *RA_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(snapshot);
             }
             if let Some(snapshot) = service.take_indicators() {
-                if let Ok(payload) = serde_json::to_string(&snapshot) {
-                    *RA_INDICATORS.lock().unwrap_or_else(|e| e.into_inner()) = Some(payload);
-                }
+                // Drawn by slot. now (beta16), no longer by Android's views.
+                self.ra_popup.indicators.set(&snapshot);
             }
             // Bound per-frame overhead and pending Android UI messages.
             for _ in 0..4 {
@@ -11721,6 +11720,7 @@ impl Engine {
             commands.extend_from_slice(&footer_draws);
             commands.append(&mut low_battery);
             self.hud.draw_in(self.born.elapsed().as_millis() as u64, self.gpu.hud_game_rect(), &mut commands);
+            self.ra_popup.indicators.draw(&mut self.gpu, &mut commands);
             self.ra_popup.draw(&mut self.gpu, &mut commands);
             frame_phases.submit_build_us = build_started.elapsed().as_micros() as u64;
             let draw_started = Instant::now();
