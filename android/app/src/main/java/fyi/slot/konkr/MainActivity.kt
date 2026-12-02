@@ -296,6 +296,7 @@ class MainActivity : Activity() {
     external fun nativePollMessage(): String?
     private external fun nativeTryShelfToast(text: String, long: Boolean): Boolean
     private external fun nativeQueueCollectionToast(text: String)
+    private external fun nativeQueueShelfToast(text: String, long: Boolean)
     external fun nativePollRaNotice(): String?
     external fun nativePollRaIndicators(): String?
     external fun nativeRaSurfaceVisible(): Boolean
@@ -1041,11 +1042,29 @@ class MainActivity : Activity() {
 
     /** Route only the foreground carousel's feedback to the native title
      *  region. Dialogs, games and Android pages retain the fallback toast. */
-    internal fun tryShelfToast(text: String, long: Boolean): Boolean {
-        if (!resumed || isDestroyed || !hasWindowFocus() || !::view.isInitialized ||
+    internal fun tryShelfToast(text: String, long: Boolean, fallback: () -> Unit = {}): Boolean {
+        if (!resumed || isDestroyed || !::view.isInitialized ||
             nativeIsPlaying() || android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) return false
-        if (!nativeTryShelfToast(text, long)) return false
-        wakeCarouselFor(if (long) 4300L else 2700L)
+        if (hasWindowFocus() && nativeTryShelfToast(text, long)) {
+            wakeCarouselFor(if (long) 4300L else 2700L)
+            return true
+        }
+        // An Android window closing: slot. gets its focus back within a few
+        // frames; queue the message then, for slot. to show it in its own
+        // place (beta16.1). A window that stays open keeps Android's toast.
+        var tries = 0
+        val retry = object : Runnable {
+            override fun run() {
+                if (isDestroyed) return
+                if (resumed && !nativeIsPlaying() && hasWindowFocus()) {
+                    nativeQueueShelfToast(text, long)
+                    wakeCarouselFor(if (long) 4300L else 2700L)
+                } else if (++tries < 30 && resumed && !nativeIsPlaying()) {
+                    uiHandler.postDelayed(this, 50L)
+                } else fallback()
+            }
+        }
+        uiHandler.postDelayed(retry, 50L)
         return true
     }
 

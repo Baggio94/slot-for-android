@@ -9264,8 +9264,11 @@ impl Engine {
     fn prepare_shelf_toast(&mut self) -> (f32, Option<Draw>) {
         let menu = self.footer_feedback_menu();
         let eligible = self.game.is_none() && !self.inserted && self.progress == 0.0
-            && (matches!(self.overlay, ShelfOverlay::None | ShelfOverlay::Core) || menu)
-            && self.collection_picker.is_none() && self.collection_edit.is_none()
+            // Shelves (no title of its own: over its tiles, where the
+            // carousel's title is) and a collection's edit modes (in place
+            // of their buttons) show theirs too (beta16.1).
+            && (matches!(self.overlay, ShelfOverlay::None | ShelfOverlay::Core | ShelfOverlay::Shelves { .. }) || menu)
+            && self.collection_picker.is_none()
             && !self.external_pending && !self.lid_covered && self.lid_t == 0.0
             && !self.shelves_grid.animating() && self.triggers.hold.is_none()
             && self.triggers.ejecting.is_none()
@@ -9317,7 +9320,7 @@ impl Engine {
         // the slot's name.
         let started = self.shelf_toast.as_ref().map(|(_, _, at)| *at);
         let y_for = |me: &Self, h: u32| if menu {me.legend_y()+(HINT_H as f32-h as f32)/2.0}
-            else if me.picker.is_some() {386.0+(HINT_H as f32-h as f32)/2.0}
+            else if me.picker.is_some() || me.collection_edit.is_some() {386.0+(HINT_H as f32-h as f32)/2.0}
             else {slot_ui::shelf_feedback_y(h as f32)};
         let y = match (self.shelf_toast_face, started) {
             (Some((_, _, h)), Some(at)) => match self.shelf_toast_y {
@@ -12026,7 +12029,8 @@ impl Engine {
                     slot_ui::draw_slot_title_scrolled(self.selected_title_face,alpha,title_shift,&mut commands);
                 }
                 if shelf_ink.is_some() { commands.push(Draw::Ink(None)); }
-                if self.picker.is_none() && !menu_feedback {
+                if self.picker.is_none() && !menu_feedback && self.collection_edit.is_none()
+                    && !matches!(self.overlay, ShelfOverlay::Shelves { .. }) {
                     if let Some(draw) = feedback_draw { commands.push(draw); }
                 }
                 commands.append(&mut studio_return);
@@ -12136,13 +12140,18 @@ impl Engine {
         self.draw_overlay_with_row(&mut commands,(self.lid_t==0.0 && self.progress==0.0 && self.picker.is_none()
             && press_lift==0.0 && !flight_hides && missing_mix==0.0
             && self.refusal.is_none() && ejecting_stem.is_none()).then_some(lid_row.clone()));
-        if self.picker.is_some() || self.footer_feedback_menu() {
+        if (self.picker.is_some() || self.footer_feedback_menu()
+            || matches!(self.overlay, ShelfOverlay::Shelves { .. })) && self.collection_edit.is_none() {
             if let Some(draw) = feedback_draw { commands.push(draw); }
         }
         crate::frame_watch::span(crate::frame_watch::SPAN_OVERLAY, overlay_at.elapsed());
         let chrome_at = Instant::now();
         self.draw_menu_task_pill(&mut commands);
         self.draw_collection_edit(&mut commands);
+        // Over the edit mode's page, in place of its buttons.
+        if self.collection_edit.is_some() {
+            if let Some(draw) = feedback_draw { commands.push(draw); }
+        }
         self.draw_collection_picker(&mut commands);
         if cover_with_hold {
             let mut hold = Vec::with_capacity(commands.len() + 8);

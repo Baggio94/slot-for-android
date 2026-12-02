@@ -466,7 +466,10 @@ impl Engine {
             self.edit_title_y(f.title.1.2 as f32)
         }else{52.0};
         draw_text(out,f.title.1,title_y,t);
-        draw_collection_hints(&f.footer,t,out);
+        // A message takes the buttons' place while it shows (beta16.1).
+        let hints=self.shelf_toast.as_ref().map_or(1.0,|(_,long,at)|
+            slot_ui::shelf_feedback_mix(at.elapsed().as_millis() as u64,if *long {3500}else{2000}).0);
+        draw_collection_hints(&f.footer,t*hints,out);
         out.push(Draw::Ink(None));
     }
 }

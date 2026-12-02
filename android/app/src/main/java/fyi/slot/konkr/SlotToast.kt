@@ -87,9 +87,10 @@ internal object SlotToast {
             ))
             @Suppress("DEPRECATION")
             object : Toast(context.applicationContext) {
+                fun showAndroid() = super.show()
                 override fun show() {
                     if (!raCompact && context is MainActivity &&
-                        context.tryShelfToast(friendly, duration == LENGTH_LONG)) return
+                        context.tryShelfToast(friendly, duration == LENGTH_LONG) { showAndroid() }) return
                     super.show()
                 }
             }.apply {

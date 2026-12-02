@@ -1159,6 +1159,19 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeTryShelfToast(
     1
 }
 
+/// A message asked while an Android window was closing (beta16.1): slot.
+/// shows it in its own place once its page is back (within 8 s), as a
+/// collection's confirmation, never as Android's toast at the bottom.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeQueueShelfToast(
+    mut env: JNIEnv<'_>, _this: JObject<'_>, text: JString<'_>, long: jboolean,
+) {
+    let Ok(value) = env.get_string(&text) else { return };
+    let words: String = value.to_string_lossy().chars().map(|c| if c.is_control() { ' ' } else { c }).take(180).collect();
+    if words.trim().is_empty() { return; }
+    *SHELF_TOAST_REQUEST.lock().unwrap_or_else(|e| e.into_inner()) = Some((words, long != 0, Instant::now()));
+}
+
 // Collection confirmation can arrive before the first carousel frame
 // after an external dialog. Queue it explicitly instead of falling back
 // to an Android toast at the physical screen bottom.
