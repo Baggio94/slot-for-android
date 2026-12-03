@@ -52,6 +52,8 @@ internal class LibraryOrganizerDialog(
     private var completed = false
     private var selected = 0
     private var query = ""
+    /** The search field has the focus (Up from the first game, beta20). */
+    private var searching = false
     private val worker = Executors.newSingleThreadExecutor { task ->
         Thread(task, "slot-library-organizer").apply { priority = Thread.MIN_PRIORITY }
     }
@@ -98,12 +100,14 @@ internal class LibraryOrganizerDialog(
     private val dialog = object : Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen) {
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
             val key = SlotKeys.menuCode(event)
-            if (key == SlotKeys.NONE) return true
+            // The keyboard's own keys (delete, enter) reach the search field.
+            if (key == SlotKeys.NONE) return if (searching) super.dispatchKeyEvent(event) else true
             val down = event.action == KeyEvent.ACTION_DOWN
             val first = down && event.repeatCount == 0
             return when (key) {
                 KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BACK -> {
-                    if (first) back()
+                    // B in the search field goes back to the list first.
+                    if (first) { if (searching) leaveSearch() else back() }
                     true
                 }
                 KeyEvent.KEYCODE_BUTTON_START -> {
@@ -112,7 +116,15 @@ internal class LibraryOrganizerDialog(
                 }
                 KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
                 KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_R1 -> {
-                    if (down && !busy) {
+                    if (down && !busy && searching) {
+                        // Down from the search field: the first game.
+                        if (key == KeyEvent.KEYCODE_DPAD_DOWN || key == KeyEvent.KEYCODE_BUTTON_R1) leaveSearch()
+                    } else if (down && !busy && key == KeyEvent.KEYCODE_DPAD_UP && selected == 0
+                        && search.visibility == View.VISIBLE) {
+                        // Up from the first game reaches the search field
+                        // (Siham, 2026-12-04: it could only go down).
+                        enterSearch()
+                    } else if (down && !busy) {
                         val delta = when (key) {
                             KeyEvent.KEYCODE_DPAD_UP -> -1
                             KeyEvent.KEYCODE_DPAD_DOWN -> 1
@@ -124,7 +136,9 @@ internal class LibraryOrganizerDialog(
                     true
                 }
                 KeyEvent.KEYCODE_BUTTON_A -> {
-                    if (first && !busy) rows.getOrNull(selected)?.run?.invoke()
+                    if (first && !busy) {
+                        if (searching) enterSearch() else rows.getOrNull(selected)?.run?.invoke()
+                    }
                     true
                 }
                 else -> super.dispatchKeyEvent(event)
@@ -211,13 +225,13 @@ internal class LibraryOrganizerDialog(
                 val item = rows[position]
                 (row.getChildAt(0) as TextView).apply {
                     text = item.label.uppercase(java.util.Locale.ROOT)
-                    alpha = if(position == selected) 1f else .72f
+                    alpha = if(position == selected && !searching) 1f else .72f
                 }
                 (row.getChildAt(1) as TextView).apply {
                     text = item.value.uppercase(java.util.Locale.ROOT)
-                    alpha = if(position == selected) 1f else .72f
+                    alpha = if(position == selected && !searching) 1f else .72f
                 }
-                row.background = SlotUi.rowBackground(activity, position == selected)
+                row.background = SlotUi.rowBackground(activity, position == selected && !searching)
                 return row
             }
         }
@@ -344,6 +358,25 @@ internal class LibraryOrganizerDialog(
         }
     }
 
+    private fun enterSearch() {
+        searching = true
+        search.requestFocus()
+        search.setSelection(search.text.length)
+        (activity.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+            ?.showSoftInput(search, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun leaveSearch() {
+        searching = false
+        (activity.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+            ?.hideSoftInputFromWindow(search.windowToken, 0)
+        selected = 0
+        list.requestFocus()
+        list.setSelection(0)
+        adapter.notifyDataSetChanged()
+    }
+
     private fun move(delta: Int) {
         if (rows.isEmpty()) return
         selected = (selected + delta).coerceIn(0, rows.lastIndex)
@@ -356,6 +389,7 @@ internal class LibraryOrganizerDialog(
         stack.addLast(page)
         page = next
         selected = 0
+        searching = false
         query = ""
         render()
     }
@@ -365,6 +399,7 @@ internal class LibraryOrganizerDialog(
         if (stack.isEmpty()) { dialog.dismiss(); return }
         page = stack.removeLast()
         selected = 0
+        searching = false
         query = ""
         render()
     }
