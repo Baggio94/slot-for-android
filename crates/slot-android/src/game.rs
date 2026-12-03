@@ -2957,8 +2957,16 @@ impl GameSession {
             return Ok(battery);
         }
         let capture_at = Instant::now();
-        let data = self.core.serialize()
-            .map_err(|e| format!("Auto state capture: {e}"))?;
+        let data = match self.core.serialize() {
+            // A core with nothing to keep (a game that failed to load sits
+            // on its error page) leaves the older state as it was, and the
+            // cart comes out (beta18.1: Save and Eject could never end).
+            Err(error) if error.to_string().contains("core reports no state") => {
+                log_launch_timing(&format!("Eject without a state: {error}; the older state kept"));
+                return Ok(battery);
+            }
+            other => other.map_err(|e| format!("Auto state capture: {e}"))?,
+        };
         let capture_ms = capture_at.elapsed().as_millis();
         // Its picture beside it, for Sync States with RomM (3.0): what the
         // state shows in RomM. Only with the sync on; never fails the save.
