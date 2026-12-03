@@ -264,7 +264,8 @@ static SHOW_HIDDEN: AtomicBool = AtomicBool::new(false);
 /// The shelves to be built again in place from the library they have (the
 /// edit mode on or off, with hidden games).
 static RESHELVE: AtomicBool = AtomicBool::new(false);
-/// A two-finger gesture from Android: 1 held, 2 down, 3 up (beta17).
+/// A two-finger gesture from Android: 1 held, 2 down, 3 up (beta17); 4 two
+/// fingers down, 5 they moved or left before the hold (beta17.1).
 static TWO_FINGERS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 // RA worker runs off the GL thread. The engine samples its nonblocking status
 // and forwards bounded, sanitized user-facing notices to Android's main thread.
@@ -1763,6 +1764,8 @@ struct Engine {
     ghosts: std::collections::HashSet<PathBuf>,
     /// The game a two-finger swipe just hid: a swipe up shows it again.
     last_swipe_hidden: Option<(String, Instant)>,
+    /// Two fingers down on the middle cart: since when (it rises as with one).
+    two_finger_lift: Option<Instant>,
     collection_edit_started:Instant,
     collection_edit_faces:Option<collection_session::EditFaces>,
     collection_picker_faces: Option<collection_picker::PickerFaces>,
@@ -2782,6 +2785,7 @@ impl Engine {
             collection_edit_fan:Vec::new(),
             ghosts: Default::default(),
             last_swipe_hidden: None,
+            two_finger_lift: None,
             collection_edit_started:Instant::now(),
             collection_edit_faces:None,
             collection_picker_faces: None,

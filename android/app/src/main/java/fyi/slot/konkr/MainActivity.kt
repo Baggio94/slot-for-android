@@ -2443,13 +2443,19 @@ class MainActivity : Activity() {
                 twoMoved = 0f; twoDy = 0f; twoFired = false
                 view.surfaceView.removeCallbacks(twoHold)
                 view.surfaceView.postDelayed(twoHold, 500L)
+                // The middle cart rises as under one finger (beta17.1).
+                nativeTwoFingers(4)
+                wakeCarouselRender()
             } else { twoDownAt = 0L; view.surfaceView.removeCallbacks(twoHold) }
             MotionEvent.ACTION_MOVE -> if (twoDownAt != 0L && event.pointerCount >= 2) {
                 val dx = (event.getX(0) - twoStart[0] + event.getX(1) - twoStart[2]) / 2f
                 val dy = (event.getY(0) - twoStart[1] + event.getY(1) - twoStart[3]) / 2f
                 twoMoved = maxOf(twoMoved, kotlin.math.hypot(dx, dy))
                 twoDy = dy
-                if (twoMoved >= twoSlop()) view.surfaceView.removeCallbacks(twoHold)
+                if (twoMoved >= twoSlop() && !twoFired) {
+                    view.surfaceView.removeCallbacks(twoHold)
+                    nativeTwoFingers(5)
+                }
             }
             MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 view.surfaceView.removeCallbacks(twoHold)
@@ -2459,7 +2465,7 @@ class MainActivity : Activity() {
                     if (h > 0f && kotlin.math.abs(twoDy) > h * 0.15f && kotlin.math.abs(twoDy) > kotlin.math.abs(dx)) {
                         nativeTwoFingers(if (twoDy > 0f) 2 else 3)
                         wakeCarouselRender()
-                    }
+                    } else nativeTwoFingers(5)
                 }
                 twoFired = twoFired || twoDownAt != 0L
                 twoDownAt = 0L

@@ -1578,5 +1578,5 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetRaPage(
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeTwoFingers(
     _env: *mut c_void, _this: *mut c_void, gesture: i32,
 ) {
-    TWO_FINGERS.store(gesture.clamp(0, 3) as u8, Ordering::Release);
+    TWO_FINGERS.store(gesture.clamp(0, 5) as u8, Ordering::Release);
 }

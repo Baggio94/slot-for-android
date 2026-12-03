@@ -240,6 +240,12 @@ impl Engine {
 
     /// How far the held cart has risen, 0 to 1 (0 with no long press).
     pub(super) fn press_lift(&self) -> f32 {
+        // Two fingers down on the carousel lift the middle cart the same way
+        // (beta17.1): Android sends them apart, as a gesture.
+        if let Some(at) = self.two_finger_lift {
+            let t = ((at.elapsed().as_secs_f32() - LIFT_FROM_S) / (LONG_PRESS_S - LIFT_FROM_S)).clamp(0.0, 1.0);
+            return t * t * (3.0 - 2.0 * t);
+        }
         let Some(touch) = self.touch.as_ref().filter(|t| t.still()) else { return 0.0 };
         if self.shelves.get(self.active).and_then(|s| s.cart_under(touch.start.0, touch.start.1)) != Some(0) {
             return 0.0;
@@ -292,18 +298,32 @@ impl Engine {
     /// Studio for the middle cart; swiped down, it is hidden, and swiped up
     /// soon after, shown again.
     fn two_finger_tick(&mut self) {
+        // A lift no gesture followed settles back.
+        if self.two_finger_lift.is_some_and(|at| at.elapsed() > Duration::from_millis(1500)) {
+            self.two_finger_lift = None;
+        }
         let gesture = TWO_FINGERS.swap(0, Ordering::AcqRel);
         if gesture == 0 { return; }
+        // 4: two fingers down, the middle cart starts to rise; 5: they moved
+        // or left early, it settles back.
+        if gesture == 5 { self.two_finger_lift = None; return; }
         let idle = self.game.is_none() && !self.inserted && self.progress == 0.0
             && self.overlay == ShelfOverlay::None && self.collection_edit.is_none()
             && self.picker.is_none() && self.collection_picker.is_none()
             && !self.external_pending && self.settings.touchscreen;
-        if !idle { return; }
+        if !idle { self.two_finger_lift = None; return; }
+        if gesture == 4 {
+            self.touch = None;
+            self.two_finger_lift = Some(Instant::now());
+            return;
+        }
         self.touch = None;
         self.shelves[self.active].let_go(0.0);
         match gesture {
-            1 => self.open_cart_studio(),
+            // Opened while still lifted, so the flight starts where it is.
+            1 => { self.open_cart_studio(); self.two_finger_lift = None; }
             2 => if let Some(key) = self.current_edit_key() {
+                self.two_finger_lift = None;
                 self.open_organizer(serde_json::json!({"page":"native_edit",
                     "notice":"Hidden. Swipe up with two fingers to undo",
                     "command":{"action":"hide_game","keys":[key.clone()],"enabled":true}}));
