@@ -135,7 +135,10 @@ impl Data {
             by_name.entry(identity(cart.platform, uri.as_ref(),
                 keys.get(uri.as_ref()).map(String::as_str).unwrap_or(uri.as_ref()))).or_insert(cart);
         }
-        for collection in self.visible_collections() {
+        // Hidden collections too (beta18): Shelves' edit mode shows them,
+        // see-through, with their carts, not as empty. The carousel still
+        // goes only through the visible ones.
+        for collection in &self.collections {
             if collection.slot >= racks.len() { continue; }
             let mut seen = HashSet::new();
             let mut carts: Vec<Cart> = collection.games.iter()
