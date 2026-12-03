@@ -1245,39 +1245,10 @@ impl GameSession {
             }
         }
         let cheat_stage_ms = cheat_stage_at.elapsed().as_millis();
-        // FinalBurn Neo's set inflated on several cores first, into a stored
-        // zip in memory its name points to while it loads (beta18).
-        let stored_at = Instant::now();
-        let stored = match (which, named_rom.as_deref()) {
-            (Core::FbNeo, Some(alias)) => match crate::fbneo_zip::stored_copy(rom) {
-                Ok(Some(stored)) => {
-                    let pointed = std::fs::remove_file(alias).is_ok()
-                        && std::os::unix::fs::symlink(&stored.path, alias).is_ok();
-                    if pointed { Some(stored) } else {
-                        let _ = named_rom_alias(storage, rom, rom_stem, true);
-                        None
-                    }
-                }
-                Ok(None) => None,
-                Err(error) => {
-                    crate::log_warn(&format!("FinalBurn Neo set read as it is: {error}"));
-                    None
-                }
-            },
-            _ => None,
-        };
-        let stored_ms = stored_at.elapsed().as_millis();
         let core_load_at = Instant::now();
-        let loaded = core.load(named_rom.as_deref().unwrap_or(rom)).map_err(|e| e.to_string());
-        if let Some(stored) = stored {
-            // The name goes back to the set itself once it is read.
-            let _ = named_rom_alias(storage, rom, rom_stem, true);
-            log_launch_timing(&format!("FBNeo set inflated beside: {} files, {} MB in {stored_ms}ms",
-                stored.files, stored.bytes / (1024 * 1024)));
-        }
-        loaded?;
+        core.load(named_rom.as_deref().unwrap_or(rom)).map_err(|e| e.to_string())?;
         if which == Core::FbNeo {
-            log_launch_timing(&format!("FBNeo launch: open={core_open_ms}ms, ROM alias={alias_ms}ms, cheats={cheat_stage_ms}ms, inflate={stored_ms}ms, load ROM={}ms",
+            log_launch_timing(&format!("FBNeo launch: open={core_open_ms}ms, ROM alias={alias_ms}ms, cheats={cheat_stage_ms}ms, load ROM={}ms",
                 core_load_at.elapsed().as_millis()));
         }
         let load_ms = opening_at.elapsed().as_millis();
