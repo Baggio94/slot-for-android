@@ -1013,11 +1013,13 @@ impl Engine {
         } else if editing {
             vec![("B", "DONE"), ("L2 R2", other), ("Y", hide), ("X", "OPTIONS"), ("A", "MOVE")]
         } else if rack == NEW_TILE {
-            vec![("B", "BACK"), ("L2 R2", other), ("A", "CREATE")]
+            // B and A go without saying here (Siham, beta18.1): only what
+            // the chosen tile adds.
+            vec![("L2 R2", other), ("A", "CREATE")]
         } else if special {
-            vec![("B", "BACK"), ("L2 R2", other), ("A", "OPEN")]
+            vec![("L2 R2", other)]
         } else {
-            vec![("B", "BACK"), ("L2 R2", other), ("Y", "HIDE"), ("X", "OPTIONS"), ("A", "OPEN")]
+            vec![("L2 R2", other), ("Y", "HIDE"), ("X", "OPTIONS")]
         };
         let mut hints: Vec<(slot_gfx::TexId, u32)> = keys.iter().map(|&(k, l)| self.controls_hint(k, l)).collect();
         for dropped in ["A", "B"] {
