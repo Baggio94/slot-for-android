@@ -249,9 +249,11 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeDrawFrame(
         // The slot. folder brought settings, favourites or labels in: the
         // shelf is built again from them (SlotFolder.kt, 2.5).
         let reload = safe && current.is_some() && RELOAD_ALL.swap(false, Ordering::AcqRel);
+        // The edit mode on or off: the same library, its hidden games kept or not.
+        let reshelve = safe && current.is_some() && RESHELVE.swap(false, Ordering::AcqRel);
         let updated = {
             let state = LIBRARY.lock().unwrap_or_else(|err| err.into_inner());
-            if safe && current.is_some_and(|version| version != state.version || reload) {
+            if safe && current.is_some_and(|version| version != state.version || reload || reshelve) {
                 Some((state.version, state.entries.clone()))
             } else {
                 None
@@ -1569,4 +1571,12 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetRaPage(
     if let Ok(page) = serde_json::from_str::<super::organizer_ui::RaPage>(&raw) {
         *super::organizer_ui::RA_PAGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(page);
     }
+}
+
+/// Two fingers on the carousel (beta17): 1 held still, 2 swiped down, 3 up.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeTwoFingers(
+    _env: *mut c_void, _this: *mut c_void, gesture: i32,
+) {
+    TWO_FINGERS.store(gesture.clamp(0, 3) as u8, Ordering::Release);
 }

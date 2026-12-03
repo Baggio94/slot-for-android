@@ -258,6 +258,14 @@ static MESSAGE: Mutex<Option<String>> = Mutex::new(None);
 // region is free. The GL thread owns the texture and animation.
 static SHELF_TOAST_ALLOWED: AtomicBool = AtomicBool::new(false);
 static SHELF_TOAST_REQUEST: Mutex<Option<(String, bool, Instant)>> = Mutex::new(None);
+/// The edit mode is on (beta17): hidden games stay on the shelves, as
+/// ghosts, so Y can show them again.
+static SHOW_HIDDEN: AtomicBool = AtomicBool::new(false);
+/// The shelves to be built again in place from the library they have (the
+/// edit mode on or off, with hidden games).
+static RESHELVE: AtomicBool = AtomicBool::new(false);
+/// A two-finger gesture from Android: 1 held, 2 down, 3 up (beta17).
+static TWO_FINGERS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 // RA worker runs off the GL thread. The engine samples its nonblocking status
 // and forwards bounded, sanitized user-facing notices to Android's main thread.
 static RA_NOTICES: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
@@ -1455,7 +1463,13 @@ fn library_carts(library: Option<&[RomEntry]>, root: Option<&std::path::Path>,
     }
     if !organization.hidden_games.is_empty() || !organization.hidden_systems.is_empty() {
         let keys = crate::library::game_keys(library.unwrap_or_default());
-        for carts in &mut systems { carts.retain(|cart| !organization.hidden(cart, &keys)); }
+        // Editing: hidden games stay (as ghosts), hidden systems still go.
+        let ghosts = SHOW_HIDDEN.load(Ordering::Acquire);
+        for carts in &mut systems {
+            carts.retain(|cart| if ghosts {
+                !organization.hidden_systems.contains(&cart.platform.dir_name().to_ascii_lowercase())
+            } else { !organization.hidden(cart, &keys) });
+        }
     }
     let video = systems.pop().unwrap_or_default();
     (systems, video)
@@ -1742,6 +1756,10 @@ struct Engine {
     collection_picker: Option<collection_picker::CollectionPicker>,
     collection_edit:Option<collection_session::EditMode>,
     collection_edit_fan:Vec<(usize,usize)>,
+    /// Hidden games on the shelves while editing (their ROMs), drawn see-through.
+    ghosts: std::collections::HashSet<PathBuf>,
+    /// The game a two-finger swipe just hid: a swipe up shows it again.
+    last_swipe_hidden: Option<(String, Instant)>,
     collection_edit_started:Instant,
     collection_edit_faces:Option<collection_session::EditFaces>,
     collection_picker_faces: Option<collection_picker::PickerFaces>,
@@ -2759,6 +2777,8 @@ impl Engine {
             collection_picker: None,
             collection_edit:None,
             collection_edit_fan:Vec::new(),
+            ghosts: Default::default(),
+            last_swipe_hidden: None,
             collection_edit_started:Instant::now(),
             collection_edit_faces:None,
             collection_picker_faces: None,
@@ -8290,6 +8310,12 @@ impl Engine {
         let organization = crate::organizer::load(Self::recents_root().as_deref());
         self.library_has_games = library.is_some_and(|entries| !entries.is_empty());
         let (systems, video) = library_carts(library, Self::recents_root().as_deref(), &organization);
+        self.ghosts.clear();
+        if SHOW_HIDDEN.load(Ordering::Acquire) && !organization.hidden_games.is_empty() {
+            let keys = crate::library::game_keys(library.unwrap_or_default());
+            self.ghosts = systems.iter().flatten().chain(video.iter())
+                .filter(|cart| organization.hidden(cart, &keys)).map(|cart| cart.rom.clone()).collect();
+        }
         let roms = |carts: &mut dyn Iterator<Item = &slot_store::Cart>| {
             let mut roms: Vec<PathBuf> = carts.map(|c| c.rom.clone()).collect();
             roms.sort();
@@ -11920,6 +11946,8 @@ impl Engine {
         // A title too long for a narrow screen scrolls (#119).
         let (title_shift, _) = self.title_scroll();
         let edit_turns=self.collection_edit_turns();
+        let (edit_raised,edit_ghosts)=(self.collection_edit_raised(),self.collection_edit_ghosts());
+        let editing=self.collection_edit.is_some();
         let lifted = self.shelves[self.active].selected_rect().map(|(x, y, w, h)| self.lifted([x, y, w, h]));
         let mut studio_return = Vec::new();
         self.draw_studio_return(&mut studio_return);
@@ -12003,8 +12031,8 @@ impl Engine {
                 // while it changes; one row only otherwise).
                 let grey = missing_mix;
                 if grey < 1.0 {
-                    if !edit_turns.is_empty() && hidden.is_none() {
-                        shelf.draw_row_selected(&edit_turns,1.0,&mut commands);
+                    if editing && hidden.is_none() {
+                        shelf.draw_row_edit(&edit_turns,&edit_raised,&edit_ghosts,1.0,&mut commands);
                     } else if let Some((turn,dim)) = edit_motion.filter(|_|hidden.is_none()) {
                         shelf.draw_row_editing(turn,dim,1.0,&mut commands);
                     } else { shelf.draw_row(hidden, shake, 0.0, 1.0, &mut commands); }
@@ -12016,8 +12044,8 @@ impl Engine {
                 }
                 if grey > 0.0 {
                     commands.push(Draw::Ink(Some(missing_ink)));
-                    if !edit_turns.is_empty() && hidden.is_none() {
-                        shelf.draw_row_selected(&edit_turns,grey,&mut commands);
+                    if editing && hidden.is_none() {
+                        shelf.draw_row_edit(&edit_turns,&edit_raised,&edit_ghosts,grey,&mut commands);
                     } else if let Some((turn,dim)) = edit_motion.filter(|_|hidden.is_none()) {
                         shelf.draw_row_editing(turn,dim,grey,&mut commands);
                     } else { shelf.draw_row(hidden, shake, 0.0, grey, &mut commands); }

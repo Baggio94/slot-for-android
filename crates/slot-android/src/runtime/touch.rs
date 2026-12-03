@@ -20,7 +20,8 @@ const TAP_SLOP: f32 = 10.0;
 const PUSH_DOWN: f32 = 40.0;
 /// A touch held longer than this is not a tap (kept for a long press).
 const TAP_MS: i64 = 600;
-/// A finger held still this long on a cart opens Cart Studio.
+/// A finger held still this long on a cart opens the edit mode (beta17;
+/// two fingers open Cart Studio).
 const LONG_PRESS_S: f32 = 0.5;
 /// The held cart starts rising after this (a tap never shows it).
 const LIFT_FROM_S: f32 = 0.18;
@@ -260,9 +261,10 @@ impl Engine {
                 self.studio_when_settled = false;
             } else if !self.shelves[self.active].is_scrolling() {
                 self.studio_when_settled = false;
-                self.open_cart_studio();
+                self.touch_edit();
             }
         }
+        self.two_finger_tick();
         let Some(touch) = self.touch.as_ref() else { return };
         if !touch.still() || touch.at.elapsed().as_secs_f32() < LONG_PRESS_S || !self.touch_ready() { return; }
         let (x, y) = touch.start;
@@ -270,14 +272,50 @@ impl Engine {
         let Some(by) = under else { return };
         self.shelves[self.active].let_go(0.0);
         if by == 0 {
-            // Opened while still lifted, so the flight starts where it is.
-            self.open_cart_studio();
+            self.touch_edit();
             if let Some(touch) = self.touch.as_mut() { touch.long_fired = true; }
         } else {
             if let Some(touch) = self.touch.as_mut() { touch.long_fired = true; }
             self.shelves[self.active].go_by(by);
             self.last_cart_navigation = Instant::now();
             self.studio_when_settled = true;
+        }
+    }
+
+    /// A finger held on the middle cart: the edit mode, as SELECT held.
+    fn touch_edit(&mut self) {
+        if self.collection_edit.is_some() { return; }
+        if let Some(key) = self.current_edit_key() { self.begin_collection_selection(key); }
+    }
+
+    /// Two fingers (Android sends them apart, beta17): held still, Cart
+    /// Studio for the middle cart; swiped down, it is hidden, and swiped up
+    /// soon after, shown again.
+    fn two_finger_tick(&mut self) {
+        let gesture = TWO_FINGERS.swap(0, Ordering::AcqRel);
+        if gesture == 0 { return; }
+        let idle = self.game.is_none() && !self.inserted && self.progress == 0.0
+            && self.overlay == ShelfOverlay::None && self.collection_edit.is_none()
+            && self.picker.is_none() && self.collection_picker.is_none()
+            && !self.external_pending && self.settings.touchscreen;
+        if !idle { return; }
+        self.touch = None;
+        self.shelves[self.active].let_go(0.0);
+        match gesture {
+            1 => self.open_cart_studio(),
+            2 => if let Some(key) = self.current_edit_key() {
+                self.open_organizer(serde_json::json!({"page":"native_edit",
+                    "notice":"Hidden. Swipe up with two fingers to undo",
+                    "command":{"action":"hide_game","keys":[key.clone()],"enabled":true}}));
+                self.last_swipe_hidden = Some((key, Instant::now()));
+            },
+            3 => if let Some((key, at)) = self.last_swipe_hidden.take() {
+                if at.elapsed() < Duration::from_secs(10) {
+                    self.open_organizer(serde_json::json!({"page":"native_edit","notice":"Game shown",
+                        "command":{"action":"hide_game","keys":[key],"enabled":false}}));
+                }
+            },
+            _ => {}
         }
     }
 

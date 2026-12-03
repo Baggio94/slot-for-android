@@ -136,6 +136,7 @@ class MainActivity : Activity() {
     external fun nativeEglPresentationReport(): String
     external fun nativeKey(code: Int, pressed: Boolean)
     external fun nativeTouch(action: Int, x: Float, y: Float, timeMs: Long)
+    external fun nativeTwoFingers(gesture: Int)
     external fun nativeUpdateProgress(percent: Int)
     external fun nativeSetSlotFolder(place: Int)
     /** Library's slot. folder row while the first copy runs: 0-100, -1 done. */
@@ -2416,12 +2417,63 @@ class MainActivity : Activity() {
         return super.dispatchTouchEvent(event)
     }
 
+    /** Two fingers on the carousel (beta17): held still, Cart Studio;
+     *  swiped down, the game is hidden; swiped up soon after, shown again.
+     *  The native side acts only on the idle carousel. */
+    private var twoDownAt = 0L
+    private var twoStart = FloatArray(4)
+    private var twoMoved = 0f
+    private var twoDy = 0f
+    private var twoFired = false
+    private val twoHold = Runnable {
+        if (twoDownAt != 0L && !twoFired && twoMoved < twoSlop()) {
+            twoFired = true
+            nativeTwoFingers(1)
+            wakeCarouselRender()
+        }
+    }
+    private fun twoSlop(): Float = 24f * resources.displayMetrics.density
+
+    private fun trackTwoFingers(event: MotionEvent) {
+        if (!::view.isInitialized || nativeIsPlaying()) return
+        when (event.actionMasked) {
+            MotionEvent.ACTION_POINTER_DOWN -> if (event.pointerCount == 2) {
+                twoDownAt = event.eventTime
+                twoStart = floatArrayOf(event.getX(0), event.getY(0), event.getX(1), event.getY(1))
+                twoMoved = 0f; twoDy = 0f; twoFired = false
+                view.surfaceView.removeCallbacks(twoHold)
+                view.surfaceView.postDelayed(twoHold, 500L)
+            } else { twoDownAt = 0L; view.surfaceView.removeCallbacks(twoHold) }
+            MotionEvent.ACTION_MOVE -> if (twoDownAt != 0L && event.pointerCount >= 2) {
+                val dx = (event.getX(0) - twoStart[0] + event.getX(1) - twoStart[2]) / 2f
+                val dy = (event.getY(0) - twoStart[1] + event.getY(1) - twoStart[3]) / 2f
+                twoMoved = maxOf(twoMoved, kotlin.math.hypot(dx, dy))
+                twoDy = dy
+                if (twoMoved >= twoSlop()) view.surfaceView.removeCallbacks(twoHold)
+            }
+            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                view.surfaceView.removeCallbacks(twoHold)
+                if (twoDownAt != 0L && !twoFired && event.eventTime - twoDownAt < 900L) {
+                    val h = view.surfaceView.height.toFloat()
+                    val dx = (event.getX(0) - twoStart[0])
+                    if (h > 0f && kotlin.math.abs(twoDy) > h * 0.15f && kotlin.math.abs(twoDy) > kotlin.math.abs(dx)) {
+                        nativeTwoFingers(if (twoDy > 0f) 2 else 3)
+                        wakeCarouselRender()
+                    }
+                }
+                twoFired = twoFired || twoDownAt != 0L
+                twoDownAt = 0L
+            }
+        }
+    }
+
     /** Touch on the carousel (runtime/touch.rs): one finger, its position
      *  from 0 to 1 across the view. The native side ignores it anywhere but
      *  on the carousel and in a PokeDaisy game (its touchscreen). A second
      *  finger cancels. */
     private fun sendTouch(event: MotionEvent) {
         if (!::view.isInitialized) return
+        trackTwoFingers(event)
         val playing = nativeIsPlaying()
         val w = view.surfaceView.width.toFloat()
         val h = view.surfaceView.height.toFloat()

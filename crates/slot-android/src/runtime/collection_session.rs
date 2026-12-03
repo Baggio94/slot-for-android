@@ -9,8 +9,10 @@ pub(super) enum EditMode {
     Select{keys:Vec<String>,action:Option<usize>},
     Confirm{title:String,notice:String,command:Value,started:Instant,accepted:Option<Instant>,
         back:Option<Vec<String>>,rack:Option<usize>},
-    MoveGame{rack:usize,id:String,keys:Vec<String>,picked:Vec<String>,from:usize,initial_gap:usize,to:usize},
-    MoveCollection{id:String,ids:Vec<String>,from:usize,to:usize},
+    /// Games moved on the carousel itself, as in slot. original (beta17):
+    /// the shelf takes each new order at once, neighbours sliding past.
+    MoveGame{rack:usize,id:String,keys:Vec<String>,picked:Vec<String>,original:Vec<slot_store::Cart>,
+        from:usize,initial_gap:usize,to:usize,started:Instant},
 }
 
 pub(super) struct EditFaces {
@@ -57,23 +59,17 @@ pub(super) fn collection_hint_face(key:&str,label:&str,swap:bool,light:bool)->sl
     if key=="SWAP" {slot_ui::arrows_hint_face_ink(label,ink)}
     else {slot_ui::hint_face_ink(crate::controls::menu_keycap(key,swap),label,ink)}
 }
+/// The buttons centred with equal gaps, as everywhere else (beta17: the
+/// core board's three fixed places left one gap twice another).
 pub(super) fn draw_collection_hints(hints:&[(slot_gfx::TexId,u32)],alpha:f32,out:&mut Vec<Draw>) {
-    if hints.len()==3 {
-        let widths=std::array::from_fn(|i|hints[i].1.saturating_sub(HINT_EDGE));
-        for (&(tex,w),(x,scale)) in hints.iter().zip(crate::core_legend::positions(widths)) {
-            let h=HINT_H as f32*scale;
-            out.push(Draw::Tex{x:x.round(),y:386.0+(HINT_H as f32-h)/2.0,w:w as f32*scale,h,tex,alpha});
-        }
-        return;
-    }
-    let gap=18.0;
+    let gap=LEGEND_GAP;
     let total=hints.iter().map(|(_,w)|w.saturating_sub(HINT_EDGE) as f32).sum::<f32>()
         +gap*hints.len().saturating_sub(1) as f32;
     let scale=((out_w() as f32-24.0)/total.max(1.0)).min(1.0);
-    let mut x=(out_w() as f32-total*scale)/2.0;
+    let mut x=((out_w() as f32-total*scale)/2.0).round();
     for &(tex,w) in hints {
         let h=HINT_H as f32*scale;
-        out.push(Draw::Tex{x,y:386.0+(HINT_H as f32-h)/2.0,w:w as f32*scale,h,tex,alpha});
+        out.push(Draw::Tex{x:x.round(),y:386.0+(HINT_H as f32-h)/2.0,w:w as f32*scale,h,tex,alpha});
         x+=(w.saturating_sub(HINT_EDGE) as f32+gap)*scale;
     }
 }
@@ -90,18 +86,46 @@ fn move_order<T:Clone>(row:&[T],from:usize,to:usize)->Vec<T> {
     next
 }
 impl Engine {
-    fn current_edit_key(&self)->Option<String> {
+    pub(super) fn current_edit_key(&self)->Option<String> {
         let uri=self.selected_rom_uri()?;
         if self.selected_test_cart() || core_selection::is_splore(&uri) {return None;}
         Some(crate::organizer::game_id(self.current_cart_platform(),&uri))
     }
+    /// SELECT held, or a finger held on a cart (beta17): the edit mode.
+    /// Nothing marked yet; hidden games come back as ghosts.
     pub(super) fn begin_collection_selection(&mut self,key:String) {
         if self.current_edit_key().as_deref()!=Some(key.as_str()){return;}
         self.shelves[self.active].release_hold();
         self.cancel_shelves_triggers();
         self.collection_edit_fan.clear();
         self.collection_edit_started=Instant::now();
-        self.collection_edit=Some(EditMode::Select{keys:vec![key],action:None});
+        self.collection_edit=Some(EditMode::Select{keys:Vec::new(),action:None});
+        self.set_edit_ghosts(true);
+    }
+    /// Hidden games on the shelves (as ghosts) while editing, or not: the
+    /// shelves are built again in place only if some game is hidden.
+    pub(super) fn set_edit_ghosts(&mut self,on:bool) {
+        if SHOW_HIDDEN.swap(on,Ordering::AcqRel)!=on && !self.organization.hidden_games.is_empty() {
+            RESHELVE.store(true,Ordering::Release);
+        }
+    }
+    fn is_ghost_key(&self,key:&str)->bool {
+        self.shelves[self.active].carts.iter().find(|cart|
+            crate::organizer::game_id(cart.platform,&cart.rom.to_string_lossy())==key)
+            .is_some_and(|cart|self.ghosts.contains(&cart.rom))
+    }
+    /// Y in the edit mode: the marked games, or the one in the middle,
+    /// hidden at once, or shown again if they all were hidden.
+    fn edit_hide(&mut self,keys:&[String]) {
+        let targets:Vec<String>=if keys.is_empty(){self.current_edit_key().into_iter().collect()}else{keys.to_vec()};
+        if targets.is_empty(){return;}
+        let show=targets.iter().all(|k|self.is_ghost_key(k));
+        let notice=match (show,targets.len()) {
+            (true,1)=>"Game shown".to_owned(),(true,n)=>format!("{n} games shown"),
+            (false,1)=>"Game hidden".to_owned(),(false,n)=>format!("{n} games hidden"),
+        };
+        self.open_organizer(json!({"page":"native_edit","notice":notice,
+            "command":{"action":"hide_game","keys":targets,"enabled":!show}}));
     }
     fn edit_confirm(&mut self,title:&str,notice:String,command:Value,back:Option<Vec<String>>,rack:Option<usize>) {
         if back.is_none(){self.collection_edit_fan.clear();}
@@ -170,17 +194,34 @@ impl Engine {
     fn begin_move_game(&mut self,picked:Vec<String>) {
         let rack=self.active;
         let Some(c)=rack.checked_sub(COLLECTION_BASE).and_then(|s|self.organization.collection(s))else{return;};
+        let id=c.id.clone();
         let shelf=&self.shelves[rack];
         let keys:Vec<_>=shelf.carts.iter().map(|cart|crate::organizer::game_id(cart.platform,&cart.rom.to_string_lossy())).collect();
         if picked.is_empty() || picked.len()>=keys.len() || !picked.iter().all(|k|keys.contains(k)){return;}
         let initial_gap=keys.iter().take_while(|k|!picked.contains(k)).count();
-        self.collection_edit=Some(EditMode::MoveGame{rack,id:c.id.clone(),keys,picked,from:shelf.index,initial_gap,to:initial_gap});
+        let original=shelf.carts.clone();
+        let from=shelf.index;
+        // The first moved game in the middle, then the others gather to it.
+        if let Some(first)=keys.iter().position(|k|picked.contains(k)) {
+            if first!=from {self.shelves[rack].select(first);}
+        }
+        self.shelves[rack].release_hold();
+        self.live_order(rack,&keys,&picked,&original,initial_gap);
+        self.collection_edit_started=Instant::now();
+        self.collection_edit=Some(EditMode::MoveGame{rack,id,keys,picked,original,from,initial_gap,to:initial_gap,started:Instant::now()});
     }
-    pub(super) fn begin_move_collection(&mut self,rack:usize) {
-        let Some(c)=rack.checked_sub(COLLECTION_BASE).and_then(|s|self.organization.collection(s))else{return;};
-        let ids:Vec<_>=self.organization.visible_collections().map(|c|c.id.clone()).collect();
-        let Some(from)=ids.iter().position(|id|id==&c.id)else{return;};
-        if ids.len()>1 {self.collection_edit=Some(EditMode::MoveCollection{id:c.id.clone(),ids,from,to:from});}
+    /// The shelf in the order with the moved games at `gap`, at once and
+    /// animated, the first moved game kept in the middle.
+    fn live_order(&mut self,rack:usize,keys:&[String],picked:&[String],original:&[slot_store::Cart],gap:usize) {
+        let order=crate::collection_editing::move_group(keys,picked,gap);
+        let by_key:std::collections::HashMap<&String,&slot_store::Cart>=keys.iter().zip(original.iter()).collect();
+        let carts:Vec<slot_store::Cart>=order.iter().filter_map(|k|by_key.get(k).map(|c|(*c).clone())).collect();
+        if carts.len()!=original.len() || self.shelves[rack].carts==carts {return;}
+        let first=order.iter().position(|k|picked.contains(k)).unwrap_or(0);
+        self.cart_render.invalidate_shelf(rack);
+        let moves=self.shelves[rack].update_carts_animated(carts);
+        self.rekey_rack_visuals(rack,&moves);
+        if self.shelves[rack].index!=first {self.shelves[rack].select(first);}
     }
     fn edit_navigate(&mut self,code:i32,pressed:bool) {
         let ms=self.born.elapsed().as_millis() as u64;
@@ -204,27 +245,50 @@ impl Engine {
         let code=crate::controls::menu_action(code,self.controls.menu_swap_ab);
         match mode {
             EditMode::Select{mut keys,mut action}=>{
+                // The release of the SELECT that opened the edit mode.
+                if code==109 && !pressed && self.organizer_hold_fired==Some(109) {self.organizer_hold_fired=None;}
                 if action.is_none()&&matches!(code,19..=22|102..=105) {
                     self.edit_navigate(code,pressed);
                 }else if pressed {
                     match (action,code) {
-                        (None,96)=>{
+                        // SELECT marks (beta17): Y, START and A act on the
+                        // marked games, or the one in the middle.
+                        (None,109)=>{
                             if let Some(key)=self.current_edit_key() {
                                 if let Some(i)=keys.iter().position(|k|k==&key){keys.remove(i);}
                                 else if keys.len()<4096{keys.push(key);}
                             }
                         }
-                        (None,108) if !keys.is_empty()=>{
+                        // A moves the game in the middle, live, in a collection.
+                        (None,96)=>{
+                            if self.active>=COLLECTION_BASE {
+                                if let Some(key)=self.current_edit_key() {
+                                    self.begin_move_game(vec![key]);
+                                    if self.collection_edit.is_some(){return true;}
+                                }
+                            }
+                        }
+                        (None,100)=>{
+                            self.edit_hide(&keys);
+                            keys.clear();
+                        }
+                        (None,108)=>{
+                            let picked=if keys.is_empty(){self.current_edit_key().into_iter().collect()}else{keys.clone()};
                             self.shelves[self.active].release_hold();
-                            let actions=self.available_actions(&keys);
+                            let actions=self.available_actions(&picked);
                             if let Some(&first)=actions.first(){
+                                keys=picked;
                                 self.collection_edit_fan=self.selection_positions(&keys).into_iter().take(5).collect();
                                 self.collection_edit_started=Instant::now();
                                 action=Some(first);
                             }
                         },
-                        (None,97|109|110)=>{self.shelves[self.active].release_hold();return true;}
-                        (Some(_),97|109|110)=>action=None,
+                        (None,97|110)=>{
+                            self.shelves[self.active].release_hold();
+                            self.set_edit_ghosts(false);
+                            return true;
+                        }
+                        (Some(_),97|110)=>{action=None;keys.clear();},
                         (Some(a),21|19|22|20)=>{
                             let available=self.available_actions(&keys);
                             let at=available.iter().position(|&id|id==a).unwrap_or(0);
@@ -271,39 +335,39 @@ impl Engine {
                 }
                 self.collection_edit=Some(EditMode::Confirm{title,notice,command,started,accepted,back,rack});
             }
-            EditMode::MoveGame{rack,id,keys,picked,from,initial_gap,mut to}=>{
+            EditMode::MoveGame{rack,id,keys,picked,original,from,initial_gap,mut to,started}=>{
                 if pressed {
+                    let room=keys.len()-picked.len();
                     match code {
-                        21=>to=to.saturating_sub(1),22=>to=(to+1).min(keys.len()-picked.len()),
+                        21|22=>{
+                            let next=if code==21{to.saturating_sub(1)}else{(to+1).min(room)};
+                            if next!=to {
+                                to=next;
+                                self.live_order(rack,&keys,&picked,&original,to);
+                            }
+                        }
                         97|110=>{
+                            // Back as it was, nothing saved.
+                            self.cart_render.invalidate_shelf(rack);
+                            let moves=self.shelves[rack].update_carts_animated(original);
+                            self.rekey_rack_visuals(rack,&moves);
                             self.shelves[rack].select(from);
-                            self.collection_edit=Some(EditMode::Select{keys:picked,action:None});
+                            self.collection_edit=Some(EditMode::Select{keys:Vec::new(),action:None});
                             return true;
                         }
                         96=>{
-                            if to==initial_gap {self.shelves[rack].select(from);return true;}
                             let order=crate::collection_editing::move_group(&keys,&picked,to);
-                            self.open_organizer(json!({"page":"native_edit","notice":"Custom order saved",
-                                "command":{"action":"order_games","id":id,"keys":order}}));return true;
+                            if order!=keys {
+                                self.open_organizer(json!({"page":"native_edit","notice":"Custom order saved",
+                                    "command":{"action":"order_games","id":id,"keys":order}}));
+                            }
+                            self.collection_edit=Some(EditMode::Select{keys:Vec::new(),action:None});
+                            return true;
                         }
                         _=>{}
                     }
                 }
-                self.collection_edit=Some(EditMode::MoveGame{rack,id,keys,picked,from,initial_gap,to});
-            }
-            EditMode::MoveCollection{id,ids,from,mut to}=>{
-                if pressed {
-                    match code {
-                        21=>to=to.saturating_sub(1),22=>to=(to+1).min(ids.len()-1),
-                        97|110=>return true,
-                        96=>{
-                            self.open_organizer(json!({"page":"native_edit","notice":"Collection order saved",
-                                "command":{"action":"order_collections","id":id,"keys":move_order(&ids,from,to)}}));return true;
-                        }
-                        _=>{}
-                    }
-                }
-                self.collection_edit=Some(EditMode::MoveCollection{id,ids,from,to});
+                self.collection_edit=Some(EditMode::MoveGame{rack,id,keys,picked,original,from,initial_gap,to,started});
             }
         }
         true
@@ -313,12 +377,15 @@ impl Engine {
         if action!=2||!self.settings.touchscreen{return true;}
         let key=if y>0.79 {
             match mode {
-                EditMode::Select{action:None,..}=>if x<0.33{97}else if x>0.66{108}else{96},
+                // The buttons' row: Done, Hide, Move, Actions (beta17).
+                EditMode::Select{action:None,..}=>if x<0.25{97}else if x<0.5{100}else if x<0.75{96}else{108},
                 _=>if x<0.33{97}else if x>0.66{96}else{22},
             }
         }else{
             match mode {
                 EditMode::Confirm{..}=>if x<0.5{97}else{96},
+                // A tap on the cart in the middle marks it.
+                EditMode::Select{action:None,..}=>if x<0.33{21}else if x>0.66{22}else{109},
                 _=>if x<0.33{21}else if x>0.66{22}else{96},
             }
         };
@@ -328,9 +395,16 @@ impl Engine {
         true
     }
     pub(super) fn tick_collection_edit(&mut self) {
-        if self.game.is_some()||self.inserted||self.lid_covered||self.external_pending {
-            self.collection_edit=None;return;
+        if self.game.is_some()||self.inserted||self.lid_covered {
+            self.collection_edit=None;
         }
+        // Out of the edit mode, by any way: hidden games go again.
+        if self.collection_edit.is_none() && self.collection_picker.is_none()
+            && SHOW_HIDDEN.load(Ordering::Acquire) {
+            self.set_edit_ghosts(false);
+        }
+        // A change being written (Y, a new order): the edit mode stays.
+        if self.external_pending {return;}
         if self.collection_edit.as_ref().is_some_and(|m|matches!(m,EditMode::Confirm{accepted:Some(at),..} if at.elapsed()>=Duration::from_millis(300))) {
             if let Some(EditMode::Confirm{command,notice,..})=self.collection_edit.take(){
                 self.open_organizer(json!({"page":"native_edit","command":command,"notice":notice}));
@@ -338,14 +412,23 @@ impl Engine {
             return;
         }
         let Some(mode)=self.collection_edit.as_ref()else{return;};
-        let (title,action_text,legend): (String,Option<String>,&[(&str,&str)]) = match mode {
-            EditMode::Select{keys,action:None}=>(format!("{} SELECTED",games(keys.len())),None,&[("B","Back"),("A","Select"),("START","Actions")]),
-            EditMode::Select{keys,action:Some(a)}=>(format!("{} SELECTED",games(keys.len())),Some(action_name(*a,keys.len())),&[("B","Back"),("SWAP","Change"),("A","Confirm")]),
-            EditMode::Confirm{title,..}=>(title.clone(),None,&[("B","Keep"),("A","Confirm")]),
-            EditMode::MoveGame{to,keys,picked,..}=>(format!("{} SELECTED",games(picked.len())),Some(format!("{}   {} / {}",action_name(3,picked.len()),to+1,keys.len()-picked.len()+1)),&[("B","Cancel"),("SWAP","Move"),("A","Drop")]),
-            EditMode::MoveCollection{to,ids,..}=>(format!("MOVE COLLECTION   {} / {}",to+1,ids.len()),None,&[("B","Cancel"),("SWAP","Move"),("A","Drop")]),
+        let in_collection=self.active>=COLLECTION_BASE;
+        let (title,action_text,legend): (String,Option<String>,Vec<(&'static str,&'static str)>) = match mode {
+            EditMode::Select{keys,action:None}=>{
+                let shelf=&self.shelves[self.active];
+                let current_ghost=shelf.carts.get(shelf.index).is_some_and(|c|self.ghosts.contains(&c.rom));
+                let hide=if keys.is_empty() && current_ghost {"Show"} else {"Hide"};
+                let mut legend=vec![("B","Done"),("SELECT","Mark")];
+                if in_collection {legend.push(("A","Move"));}
+                legend.push(("Y",hide));
+                legend.push(("START","Actions"));
+                (if keys.is_empty(){"EDIT".into()}else{format!("{} SELECTED",games(keys.len()))},None,legend)
+            }
+            EditMode::Select{keys,action:Some(a)}=>(format!("{} SELECTED",games(keys.len())),Some(action_name(*a,keys.len())),vec![("B","Back"),("SWAP","Change"),("A","Confirm")]),
+            EditMode::Confirm{title,..}=>(title.clone(),None,vec![("B","Keep"),("A","Confirm")]),
+            EditMode::MoveGame{picked,..}=>(action_name(3,picked.len()),None,vec![("B","Cancel"),("SWAP","Move"),("A","Drop")]),
         };
-        let light=if matches!(mode,EditMode::Select{action:None,..}|EditMode::MoveCollection{..}) {
+        let light=if matches!(mode,EditMode::Select{action:None,..}|EditMode::MoveGame{..}) {
             self.shelf_ink().is_some()
         }else{menu_style::ink_map().is_some()};
         let swap=self.controls.menu_swap_ab;
@@ -366,8 +449,16 @@ impl Engine {
             }
             if f.footer_key!=footer_key {
                 f.footer.clear();
-                for (i,&(key,label)) in legend.iter().enumerate() {
-                    let face=collection_hint_face(key,label,swap,light);
+                let mut faces:Vec<(&str,slot_ui::UndoFace)>=legend.iter()
+                    .map(|&(key,label)|(key,collection_hint_face(key,label,swap,light))).collect();
+                // A narrow screen drops the obvious B, then A, never the gaps.
+                for dropped in ["B","A"] {
+                    let total=faces.iter().map(|(_,f)|f.w.saturating_sub(HINT_EDGE) as f32).sum::<f32>()
+                        +LEGEND_GAP*faces.len().saturating_sub(1) as f32;
+                    if total<=out_w() as f32-16.0 {break;}
+                    faces.retain(|(key,_)|*key!=dropped);
+                }
+                for (i,(_,face)) in faces.into_iter().enumerate() {
                     let tex=if let Some(&tex)=f.footer_pool.get(i) {
                         self.gpu.update_face(tex,&face);tex
                     }else{let tex=self.gpu.create_face(&face);f.footer_pool.push(tex);tex};
@@ -377,17 +468,42 @@ impl Engine {
             }
         }
     }
+    /// The edit mode's carts: every cart on screen sways softly, as in slot.
+    /// original; moved games shake as held (beta17).
     pub(super) fn collection_edit_turns(&self)->Vec<(usize,f32)> {
         let shelf=&self.shelves[self.active];
         let time=self.born.elapsed().as_millis() as u64;
         match self.collection_edit.as_ref() {
-            Some(EditMode::Select{keys,action:None})=>shelf.on_screen().into_iter().filter_map(|i|{
-                let cart=shelf.carts.get(i)?;
-                let key=crate::organizer::game_id(cart.platform,&cart.rom.to_string_lossy());
-                keys.contains(&key).then(||(i,crate::collection_editing::soft_jiggle(time,i as f32*0.17).to_radians()))
-            }).collect(),
+            Some(EditMode::Select{action:None,..})=>shelf.on_screen().into_iter()
+                .map(|i|(i,crate::collection_editing::soft_jiggle(time,i as f32*0.17).to_radians())).collect(),
+            Some(EditMode::MoveGame{picked,started,..})=>{
+                let held=crate::collection_editing::hold_jiggle(started.elapsed().as_millis() as u64+crate::collection_editing::JIGGLE_DELAY_MS+120);
+                shelf.on_screen().into_iter().filter_map(|i|{
+                    let cart=shelf.carts.get(i)?;
+                    let key=crate::organizer::game_id(cart.platform,&cart.rom.to_string_lossy());
+                    picked.contains(&key).then(||(i,held.to_radians()))
+                }).collect()
+            }
             _=>Vec::new(),
         }
+    }
+    /// The marked games (and moved ones) a little raised.
+    pub(super) fn collection_edit_raised(&self)->Vec<usize> {
+        let shelf=&self.shelves[self.active];
+        let keys=match self.collection_edit.as_ref() {
+            Some(EditMode::Select{keys,action:None})=>keys,
+            Some(EditMode::MoveGame{picked,..})=>picked,
+            _=>return Vec::new(),
+        };
+        if keys.is_empty(){return Vec::new();}
+        shelf.on_screen().into_iter().filter(|&i|shelf.carts.get(i).is_some_and(|cart|
+            keys.contains(&crate::organizer::game_id(cart.platform,&cart.rom.to_string_lossy())))).collect()
+    }
+    /// Hidden games shown while editing: see-through.
+    pub(super) fn collection_edit_ghosts(&self)->Vec<usize> {
+        if self.ghosts.is_empty() || self.collection_edit.is_none() {return Vec::new();}
+        let shelf=&self.shelves[self.active];
+        shelf.on_screen().into_iter().filter(|&i|shelf.carts.get(i).is_some_and(|c|self.ghosts.contains(&c.rom))).collect()
     }
     /// Same fanned-cartridge material, shadows and side rotations as
     /// Shelves. A bounded preview: no extra face uploads every frame.
@@ -436,7 +552,7 @@ impl Engine {
         let t=slot_ui::ease((self.collection_edit_started.elapsed().as_secs_f32()/0.28).clamp(0.0,1.0));
         out.push(Draw::Ink(None));
         match mode {
-            EditMode::Select{action:Some(_),..}|EditMode::MoveGame{..}=>{
+            EditMode::Select{action:Some(_),..}=>{
                 out.push(Draw::Rect{x:0.0,y:0.0,w,h,colour:menu_style::menu_ground()});
                 self.draw_selection_fan(w/2.0,h*0.39,w*0.68,h*0.48,t,t,out);
                 if let Some((_,face))=&f.action_face {draw_text(out,*face,h*0.70,t);}
@@ -462,7 +578,7 @@ impl Engine {
             }
             _=>{}
         }
-        let title_y=if matches!(mode,EditMode::Select{action:None,..}|EditMode::MoveCollection{..}) {
+        let title_y=if matches!(mode,EditMode::Select{action:None,..}|EditMode::MoveGame{..}) {
             self.edit_title_y(f.title.1.2 as f32)
         }else{52.0};
         draw_text(out,f.title.1,title_y,t);
