@@ -234,17 +234,13 @@ impl Engine {
             let max_aspect=carts.iter().map(|c|c.1).fold(1.0f32,f32::max);
             let front_h=front_h.min(pitch*0.67/max_aspect);
             if carts.is_empty() {
-                let box_w=(pitch*0.58).min(76.0);
-                let box_h=h*0.15;
+                // A cart's dashed outline, its sign inside (beta20, choice A).
+                let ch=(h*0.19).min(pitch*0.58/0.86)*if selected {1.0}else{0.87};
                 let [r,g,b]=menu_style::pill_rgb().map(|x|x as f32/255.0);
                 let color=[r,g,b,t*if selected {1.0}else{0.65}];
-                for (x,y,bw,bh) in [(cx-box_w/2.0,base-box_h,box_w,2.0),
-                    (cx-box_w/2.0,base,box_w,2.0),(cx-box_w/2.0,base-box_h,2.0,box_h),
-                    (cx+box_w/2.0-2.0,base-box_h,2.0,box_h)] {
-                    out.push(Draw::Rect{x,y,w:bw,h:bh,colour:color});
-                }
+                super::shelves_grid::dashed_cart(out,cx,base,ch,color);
                 out.push(Draw::Ink(ink));
-                face(out,if collection.is_some(){f.empty}else{f.plus},cx,base-box_h/2.0,box_w-8.0,24.0,t);
+                face(out,if collection.is_some(){f.empty}else{f.plus},cx,base-ch*0.55,ch*0.86-10.0,24.0,t);
                 out.push(Draw::Ink(None));
             } else {
                 let order:&[(usize,f32)]=match carts.len(){3=>&[(1,-1.0),(2,1.0),(0,0.0)],2=>&[(1,1.0),(0,0.0)],_=>&[(0,0.0)]};

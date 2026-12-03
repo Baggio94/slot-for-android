@@ -266,6 +266,35 @@ fn fit(face: Face, cx: f32, cy: f32, max_w: f32, max_h: f32, alpha: f32, out: &m
     out.push(Draw::Tex { x: cx - w / 2.0, y: cy - h / 2.0, w, h, tex, alpha });
 }
 
+/// A cart's outline in dashes, its foot on `base`, `h` tall (beta20,
+/// Siham's choice A): the "+" tile's, an empty collection's and the
+/// picker's new collection, in place of a square.
+pub(super) fn dashed_cart(out: &mut Vec<Draw>, cx: f32, base: f32, h: f32, colour: [f32; 4]) {
+    let w = (h * 0.86).round();
+    let (x0, y0) = ((cx - w / 2.0).round(), (base - h).round());
+    let (t, dash, gap, r) = (2.0, 7.0, 5.0, 6.0);
+    // Each edge between the rounded-off corners, dashes centred on it.
+    let mut edge = |ax: f32, ay: f32, len: f32, across: bool| {
+        let n = ((len + gap) / (dash + gap)).floor().max(1.0);
+        let lead = (len - (n * dash + (n - 1.0) * gap)) / 2.0;
+        for k in 0..n as usize {
+            let d = lead + k as f32 * (dash + gap);
+            out.push(if across { Draw::Rect { x: ax + d, y: ay, w: dash, h: t, colour } }
+                else { Draw::Rect { x: ax, y: ay + d, w: t, h: dash, colour } });
+        }
+    };
+    edge(x0 + r, y0, w - 2.0 * r, true);
+    edge(x0 + r, y0 + h - t, w - 2.0 * r, true);
+    edge(x0, y0 + r, h - 2.0 * r, false);
+    edge(x0 + w - t, y0 + r, h - 2.0 * r, false);
+    // The corners, a short diagonal step of two dots each.
+    for (cxr, cyr, sx, sy) in [(x0, y0, 1.0, 1.0), (x0 + w - t, y0, -1.0, 1.0),
+        (x0, y0 + h - t, 1.0, -1.0), (x0 + w - t, y0 + h - t, -1.0, -1.0)] {
+        out.push(Draw::Rect { x: cxr + sx * 2.0, y: cyr + sy * 3.5, w: t, h: t, colour });
+        out.push(Draw::Rect { x: cxr + sx * 3.5, y: cyr + sy * 2.0, w: t, h: t, colour });
+    }
+}
+
 fn rect(out: &mut Vec<Draw>, [x,y,w,h]: [f32;4], colour: [f32;4]) {
     out.push(Draw::Rect { x,y,w,h,colour });
 }
@@ -1524,16 +1553,13 @@ impl Engine {
             // as the collection picker draws them.
             if id == NEW_TILE || self.empty_collection_tile(id) {
                 if let Some(extra) = self.shelves_grid.extra {
-                    let side = (room_h * 0.62).min(inner * 0.62);
-                    let (bx, by) = (cx - side / 2.0, base - side);
+                    // A cart's dashed outline, its sign inside (beta20).
+                    let ch = (room_h * 0.72).min(inner * 0.72 / 0.86);
                     let line = [ink_rgb[0], ink_rgb[1], ink_rgb[2], a * 0.65];
-                    for r in [[bx, by, side, 2.0], [bx, by + side - 2.0, side, 2.0],
-                        [bx, by, 2.0, side], [bx + side - 2.0, by, 2.0, side]] {
-                        rect(out, r, line);
-                    }
+                    dashed_cart(out, cx, base, ch, line);
                     out.push(Draw::Ink(ink));
                     let sign = if id == NEW_TILE { extra[0] } else { extra[2] };
-                    fit(sign, cx, by + side / 2.0, side - 10.0, if id == NEW_TILE { 26.0 } else { 18.0 }, a, out);
+                    fit(sign, cx, base - ch * 0.55, ch * 0.86 - 12.0, if id == NEW_TILE { 26.0 } else { 18.0 }, a, out);
                 }
             }
             // The carts in their own colours, whatever the theme.
