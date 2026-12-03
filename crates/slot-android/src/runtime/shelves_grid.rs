@@ -85,8 +85,9 @@ pub(super) struct GridState {
     legend: Vec<(slot_gfx::TexId, u32)>,
     /// The edit mode (beta17): since when; tiles sway, hidden ones show.
     pub(super) edit: Option<Instant>,
-    /// A collection being moved live: the order now, the order before, its id.
-    moving: Option<(Vec<String>, Vec<String>, String)>,
+    /// A collection or a system being moved live: the order now, the order
+    /// before, its id or key, whether it is a system.
+    moving: Option<(Vec<String>, Vec<String>, String, bool)>,
     /// SELECT down on Shelves, to open the edit mode once held.
     select_at: Option<Instant>,
     /// A finger down and still on a tile, to open the edit mode once held.
@@ -185,15 +186,29 @@ fn tile_in_column(layout: &Showcase, current: usize, col: usize) -> Option<usize
     tiles.get(row).or(tiles.last()).copied()
 }
 
-fn shelf_order(nonempty: impl Fn(usize) -> bool, show_recents: bool) -> Vec<usize> {
+/// Recents and Favorites first, always; then the systems in `systems`'
+/// order (the player's, beta17.1), GBA Video after the GBA.
+fn shelf_order(nonempty: impl Fn(usize) -> bool, show_recents: bool, systems: &[usize]) -> Vec<usize> {
     let mut order = Vec::with_capacity(Platform::ALL.len() + 3);
     if show_recents && nonempty(RECENTS_RACK) { order.push(RECENTS_RACK); }
     if nonempty(FAVORITES_RACK) { order.push(FAVORITES_RACK); }
-    for (rack, platform) in Platform::ALL.iter().enumerate() {
+    for &rack in systems {
         if nonempty(rack) { order.push(rack); }
-        if *platform == Platform::Gba && nonempty(VIDEO_RACK) { order.push(VIDEO_RACK); }
+        if Platform::ALL.get(rack) == Some(&Platform::Gba) && nonempty(VIDEO_RACK) { order.push(VIDEO_RACK); }
     }
     order
+}
+
+/// slot.'s own order of the systems' racks.
+fn default_systems() -> Vec<usize> { (0..Platform::ALL.len()).collect() }
+
+fn system_key(rack: usize) -> Option<String> {
+    Platform::ALL.get(rack).map(|p| p.dir_name().to_ascii_lowercase())
+}
+
+fn system_rack(key: &str) -> Option<usize> {
+    let platform = Platform::parse(key)?;
+    Platform::ALL.iter().position(|p| *p == platform)
 }
 
 /// The tile the D-pad goes to from `index`: the nearest one that way, by
@@ -240,7 +255,20 @@ fn rect(out: &mut Vec<Draw>, [x,y,w,h]: [f32;4], colour: [f32;4]) {
 
 impl Engine {
     pub(super) fn system_shelf_order(&self) -> Vec<usize> {
-        shelf_order(|rack| self.shelves.get(rack).is_some_and(|s| !s.carts.is_empty()),self.settings.show_recents)
+        shelf_order(|rack| self.shelves.get(rack).is_some_and(|s| !s.carts.is_empty()),self.settings.show_recents,
+            &self.system_sequence())
+    }
+
+    /// Every system's rack in the player's order (a system being moved
+    /// on Shelves where it is now).
+    fn system_sequence(&self) -> Vec<usize> {
+        let moving: &[String] = match &self.shelves_grid.moving {
+            Some((ids, _, _, true)) => ids,
+            _ => &[],
+        };
+        if self.organization.system_order.is_empty() && moving.is_empty() { return default_systems(); }
+        crate::organizer::reorder_systems(&self.organization.system_order, moving).iter()
+            .filter_map(|key| system_rack(key)).collect()
     }
 
     pub(super) fn group_order(&self,collections:bool)->Vec<usize> {
@@ -266,9 +294,9 @@ impl Engine {
             if !editing {return self.system_shelf_order();}
             // Editing: hidden systems too, where they belong.
             return shelf_order(|rack| self.shelves.get(rack).is_some_and(|s| !s.carts.is_empty())
-                || self.hidden_system_rack(rack), self.settings.show_recents);
+                || self.hidden_system_rack(rack), self.settings.show_recents, &self.system_sequence());
         }
-        let mut order:Vec<usize>=if let Some((ids,_,_))=&self.shelves_grid.moving {
+        let mut order:Vec<usize>=if let Some((ids,_,_,false))=&self.shelves_grid.moving {
             ids.iter().filter_map(|id|self.organization.collections.iter().find(|c|&c.id==id))
                 .map(|c|COLLECTION_BASE+c.slot).collect()
         } else if editing {
@@ -320,7 +348,7 @@ impl Engine {
     /// collection live (B puts it back, A drops it). False: the usual key.
     fn shelves_edit_key(&mut self,key:i32,order:&[usize],current:usize)->bool {
         let id=order[current];
-        if let Some((mut ids,original,moving))=self.shelves_grid.moving.take() {
+        if let Some((mut ids,original,moving,systems))=self.shelves_grid.moving.take() {
             match key {
                 21|19|22|20|102|103 => {
                     if let Some(at)=ids.iter().position(|c|*c==moving) {
@@ -332,16 +360,21 @@ impl Engine {
                             self.shelves_grid.glide=Some((from,Instant::now()));
                         }
                     }
-                    self.shelves_grid.moving=Some((ids,original,moving));
+                    self.shelves_grid.moving=Some((ids,original,moving,systems));
                 }
                 96 => {
-                    if ids!=original {
+                    if ids!=original && systems {
+                        // Saved before the move ends, so the order stays put.
+                        self.organization.system_order=crate::organizer::reorder_systems(&self.organization.system_order,&ids);
+                        self.open_organizer(serde_json::json!({"page":"native_edit","notice":"System order saved",
+                            "command":{"action":"order_systems","keys":ids}}));
+                    } else if ids!=original {
                         self.open_organizer(serde_json::json!({"page":"native_edit","notice":"Collection order saved",
                             "command":{"action":"order_collections","id":moving,"keys":ids}}));
                     }
                 }
                 97 | 110 => {}
-                _ => self.shelves_grid.moving=Some((ids,original,moving)),
+                _ => self.shelves_grid.moving=Some((ids,original,moving,systems)),
             }
             return true;
         }
@@ -361,11 +394,19 @@ impl Engine {
                 let ids:Vec<String>=order.iter().filter_map(|&r|r.checked_sub(COLLECTION_BASE)
                     .and_then(|slot|self.organization.collection(slot)).map(|c|c.id.clone())).collect();
                 if let Some(c)=self.organization.collection(id-COLLECTION_BASE) {
-                    if ids.len()>1 {self.shelves_grid.moving=Some((ids.clone(),ids,c.id.clone()));}
+                    if ids.len()>1 {self.shelves_grid.moving=Some((ids.clone(),ids,c.id.clone(),false));}
                 }
                 true
             }
-            96 if id<COLLECTION_BASE => true,
+            // A system moves the same way (beta17.1); Recents, Favorites and
+            // GBA Video stay where they are.
+            96 if id<COLLECTION_BASE => {
+                let ids:Vec<String>=order.iter().filter_map(|&r|system_key(r)).collect();
+                if let Some(key)=system_key(id) {
+                    if ids.len()>1 {self.shelves_grid.moving=Some((ids.clone(),ids,key,true));}
+                }
+                true
+            }
             109 => true,
             _ => false,
         }
@@ -885,8 +926,10 @@ impl Engine {
             vec![("B", "DONE"), ("L2 R2", other)]
         } else if editing && rack >= COLLECTION_BASE {
             vec![("B", "DONE"), ("L2 R2", other), ("Y", hide), ("X", "OPTIONS"), ("A", "MOVE")]
+        } else if editing && rack == VIDEO_RACK {
+            vec![("B", "DONE"), ("L2 R2", other), ("X", "OPTIONS")]
         } else if editing {
-            vec![("B", "DONE"), ("L2 R2", other), ("Y", hide), ("X", "OPTIONS")]
+            vec![("B", "DONE"), ("L2 R2", other), ("Y", hide), ("X", "OPTIONS"), ("A", "MOVE")]
         } else if rack == NEW_TILE {
             vec![("B", "BACK"), ("L2 R2", other), ("A", "CREATE")]
         } else if special {
@@ -1223,8 +1266,11 @@ impl Engine {
         let pill_text = if light { [1.0, 1.0, 1.0] } else { [0.11, 0.11, 0.125] };
         let editing = self.shelves_grid.edit.is_some();
         let time = self.born.elapsed().as_millis() as u64;
-        let moving_rack = self.shelves_grid.moving.as_ref().and_then(|(_, _, id)|
-            self.organization.collections.iter().find(|c| &c.id == id)).map(|c| COLLECTION_BASE + c.slot);
+        let moving_rack = self.shelves_grid.moving.as_ref().and_then(|(_, _, id, systems)| if *systems {
+            system_rack(id)
+        } else {
+            self.organization.collections.iter().find(|c| &c.id == id).map(|c| COLLECTION_BASE + c.slot)
+        });
         for (index, &id) in order.iter().enumerate() {
             let [mut x, mut y, w, h] = layout.cells[index];
             match layout.scroll {
@@ -1244,7 +1290,9 @@ impl Engine {
             // carts swaying (beta17).
             let alpha = if editing && self.hidden_tile(id) { alpha * 0.38 } else { alpha };
             if moving_rack == Some(id) { y -= 8.0; }
-            let sway = if editing { crate::collection_editing::soft_jiggle(time, index as f32 * 0.21).to_radians() } else { 0.0 };
+            // Recents and Favorites never move: they keep still.
+            let fixed = id == RECENTS_RACK || id == FAVORITES_RACK;
+            let sway = if editing && !fixed { crate::collection_editing::soft_jiggle(time, index as f32 * 0.21).to_radians() } else { 0.0 };
             let chosen = index == selected;
             let special = id == RECENTS_RACK || id == FAVORITES_RACK;
             let a = alpha * if chosen { 1.0 } else { 0.86 };
@@ -1577,11 +1625,28 @@ mod tests {
         let gba=Platform::ALL.iter().position(|p|*p==Platform::Gba).unwrap();
         let gb=Platform::ALL.iter().position(|p|*p==Platform::Gb).unwrap();
         let present=|r| [gba,gb,RECENTS_RACK,FAVORITES_RACK,VIDEO_RACK].contains(&r);
-        let order=shelf_order(present,true);
+        let order=shelf_order(present,true,&default_systems());
         assert_eq!(&order[..2], &[RECENTS_RACK,FAVORITES_RACK]);
         assert_eq!(order[order.iter().position(|&r|r==gba).unwrap()+1],VIDEO_RACK);
-        assert!(!shelf_order(present,false).contains(&RECENTS_RACK));
-        assert!(shelf_order(|_|false,true).is_empty());
+        assert!(!shelf_order(present,false,&default_systems()).contains(&RECENTS_RACK));
+        assert!(shelf_order(|_|false,true,&default_systems()).is_empty());
+        // The player's order: GB before GBA, the specials still first, GBA
+        // Video still after the GBA.
+        let mut systems=default_systems();
+        systems.retain(|&r|r!=gb);
+        systems.insert(0,gb);
+        let order=shelf_order(present,true,&systems);
+        assert_eq!(&order[..4], &[RECENTS_RACK,FAVORITES_RACK,gb,gba]);
+        assert_eq!(order[4],VIDEO_RACK);
+    }
+
+    #[test]
+    fn a_new_system_order_keeps_the_others_in_place() {
+        let shown=vec!["gba".to_owned(),"gb".to_owned()];
+        let all=crate::organizer::reorder_systems(&[],&shown);
+        assert_eq!(all.len(),Platform::ALL.len());
+        let at=|k:&str|all.iter().position(|x|x==k).unwrap();
+        assert!(at("gba")<at("gb"));
     }
     #[test]
     fn the_page_under_the_finger_chooses_its_column() {

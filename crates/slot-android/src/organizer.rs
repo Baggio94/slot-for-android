@@ -37,6 +37,10 @@ pub struct Data {
     pub hidden_games: BTreeSet<String>,
     pub hidden_systems: BTreeSet<String>,
     pub hidden_collections: BTreeSet<String>,
+    /// The systems' order on Shelves and the carousel, set on Shelves
+    /// (beta17.1); kept with the hidden systems. Empty: slot.'s own order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub system_order: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +80,7 @@ fn effective(shared: &Data, local: &Data, scopes: &Scopes) -> Data {
         hidden_games: if scopes.hidden_games { shared.hidden_games.clone() } else { local.hidden_games.clone() },
         hidden_systems: if scopes.hidden_systems { shared.hidden_systems.clone() } else { local.hidden_systems.clone() },
         hidden_collections: if scopes.hidden_collections { shared.hidden_collections.clone() } else { local.hidden_collections.clone() },
+        system_order: if scopes.hidden_systems { shared.system_order.clone() } else { local.system_order.clone() },
     };
     let mut ids = HashSet::new();
     let mut slots = HashSet::new();
@@ -228,6 +233,21 @@ impl Collection {
     }
 }
 
+/// Every system, saved order first then slot.'s own, with `shown` put in
+/// its new order on the places they held.
+pub fn reorder_systems(saved: &[String], shown: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut all: Vec<String> = saved.iter().filter(|k| Platform::parse(k).is_some())
+        .chain(Platform::ALL.iter().map(|p| p.dir_name().to_ascii_lowercase()).collect::<Vec<_>>().iter())
+        .filter(|k| seen.insert((*k).clone())).cloned().collect();
+    let wanted: HashSet<&str> = shown.iter().map(String::as_str).collect();
+    let mut next = shown.iter().filter(|k| seen.contains(*k));
+    for key in &mut all {
+        if wanted.contains(key.as_str()) { if let Some(new) = next.next() { *key = new.clone(); } }
+    }
+    all
+}
+
 fn mutate(shared: &mut Data, local: &mut Data, scopes: &mut Scopes, cmd: &Value) -> io::Result<()> {
     let action = field(cmd, "action")?;
     let enabled = cmd.get("enabled").and_then(Value::as_bool).unwrap_or(true);
@@ -249,6 +269,15 @@ fn mutate(shared: &mut Data, local: &mut Data, scopes: &mut Scopes, cmd: &Value)
             let platform = Platform::parse(key).ok_or_else(|| io::Error::other("Unknown system"))?;
             let data = if scopes.hidden_systems { shared } else { local };
             set(&mut data.hidden_systems, &platform.dir_name().to_ascii_lowercase(), enabled);
+        }
+        // The systems shown, in their new order; the others keep their
+        // places around them (beta17.1).
+        "order_systems" => {
+            let shown: Vec<String> = game_keys(cmd, true)?.iter()
+                .map(|key| Platform::parse(key).map(|p| p.dir_name().to_ascii_lowercase()))
+                .collect::<Option<_>>().ok_or_else(|| io::Error::other("Unknown system"))?;
+            let data = if scopes.hidden_systems { shared } else { local };
+            data.system_order = reorder_systems(&data.system_order, &shown);
         }
         "hide_collection" => {
             let id = field(cmd, "id")?;
