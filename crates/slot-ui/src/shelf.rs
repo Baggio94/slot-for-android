@@ -785,6 +785,13 @@ impl Shelf {
         false
     }
 
+    /// Glides `by` carts along, as a press would (beta20: the middle of a
+    /// dropped group comes to the centre).
+    pub fn glide(&mut self, by: i32) {
+        self.release_hold();
+        self.step(by);
+    }
+
     fn step(&mut self, by: i32) {
         let n = self.carts.len();
         if n < 2 {
@@ -1233,7 +1240,10 @@ impl Shelf {
             let scale = fit() * shrink(offset);
             let alpha = (1.0 + (SIDE_ALPHA - 1.0) * t) * (1.0 - recede);
             let (cw, ch) = shelf_box_for(cart);
-            let fanned = if follower { 1.0 - 0.05 * real_slot as f32 } else { 1.0 };
+            // Followers fan on both sides of the middle one, one to the
+            // right, one to the left, and so on (beta20, as slot. original).
+            let (side, rank) = if follower { (if real_slot % 2 == 1 { 1.0 } else { -1.0 }, ((real_slot + 1) / 2) as f32) } else { (0.0, 0.0) };
+            let fanned = if follower { 1.0 - 0.05 * rank } else { 1.0 };
             let (w, h) = (cw * scale * fanned, ch * scale * fanned);
             let away = offset.signum() * (1.0 + offset.abs());
             let centre = if shift > 0.0 {
@@ -1241,7 +1251,7 @@ impl Shelf {
                 here + (next - here) * shift
             } else { self.centre(slot) };
             let mut x = centre - w / 2.0 + away * PART * recede
-                + if follower { real_slot as f32 * w * 0.16 } else { 0.0 }
+                + if follower { side * rank * w * 0.16 } else { 0.0 }
                 + if slot != 0 { around } else { 0.0 };
             if let Some([left, right]) = clear {
                 if offset < 0.0 {
@@ -1270,7 +1280,7 @@ impl Shelf {
             let (turn, neighbor) = editing.unwrap_or((0.0,1.0));
             let turn = turns.iter().find(|(index,_)|*index==i).map(|(_,turn)|*turn)
                 .unwrap_or(if slot==0{turn}else{0.0})
-                + if follower { 0.11 * real_slot as f32 } else { 0.0 };
+                + if follower { side * 0.11 * rank } else { 0.0 };
             let dim = if slot == 0 { dim } else { dim * neighbor };
             let centre = (x+w/2.0,y+h/2.0);
             let cart_draw_start = out.len();

@@ -374,6 +374,9 @@ impl Engine {
                             return true;
                         }
                         96=>{
+                            // The group's middle cart comes to the centre,
+                            // the others around it (beta20).
+                            if picked.len()>2 {self.shelves[rack].glide(((picked.len()-1)/2) as i32);}
                             let order=crate::collection_editing::move_group(&keys,&picked,to);
                             if order!=keys {
                                 self.open_organizer(json!({"page":"native_edit","notice":"Custom order saved",
