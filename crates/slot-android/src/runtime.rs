@@ -6312,6 +6312,19 @@ impl Engine {
         }
     }
 
+    /// Labels came from the slot. folder (beta19): every cart with a face
+    /// drawn again over it by the raster workers, the on-screen ones first.
+    pub(super) fn redraw_faces(&mut self) {
+        for (sid, shelf) in self.shelves.iter().enumerate() {
+            for index in 0..shelf.carts.len() {
+                if shelf.face(index).is_some() && !self.relabelled.contains(&(sid, index)) {
+                    self.cart_render.invalidate((sid, index));
+                    self.relabelled.push((sid, index));
+                }
+            }
+        }
+    }
+
     fn reload_cart_label(&mut self, uri: &str) {
         for (sid, shelf) in self.shelves.iter().enumerate() {
             for (index, cart) in shelf.carts.iter().enumerate() {
@@ -8324,8 +8337,8 @@ impl Engine {
     /// Library): the shelves take it in place, every unchanged cart keeping
     /// its face, so no shelf has to be drawn again (Siham 2026-11-10: L1/R1
     /// froze after RomM downloads). The very same carts sent again: nothing
-    /// to do (true). False when the same ROMs come with other titles or
-    /// shells: the caller then builds everything again.
+    /// to do (true). The same ROMs with other titles or shells are taken
+    /// in place as well, each changed cart drawn again (beta19).
     pub(super) fn update_library(&mut self, version: u64, library: Option<&[RomEntry]>) -> bool {
         let organization = crate::organizer::load(Self::recents_root().as_deref());
         self.library_has_games = library.is_some_and(|entries| !entries.is_empty());
@@ -8347,8 +8360,7 @@ impl Engine {
         if before == after {
             // The very same carts (a library sent again): nothing to do. A
             // rebuild threw every face away for nothing, 5 s on an empty
-            // shelf (2.4.1-beta15 log). Other changes (titles, shells) still
-            // rebuild, as before.
+            // shelf (2.4.1-beta15 log).
             let racks = (0..Platform::ALL.len()).chain(std::iter::once(VIDEO_RACK));
             let same = racks.zip(systems.iter().chain(std::iter::once(&video)))
                 .all(|(rack, carts)| self.shelves[rack].carts == *carts);
@@ -8357,8 +8369,11 @@ impl Engine {
                 self.rebuild_collections(organization);
                 self.library_version = version;
                 self.has_library |= library.is_some();
+                return true;
             }
-            return same;
+            // Other titles, labels or shells: taken in place below too, each
+            // changed cart drawn again over its old face. A whole rebuild
+            // here blanked every shelf a moment (the flash, beta19).
         }
         let racks = (0..Platform::ALL.len()).chain(std::iter::once(VIDEO_RACK));
         for (rack, carts) in racks.zip(systems.into_iter().chain(std::iter::once(video))) {
@@ -8616,6 +8631,19 @@ impl Engine {
                     material.key=(usize::MAX,usize::MAX);
                 }
             }
+        }
+        // A redraw still to come follows its cart to its new place.
+        self.relabelled.retain_mut(|(shelf, index)| *shelf != rack || moved.get(&*index)
+            .copied().map(|new| *index = new).is_some());
+        // Carts changed in the same plastic (another title, label, code)
+        // keep their old faces and are drawn again over them, as an arrived
+        // label is: no blank cart, no flash (beta19).
+        let Some(shelf) = self.shelves.get_mut(rack) else { return };
+        for index in shelf.take_restyled() {
+            if self.clear_material.is_some_and(|m| m.key == (rack, index)) {
+                if let Some(material) = self.clear_material.as_mut() { material.key = (usize::MAX, usize::MAX); }
+            }
+            if !self.relabelled.contains(&(rack, index)) { self.relabelled.push((rack, index)); }
         }
     }
     /// Interface > 3.0 Test Shelf turned on or off (3.0.0-cartes1).
@@ -13390,8 +13418,8 @@ mod library_update_tests {
     }
 
     #[test]
-    fn new_roms_join_the_shelves_in_place_and_the_same_roms_rebuild() {
-        // The same ROMs with another title: everything is built again.
+    fn new_roms_and_new_titles_join_the_shelves_in_place() {
+        // The same ROMs with another title: taken in place too (beta19).
         let renamed = |names: &[&str], title: &str| {
             let mut list = entries(names);
             list[0].title = title.into();
@@ -13411,8 +13439,10 @@ mod library_update_tests {
         assert!(engine.update_library(3, Some(&entries(&["CC", "BB", "AA"]))),
                 "the very same carts sent again: nothing to rebuild");
         assert_eq!(engine.library_version, 3);
-        assert!(!engine.update_library(4, Some(&renamed(&["CC", "BB", "AA"], "Other"))),
-                "the same ROMs with another title build everything again");
+        assert!(engine.update_library(4, Some(&renamed(&["CC", "BB", "AA"], "Other"))),
+                "the same ROMs with another title are taken in place, no rebuild");
+        assert_eq!(engine.library_version, 4);
+        assert!(engine.shelves[gba].carts.iter().any(|c| c.title == "Other"));
     }
 }
 

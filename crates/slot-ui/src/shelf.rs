@@ -159,6 +159,10 @@ pub struct Shelf {
     /// The coasting speed a finger caught: a new fling the same way adds
     /// to it, so swipe after swipe goes faster.
     carried: f32,
+    /// Carts a library update changed (another title, label, code or
+    /// colour) in the same plastic: their old face stays on screen until
+    /// the new one is drawn, instead of a blank cart (no flash, beta19).
+    restyled: Vec<usize>,
 }
 
 /// Seconds the carts on the right take to close a deleted cart's gap.
@@ -168,6 +172,7 @@ impl Shelf {
     pub fn new(carts: Vec<Cart>) -> Self {
         Shelf {
             starred: vec![false; carts.len()],
+            restyled: Vec::new(),
             star: None,
             star_pulse:None,
             arrivals:None,
@@ -266,7 +271,8 @@ impl Shelf {
     }
 
     /// A library update: the carts at their new places. A cart keeps its
-    /// face only when it is unchanged (same ROM, title, code, shell...);
+    /// face when it is unchanged (same ROM, title, code, shell...), or
+    /// changed in the same plastic ([take_restyled]: drawn again over it);
     /// the moves returned are those kept faces' old and new places.
     pub fn update_carts(&mut self, carts: Vec<Cart>) -> Vec<(usize, usize)> {
         self.update_carts_impl(carts,false)
@@ -329,12 +335,26 @@ impl Shelf {
                     started: None, focus: self.index, motions });
             }
         }
+        self.restyled.clear();
+        let restyled = &mut self.restyled;
+        let (faces, casts, carts) = (&mut self.faces, &mut self.cast_shadows, &self.carts);
         moves.into_iter().filter(|&(old, new)| {
-            let same = before.get(old) == self.carts.get(new);
-            if !same { self.faces[new] = None; self.cast_shadows[new] = [None; 2]; }
-            same
+            let (was, is) = (before.get(old), carts.get(new));
+            if was == is { return true; }
+            // The same plastic: its old face is kept, to be drawn again.
+            if was.map(body_of) == is.map(body_of) && faces[new].is_some() {
+                restyled.push(new);
+                return true;
+            }
+            faces[new] = None;
+            casts[new] = [None; 2];
+            false
         }).collect()
     }
+
+    /// The carts the last update changed whose old faces it kept: the
+    /// caller draws each again over its old face.
+    pub fn take_restyled(&mut self) -> Vec<usize> { std::mem::take(&mut self.restyled) }
 
     pub fn select(&mut self, i: usize) {
         self.index = i;
@@ -1507,7 +1527,7 @@ mod home_fit_tests {
     }
 
     #[test]
-    fn a_library_update_keeps_the_faces_of_unchanged_carts_only() {
+    fn a_library_update_keeps_every_face_and_redraws_the_changed_carts() {
         let cart = |stem: &str, code: &str| Cart { platform: slot_store::Platform::Gba,
             stem: stem.into(), rom: format!("/r/{stem}.gba").into(), label: None,
             title: stem.into(), code: code.into(), shell: None, battery: false };
@@ -1516,8 +1536,12 @@ mod home_fit_tests {
         shelf.select(2);
         let moves = shelf.update_carts(vec![cart("0", "ZZZE"), cart("a", "AAAE"),
             cart("b", "BBBJ"), cart("c", "CCCE")]);
-        assert_eq!(moves, vec![(0, 1), (2, 3)]);
-        assert_eq!(shelf.faces, vec![None, Some(TexId::from_raw(1)), None, Some(TexId::from_raw(3))]);
+        assert_eq!(moves, vec![(0, 1), (1, 2), (2, 3)]);
+        // b changed (another code) in the same plastic: its old face stays
+        // until it is drawn again, no blank cart (beta19).
+        assert_eq!(shelf.faces, vec![None, Some(TexId::from_raw(1)), Some(TexId::from_raw(2)), Some(TexId::from_raw(3))]);
+        assert_eq!(shelf.take_restyled(), vec![2]);
+        assert!(shelf.take_restyled().is_empty());
         assert_eq!(shelf.index, 3, "the selected cart stays selected");
     }
 }

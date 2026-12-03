@@ -196,6 +196,10 @@ internal object FolderSync {
     }
 
     private val LAUNCH_ONLY = listOf("Saves/", "States/", "Cheats/", "CustomCheats/", "GameEmulation/")
+    /** Files the shelves take in place, without a rebuild (beta19). */
+    private val LABEL_DIRS = listOf("Labels/", "ArtNames/", "ArtworkHistory/", "home-real-labels/")
+    private val SHELF_FILES = setOf("library-organizer.json", "library-organizer-local.json",
+        "konkr-favorites.json", "konkr-recents.json")
 
     /** How the first copy into a folder decides. */
     enum class Start {
@@ -235,6 +239,12 @@ internal object FolderSync {
         val changedShelf: Boolean get() = (pulled + deletedHere).any { path ->
             LAUNCH_ONLY.none { path.startsWith(it) }
         }
+        /** Only labels, favourites, recents or collections came: the
+         *  shelves take them in place, every face kept (no flash, beta19). */
+        val shelfOnly: Boolean get() = (pulled + deletedHere)
+            .filter { path -> LAUNCH_ONLY.none { path.startsWith(it) } }
+            .all { path -> LABEL_DIRS.any { path.startsWith(it) } || path.substringAfterLast('/') in SHELF_FILES }
+        val labelsChanged: Boolean get() = (pulled + deletedHere).any { path -> LABEL_DIRS.any { path.startsWith(it) } }
     }
 
     /** A game's own files (save, states, settings, cheats), asked for first

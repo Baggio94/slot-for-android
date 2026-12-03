@@ -830,7 +830,11 @@ internal class SlotFolder(private val activity: MainActivity) {
                 if (!pull && announce) confirmAfterSync.set(true)
                 if (pull && (scope == FolderSync.Scope.ALL || scope == FolderSync.Scope.REST)) confirmNextPull = false
             }
-            if (report.changedShelf) ui { whenFree { if (activity.nativeCanRefreshLibrary()) activity.nativeReloadAll() } }
+            if (report.changedShelf) ui { whenFree {
+                if (activity.nativeCanRefreshLibrary()) {
+                    if (report.shelfOnly) activity.nativeRefreshShelf(report.labelsChanged) else activity.nativeReloadAll()
+                }
+            } }
             SlotLog.i(TAG, "Slot folder (${scope.name}): ${report.toFolder} out, ${report.toPrivate} in, " +
                 "${report.conflicts} conflicts, ${report.removed} removed, " +
                 "${report.deletedHere.size} deleted here, ${report.gone.size} held back" +

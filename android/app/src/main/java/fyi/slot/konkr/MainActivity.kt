@@ -150,6 +150,9 @@ class MainActivity : Activity() {
     external fun nativeFrameWatchFlush()
     external fun nativeJournal(): String
     external fun nativeReloadAll()
+    /** Only labels, favourites, recents or collections came from the slot.
+     *  folder: the shelves take them in place, no rebuild (beta19). */
+    external fun nativeRefreshShelf(labels: Boolean)
     external fun nativeSetRommSync(state: Int)
     external fun nativeSetRaPage(json: String)
     /** The RetroAchievements popup, drawn by slot. in the frame (beta16). */

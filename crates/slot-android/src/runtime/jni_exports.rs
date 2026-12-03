@@ -251,9 +251,12 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeDrawFrame(
         let reload = safe && current.is_some() && RELOAD_ALL.swap(false, Ordering::AcqRel);
         // The edit mode on or off: the same library, its hidden games kept or not.
         let reshelve = safe && current.is_some() && RESHELVE.swap(false, Ordering::AcqRel);
+        // The slot. folder brought only labels, favourites, recents or
+        // collections: the shelves take them in place (no flash, beta19).
+        let refresh = if safe && current.is_some() { REFRESH_SHELF.swap(0, Ordering::AcqRel) } else { 0 };
         let updated = {
             let state = LIBRARY.lock().unwrap_or_else(|err| err.into_inner());
-            if safe && current.is_some_and(|version| version != state.version || reload || reshelve) {
+            if safe && current.is_some_and(|version| version != state.version || reload || reshelve || refresh != 0) {
                 Some((state.version, state.entries.clone()))
             } else {
                 None
@@ -287,6 +290,10 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeDrawFrame(
                 .is_some_and(|engine| (engine.has_library || engine.shelves.iter().any(|s| !s.carts.is_empty())
                         || snapshot.as_deref().is_some_and(|games| games.is_empty()))
                     && engine.update_library(version, snapshot.as_deref()));
+            // Labels came in: each face on hand drawn again over the old one.
+            if in_place && refresh == 2 {
+                if let Some(engine) = holder.borrow_mut().as_mut() { engine.redraw_faces(); }
+            }
             if !in_place {
                 // The page open stays open across a rebuild, Library's own
                 // pages (slot. Folder…) included, with its message and the RA
@@ -1535,6 +1542,17 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeReloadAll(
     _env: *mut c_void, _this: *mut c_void,
 ) {
     RELOAD_ALL.store(true, Ordering::Release);
+}
+
+/// Only labels (2) or favourites, recents and collections (1) changed on
+/// disk: the shelves take them in place, every face kept until drawn again.
+static REFRESH_SHELF: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeRefreshShelf(
+    _env: *mut c_void, _this: *mut c_void, labels: u8,
+) {
+    REFRESH_SHELF.fetch_max(if labels != 0 { 2 } else { 1 }, Ordering::AcqRel);
 }
 
 /// The bench's end (SlotBench): the shelf's frames since the last line.
