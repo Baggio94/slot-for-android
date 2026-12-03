@@ -12575,9 +12575,24 @@ mod hotkey_eject_tests {
         assert!(engine.custom_hotkey(103, false));
         assert!(engine.custom_hotkey(108, false));
         assert_eq!(engine.buttons & ButtonMask::START, 0);
-        // SELECT is only the game's button now.
+        // Y + SELECT, no hotkey: SELECT is only the game's button.
+        assert!(engine.controls.hotkeys.set_button(100));
         assert!(engine.custom_hotkey(109, true));
         assert_ne!(engine.buttons & ButtonMask::SELECT, 0);
+    }
+
+    #[test]
+    fn start_select_saves_and_ejects_when_start_is_the_hotkey_button() {
+        // #158: Save and Eject on START + SELECT (its default then).
+        let _surface = slot_gfx::TestEgl::new();
+        let mut engine = Engine::new(0, None).unwrap();
+        engine.overlay = ShelfOverlay::None;
+        assert!(engine.controls.hotkeys.set_button(108));
+        assert!(engine.custom_hotkey(108, true));
+        assert!(engine.custom_hotkey(109, true), "SELECT is the hotkey's, not the game's");
+        assert_eq!(engine.buttons & (ButtonMask::SELECT | ButtonMask::START), 0);
+        // Save and Eject ran: Input::Exit lets go of the hotkey's keys (#139).
+        assert!(!engine.hk_mod_down && engine.hk_releases.is_empty());
     }
 }
 

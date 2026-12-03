@@ -1130,7 +1130,7 @@ impl Hotkeys {
     /// The hotkey of an action that can be changed, if it has one now.
     pub fn combo(&self, action: Action) -> Option<Combo> {
         if action.fixed() { return self.fixed_combos(action).first().copied(); }
-        let combo = self.binds.get(&action).copied().unwrap_or(action.default_combo())?;
+        let combo = self.binds.get(&action).copied().unwrap_or(self.default_combo(action))?;
         let usable = combo.key != self.hotkey_button()
             && (combo.modifier || (spare_key(combo.key) && self.fixed_alone(combo.key).is_none()));
         usable.then_some(combo)
@@ -1180,8 +1180,20 @@ impl Hotkeys {
         if !action.fixed() { self.put(action, None); }
     }
 
+    /// An action's default with this Hotkey Button (#158): the one whose
+    /// key the Hotkey Button took gets SELECT, free now, in its place
+    /// (START as the Hotkey Button: Save and Eject is START + SELECT).
+    fn default_combo(&self, action: Action) -> Option<Combo> {
+        let button = self.hotkey_button();
+        action.default_combo().map(|c| match c {
+            Combo { modifier: true, key } if button != 109 && key == button =>
+                Combo { modifier: true, key: 109 },
+            c => c,
+        })
+    }
+
     fn put(&mut self, action: Action, combo: Option<Combo>) {
-        if combo == action.default_combo() { self.binds.remove(&action); }
+        if combo == self.default_combo(action) { self.binds.remove(&action); }
         else { self.binds.insert(action, combo); }
     }
 
@@ -1888,13 +1900,15 @@ mod tests {
         assert!(!hk.is_default());
         assert_eq!(hk.label(Action::GameMenu), "START + X");
         assert_eq!(hk.action_for(true, 99, false), Some(Action::GameMenu));
-        assert_eq!(hk.label(Action::SaveEject), "None", "START + START is no hotkey");
+        // START's own hotkey takes SELECT, free now.
+        assert_eq!(hk.label(Action::SaveEject), "START + SELECT");
+        assert_eq!(hk.action_for(true, 109, false), Some(Action::SaveEject));
         assert!(hk.set_button(100), "Y");
         assert_eq!(hk.label(Action::SaveEject), "Y + START");
-        assert_eq!(hk.label(Action::Screen), "None", "Y + Y is no hotkey");
+        assert_eq!(hk.label(Action::Screen), "Y + SELECT");
         assert!(hk.set_button(102), "L1");
         assert_eq!(hk.label(Action::SaveState), "L1 + R1");
-        assert_eq!(hk.label(Action::LoadState), "None");
+        assert_eq!(hk.label(Action::LoadState), "L1 + SELECT");
         for key in [19, 20, 21, 22, 96, 104, 105, MODE, 0, 42] {
             assert!(!hk.set_button(key), "{key} can't be the Hotkey Button");
             assert_eq!(hk.hotkey_button(), 102);
@@ -1902,6 +1916,22 @@ mod tests {
         // Left / Right go back to the presets from a mapped button.
         hk.cycle_button(true);
         assert_eq!(hk.hotkey_button(), 106);
+    }
+
+    #[test]
+    fn a_hotkey_mapped_to_select_with_another_hotkey_button_is_kept() {
+        let mut hk = Hotkeys::default();
+        assert!(hk.set_button(108));
+        hk.clear(Action::SaveEject);
+        assert_eq!(hk.label(Action::SaveEject), "None");
+        // Recorded again as START + SELECT: the default, so no bind is kept.
+        assert_eq!(hk.set(Action::SaveEject, Combo { modifier: true, key: 109 }), Ok(None));
+        assert_eq!(hk.label(Action::SaveEject), "START + SELECT");
+        assert!(!hk.binds.contains_key(&Action::SaveEject));
+        // Back to SELECT: Save and Eject is SELECT + START again.
+        assert!(hk.set_button(109));
+        assert_eq!(hk.label(Action::SaveEject), "SELECT + START");
+        assert!(hk.is_default());
     }
 
     #[test]

@@ -258,8 +258,6 @@ impl Engine {
             self.hk_forwarded = false;
             return true;
         }
-        // Another Hotkey Button: SELECT is only the game's button.
-        if code == 109 { self.slot_bit(ButtonMask::SELECT, true); return true; }
         let boktai = self.game.as_ref().is_some_and(GameSession::dial);
         let action = self.controls.hotkeys.action_for(self.hk_mod_down, code, boktai)
             // A+B+START+SELECT is the Game Boy soft reset: leave it to the game.
@@ -279,6 +277,9 @@ impl Engine {
             self.hk_forwarded = true;
             if button == 109 { self.buttons |= ButtonMask::SELECT; } else { self.slot_bit(mask, true); }
         }
+        // Another Hotkey Button: SELECT that is no hotkey's (START + SELECT
+        // can be one, #158) is only the game's button.
+        if code == 109 { self.slot_bit(ButtonMask::SELECT, true); return true; }
         // L2, R2, L3 and R3 are slot.'s keys, never a game's.
         matches!(code, 104..=107)
     }
