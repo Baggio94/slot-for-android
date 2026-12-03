@@ -554,7 +554,9 @@ impl Engine {
         match mode {
             EditMode::Select{action:Some(_),..}=>{
                 out.push(Draw::Rect{x:0.0,y:0.0,w,h,colour:menu_style::menu_ground()});
-                self.draw_selection_fan(w/2.0,h*0.39,w*0.68,h*0.48,t,t,out);
+                // Between the title and the action, a clear margin to each,
+                // tall carts (NES) included with their tilt (beta17).
+                self.draw_selection_fan(w/2.0,h*0.404,w*0.68,h*0.38,t,t,out);
                 if let Some((_,face))=&f.action_face {draw_text(out,*face,h*0.70,t);}
             }
             EditMode::Confirm{started,accepted,rack,back,..}=>{
@@ -571,7 +573,7 @@ impl Engine {
                         out.push(Draw::Turned{x,y,w:cw,h:ch,tex:*tex,alpha:1.0-exit,turn:side*0.17});
                     }
                 }else if back.is_some() && !self.collection_edit_fan.is_empty() {
-                    self.draw_selection_fan(w/2.0,h*(0.43-0.5*exit),w*0.68,h*0.45,t*(1.0-exit),t,out);
+                    self.draw_selection_fan(w/2.0,h*(0.43-0.5*exit),w*0.68,h*0.40,t*(1.0-exit),t,out);
                 }else{
                     self.shelves[self.active].draw_selected_centred(w/2.0,h*(0.43-0.5*exit),w*0.48,h*0.39,t,1.0-exit,out);
                 }

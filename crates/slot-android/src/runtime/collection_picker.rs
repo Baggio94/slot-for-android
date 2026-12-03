@@ -166,12 +166,14 @@ impl Engine {
         // Real source face and V6.5 shadow travel from their carousel pose.
         let accepted=p.accepted.map_or(0.0,|at|ease(at.elapsed().as_secs_f32()/0.36));
         let target_x=cells(p.choices.len(),p.at,w).into_iter().find(|(i,_)|*i==p.at).map(|(_,x)|x).unwrap_or(w/2.0);
+        // The cart as far from the title as from the row of collections
+        // under it (beta17: it nearly touched the title).
         if p.multi {
-            self.draw_selection_fan(w/2.0+(target_x-w/2.0)*accepted,h*(0.265+0.38*accepted),
-                w*0.52*(1.0-0.65*accepted),h*0.28*(1.0-0.65*accepted),t*(1.0-accepted),t,out);
+            self.draw_selection_fan(w/2.0+(target_x-w/2.0)*accepted,h*(0.29+0.355*accepted),
+                w*0.52*(1.0-0.65*accepted),h*0.26*(1.0-0.65*accepted),t*(1.0-accepted),t,out);
         } else {
-            shelf.draw_selected_centred(w/2.0+(target_x-w/2.0)*accepted,h*(0.265+0.38*accepted),
-                w*0.34*(1.0-0.65*accepted),h*0.31*(1.0-0.65*accepted),t,1.0-accepted,out);
+            shelf.draw_selected_centred(w/2.0+(target_x-w/2.0)*accepted,h*(0.29+0.355*accepted),
+                w*0.34*(1.0-0.65*accepted),h*0.29*(1.0-0.65*accepted),t,1.0-accepted,out);
         }
         let pitch=(w/(p.choices.len().min(3) as f32+0.35)).min(200.0);
         let motion=if p.choices.len()>3 {
