@@ -208,20 +208,20 @@ impl Engine {
             if first!=from {self.shelves[rack].select(first);}
         }
         self.shelves[rack].release_hold();
-        self.live_order(rack,&keys,&picked,&original,initial_gap);
+        self.live_order(rack,&keys,&picked,&original,initial_gap,true);
         self.collection_edit_started=Instant::now();
         self.collection_edit=Some(EditMode::MoveGame{rack,id,keys,picked,original,from,initial_gap,to:initial_gap,started:Instant::now()});
     }
     /// The shelf in the order with the moved games at `gap`, at once and
     /// animated, the first moved game kept in the middle.
-    fn live_order(&mut self,rack:usize,keys:&[String],picked:&[String],original:&[slot_store::Cart],gap:usize) {
+    fn live_order(&mut self,rack:usize,keys:&[String],picked:&[String],original:&[slot_store::Cart],gap:usize,animated:bool) {
         let order=crate::collection_editing::move_group(keys,picked,gap);
         let by_key:std::collections::HashMap<&String,&slot_store::Cart>=keys.iter().zip(original.iter()).collect();
         let carts:Vec<slot_store::Cart>=order.iter().filter_map(|k|by_key.get(k).map(|c|(*c).clone())).collect();
         if carts.len()!=original.len() || self.shelves[rack].carts==carts {return;}
         let first=order.iter().position(|k|picked.contains(k)).unwrap_or(0);
         self.cart_render.invalidate_shelf(rack);
-        let moves=self.shelves[rack].update_carts_animated(carts);
+        let moves=if animated {self.shelves[rack].update_carts_animated(carts)} else {self.shelves[rack].update_carts(carts)};
         self.rekey_rack_visuals(rack,&moves);
         if self.shelves[rack].index!=first {self.shelves[rack].select(first);}
     }
@@ -347,7 +347,7 @@ impl Engine {
                             let next=if code==21{to.saturating_sub(1)}else{(to+1).min(room)};
                             if next!=to {
                                 to=next;
-                                self.live_order(rack,&keys,&picked,&original,to);
+                                self.live_order(rack,&keys,&picked,&original,to,true);
                             }
                         }
                         97|110=>{
@@ -376,12 +376,12 @@ impl Engine {
         }
         true
     }
-    pub(super) fn collection_edit_touch(&mut self,action:u8,x:f32,y:f32)->bool {
+    pub(super) fn collection_edit_touch(&mut self,action:u8,x:f32,y:f32,ms:i64)->bool {
         let Some(mode)=&self.collection_edit else{return false;};
         if !self.settings.touchscreen{return true;}
         // The edit mode on the carousel, all by finger (beta17.1).
         if matches!(mode,EditMode::Select{action:None,..}|EditMode::MoveGame{..}) {
-            self.live_edit_touch(action,x*out_w() as f32,y*OUT_H as f32);
+            self.live_edit_touch(action,x*out_w() as f32,y*OUT_H as f32,ms);
             return true;
         }
         if action!=2{return true;}
@@ -404,36 +404,102 @@ impl Engine {
         self.collection_edit_key(key,false);
         true
     }
-    /// A finger in the edit mode: sliding scrolls the carousel (or, moving,
-    /// takes the moved games along); a tap marks the cart under it (or,
-    /// moving, puts them there; on them, drops them); the buttons answer
-    /// where they are drawn.
-    fn live_edit_touch(&mut self,action:u8,x:f32,y:f32) {
+    /// A finger in the edit mode, as smooth as on the carousel (beta18):
+    /// sliding carries the carts under it and lets them run on; moving,
+    /// the carts around the moved ones slide under the finger and make way
+    /// as it passes half a place. A tap marks the cart under it (or, moving,
+    /// puts them there; on them, drops them); the buttons answer where
+    /// they are drawn.
+    fn live_edit_touch(&mut self,action:u8,x:f32,y:f32,ms:i64) {
+        let rack=self.active;
+        let moving=matches!(self.collection_edit,Some(EditMode::MoveGame{..}));
         match action {
-            0=>self.edit_touch=Some((x,y,x,false)),
+            0=>{
+                let caught=!moving && self.shelves[rack].is_scrolling();
+                if !moving {self.shelves[rack].grab();}
+                self.settle_edit_move();
+                let mut samples=std::collections::VecDeque::with_capacity(16);
+                samples.push_back((ms,x));
+                self.edit_touch=Some(EditTouch{start:(x,y),last_x:x,dragging:false,caught,samples});
+            }
             1=>{
-                let Some((sx,sy,mut anchor,mut dragging))=self.edit_touch else{return};
-                if !dragging && (x-sx).abs()>14.0 {dragging=true;}
-                if dragging {
-                    let step=self.shelves[self.active].slot_spacing().max(40.0);
-                    let moving=matches!(self.collection_edit,Some(EditMode::MoveGame{..}));
-                    while (x-anchor).abs()>=step {
-                        let left=x<anchor;
-                        // Scrolling, the carts follow the finger; moving,
-                        // the moved games do.
-                        let code=if moving {if left{21}else{22}} else if left {22} else {21};
-                        self.edit_step(code);
-                        anchor+=if left{-step}else{step};
-                    }
+                let Some(mut t)=self.edit_touch.take() else{return};
+                if t.samples.len()==16 {t.samples.pop_front();}
+                t.samples.push_back((ms,x));
+                if !t.dragging && (x-t.start.0).hypot(y-t.start.1)>14.0 && y<386.0-10.0 {
+                    t.dragging=true;
+                    // From where the finger set down: the carts stay under it.
+                    t.last_x=t.start.0;
                 }
-                self.edit_touch=Some((sx,sy,anchor,dragging));
+                if t.dragging {
+                    let dx=x-t.last_x;
+                    t.last_x=x;
+                    if moving {self.edit_move_drag(dx);}
+                    else {self.shelves[rack].drag_by(dx);}
+                    self.last_cart_navigation=Instant::now();
+                }
+                self.edit_touch=Some(t);
             }
             2=>{
-                let Some((_,_,_,dragging))=self.edit_touch.take() else{return};
-                if !dragging {self.live_edit_tap(x,y);}
+                let Some(t)=self.edit_touch.take() else{return};
+                if t.dragging {
+                    if moving {self.settle_edit_move();}
+                    else {
+                        self.shelves[rack].let_go(super::touch::speed_of(&t.samples,ms));
+                        self.last_cart_navigation=Instant::now();
+                    }
+                } else {
+                    if !moving {self.shelves[rack].let_go(0.0);}
+                    if !t.caught {self.live_edit_tap(t.start.0,t.start.1);}
+                }
             }
-            _=>self.edit_touch=None,
+            _=>{
+                self.edit_touch=None;
+                if moving {self.settle_edit_move();} else {self.shelves[rack].let_go(0.0);}
+            }
         }
+    }
+    /// Moving by finger: the carts around slide with it; past half a place
+    /// the moved games take the next one, at once (the slide hides it).
+    fn edit_move_drag(&mut self,dx:f32) {
+        let step=self.shelves[self.active].slot_spacing().max(40.0);
+        self.edit_move_dx-=dx;
+        loop {
+            if self.edit_move_dx<=-step/2.0 {
+                if self.edit_move_by(1) {self.edit_move_dx+=step;}
+                else {self.edit_move_dx=self.edit_move_dx.max(-step*0.3);break;}
+            } else if self.edit_move_dx>=step/2.0 {
+                if self.edit_move_by(-1) {self.edit_move_dx-=step;}
+                else {self.edit_move_dx=self.edit_move_dx.min(step*0.3);break;}
+            } else {break;}
+        }
+    }
+    fn edit_move_by(&mut self,by:i32)->bool {
+        let Some(EditMode::MoveGame{rack,keys,picked,original,to,..})=self.collection_edit.as_ref() else {return false};
+        let (rack,keys,picked,original,mut to)=(*rack,keys.clone(),picked.clone(),original.clone(),*to);
+        let room=keys.len()-picked.len();
+        let next=(to as i32+by).clamp(0,room as i32) as usize;
+        if next==to {return false;}
+        to=next;
+        self.live_order(rack,&keys,&picked,&original,to,false);
+        if let Some(EditMode::MoveGame{to:t,..})=self.collection_edit.as_mut() {*t=to;}
+        true
+    }
+    /// The carts around come back to their places, eased.
+    fn settle_edit_move(&mut self) {
+        if self.edit_move_dx!=0.0 {
+            self.edit_move_settle=Some((self.edit_move_dx,Instant::now()));
+            self.edit_move_dx=0.0;
+        }
+    }
+    /// How far the carts around the moved ones sit from their places now.
+    pub(super) fn edit_move_offset(&self)->f32 {
+        if !matches!(self.collection_edit,Some(EditMode::MoveGame{..})) {return 0.0;}
+        let settling=self.edit_move_settle.map_or(0.0,|(from,at)|{
+            let t=(at.elapsed().as_secs_f32()/0.18).min(1.0);
+            from*(1.0-t)*(1.0-t)
+        });
+        self.edit_move_dx+settling
     }
     fn edit_step(&mut self,code:i32) {
         self.collection_edit_key(code,true);
@@ -566,7 +632,12 @@ impl Engine {
         let shelf=&self.shelves[self.active];
         let time=self.born.elapsed().as_millis() as u64;
         match self.collection_edit.as_ref() {
-            Some(EditMode::Select{action:None,..})=>shelf.on_screen().into_iter()
+            // Nothing marked: every cart sways, lightly, to say it is the
+            // edit mode; once some are marked, only they sway (beta18).
+            Some(EditMode::Select{keys,action:None}) if keys.is_empty()=>shelf.on_screen().into_iter()
+                .map(|i|(i,0.5*crate::collection_editing::soft_jiggle(time,i as f32*0.17).to_radians())).collect(),
+            Some(EditMode::Select{keys,action:None})=>shelf.on_screen().into_iter().filter(|&i|shelf.carts.get(i).is_some_and(|cart|
+                    keys.contains(&crate::organizer::game_id(cart.platform,&cart.rom.to_string_lossy()))))
                 .map(|i|(i,crate::collection_editing::soft_jiggle(time,i as f32*0.17).to_radians())).collect(),
             Some(EditMode::MoveGame{picked,started,..})=>{
                 let held=crate::collection_editing::hold_jiggle(started.elapsed().as_millis() as u64+crate::collection_editing::JIGGLE_DELAY_MS+120);
@@ -699,4 +770,14 @@ mod tests {
         assert_eq!(move_order(&["a","b","c","d"],1,3),vec!["a","c","d","b"]);
         assert_eq!(move_order(&["a","b","c"],2,0),vec!["c","a","b"]);
     }
+}
+
+/// A finger in the edit mode.
+pub(super) struct EditTouch {
+    start:(f32,f32),
+    last_x:f32,
+    dragging:bool,
+    /// It stopped a running carousel: letting go is no tap.
+    caught:bool,
+    samples:std::collections::VecDeque<(i64,f32)>,
 }

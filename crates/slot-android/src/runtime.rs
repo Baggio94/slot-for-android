@@ -1768,7 +1768,13 @@ struct Engine {
     two_finger_lift: Option<Instant>,
     /// A finger in the edit mode: where it went down, the last step's
     /// place, whether it slides.
-    edit_touch: Option<(f32, f32, f32, bool)>,
+    edit_touch: Option<collection_session::EditTouch>,
+    /// Moving by finger: the carts around the moved ones, off their places;
+    /// and, once let go, from how far they come back and since when.
+    edit_move_dx: f32,
+    edit_move_settle: Option<(f32, Instant)>,
+    /// A finger down on Cart Studio: where and when.
+    studio_tap: Option<(f32, f32, i64)>,
     collection_edit_started:Instant,
     collection_edit_faces:Option<collection_session::EditFaces>,
     collection_picker_faces: Option<collection_picker::PickerFaces>,
@@ -2790,6 +2796,9 @@ impl Engine {
             last_swipe_hidden: None,
             two_finger_lift: None,
             edit_touch: None,
+            edit_move_dx: 0.0,
+            edit_move_settle: None,
+            studio_tap: None,
             collection_edit_started:Instant::now(),
             collection_edit_faces:None,
             collection_picker_faces: None,
@@ -5120,7 +5129,7 @@ impl Engine {
                 self.pad_key(device, code, pressed, stick),
             Input::Controllers(devices) => self.controllers_changed(devices),
             Input::Touch(action, x, y, ms) => {
-                if !self.collection_picker_touch(action,x,y) && !self.collection_edit_touch(action,x,y) {self.touch(action,x,y,ms);}
+                if !self.collection_picker_touch(action,x,y) && !self.collection_edit_touch(action,x,y,ms) {self.touch(action,x,y,ms);}
             },
             Input::Key(code, pressed) => {
                 // A Map or Detect waits for a controller's button (pad_key);
@@ -11962,6 +11971,7 @@ impl Engine {
         let edit_turns=self.collection_edit_turns();
         let (edit_raised,edit_ghosts)=(self.collection_edit_raised(),self.collection_edit_ghosts());
         let edit_fan=self.collection_edit_fan_count();
+        let edit_dx=self.edit_move_offset();
         let editing=self.collection_edit.is_some();
         let lifted = self.shelves[self.active].selected_rect().map(|(x, y, w, h)| self.lifted([x, y, w, h]));
         let mut studio_return = Vec::new();
@@ -12047,7 +12057,7 @@ impl Engine {
                 let grey = missing_mix;
                 if grey < 1.0 {
                     if editing && hidden.is_none() {
-                        shelf.draw_row_edit(&edit_turns,&edit_raised,&edit_ghosts,edit_fan,1.0,&mut commands);
+                        shelf.draw_row_edit(&edit_turns,&edit_raised,&edit_ghosts,edit_fan,edit_dx,1.0,&mut commands);
                     } else if let Some((turn,dim)) = edit_motion.filter(|_|hidden.is_none()) {
                         shelf.draw_row_editing(turn,dim,1.0,&mut commands);
                     } else { shelf.draw_row(hidden, shake, 0.0, 1.0, &mut commands); }
@@ -12060,7 +12070,7 @@ impl Engine {
                 if grey > 0.0 {
                     commands.push(Draw::Ink(Some(missing_ink)));
                     if editing && hidden.is_none() {
-                        shelf.draw_row_edit(&edit_turns,&edit_raised,&edit_ghosts,edit_fan,grey,&mut commands);
+                        shelf.draw_row_edit(&edit_turns,&edit_raised,&edit_ghosts,edit_fan,edit_dx,grey,&mut commands);
                     } else if let Some((turn,dim)) = edit_motion.filter(|_|hidden.is_none()) {
                         shelf.draw_row_editing(turn,dim,grey,&mut commands);
                     } else { shelf.draw_row(hidden, shake, 0.0, grey, &mut commands); }

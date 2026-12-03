@@ -1039,7 +1039,7 @@ impl Shelf {
         clear: Option<[f32; 2]>,
         out: &mut Vec<Draw>,
     ) {
-        self.draw_row_filtered(hidden,shake,recede,dim,clear,&[],None,&[],&[],&[],0,out);
+        self.draw_row_filtered(hidden,shake,recede,dim,clear,&[],None,&[],&[],&[],0,0.0,out);
     }
 
     /// Exact resting row geometry, by offset and cart identity. A two-cart
@@ -1083,30 +1083,32 @@ impl Shelf {
     /// A morph owns the skipped copies and their cast shadows. Draw every
     /// other cart normally, including stars and loading silhouettes.
     pub fn draw_row_except(&self,skip:&[i32],dim:f32,out:&mut Vec<Draw>) {
-        self.draw_row_filtered(None,0.0,0.0,dim,None,skip,None,&[],&[],&[],0,out);
+        self.draw_row_filtered(None,0.0,0.0,dim,None,skip,None,&[],&[],&[],0,0.0,out);
     }
 
     /// Same geometry, cache and materials as the resting carousel. Only
     /// the selected cart turns; its label star and cast shadow follow it.
     pub fn draw_row_editing(&self, turn: f32, neighbor_dim: f32, dim: f32, out: &mut Vec<Draw>) {
-        self.draw_row_filtered(None,0.0,0.0,dim,None,&[],Some((turn,neighbor_dim)),&[],&[],&[],0,out);
+        self.draw_row_filtered(None,0.0,0.0,dim,None,&[],Some((turn,neighbor_dim)),&[],&[],&[],0,0.0,out);
     }
 
     pub fn draw_row_selected(&self,turns:&[(usize,f32)],dim:f32,out:&mut Vec<Draw>) {
-        self.draw_row_filtered(None,0.0,0.0,dim,None,&[],None,turns,&[],&[],0,out);
+        self.draw_row_filtered(None,0.0,0.0,dim,None,&[],None,turns,&[],&[],0,0.0,out);
     }
 
     /// The edit mode (beta17): each cart's sway, the marked ones raised,
     /// hidden ones (ghosts) see-through. `fan`: the carts after the middle
     /// one moved with it, fanned behind it, the row closing up after them
     /// (beta17.1).
-    pub fn draw_row_edit(&self,turns:&[(usize,f32)],raised:&[usize],ghosts:&[usize],fan:usize,dim:f32,out:&mut Vec<Draw>) {
-        self.draw_row_filtered(None,0.0,0.0,dim,None,&[],None,turns,raised,ghosts,fan,out);
+    /// `around`: how far the carts around the middle one (and its fan) sit
+    /// off their places, a finger moving them (beta18).
+    pub fn draw_row_edit(&self,turns:&[(usize,f32)],raised:&[usize],ghosts:&[usize],fan:usize,around:f32,dim:f32,out:&mut Vec<Draw>) {
+        self.draw_row_filtered(None,0.0,0.0,dim,None,&[],None,turns,raised,ghosts,fan,around,out);
     }
 
     fn draw_row_filtered(&self,hidden:Option<&str>,shake:f32,recede:f32,dim:f32,
         clear:Option<[f32;2]>,skip:&[i32],editing:Option<(f32,f32)>,turns:&[(usize,f32)],
-        raised:&[usize],ghosts:&[usize],fan:usize,out:&mut Vec<Draw>) {
+        raised:&[usize],ghosts:&[usize],fan:usize,around:f32,out:&mut Vec<Draw>) {
         let recede = recede.clamp(0.0, 1.0);
         let dim = dim.clamp(0.0, 1.0);
         let target = self.scroll_target();
@@ -1157,7 +1159,8 @@ impl Shelf {
                 here + (next - here) * shift
             } else { self.centre(slot) };
             let mut x = centre - w / 2.0 + away * PART * recede
-                + if follower { real_slot as f32 * w * 0.16 } else { 0.0 };
+                + if follower { real_slot as f32 * w * 0.16 } else { 0.0 }
+                + if slot != 0 { around } else { 0.0 };
             if let Some([left, right]) = clear {
                 if offset < 0.0 {
                     x -= (x + w - (left - CLEAR_GAP)).max(0.0);
