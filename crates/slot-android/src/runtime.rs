@@ -865,6 +865,9 @@ const FAVORITES_RACK: usize = RECENTS_RACK + 1;
 const TEST_RACK: usize = Platform::ALL.len() + 4;
 const COLLECTION_BASE: usize = TEST_RACK + 1;
 const COLLECTION_COUNT: usize = crate::organizer::MAX_COLLECTIONS;
+/// Shelves' last collection tile (beta17): "+", a new collection. Never a
+/// rack: nothing indexes the shelves with it.
+const NEW_TILE: usize = usize::MAX / 2;
 static ORGANIZER_TARGET: Mutex<Option<String>> = Mutex::new(None);
 
 /// The 3.0 test shelf's carts (3.0.0-cartes1). Every 3.0 system has real
@@ -1617,7 +1620,9 @@ fn percent_value(percent: u8) -> usize {
 /// Refresh. Seven rows: the page scrolls, six shown (Siham 2026-11-09).
 /// Library, six rows (Siham 2026-11-16, slot. 2.5): slot. Folder, ROM,
 /// BIOS, Saves & States, RomM Server, Refresh Library.
-const LIBRARY_ROWS: [usize; 7] = [149, 6, 24, 150, 135, 9, 190];
+/// Collections & Visibility went (beta17): hidden games and systems show
+/// in edit mode, collections are made and set from Shelves.
+const LIBRARY_ROWS: [usize; 6] = [149, 6, 24, 150, 135, 9];
 const LIBRARY_SLOT_ROW: usize = 0;
 /// Library's slot. Folder row once showed its place and copy (beta16.1: no).
 const SHOW_FOLDER_ON_LIBRARY: bool = false;
@@ -1726,6 +1731,8 @@ struct Engine {
     org_page: organizer_ui::OrgPage,
     org_stack: Vec<(organizer_ui::OrgPage, usize)>,
     org_return: ShelfOverlay,
+    /// A system's settings opened from Shelves (X, beta17): B goes back there.
+    system_settings_return: Option<ShelfOverlay>,
     org_scopes: Option<crate::organizer::Scopes>,
     org_wallpapers: Vec<String>,
     /// The RetroAchievements popup slot. draws in the frame (beta16).
@@ -2744,6 +2751,7 @@ impl Engine {
             org_page: organizer_ui::OrgPage::Home,
             org_stack: Vec::new(),
             org_return: ShelfOverlay::None,
+            system_settings_return: None,
             org_scopes: None,
             org_wallpapers: Vec::new(),
             ra_popup: Default::default(),
@@ -5665,15 +5673,11 @@ impl Engine {
                                 96 if row == LIBRARY_SLOT_ROW && !self.external_pending =>
                                     self.open_organizer_page(organizer_ui::OrgPage::Folder,
                                         ShelfOverlay::Library { row: LIBRARY_SLOT_ROW }),
-                                // Collections & Visibility: slot.'s own pages (beta15).
-                                96 if row == 6 && !self.external_pending =>
-                                    self.open_organizer_page(organizer_ui::OrgPage::Home, ShelfOverlay::Library { row: 6 }),
                                 96 if !self.external_pending => if let Some(action) = match row {
                                     // ROM, BIOS, Refresh.
                                     1 => Some(1),
                                     2 => Some(4),
                                     5 => Some(2),
-                                    6 => Some(91),
                                     _ => None,
                                 } {
                                     UI_ACTION.lock().unwrap_or_else(|e| e.into_inner())
@@ -5812,6 +5816,7 @@ impl Engine {
                                     let systems=self.shelf_systems();
                                     if let Some(&platform)=systems.get(row.min(systems.len().saturating_sub(1))) {
                                         self.load_default_cores();
+                                        self.system_settings_return=None;
                                         self.overlay=ShelfOverlay::ScreenSystemSettings {platform,row:0};
                                     }
                                 },
@@ -5829,10 +5834,10 @@ impl Engine {
                                     .filter(|key| *key!=usize::MAX) {
                                     self.change_setting(key,code!=21);
                                 },
-                                97 => self.overlay=ShelfOverlay::ScreenSettings {
+                                97 => self.overlay=self.system_settings_return.take().unwrap_or(ShelfOverlay::ScreenSettings {
                                     row:self.shelf_systems().iter().position(|p|*p==platform).unwrap_or(0),
-                                },
-                                108 => self.overlay=ShelfOverlay::None,
+                                }),
+                                108 => { self.system_settings_return=None; self.overlay=ShelfOverlay::None; }
                                 _=>{}
                             },
                             ShelfOverlay::EmulationSettings { row } => match code {
@@ -8426,18 +8431,24 @@ impl Engine {
         UI_ACTION.lock().unwrap_or_else(|e| e.into_inner()).push_back(91);
     }
 
+    /// Shelves' X (beta17): a collection's page (Games, Rename, Sort, Hide,
+    /// Delete), or the system's own settings; B comes back to Shelves.
     fn organizer_tile(&mut self, rack: usize) {
         use organizer_ui::OrgPage;
-        let page = if rack >= COLLECTION_BASE {
-            self.organization.collection(rack - COLLECTION_BASE).map(|c| OrgPage::Collection(c.id.clone()))
-        } else if rack == VIDEO_RACK {
-            Some(OrgPage::System(Platform::Gba.dir_name().to_ascii_lowercase()))
-        } else {
-            Platform::ALL.get(rack).map(|p| OrgPage::System(p.dir_name().to_ascii_lowercase()))
-        };
         let from = self.overlay;
+        if rack >= COLLECTION_BASE {
+            let Some(page) = self.organization.collection(rack - COLLECTION_BASE).map(|c| OrgPage::Collection(c.id.clone()))
+                else { return };
+            self.shelves_grid.reset();
+            self.open_organizer_page(page, from);
+            return;
+        }
+        let platform = if rack == VIDEO_RACK { Some(Platform::Gba) } else { Platform::ALL.get(rack).copied() };
+        let Some(platform) = platform else { return };
         self.shelves_grid.reset();
-        self.open_organizer_page(page.unwrap_or(OrgPage::Home), from);
+        self.load_default_cores();
+        self.system_settings_return = Some(from);
+        self.overlay = ShelfOverlay::ScreenSystemSettings { platform, row: 0 };
     }
 
     fn organizer_button(&mut self, code: i32, pressed: bool) -> bool {
@@ -9286,7 +9297,9 @@ impl Engine {
             | ShelfOverlay::ControlsSettings{..} | ShelfOverlay::ControlsPort{..}
             | ShelfOverlay::LayoutPorts{..} | ShelfOverlay::LayoutPort{..}
             | ShelfOverlay::Hotkeys{..} | ShelfOverlay::CartStudio
-            | ShelfOverlay::CartLibrary | ShelfOverlay::Romm)
+            | ShelfOverlay::CartLibrary | ShelfOverlay::Romm
+            // Shelves has its buttons now (beta17).
+            | ShelfOverlay::Shelves{..})
     }
 
     fn menu_feedback_alpha(&self) -> f32 {

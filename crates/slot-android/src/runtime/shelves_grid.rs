@@ -9,10 +9,12 @@ use super::*;
 
 type Face = (slot_gfx::TexId, u32, u32);
 const MARGIN: f32 = 22.0;
-/// The tiles take the whole screen but a margin (3.0.1-beta12, Siham
-/// 2026-11-25): no heading, status bar or hints on this page.
+/// The tiles take the whole screen but a margin and, since beta17, the
+/// buttons' band at the bottom (Siham 2026-12-03): no heading or status bar.
 const TOP: f32 = 18.0;
-const BOTTOM: f32 = 458.0;
+const BOTTOM: f32 = 408.0;
+/// The buttons' band, from here to the bottom, as Cart Studio's library.
+const BAND_TOP: f32 = 420.0;
 const ANIM_MS: f32 = 180.0;
 const MORPH_MS: f32 = 280.0;
 
@@ -75,6 +77,11 @@ pub(super) struct GridState {
     counts: Vec<Option<(usize, Face)>>,
     labels: Vec<Face>,
     marks: Option<[Face; 2]>,
+    /// "+", NEW COLLECTION and EMPTY, for the new collection's tile and an
+    /// empty collection's (beta17).
+    extra: Option<[Face; 3]>,
+    /// The buttons for the chosen tile, made in prepare_shelves_grid.
+    legend: Vec<(slot_gfx::TexId, u32)>,
     opened: Option<Instant>,
     closing: Option<(usize, Instant)>,
     blend_start: f32,
@@ -149,9 +156,14 @@ fn column_at(layout: &Showcase, x: f32, width: f32) -> usize {
     let room = width - 2.0 * MARGIN;
     let max = (layout.extent - room).max(0.0);
     let rest = |start: f32| (start - MARGIN - (room - layout.w) / 2.0).clamp(0.0, max);
-    layout.starts.iter().enumerate()
-        .min_by(|a, b| (rest(*a.1) - x).abs().total_cmp(&(rest(*b.1) - x).abs()))
-        .map_or(0, |(c, _)| c)
+    let near = |a: &(usize, &f32), b: &(usize, &f32)| (rest(*a.1) - x).abs().total_cmp(&(rest(*b.1) - x).abs());
+    // Columns that all rest at the page's end: the last of them (beta17's
+    // smaller tiles leave more than one there); at its start, the first.
+    if max > 0.0 && x >= max - 0.5 {
+        layout.starts.iter().enumerate().rev().min_by(near).map_or(0, |(c, _)| c)
+    } else {
+        layout.starts.iter().enumerate().min_by(near).map_or(0, |(c, _)| c)
+    }
 }
 
 /// Tile `current`'s row, in column `col` (its last tile when shorter).
@@ -235,12 +247,33 @@ impl Engine {
         else {self.collection_return=self.active;}
     }
 
+    /// Shelves' own order (beta17): the systems, or every collection shown,
+    /// empty ones too, then "+" while there is room for another.
+    pub(super) fn shelves_group_order(&self,collections:bool)->Vec<usize> {
+        if !collections {return self.system_shelf_order();}
+        let mut order:Vec<usize>=self.organization.visible_collections().map(|c|COLLECTION_BASE+c.slot)
+            .filter(|&rack|rack<self.shelves.len()).collect();
+        if self.organization.collections.len()<crate::organizer::MAX_COLLECTIONS {order.push(NEW_TILE);}
+        order
+    }
+
+    fn shelves_group_target(&self,collections:bool)->Option<usize> {
+        let order=self.shelves_group_order(collections);
+        let last=if collections {self.last_collection_rack} else {Some(self.collection_return)};
+        last.filter(|r|order.contains(r)).or_else(||order.first().copied())
+    }
+
+    /// A collection's tile with no game in it: nothing to show on the carousel.
+    fn empty_collection_tile(&self,id:usize)->bool {
+        id>=COLLECTION_BASE && id!=NEW_TILE && self.shelves.get(id).is_none_or(|s|s.carts.is_empty())
+    }
+
     pub(super) fn shelf_grid_order(&self) -> Vec<usize> {
         let rack=match self.overlay {
             ShelfOverlay::Shelves{rack}=>rack,
             _=>self.shelves_grid.closing_highlight.filter(|_|self.shelves_grid.animating()).unwrap_or(self.active),
         };
-        self.group_order(rack>=COLLECTION_BASE)
+        self.shelves_group_order(rack>=COLLECTION_BASE)
     }
 
     pub(super) fn shelves_back_button(&mut self,code:i32,pressed:bool)->bool {
@@ -283,7 +316,7 @@ impl Engine {
 
     pub(super) fn switch_shelves_group(&mut self) {
         let ShelfOverlay::Shelves{rack}=self.overlay else{return;};
-        let Some(next)=self.group_target(rack<COLLECTION_BASE) else{return;};
+        let Some(next)=self.shelves_group_target(rack<COLLECTION_BASE) else{return;};
         self.shelves_grid.reset();
         self.overlay=ShelfOverlay::Shelves{rack:next};
         crate::game::log_launch_timing(&format!("SHELVES group switch {rack} -> {next}"));
@@ -313,8 +346,8 @@ impl Engine {
     pub(super) fn open_shelves(&mut self,other:bool) {
         self.remember_shelf_group();
         let collections=(self.active>=COLLECTION_BASE)^other;
-        let order=self.group_order(collections);
-        let Some(rack)=self.group_target(collections) else {
+        let order=self.shelves_group_order(collections);
+        let Some(rack)=self.shelves_group_target(collections) else {
             if other {set_message(if collections {"No collections yet"}else{"No systems available"}.into());}
             return;
         };
@@ -354,6 +387,16 @@ impl Engine {
     }
 
     fn close_shelves(&mut self, rack: usize, select: bool) {
+        // "+" names a new collection; an empty one opens its page, to add
+        // games: neither has a shelf to go to (beta17).
+        if select && rack == NEW_TILE {
+            self.open_organizer(serde_json::json!({"page":"native_new","keys":[]}));
+            return;
+        }
+        if select && self.empty_collection_tile(rack) {
+            self.organizer_tile(rack);
+            return;
+        }
         let order = self.shelf_grid_order();
         let target=if select&&order.contains(&rack){rack}else{self.active};
         crate::game::log_launch_timing(&format!("SHELVES close active={} target={target} select={select}",self.active));
@@ -416,9 +459,8 @@ impl Engine {
         match key {
             96 => self.close_shelves(order[current], true),
             97 | 108 => self.close_shelves(rack, false),
-            99 => self.organizer_tile(order[current]),
-            100 => self.confirm_hide_shelf(order[current]),
-            109 if order[current]>=COLLECTION_BASE => self.begin_move_collection(order[current]),
+            99 if order[current] != NEW_TILE => self.organizer_tile(order[current]),
+            100 if order[current] != NEW_TILE => self.confirm_hide_shelf(order[current]),
             19..=22 | 102 | 103 => {
                 let layout = self.shelves_layout(&order);
                 let next = move_tile(&layout.cells, current, key);
@@ -674,7 +716,53 @@ impl Engine {
                 (self.gpu.create_face(&star),star.w,star.h),
             ]);
         }
+        if self.shelves_grid.extra.is_none() {
+            let mut make=|text:&str| {
+                let f=quick_value_face(text,true);
+                (self.gpu.create_face(&f),f.w,f.h)
+            };
+            self.shelves_grid.extra=Some([make("+"),make("NEW COLLECTION"),make("EMPTY")]);
+        }
+        self.prepare_shelves_legend();
         self.prepare_showcase();
+    }
+
+    /// Only the buttons that do something on the chosen tile, in short
+    /// words; a narrow screen drops the obvious A, then B, never the gaps
+    /// (beta17, Siham 2026-12-03).
+    fn prepare_shelves_legend(&mut self) {
+        let ShelfOverlay::Shelves { rack } = self.overlay else { return; };
+        let other = if rack >= COLLECTION_BASE { "SYSTEMS" } else { "COLLECTIONS" };
+        let special = rack == RECENTS_RACK || rack == FAVORITES_RACK;
+        let mut keys: Vec<(&'static str, &'static str)> = if rack == NEW_TILE {
+            vec![("B", "BACK"), ("L2 R2", other), ("A", "CREATE")]
+        } else if special {
+            vec![("B", "BACK"), ("L2 R2", other), ("A", "OPEN")]
+        } else {
+            vec![("B", "BACK"), ("L2 R2", other), ("Y", "HIDE"), ("X", "OPTIONS"), ("A", "OPEN")]
+        };
+        let mut hints: Vec<(slot_gfx::TexId, u32)> = keys.iter().map(|&(k, l)| self.controls_hint(k, l)).collect();
+        for dropped in ["A", "B"] {
+            if !legend_too_wide(&hints) { break; }
+            if let Some(at) = keys.iter().position(|(k, _)| *k == dropped) { keys.remove(at); hints.remove(at); }
+        }
+        self.shelves_grid.legend = hints;
+    }
+
+    /// The band and its buttons, faded while a message takes their place.
+    fn draw_shelves_legend(&self, alpha: f32, out: &mut Vec<Draw>) {
+        if !matches!(self.overlay, ShelfOverlay::Shelves { .. }) { return; }
+        let width = out_w() as f32;
+        out.push(Draw::Ink(None));
+        let mut band = menu_style::menu_ground();
+        band[3] *= alpha;
+        rect(out, [0.0, BAND_TOP, width, OUT_H as f32 - BAND_TOP], band);
+        out.push(Draw::Ink(self.menu_ink()));
+        let fade = alpha * self.menu_feedback_alpha();
+        for (tex, w, x) in centred_hints(&self.shelves_grid.legend, LEGEND_GAP) {
+            out.push(Draw::Tex { x, y: self.legend_y(), w: w as f32, h: HINT_H as f32, tex, alpha: fade });
+        }
+        out.push(Draw::Ink(None));
     }
 
     pub(super) fn draw_shelves_overlay(&self, out: &mut Vec<Draw>,row:Option<std::ops::Range<usize>>) -> bool {
@@ -735,6 +823,7 @@ impl Engine {
                 else {Draw::Turned{x,y,w,h,tex:f.tex,alpha:a,turn}});
             self.shelves[self.active].draw_transition_star(f.slot,[x,y,w,h],(1.0-alpha).powi(3),out);
         }
+        self.draw_shelves_legend(alpha, out);
         true
     }
 }
@@ -1053,6 +1142,22 @@ impl Engine {
                 1 => &[(0, 0.0)],
                 _ => &[],
             };
+            // "+" and an empty collection: a square outline and its sign,
+            // as the collection picker draws them.
+            if id == NEW_TILE || self.empty_collection_tile(id) {
+                if let Some(extra) = self.shelves_grid.extra {
+                    let side = (room_h * 0.62).min(inner * 0.62);
+                    let (bx, by) = (cx - side / 2.0, base - side);
+                    let line = [ink_rgb[0], ink_rgb[1], ink_rgb[2], a * 0.65];
+                    for r in [[bx, by, side, 2.0], [bx, by + side - 2.0, side, 2.0],
+                        [bx, by, 2.0, side], [bx + side - 2.0, by, 2.0, side]] {
+                        rect(out, r, line);
+                    }
+                    out.push(Draw::Ink(ink));
+                    let sign = if id == NEW_TILE { extra[0] } else { extra[2] };
+                    fit(sign, cx, by + side / 2.0, side - 10.0, if id == NEW_TILE { 26.0 } else { 18.0 }, a, out);
+                }
+            }
             // The carts in their own colours, whatever the theme.
             out.push(Draw::Ink(None));
             for &(slot, side) in draw_order {
@@ -1109,7 +1214,9 @@ impl Engine {
                 }
             }
             // The name, in a pill when chosen.
-            let label = if id >= COLLECTION_BASE {
+            let label = if id == NEW_TILE {
+                self.shelves_grid.extra.map(|extra| extra[1])
+            } else if id >= COLLECTION_BASE {
                 self.collection_faces.get(id - COLLECTION_BASE).and_then(|f| f.as_ref()).map(|(_, _, tile)| *tile)
             } else { self.shelves_grid.labels.get(id).copied() };
             if let Some(face) = label {

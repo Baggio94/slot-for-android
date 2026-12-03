@@ -115,7 +115,12 @@ impl Engine {
 
     pub(super) fn flip_collection_group(&mut self,_side:usize) {
         self.remember_shelf_group();
-        let Some(target)=self.group_target(self.active<COLLECTION_BASE) else{return;};
+        let Some(target)=self.group_target(self.active<COLLECTION_BASE) else{
+            // No collection to play yet: Shelves' collections, on "+" or an
+            // empty one (beta17).
+            if self.active<COLLECTION_BASE {self.open_shelves(true);}
+            return;
+        };
         if target==self.active{return;}
         self.shelves[self.active].release_hold();
         self.active=target;

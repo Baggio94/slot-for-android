@@ -37,8 +37,6 @@ enum Act {
     Command(Value, String),
     /// Android's keyboard for a name: a new collection (None) or a rename.
     Name(Option<(String, String)>),
-    /// Go to the collection's own shelf.
-    Shelf(usize),
     /// One of Android's RetroAchievements windows (sign in, dashboard).
     RaWindow,
     /// Android's slot. folder choice (internal storage, SD card, none).
@@ -218,23 +216,19 @@ impl Engine {
                 }
             }
             OrgPage::Collection(id) => if let Some(c) = self.org_collection(id) {
+                // Shelves' X on a collection (beta17): what it holds and its
+                // name, order, visibility; moving it is done on Shelves itself.
                 let hidden = o.hidden_collections.contains(id);
-                let rack = COLLECTION_BASE + c.slot;
-                if !hidden && self.shelves.get(rack).is_some_and(|s| !s.carts.is_empty()) {
-                    out.push(row("Go to Shelf", "", Act::Shelf(rack)));
-                }
                 out.push(row("Games", count(c.games.len()), Act::Android(json!({"page":"add_games","id":id}))));
                 out.push(row("Rename", "", Act::Name(Some((id.clone(), c.name.clone())))));
                 out.push(row("Sort", if c.game_order.is_some() { "Custom Order" } else { "Alphabetical" },
                     if c.game_order.is_some() {
                         Act::Command(json!({"action":"alphabetical","id":id}), "Sorted alphabetically".into())
                     } else { Act::Nothing }));
-                out.push(row("Move Earlier", "", Act::Command(json!({"action":"move","id":id,"direction":-1}), "Collection order saved".into())));
-                out.push(row("Move Later", "", Act::Command(json!({"action":"move","id":id,"direction":1}), "Collection order saved".into())));
-                out.push(row(if hidden { "Show Collection" } else { "Hide Collection" }, "",
+                out.push(row(if hidden { "Show" } else { "Hide" }, "",
                     Act::Command(json!({"action":"hide_collection","id":id,"enabled":!hidden}),
                         if hidden { format!("{} shown", c.name) } else { format!("{} hidden", c.name) })));
-                out.push(row("Delete Collection", "", Act::Open(OrgPage::Confirm {
+                out.push(row("Delete", "", Act::Open(OrgPage::Confirm {
                     title: "DELETE COLLECTION".into(),
                     text: "Only the collection goes. Games, saves and artwork stay.".into(),
                     button: "Delete",
@@ -373,11 +367,6 @@ impl Engine {
                     }
                     Act::Name(None) => self.open_organizer(json!({"page":"native_new","keys":[]})),
                     Act::Name(Some((id, name))) => self.open_organizer(json!({"page":"native_rename","id":id,"name":name})),
-                    Act::Shelf(rack) => {
-                        self.overlay = ShelfOverlay::None;
-                        self.active = rack;
-                        self.platform_shown_at = Some(Instant::now());
-                    }
                     Act::Scope(category, name, shared) => self.switch_scope(category, name, shared),
                     Act::FolderPlace => if !self.external_pending {
                         // The same Android choice as before (beta16): its
