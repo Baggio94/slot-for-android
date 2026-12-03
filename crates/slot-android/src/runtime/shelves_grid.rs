@@ -82,6 +82,14 @@ pub(super) struct GridState {
     extra: Option<[Face; 3]>,
     /// The buttons for the chosen tile, made in prepare_shelves_grid.
     legend: Vec<(slot_gfx::TexId, u32)>,
+    /// The edit mode (beta17): since when; tiles sway, hidden ones show.
+    pub(super) edit: Option<Instant>,
+    /// A collection being moved live: the order now, the order before, its id.
+    moving: Option<(Vec<String>, Vec<String>, String)>,
+    /// SELECT down on Shelves, to open the edit mode once held.
+    select_at: Option<Instant>,
+    /// A finger down and still on a tile, to open the edit mode once held.
+    finger_at: Option<(Instant, f32, f32)>,
     opened: Option<Instant>,
     closing: Option<(usize, Instant)>,
     blend_start: f32,
@@ -135,6 +143,8 @@ impl GridState {
     }
 
     pub(super) fn reset(&mut self) {
+        self.select_at = None;
+        self.finger_at = None;
         self.opened = None;
         self.closing = None;
         self.blend_start = 0.0;
@@ -250,9 +260,22 @@ impl Engine {
     /// Shelves' own order (beta17): the systems, or every collection shown,
     /// empty ones too, then "+" while there is room for another.
     pub(super) fn shelves_group_order(&self,collections:bool)->Vec<usize> {
-        if !collections {return self.system_shelf_order();}
-        let mut order:Vec<usize>=self.organization.visible_collections().map(|c|COLLECTION_BASE+c.slot)
-            .filter(|&rack|rack<self.shelves.len()).collect();
+        let editing=self.shelves_grid.edit.is_some();
+        if !collections {
+            if !editing {return self.system_shelf_order();}
+            // Editing: hidden systems too, where they belong.
+            return shelf_order(|rack| self.shelves.get(rack).is_some_and(|s| !s.carts.is_empty())
+                || self.hidden_system_rack(rack), self.settings.show_recents);
+        }
+        let mut order:Vec<usize>=if let Some((ids,_,_))=&self.shelves_grid.moving {
+            ids.iter().filter_map(|id|self.organization.collections.iter().find(|c|&c.id==id))
+                .map(|c|COLLECTION_BASE+c.slot).collect()
+        } else if editing {
+            self.organization.collections.iter().map(|c|COLLECTION_BASE+c.slot).collect()
+        } else {
+            self.organization.visible_collections().map(|c|COLLECTION_BASE+c.slot).collect()
+        };
+        order.retain(|&rack|rack<self.shelves.len());
         if self.organization.collections.len()<crate::organizer::MAX_COLLECTIONS {order.push(NEW_TILE);}
         order
     }
@@ -261,6 +284,104 @@ impl Engine {
         let order=self.shelves_group_order(collections);
         let last=if collections {self.last_collection_rack} else {Some(self.collection_return)};
         last.filter(|r|order.contains(r)).or_else(||order.first().copied())
+    }
+
+    fn hidden_system_rack(&self,rack:usize)->bool {
+        Platform::ALL.get(rack).is_some_and(|p|self.organization.hidden_systems.contains(&p.dir_name().to_ascii_lowercase()))
+    }
+
+    /// A hidden system's or collection's tile, shown while editing.
+    fn hidden_tile(&self,id:usize)->bool {
+        if id==NEW_TILE {return false;}
+        if id>=COLLECTION_BASE {
+            return self.organization.collection(id-COLLECTION_BASE)
+                .is_some_and(|c|self.organization.hidden_collections.contains(&c.id));
+        }
+        self.hidden_system_rack(id)
+    }
+
+    /// Y in the edit mode: the tile hidden, or shown again, at once.
+    fn shelves_edit_hide(&mut self,id:usize) {
+        let hidden=self.hidden_tile(id);
+        let (command,notice)=if id>=COLLECTION_BASE {
+            let Some(c)=self.organization.collection(id-COLLECTION_BASE) else {return};
+            (serde_json::json!({"action":"hide_collection","id":c.id,"enabled":!hidden}),
+                if hidden {format!("{} shown",c.name)} else {format!("{} hidden",c.name)})
+        } else {
+            let Some(p)=Platform::ALL.get(id) else {return};
+            (serde_json::json!({"action":"hide_system","key":p.dir_name().to_ascii_lowercase(),"enabled":!hidden}),
+                if hidden {format!("{} shown",p.name())} else {format!("{} hidden",p.name())})
+        };
+        self.open_organizer(serde_json::json!({"page":"native_edit","command":command,"notice":notice}));
+    }
+
+    /// The edit mode's keys (beta17): B done, Y hide or show, A moves a
+    /// collection live (B puts it back, A drops it). False: the usual key.
+    fn shelves_edit_key(&mut self,key:i32,order:&[usize],current:usize)->bool {
+        let id=order[current];
+        if let Some((mut ids,original,moving))=self.shelves_grid.moving.take() {
+            match key {
+                21|19|22|20|102|103 => {
+                    if let Some(at)=ids.iter().position(|c|*c==moving) {
+                        let to=if matches!(key,21|19|102) {at.checked_sub(1)} else {(at+1<ids.len()).then_some(at+1)};
+                        if let Some(to)=to {
+                            let layout=self.shelves_layout(order);
+                            let from=self.shelves_scroll(&layout,current);
+                            ids.swap(at,to);
+                            self.shelves_grid.glide=Some((from,Instant::now()));
+                        }
+                    }
+                    self.shelves_grid.moving=Some((ids,original,moving));
+                }
+                96 => {
+                    if ids!=original {
+                        self.open_organizer(serde_json::json!({"page":"native_edit","notice":"Collection order saved",
+                            "command":{"action":"order_collections","id":moving,"keys":ids}}));
+                    }
+                }
+                97 | 110 => {}
+                _ => self.shelves_grid.moving=Some((ids,original,moving)),
+            }
+            return true;
+        }
+        match key {
+            97 | 110 => {
+                self.shelves_grid.edit=None;
+                // A hidden tile chosen goes with the edit mode: the first one.
+                let order=self.shelf_grid_order();
+                if !order.contains(&id) {
+                    if let Some(&first)=order.first() { self.overlay=ShelfOverlay::Shelves{rack:first}; }
+                    self.shelves_grid.glide=None;
+                }
+                true
+            }
+            100 if id!=NEW_TILE && id!=RECENTS_RACK && id!=FAVORITES_RACK => { self.shelves_edit_hide(id); true }
+            96 if id>=COLLECTION_BASE && id!=NEW_TILE => {
+                let ids:Vec<String>=order.iter().filter_map(|&r|r.checked_sub(COLLECTION_BASE)
+                    .and_then(|slot|self.organization.collection(slot)).map(|c|c.id.clone())).collect();
+                if let Some(c)=self.organization.collection(id-COLLECTION_BASE) {
+                    if ids.len()>1 {self.shelves_grid.moving=Some((ids.clone(),ids,c.id.clone()));}
+                }
+                true
+            }
+            96 if id<COLLECTION_BASE => true,
+            109 => true,
+            _ => false,
+        }
+    }
+
+    /// Per frame on Shelves: SELECT or a finger held opens the edit mode.
+    fn tick_shelves_edit(&mut self) {
+        if self.shelves_grid.edit.is_some() {return;}
+        let held=self.shelves_grid.select_at.is_some_and(|at|at.elapsed()>=Duration::from_millis(600))
+            || self.shelves_grid.finger_at.is_some_and(|(at,_,_)|at.elapsed()>=Duration::from_millis(500));
+        if !held {return;}
+        self.shelves_grid.select_at=None;
+        self.shelves_grid.finger_at=None;
+        // The finger's lifting is not a tap.
+        self.shelves_grid.touch=None;
+        self.shelves_grid.glider.finger=None;
+        self.shelves_grid.edit=Some(Instant::now());
     }
 
     /// A collection's tile with no game in it: nothing to show on the carousel.
@@ -387,6 +508,13 @@ impl Engine {
     }
 
     fn close_shelves(&mut self, rack: usize, select: bool) {
+        // Editing, a tap chooses the tile; leaving ends the edit mode.
+        if select && rack != NEW_TILE && self.shelves_grid.edit.is_some() {
+            if self.shelf_grid_order().contains(&rack) { self.overlay = ShelfOverlay::Shelves { rack }; }
+            return;
+        }
+        self.shelves_grid.edit = None;
+        self.shelves_grid.moving = None;
         // "+" names a new collection; an empty one opens its page, to add
         // games: neither has a shelf to go to (beta17).
         if select && rack == NEW_TILE {
@@ -456,6 +584,8 @@ impl Engine {
             return;
         }
         let current = order.iter().position(|&r| r == rack).unwrap_or(0);
+        if self.shelves_grid.edit.is_some() && self.shelves_edit_key(key, &order, current) { return; }
+        if key == 109 && self.shelves_grid.select_at.is_none() { self.shelves_grid.select_at = Some(Instant::now()); }
         match key {
             96 => self.close_shelves(order[current], true),
             97 | 108 => self.close_shelves(rack, false),
@@ -480,6 +610,7 @@ impl Engine {
 
     /// A direction let go: a held one stops.
     pub(super) fn shelves_release(&mut self, key: i32) {
+        if key == 109 { self.shelves_grid.select_at = None; }
         let glider = &mut self.shelves_grid.glider;
         if glider.held.is_some_and(|(held, _, _)| held == key) { glider.held = None; }
     }
@@ -629,6 +760,14 @@ impl Engine {
     }
 
     pub(super) fn shelves_touch(&mut self, action: u8, x: f32, y: f32, ms: i64) {
+        // A finger held still on a tile: the edit mode (beta17).
+        match action {
+            0 => self.shelves_grid.finger_at = Some((Instant::now(), x, y)),
+            1 => if self.shelves_grid.finger_at.is_some_and(|(_, fx, fy)| (x - fx).hypot(y - fy) > 18.0) {
+                self.shelves_grid.finger_at = None;
+            },
+            _ => self.shelves_grid.finger_at = None,
+        }
         {
             let order = self.shelf_grid_order();
             let layout = self.shelves_layout(&order);
@@ -716,6 +855,7 @@ impl Engine {
                 (self.gpu.create_face(&star),star.w,star.h),
             ]);
         }
+        self.tick_shelves_edit();
         if self.shelves_grid.extra.is_none() {
             let mut make=|text:&str| {
                 let f=quick_value_face(text,true);
@@ -734,7 +874,19 @@ impl Engine {
         let ShelfOverlay::Shelves { rack } = self.overlay else { return; };
         let other = if rack >= COLLECTION_BASE { "SYSTEMS" } else { "COLLECTIONS" };
         let special = rack == RECENTS_RACK || rack == FAVORITES_RACK;
-        let mut keys: Vec<(&'static str, &'static str)> = if rack == NEW_TILE {
+        let editing = self.shelves_grid.edit.is_some();
+        let hide = if self.hidden_tile(rack) { "SHOW" } else { "HIDE" };
+        let mut keys: Vec<(&'static str, &'static str)> = if self.shelves_grid.moving.is_some() {
+            vec![("B", "CANCEL"), ("SWAP", "MOVE"), ("A", "DROP")]
+        } else if editing && rack == NEW_TILE {
+            vec![("B", "DONE"), ("L2 R2", other), ("A", "CREATE")]
+        } else if editing && special {
+            vec![("B", "DONE"), ("L2 R2", other)]
+        } else if editing && rack >= COLLECTION_BASE {
+            vec![("B", "DONE"), ("L2 R2", other), ("Y", hide), ("X", "OPTIONS"), ("A", "MOVE")]
+        } else if editing {
+            vec![("B", "DONE"), ("L2 R2", other), ("Y", hide), ("X", "OPTIONS")]
+        } else if rack == NEW_TILE {
             vec![("B", "BACK"), ("L2 R2", other), ("A", "CREATE")]
         } else if special {
             vec![("B", "BACK"), ("L2 R2", other), ("A", "OPEN")]
@@ -1073,6 +1225,10 @@ impl Engine {
         // Light and Original's light plastics.
         let ink_rgb = ink.map_or([1.0, 1.0, 1.0], |m| m.ink);
         let pill_text = if light { [1.0, 1.0, 1.0] } else { [0.11, 0.11, 0.125] };
+        let editing = self.shelves_grid.edit.is_some();
+        let time = self.born.elapsed().as_millis() as u64;
+        let moving_rack = self.shelves_grid.moving.as_ref().and_then(|(_, _, id)|
+            self.organization.collections.iter().find(|c| &c.id == id)).map(|c| COLLECTION_BASE + c.slot);
         for (index, &id) in order.iter().enumerate() {
             let [mut x, mut y, w, h] = layout.cells[index];
             match layout.scroll {
@@ -1088,6 +1244,11 @@ impl Engine {
             let outside = (top - y).max(0.0) + (y + h - bottom).max(0.0);
             if outside > h * 0.4 && !owns_flight { continue; }
             let alpha = alpha * (1.0 - outside / (h * 0.4)).clamp(0.0,1.0);
+            // Editing: hidden tiles see-through, the moved one lifted, the
+            // carts swaying (beta17).
+            let alpha = if editing && self.hidden_tile(id) { alpha * 0.38 } else { alpha };
+            if moving_rack == Some(id) { y -= 8.0; }
+            let sway = if editing { crate::collection_editing::soft_jiggle(time, index as f32 * 0.21).to_radians() } else { 0.0 };
             let chosen = index == selected;
             let special = id == RECENTS_RACK || id == FAVORITES_RACK;
             let a = alpha * if chosen { 1.0 } else { 0.86 };
@@ -1193,10 +1354,10 @@ impl Engine {
                     });
                 }
                 // Opaque, chosen or not: a see-through cart muddies its label.
-                if side == 0.0 {
+                if side == 0.0 && sway == 0.0 {
                     out.push(Draw::Tex { x: left, y: y0, w: cw, h: ch, tex, alpha });
                 } else {
-                    out.push(Draw::Turned { x: left, y: y0, w: cw, h: ch, tex, alpha, turn: side * turn });
+                    out.push(Draw::Turned { x: left, y: y0, w: cw, h: ch, tex, alpha, turn: side * turn + sway });
                 }
             }
             out.push(Draw::Ink(ink));
