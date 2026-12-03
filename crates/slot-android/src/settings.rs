@@ -815,9 +815,6 @@ pub struct Settings {
     /// big carts, is the default (Siham 2026-11-10).
     #[serde(default)]
     pub cart_studio_size: u8,
-    /// "Hold SELECT to edit" said once on the carousel (beta17).
-    #[serde(default)]
-    pub edit_hint_seen: bool,
     #[serde(default)]
     pub status_opt_in_v2: bool,
     // Slot v1.7 visual settings; independent of saved emulation profiles.
@@ -1074,7 +1071,6 @@ impl Default for Settings {
             rotate_animations: true,
             rotate_game_info: 0,
             cart_studio_size: 0,
-            edit_hint_seen: false,
             status_opt_in_v2: true, wallpaper: WallpaperPick::Default,
             wallpaper_shelves: Default::default(),
             wallpaper_look: WallpaperLook::default(),
