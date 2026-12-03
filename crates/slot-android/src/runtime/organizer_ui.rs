@@ -230,7 +230,8 @@ impl Engine {
                         if hidden { format!("{} shown", c.name) } else { format!("{} hidden", c.name) })));
                 out.push(row("Delete", "", Act::Open(OrgPage::Confirm {
                     title: "DELETE COLLECTION".into(),
-                    text: "Only the collection goes. Games, saves and artwork stay.".into(),
+                    // No sentence under the title (Siham, beta18): Cancel or Delete.
+                    text: String::new(),
                     button: "Delete",
                     command: json!({"action":"delete","id":id}),
                     notice: format!("{} deleted", c.name),
@@ -319,9 +320,11 @@ impl Engine {
                 }
             },
             OrgPage::Confirm { text, button, command, notice, .. } => {
-                let mut note = row(text.clone(), "", Act::Nothing);
-                note.lit = false;
-                out.push(note);
+                if !text.is_empty() {
+                    let mut note = row(text.clone(), "", Act::Nothing);
+                    note.lit = false;
+                    out.push(note);
+                }
                 out.push(row("Cancel", "", Act::Back));
                 out.push(row(*button, "", Act::Command(command.clone(), notice.clone())));
             }
