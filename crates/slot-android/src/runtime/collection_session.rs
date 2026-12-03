@@ -395,6 +395,15 @@ impl Engine {
         true
     }
     pub(super) fn tick_collection_edit(&mut self) {
+        // Once, a few seconds on a carousel with carts: how to edit (beta17).
+        if !self.settings.edit_hint_seen && self.collection_edit.is_none() && self.game.is_none()
+            && !self.inserted && self.overlay==ShelfOverlay::None && self.progress==0.0
+            && self.last_cart_navigation.elapsed()>=Duration::from_secs(3)
+            && self.shelves.get(self.active).is_some_and(|s|!s.carts.is_empty()) {
+            self.settings.edit_hint_seen=true;
+            self.persist_settings();
+            *SHELF_TOAST_REQUEST.lock().unwrap_or_else(|e|e.into_inner())=Some(("Hold SELECT to edit".into(),true,Instant::now()));
+        }
         if self.game.is_some()||self.inserted||self.lid_covered {
             self.collection_edit=None;
         }
