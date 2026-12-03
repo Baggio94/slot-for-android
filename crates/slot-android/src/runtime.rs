@@ -9952,6 +9952,9 @@ impl Engine {
     fn legend_y(&self) -> f32 {
         if self.screen_panel() {
             OUT_H as f32 - MOUTH_H + ((MOUTH_H - HINT_H as f32) / 2.0).round() + self.footer_dy()
+        } else if matches!(self.overlay, ShelfOverlay::Shelves { .. }) {
+            // Shelves' buttons sit a little lower (beta17.1), its messages too.
+            shelves_grid::LEGEND_Y
         } else { 427.0 }
     }
 

@@ -12,9 +12,10 @@ const MARGIN: f32 = 22.0;
 /// The tiles take the whole screen but a margin and, since beta17, the
 /// buttons' band at the bottom (Siham 2026-12-03): no heading or status bar.
 const TOP: f32 = 18.0;
-const BOTTOM: f32 = 408.0;
-/// The buttons' band, from here to the bottom, as Cart Studio's library.
-const BAND_TOP: f32 = 420.0;
+const BOTTOM: f32 = 416.0;
+/// The buttons, on the page itself as in the menus (no band), a little
+/// lower than the menus' to leave the tiles more room (beta17.1).
+pub(super) const LEGEND_Y: f32 = 436.0;
 const ANIM_MS: f32 = 180.0;
 const MORPH_MS: f32 = 280.0;
 
@@ -901,14 +902,9 @@ impl Engine {
         self.shelves_grid.legend = hints;
     }
 
-    /// The band and its buttons, faded while a message takes their place.
+    /// The buttons, faded while a message takes their place.
     fn draw_shelves_legend(&self, alpha: f32, out: &mut Vec<Draw>) {
         if !matches!(self.overlay, ShelfOverlay::Shelves { .. }) { return; }
-        let width = out_w() as f32;
-        out.push(Draw::Ink(None));
-        let mut band = menu_style::menu_ground();
-        band[3] *= alpha;
-        rect(out, [0.0, BAND_TOP, width, OUT_H as f32 - BAND_TOP], band);
         out.push(Draw::Ink(self.menu_ink()));
         let fade = alpha * self.menu_feedback_alpha();
         for (tex, w, x) in centred_hints(&self.shelves_grid.legend, LEGEND_GAP) {
