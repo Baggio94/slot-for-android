@@ -299,17 +299,24 @@ impl Shelf {
     /// changed in the same plastic ([take_restyled]: drawn again over it);
     /// the moves returned are those kept faces' old and new places.
     pub fn update_carts(&mut self, carts: Vec<Cart>) -> Vec<(usize, usize)> {
-        self.update_carts_impl(carts,false)
+        self.update_carts_impl(carts,false,false)
+    }
+
+    /// The same carts in another order, on screen (Recents after a game
+    /// played from it, beta20): they slide to their new places around the
+    /// selected one.
+    pub fn reorder_carts_animated(&mut self, carts: Vec<Cart>) -> Vec<(usize, usize)> {
+        self.update_carts_impl(carts,true,true)
     }
 
     /// A visible library scan/download: keep the selected ROM fixed, and
     /// animate only the on-screen new identities and their displaced neighbours.
     /// No deferred animation for off-screen carts or inactive shelves.
     pub fn update_carts_animated(&mut self,carts:Vec<Cart>)->Vec<(usize,usize)> {
-        self.update_carts_impl(carts,true)
+        self.update_carts_impl(carts,true,false)
     }
 
-    fn update_carts_impl(&mut self,carts:Vec<Cart>,animate:bool)->Vec<(usize,usize)> {
+    fn update_carts_impl(&mut self,carts:Vec<Cart>,animate:bool,reorder:bool)->Vec<(usize,usize)> {
         let before = self.carts.clone();
         // Capture at most seven old positions, including any interrupted
         // arrival. Never allocate animation state proportional to library size.
@@ -330,7 +337,7 @@ impl Shelf {
         let removed = moves.len() < before.len();
         let focus_gone = !moves.iter().any(|&(old, _)| old == old_focus);
         let close_delay = if removed && moves.len() >= self.carts.len() { REMOVE_FADE_S } else { 0.0 };
-        if animate && !old_poses.is_empty() && (moves.len() < self.carts.len() || removed)
+        if animate && !old_poses.is_empty() && (moves.len() < self.carts.len() || removed || reorder)
             && moves.iter().any(|&(old, new)| new == self.index && (old == old_focus || focus_gone)) {
             let mut motions = Vec::new();
             let mut arrivals = 0usize;
