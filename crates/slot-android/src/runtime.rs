@@ -3210,7 +3210,10 @@ impl Engine {
     /// with how many others run.
     fn task_pill_now(&self) -> Option<(u8, f32, String, usize)> {
         let hidden = |kind: u8| match self.overlay {
-            ShelfOverlay::Library { .. } => kind == TASK_COPY || kind == TASK_SCAN,
+            // The Library shows the copy in the pill now its row is bare
+            // (beta17); slot. Folder shows it on its Location row instead.
+            ShelfOverlay::Library { .. } => kind == TASK_SCAN,
+            ShelfOverlay::Organizer { .. } if self.org_page == organizer_ui::OrgPage::Folder => kind == TASK_COPY,
             ShelfOverlay::Romm => kind == TASK_DOWNLOADS,
             _ => false,
         };
