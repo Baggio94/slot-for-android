@@ -269,6 +269,10 @@ pub(super) struct Studio {
     /// The last page's preview texture, reused for this cart's first one:
     /// never shown with the other cart on it (a flash of its label).
     spare: Option<slot_gfx::TexId>,
+    /// The label choice shown, and the one being drawn: a new one is put
+    /// on as slot. original does (beta20).
+    label_key: (usize, usize),
+    next_key: (usize, usize),
     minis: Minis,
     stale: bool,
     /// Opened from the library page: B and A go back there.
@@ -530,8 +534,13 @@ impl Studio {
             colour: start.0, finish: start.1, outline: start.2, start, colours, fun_start, pending_label,
             real_png: None, real: None, logo: None, waiting: true, alt: None, picture: None, search: None,
             chart: None, preview: None, preview_rx: None, preview_cart: None, shadow_rx: None,
-            pending_shadow: None, spare: None, minis: Minis::default(), stale: true, from_library,
+            pending_shadow: None, spare: None, label_key: (0, 0), next_key: (0, 0), minis: Minis::default(), stale: true, from_library,
         }
+    }
+
+    /// A texture back from the label's scene: the next preview's.
+    pub(super) fn give_back(&mut self, tex: slot_gfx::TexId) {
+        if self.spare.is_none() && self.preview.is_none_or(|(t, _, _)| t != tex) { self.spare = Some(tex); }
     }
 
     /// The cart's size on the page: its preview's, or before the preview is
@@ -1271,6 +1280,7 @@ impl Engine {
         let studio = self.studio.as_mut().expect("checked above");
         if stale {
             studio.stale = false;
+            studio.next_key = (studio.label, studio.background);
             // The first one at once: the page never opens without its cart.
             // Then each change on a worker, the newest winning.
             let first = studio.preview.is_none() || cfg!(test);
@@ -1299,11 +1309,29 @@ impl Engine {
 
     fn show_studio_preview(&mut self, (face, (w, h), cart): (slot_ui::CartFace, (u32, u32), Cart)) {
         let missing = self.settings.cart_shadow != 0 && self.cached_cart_shadow(&cart).is_none();
+        // Another label on the same plastic: the old one peels off, the new
+        // one is put on (beta20, slot. original's studio scene).
+        let relabel = self.studio.as_ref().is_some_and(|s| s.preview.is_some() && s.next_key != s.label_key
+            && s.preview_cart.as_ref().is_some_and(|c| slot_ui::body_of(c) == slot_ui::body_of(&cart)));
+        if relabel || self.label_scene.is_some() { self.end_label_scene(); }
         let Some(studio) = self.studio.as_mut() else { return };
-        studio.preview = Some(match studio.preview.map(|(tex, _, _)| tex).or(studio.spare.take()) {
-            Some(tex) => { self.gpu.update_face(tex, &face); (tex, w, h) }
-            None => (self.gpu.create_face(&face), w, h),
-        });
+        if relabel {
+            let old = studio.preview.map(|(tex, _, _)| tex).expect("checked above");
+            let new = match studio.spare.take() {
+                Some(tex) => { self.gpu.update_face(tex, &face); tex }
+                None => self.gpu.create_face(&face),
+            };
+            studio.preview = Some((new, w, h));
+            self.label_scene = Some(super::label_scene::LabelScene::new(super::label_scene::SceneKind::Studio,
+                PathBuf::new(), &cart, old, new, &face));
+        } else {
+            studio.preview = Some(match studio.preview.map(|(tex, _, _)| tex).or(studio.spare.take()) {
+                Some(tex) => { self.gpu.update_face(tex, &face); (tex, w, h) }
+                None => (self.gpu.create_face(&face), w, h),
+            });
+        }
+        let Some(studio) = self.studio.as_mut() else { return };
+        studio.label_key = studio.next_key;
         studio.preview_cart = Some(cart.clone());
         studio.pending_shadow = missing.then_some((cart, face));
         self.prepare_studio_shadow();
@@ -1424,7 +1452,11 @@ impl Engine {
                 if let Some(shadow) = studio.preview_cart.as_ref().and_then(|cart| self.cached_cart_shadow(cart)) {
                     out.push(shadow.draw(x, y, dw, dh, fade));
                 }
-                out.push(Draw::Tex { x, y, w: dw, h: dh, tex, alpha: fade });
+                // A new label being put on (beta20), or the cart as it is.
+                match self.label_scene.as_ref().filter(|s| s.kind == super::label_scene::SceneKind::Studio) {
+                    Some(scene) => scene.draw([x, y, dw, dh], fade, true, out),
+                    None => out.push(Draw::Tex { x, y, w: dw, h: dh, tex, alpha: fade }),
+                }
             });
             below = y + dh + 12.0;
         }
