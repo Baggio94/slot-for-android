@@ -1580,3 +1580,12 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeTwoFingers(
 ) {
     TWO_FINGERS.store(gesture.clamp(0, 5) as u8, Ordering::Release);
 }
+
+/// Android brought RetroArch's manual states in (after the launch, beta17.1):
+/// they become Polaroids on a low-priority thread.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeAdoptManualStates(
+    _env: *mut c_void, _this: *mut c_void,
+) {
+    crate::game::adopt_manual_states_later();
+}

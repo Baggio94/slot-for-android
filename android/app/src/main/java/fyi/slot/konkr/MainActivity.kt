@@ -137,6 +137,7 @@ class MainActivity : Activity() {
     external fun nativeKey(code: Int, pressed: Boolean)
     external fun nativeTouch(action: Int, x: Float, y: Float, timeMs: Long)
     external fun nativeTwoFingers(gesture: Int)
+    external fun nativeAdoptManualStates()
     external fun nativeUpdateProgress(percent: Int)
     external fun nativeSetSlotFolder(place: Int)
     /** Library's slot. folder row while the first copy runs: 0-100, -1 done. */

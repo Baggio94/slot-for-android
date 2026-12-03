@@ -266,6 +266,38 @@ fn fbneo_resume_size_matches(fresh: &[u8], incoming: &[u8]) -> bool {
     !fresh.is_empty() && fresh.len() == incoming.len()
 }
 
+/// The game being played's Polaroids and where Android stages RetroArch's
+/// manual states for it.
+static MANUAL_ADOPT: std::sync::Mutex<Option<(PathBuf, Platform, Core, String, PathBuf)>> = std::sync::Mutex::new(None);
+static ADOPTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ADOPT_AGAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Staged RetroArch manual states become Polaroids on a thread of the
+/// lowest priority, so neither the launch nor the game waits for them.
+pub fn adopt_manual_states_later() {
+    use std::sync::atomic::Ordering;
+    let Some((root, platform, core, id, staged)) = MANUAL_ADOPT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        else { return };
+    let waiting = std::fs::read_dir(&staged).is_ok_and(|mut dir| dir.any(|e| e.is_ok_and(|e|
+        e.file_name().to_str().is_some_and(|n| n.ends_with(".rastate")))));
+    if !waiting { return; }
+    if ADOPTING.swap(true, Ordering::AcqRel) {
+        ADOPT_AGAIN.store(true, Ordering::Release);
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("slot-polaroids".into()).spawn(move || {
+        // This thread only (Linux: 0 is the calling thread).
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 19); }
+        loop {
+            let ring = StateRing::new(&root, platform, core, &id);
+            adopt_retroarch_manual_states(&ring, &staged);
+            if !ADOPT_AGAIN.swap(false, Ordering::AcqRel) { break; }
+        }
+        ADOPTING.store(false, Ordering::Release);
+    });
+    if spawned.is_err() { ADOPTING.store(false, Ordering::Release); }
+}
+
 /// RetroArch's own manual states, staged by Android as <stamp>.rastate and
 /// <stamp>.png, become Polaroids. One that is already a Polaroid (a copy slot.
 /// sent to RetroArch before the two were linked) takes the new stamp rather
@@ -285,7 +317,10 @@ fn adopt_retroarch_manual_states(ring: &StateRing, staged: &Path) {
                 if state.is_empty() { return Err("empty state".into()); }
                 let mut thumb = std::fs::read(&thumb_path).unwrap_or_default();
                 for twin in ring.list().map_err(|e| e.to_string())? {
-                    if std::fs::read(&twin.state).is_ok_and(|b| b == state) {
+                    // Only a state of the same size can be its twin: no
+                    // 33 MB read for every other one.
+                    let same_size = std::fs::metadata(&twin.state).is_ok_and(|m| m.len() == state.len() as u64);
+                    if same_size && std::fs::read(&twin.state).is_ok_and(|b| b == state) {
                         if thumb.is_empty() {
                             thumb = std::fs::read(&twin.thumb).unwrap_or_default();
                         }
@@ -849,9 +884,15 @@ impl GameSession {
         let ring = StateRing::new(
             if linked_boot.is_some() { core_root.as_path() } else { storage },
             platform, which, id);
-        if linked_boot.is_none() {
-            adopt_retroarch_manual_states(&ring,
-                &root.join("ManualImports").join(format!("{id}.{}", which.as_str())));
+        // RetroArch's manual states become Polaroids off the launch, on a
+        // low-priority thread (beta17.1: four PICO-8 states held Splore
+        // back 6 s); Android hands over the ones it brings in afterwards.
+        {
+            let staged = root.join("ManualImports").join(format!("{id}.{}", which.as_str()));
+            let ring_root = if linked_boot.is_some() { core_root.clone() } else { storage.to_path_buf() };
+            *MANUAL_ADOPT.lock().unwrap_or_else(|e| e.into_inner()) = linked_boot.is_none()
+                .then(|| (ring_root, platform, which, id.to_string(), staged));
+            adopt_manual_states_later();
         }
         // mGBA's libretro core looks for gba_bios.bin / gb_bios.bin /
         // gbc_bios.bin in RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY.
