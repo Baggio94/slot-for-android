@@ -146,6 +146,11 @@ impl Engine {
             if self.settings.touchscreen { self.shelves_touch(action, x, y, ms); }
             return;
         }
+        // Cart Studio: a tap on the cart keeps the label (beta18).
+        if matches!(self.overlay, ShelfOverlay::CartStudio) {
+            if self.settings.touchscreen { self.studio_touch(action, x, y, ms); }
+            return;
+        }
         if action == DOWN {
             self.touch = None;
             if self.picker_touchable() {

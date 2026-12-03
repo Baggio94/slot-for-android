@@ -961,6 +961,26 @@ impl Engine {
         studio.stale = true;
     }
 
+    /// A finger on Cart Studio: a tap on the cart saves, as A on it.
+    pub(super) fn studio_touch(&mut self, action: u8, x: f32, y: f32, ms: i64) {
+        match action {
+            0 => self.studio_tap = Some((x, y, ms)),
+            1 => {}
+            2 => {
+                let Some((sx, sy, at)) = self.studio_tap.take() else { return };
+                if (x - sx).hypot(y - sy) > 14.0 || ms - at > 450 { return; }
+                let Some(studio) = self.studio.as_ref() else { return };
+                if studio.search.is_some() || studio.chart.is_some() || studio.waiting { return; }
+                let Some((_, w, h)) = studio.preview else { return };
+                let [rx, ry, rw, rh] = studio_cart_rect((w, h));
+                if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
+                    self.finish_cart_studio(true);
+                }
+            }
+            _ => self.studio_tap = None,
+        }
+    }
+
     pub(super) fn cart_studio_key(&mut self, code: i32) {
         let Some(studio) = self.studio.as_mut() else {
             self.overlay = ShelfOverlay::None;
