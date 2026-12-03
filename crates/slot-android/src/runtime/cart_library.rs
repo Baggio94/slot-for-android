@@ -49,6 +49,8 @@ pub(super) struct CartLibrary {
     size: u8,
     reflow: Option<(Instant,HashMap<usize,GridPose>)>,
     tab_slide: Option<(Instant,f32)>,
+    /// START: only the carts without a label (beta17, Siham 2026-12-03).
+    no_label: bool,
 }
 
 /// The chosen cart 5% over its room, growing upward into the margin above
@@ -251,7 +253,7 @@ impl Engine {
             drafts: HashMap::new(), confirm: false, letter: None, letter_at: None,
             grown: (system, cursor), shrinking: None, grown_at: None,
             size: self.settings.cart_studio_size,
-            reflow:None,tab_slide:None,
+            reflow:None,tab_slide:None,no_label:false,
         });
         self.keep_library_cursor_visible();
         self.overlay = ShelfOverlay::CartLibrary;
@@ -295,7 +297,14 @@ impl Engine {
                     || root.as_deref().is_some_and(|r| label_file(r, cart).is_file())
             })
             .collect();
-        library.cursor = library.cursor.min(carts.len().saturating_sub(1));
+        // START's filter: the carts still without a label, nothing else.
+        if library.no_label {
+            let (view, labelled): (Vec<_>, Vec<_>) = library.view.iter().copied().zip(library.labelled.iter().copied())
+                .filter(|&(_, has)| !has).unzip();
+            library.view = view;
+            library.labelled = labelled;
+        }
+        library.cursor = library.cursor.min(library.view.len().saturating_sub(1));
         library.flags_stale = false;
     }
 
@@ -457,9 +466,22 @@ impl Engine {
                 self.open_cart_studio_from_library(cart, pending);
                 return;
             }
-            97 | 108 if !library.drafts.is_empty() => library.confirm = true,
+            97 if !library.drafts.is_empty() => library.confirm = true,
             97 => self.leave_cart_library(ShelfOverlay::Menu { row: 1 }),
-            108 => self.leave_cart_library(ShelfOverlay::None),
+            // START: only the carts without a label, or all again (beta17).
+            108 => {
+                let missing = library.labelled.iter().any(|has| !has);
+                if library.no_label || missing {
+                    library.no_label = !library.no_label;
+                    library.flags_stale = true;
+                    library.cursor = 0;
+                    library.first_row = 0;
+                    library.tab_slide = None;
+                    library.reflow = None;
+                } else {
+                    set_message("Every cartridge here has a label".into());
+                }
+            }
             _ => {}
         }
         self.keep_library_cursor_visible();
@@ -520,7 +542,8 @@ impl Engine {
         }
         for (text, lit) in texts { self.controls_face(&text, lit); }
         for (key, label) in [("B", "BACK"), ("L2 R2", "LETTER"), ("SELECT", "SIZE"), ("Y", "SAVE"), ("A", "EDIT"),
-                             ("B", "DISCARD"), ("A", "KEEP EDITING"), ("L1", ""), ("R1", "")] {
+                             ("B", "DISCARD"), ("A", "KEEP EDITING"), ("L1", ""), ("R1", ""),
+                             ("START", "NO LABEL"), ("START", "ALL")] {
             self.controls_hint(key, label);
         }
     }
@@ -643,9 +666,11 @@ impl Engine {
         let mut keys: Vec<(&str, &str)> = if library.confirm {
             vec![("B", "DISCARD"), ("A", "KEEP EDITING"), ("Y", "SAVE")]
         } else if library.drafts.is_empty() {
-            vec![("B", "BACK"), ("L2 R2", "LETTER"), ("SELECT", "SIZE"), ("A", "EDIT")]
+            vec![("B", "BACK"), ("L2 R2", "LETTER"), ("SELECT", "SIZE"),
+                ("START", if library.no_label { "ALL" } else { "NO LABEL" }), ("A", "EDIT")]
         } else {
-            vec![("B", "BACK"), ("L2 R2", "LETTER"), ("SELECT", "SIZE"), ("A", "EDIT"), ("Y", "SAVE")]
+            vec![("B", "BACK"), ("L2 R2", "LETTER"), ("SELECT", "SIZE"),
+                ("START", if library.no_label { "ALL" } else { "NO LABEL" }), ("A", "EDIT"), ("Y", "SAVE")]
         };
         // A narrow screen drops the obvious hints, never the spacing: A then B
         // work the same everywhere; SELECT goes last, seen before any edit
@@ -653,7 +678,7 @@ impl Engine {
         let hints_of = |keys: &[(&str, &str)]| -> Vec<(slot_gfx::TexId, u32)> {
             keys.iter().filter_map(|key| self.controls_hint_faces.get(key).copied()).collect()
         };
-        for dropped in ["A", "B", "SELECT"] {
+        for dropped in ["A", "B", "SELECT", "START"] {
             if !legend_too_wide(&hints_of(&keys)) { break; }
             keys.retain(|(key, _)| *key != dropped);
         }
