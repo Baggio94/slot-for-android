@@ -92,6 +92,9 @@ pub(super) struct GridState {
     select_at: Option<Instant>,
     /// A finger down and still on a tile, to open the edit mode once held.
     finger_at: Option<(Instant, f32, f32)>,
+    /// Editing, a finger on a tile that moves: which, where it went down,
+    /// whether it carries it yet.
+    drag: Option<(usize, f32, f32, bool)>,
     opened: Option<Instant>,
     closing: Option<(usize, Instant)>,
     blend_start: f32,
@@ -145,6 +148,7 @@ impl GridState {
     }
 
     pub(super) fn reset(&mut self) {
+        self.drag = None;
         self.select_at = None;
         self.finger_at = None;
         self.opened = None;
@@ -801,7 +805,85 @@ impl Engine {
         }
     }
 
+    /// The tile under a finger, in the page as drawn.
+    fn shelves_tile_under(&self, x: f32, y: f32) -> Option<usize> {
+        let ShelfOverlay::Shelves { rack } = self.overlay else { return None };
+        let order = self.shelf_grid_order();
+        let layout = self.shelves_layout(&order);
+        let current = order.iter().position(|&r| r == rack).unwrap_or(0);
+        let scroll = self.shelves_scroll(&layout, current);
+        order.iter().enumerate().find(|&(index, _)| {
+            let [mut left, mut top, w, h] = layout.cells[index];
+            match layout.scroll {
+                Scroll::Across => left -= scroll,
+                Scroll::Down => top -= scroll,
+                Scroll::Still => {}
+            }
+            x >= left && x <= left + w && y >= top && y <= top + h
+        }).map(|(_, &rack)| rack)
+    }
+
+    /// Editing, a finger on a tile that moves (a system or a collection)
+    /// carries it: the others make room as it passes; lifting it drops it
+    /// there (beta17.1). False: the finger is the page's.
+    fn shelves_edit_drag(&mut self, action: u8, x: f32, y: f32) -> bool {
+        if self.shelves_grid.edit.is_none() { return false; }
+        match action {
+            0 => {
+                let tile = self.shelves_tile_under(x, y).filter(|&id| id != NEW_TILE
+                    && (id >= COLLECTION_BASE || system_key(id).is_some()));
+                self.shelves_grid.drag = tile.map(|id| (id, x, y, false));
+                false
+            }
+            1 => {
+                let Some((id, sx, sy, mut carrying)) = self.shelves_grid.drag else { return false };
+                if !carrying && (x - sx).hypot(y - sy) > 18.0 {
+                    // Start carrying: as A on it.
+                    self.overlay = ShelfOverlay::Shelves { rack: id };
+                    self.shelves_grid.moving = None;
+                    self.shelves_grid.glider.finger = None;
+                    self.shelves_grid.touch = None;
+                    let order = self.shelf_grid_order();
+                    if let Some(current) = order.iter().position(|&r| r == id) {
+                        self.shelves_edit_key(96, &order, current);
+                    }
+                    carrying = self.shelves_grid.moving.is_some();
+                    if !carrying { self.shelves_grid.drag = None; return false; }
+                }
+                self.shelves_grid.drag = Some((id, sx, sy, carrying));
+                // Over another tile of its group: it takes that place.
+                if let (Some(over), Some((ids, _, moving, systems))) = (self.shelves_tile_under(x, y), self.shelves_grid.moving.as_mut()) {
+                    let key = if *systems { system_key(over) } else {
+                        over.checked_sub(COLLECTION_BASE).and_then(|slot| self.organization.collection(slot)).map(|c| c.id.clone())
+                    };
+                    if let (Some(key), Some(from)) = (key, ids.iter().position(|k| *k == *moving)) {
+                        if let Some(to) = ids.iter().position(|k| *k == key).filter(|&to| to != from) {
+                            let item = ids.remove(from);
+                            ids.insert(to, item);
+                        }
+                    }
+                }
+                true
+            }
+            _ => {
+                let Some((_, _, _, carrying)) = self.shelves_grid.drag.take() else { return false };
+                if carrying && action == 2 {
+                    let order = self.shelf_grid_order();
+                    if let ShelfOverlay::Shelves { rack } = self.overlay {
+                        let current = order.iter().position(|&r| r == rack).unwrap_or(0);
+                        self.shelves_edit_key(96, &order, current);
+                    }
+                } else if carrying {
+                    let order = self.shelf_grid_order();
+                    self.shelves_edit_key(97, &order, 0);
+                }
+                carrying
+            }
+        }
+    }
+
     pub(super) fn shelves_touch(&mut self, action: u8, x: f32, y: f32, ms: i64) {
+        if self.shelves_edit_drag(action, x, y) { return; }
         // A finger held still on a tile: the edit mode (beta17).
         match action {
             0 => self.shelves_grid.finger_at = Some((Instant::now(), x, y)),
