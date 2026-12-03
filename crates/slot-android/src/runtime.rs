@@ -12546,6 +12546,39 @@ mod hotkey_eject_tests {
         assert!(!engine.hk_mod_down && !engine.hk_chorded && !engine.hk_forwarded);
         assert!(engine.hk_releases.is_empty(), "B's release is no hotkey in the next game");
     }
+
+    #[test]
+    fn start_as_the_hotkey_button_still_reaches_the_game_when_tapped() {
+        // #158: a game button mapped as the Hotkey Button.
+        let _surface = slot_gfx::TestEgl::new();
+        let mut engine = Engine::new(0, None).unwrap();
+        engine.overlay = ShelfOverlay::None;
+        assert!(engine.controls.hotkeys.set_button(108));
+        // A tap alone: START reaches the game for a frame, then is let go.
+        assert!(engine.custom_hotkey(108, true));
+        assert_eq!(engine.buttons & ButtonMask::START, 0, "held, it waits for a hotkey");
+        assert!(engine.custom_hotkey(108, false));
+        assert_ne!(engine.buttons & ButtonMask::START, 0, "the tap is the game's");
+        assert_ne!(engine.held_releases & ButtonMask::START, 0, "let go after the frame");
+        engine.buttons = 0; engine.unseen_presses = 0; engine.held_releases = 0;
+        // START + C, no hotkey: both reach the game.
+        assert!(engine.custom_hotkey(108, true));
+        assert!(!engine.custom_hotkey(98, true));
+        assert_ne!(engine.buttons & ButtonMask::START, 0);
+        assert!(engine.custom_hotkey(108, false));
+        assert!(engine.hk_releases.is_empty());
+        engine.buttons = 0; engine.unseen_presses = 0; engine.held_releases = 0;
+        // START + R1 is Save State: START never reaches the game.
+        assert!(engine.custom_hotkey(108, true));
+        assert!(engine.custom_hotkey(103, true));
+        assert_eq!(engine.hk_releases.get(&103), Some(&crate::controls::Action::SaveState));
+        assert!(engine.custom_hotkey(103, false));
+        assert!(engine.custom_hotkey(108, false));
+        assert_eq!(engine.buttons & ButtonMask::START, 0);
+        // SELECT is only the game's button now.
+        assert!(engine.custom_hotkey(109, true));
+        assert_ne!(engine.buttons & ButtonMask::SELECT, 0);
+    }
 }
 
 #[cfg(test)]
