@@ -1764,7 +1764,9 @@ struct Engine {
     ghosts: std::collections::HashSet<PathBuf>,
     /// Carts flying up out of the carousel as they leave it (hidden, taken
     /// out of a collection), slot. original's REMOVE_RISE (beta19).
-    leaving: Vec<(slot_gfx::TexId, [f32; 4], Instant)>,
+    /// (face, place, since, opacity at the start, rising): a ghost just
+    /// fades where it is (beta20).
+    leaving: Vec<(slot_gfx::TexId, [f32; 4], Instant, f32, bool)>,
     /// The game a two-finger swipe just hid: a swipe up shows it again.
     last_swipe_hidden: Option<(String, Instant)>,
     /// Two fingers down on the middle cart: since when (it rises as with one).
@@ -6450,7 +6452,7 @@ impl Engine {
                 let flying=self.studio_flight.filter(|f|f.from_library&&(f.flying()||f.opening)).map(|f|f.texture());
                 let leaving=&self.leaving;
                 let victim = self.texture_cache.iter().position(|(sid, index, tex)| {
-                    if flying==Some(*tex) || leaving.iter().any(|(t,_,_)|t==tex){return false;}
+                    if flying==Some(*tex) || leaving.iter().any(|(t,..)|t==tex){return false;}
                     self.shelves.get(*sid).is_none_or(|shelf|
                         shelf.carts.is_empty()
                             || (cyclic_distance(shelf.index, *index, shelf.carts.len()) > 1
@@ -8463,14 +8465,20 @@ impl Engine {
             }
         }
         for (rom, fx) in effects { self.shelves[rack].play(&rom, fx); }
+        // Ghosts leaving with the edit mode fade where they stood (beta20).
+        for (_, tex, rect) in seen.on_screen.iter().filter(|(rom, _, _)| !now.contains(rom) && seen.ghosts.contains(rom)) {
+            self.leaving.push((*tex, *rect, Instant::now(), slot_ui::GHOST_ALPHA, false));
+        }
         let gone: Vec<&(PathBuf, slot_gfx::TexId, [f32; 4])> = seen.on_screen.iter()
             .filter(|(rom, _, _)| !now.contains(rom) && !seen.ghosts.contains(rom)).collect();
         if gone.is_empty() || gone.len() > 3 { return; }
         let selected = seen.roms.get(seen.selected);
         for (rom, tex, rect) in gone {
-            self.leaving.push((*tex, *rect, Instant::now()));
-            if Some(rom) == selected && !self.shelves[rack].carts.iter().any(|c| Some(&c.rom) == selected) {
-                // Its right neighbour takes its place, the row closing in.
+            self.leaving.push((*tex, *rect, Instant::now(), 1.0, true));
+            if Some(rom) == selected && !self.shelves[rack].carts.iter().any(|c| Some(&c.rom) == selected)
+                && !self.shelves[rack].has_motion() {
+                // Its right neighbour takes its place, the row closing in
+                // (when the update itself did not slide the row).
                 let i = seen.roms.iter().take(seen.selected).filter(|r| now.contains(*r)).count();
                 self.shelves[rack].close_in_at(i);
             }
@@ -8480,11 +8488,18 @@ impl Engine {
     /// The carts leaving the carousel: each rises 150 px and fades in
     /// 300 ms (slot. original's REMOVE_RISE).
     fn draw_leaving(&self, out: &mut Vec<Draw>) {
-        for &(tex, [x, y, w, h], at) in &self.leaving {
-            let g = at.elapsed().as_secs_f32() / 0.3;
-            if g >= 1.0 { continue; }
-            let alpha = (1.0 - g).powi(3);
-            out.push(Draw::Tex { x, y: y - 150.0 * g * g, w, h, tex, alpha });
+        for &(tex, [x, y, w, h], at, from, rising) in &self.leaving {
+            let t = at.elapsed().as_secs_f32();
+            if rising {
+                let g = t / 0.3;
+                if g >= 1.0 { continue; }
+                out.push(Draw::Tex { x, y: y - 150.0 * g * g, w, h, tex, alpha: from * (1.0 - g).powi(3) });
+            } else {
+                // A ghost fades where it stood, the row closing after it.
+                let g = t / slot_ui::REMOVE_FADE_S;
+                if g >= 1.0 { continue; }
+                out.push(Draw::Tex { x, y, w, h, tex, alpha: from * (1.0 - g * g * (3.0 - 2.0 * g)) });
+            }
         }
     }
 
@@ -8505,7 +8520,11 @@ impl Engine {
                 == next.collection(slot).map(|c| &c.id);
             if self.shelves[rack].carts != carts || !same_identity {
                 self.cart_render.invalidate_shelf(rack);
-                let moves = self.shelves[rack].update_carts(carts);
+                // The collection on screen: games taken out close in (beta20).
+                let visible = same_identity && rack == self.active && !self.inserted && self.game.is_none()
+                    && self.progress == 0.0;
+                let moves = if visible { self.shelves[rack].update_carts_animated(carts) }
+                    else { self.shelves[rack].update_carts(carts) };
                 self.rekey_rack_visuals(rack, &moves);
                 if !same_identity && !self.shelves[rack].carts.is_empty() { self.shelves[rack].select(0); }
                 self.shelves[rack].mark_starred(|cart| crate::favorites::holds(&favorite_ids, cart.rom.to_string_lossy().as_ref()));
@@ -10963,7 +10982,7 @@ impl Engine {
         LINK_ACTIVE.store(self.game.as_ref().is_some_and(|game| game.linked()), Ordering::Release);
         self.tick_menu_repeat();
         self.tick_collection_picker();
-        self.leaving.retain(|(_, _, at)| at.elapsed().as_secs_f32() < 0.3);
+        self.leaving.retain(|(_, _, at, ..)| at.elapsed().as_secs_f32() < 0.3);
         self.tick_long_presses();
         self.tick_collection_edit();
         // A game on screen, no menu or polaroid over it: Android keeps the

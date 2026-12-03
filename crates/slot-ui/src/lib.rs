@@ -72,7 +72,7 @@ pub use home::{board_cores, cart_opens, home_mould_of, home_shell, is_test_cart,
 pub use clock::{clock_label, date_time_text, hhmm, set_clock_hint_face, ClockPicker, Field};
 pub use density::Face;
 pub use drop_shadow::{soft_shadow, soft_shadow_of, DropShadow, SoftShadow};
-pub use shelf::{DROP_DY, EDIT_RAISE};
+pub use shelf::{DROP_DY, EDIT_RAISE, GHOST_ALPHA, REMOVE_FADE_S};
 pub use draw::{Draw, TexId, OUT_H, out_w};
 pub use footer::{draw_footer, draw_footer_with_ink, draw_status_clock, draw_status_clock_grown, footer_ink, Printed};
 pub use hud::{

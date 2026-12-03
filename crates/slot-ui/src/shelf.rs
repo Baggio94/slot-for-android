@@ -109,6 +109,9 @@ enum Motion {
 const ARRIVAL_S: f32 = 0.36;
 const ARRIVAL_STAGGER_S: f32 = 0.03;
 const ARRIVAL_MAX_S: f32 = 0.45;
+/// How long a leaving cart fades before the others close in (slot.
+/// original's 200 ms).
+pub const REMOVE_FADE_S: f32 = 0.2;
 
 struct ArrivalMotion {
     slot: i32,
@@ -123,6 +126,8 @@ struct ArrivalBatch {
     created: std::time::Instant,
     started: Option<std::time::Instant>,
     focus: usize,
+    /// Its last motion's delay: the batch lasts that much longer.
+    lag: f32,
     motions: Vec<ArrivalMotion>,
 }
 
@@ -276,8 +281,13 @@ impl Shelf {
                 moves.push((old, new));
             }
         }
+        // The selected cart gone (hidden, taken out): its right neighbour
+        // takes its place, or the one on its left at the end (beta20).
+        let old_index = self.index.min(before.len());
         let next = previously_selected
             .and_then(|rom| places.get(rom.as_path()).copied())
+            .or_else(|| before.iter().skip(old_index + 1).chain(before[..old_index].iter().rev())
+                .find_map(|c| places.get(c.rom.as_path()).copied()))
             .unwrap_or(0);
         self.select(next);
         self.release_hold();
@@ -313,16 +323,23 @@ impl Shelf {
             }).collect()
         } else { Vec::new() };
         let moves = self.replace_carts_preserving_visuals(carts);
-        // Keep ordinary reorders/removals/metadata refreshes instant. Avoid
-        // fighting an active drag or fling, or reflowing around a lost focus.
-        if animate && !old_poses.is_empty() && moves.len() < self.carts.len()
-            && moves.iter().any(|&(old, new)| old == old_focus && new == self.index) {
+        // Carts gone (ghosts leaving with the edit mode, games hidden): the
+        // others slide into the gaps once the leaving ones have faded
+        // (beta20, slot. original's fade then close). Reorders and metadata
+        // refreshes stay instant. Avoid fighting an active drag or fling.
+        let removed = moves.len() < before.len();
+        let focus_gone = !moves.iter().any(|&(old, _)| old == old_focus);
+        let close_delay = if removed && moves.len() >= self.carts.len() { REMOVE_FADE_S } else { 0.0 };
+        if animate && !old_poses.is_empty() && (moves.len() < self.carts.len() || removed)
+            && moves.iter().any(|&(old, new)| new == self.index && (old == old_focus || focus_gone)) {
             let mut motions = Vec::new();
             let mut arrivals = 0usize;
             let mut poses = self.transition_poses();
             poses.sort_by_key(|(slot, _, _)| (slot.abs(), *slot));
             for (slot, i, rect) in poses.into_iter().filter(|(_, _, rect)| visible_rect(*rect)) {
-                if slot == 0 { continue; }
+                // The middle cart stays, unless it is the neighbour taking
+                // the place of one gone: it slides in too.
+                if slot == 0 && !focus_gone { continue; }
                 let old = moves.iter().find(|&&(_, new)| new == i).map(|&(old, _)| old);
                 if let Some(old) = old {
                     // A tiny wrapping shelf may display several copies of
@@ -334,7 +351,7 @@ impl Shelf {
                         let dy = from[1] - rect[1];
                         if dx.abs() > 0.5 || dy.abs() > 0.5 || *opacity < 0.99 {
                             motions.push(ArrivalMotion { slot, index: i, dx, dy,
-                                opacity: *opacity, delay: 0.0 });
+                                opacity: *opacity, delay: close_delay });
                         }
                     }
                 } else {
@@ -345,8 +362,9 @@ impl Shelf {
                 }
             }
             if !motions.is_empty() {
+                let lag = motions.iter().map(|m| m.delay).fold(0.0, f32::max);
                 self.arrivals = Some(ArrivalBatch { created: std::time::Instant::now(),
-                    started: None, focus: self.index, motions });
+                    started: None, focus: self.index, motions, lag });
             }
         }
         self.restyled.clear();
@@ -399,6 +417,9 @@ impl Shelf {
         self.effects.push((rom.to_path_buf(), fx, std::time::Instant::now()));
     }
 
+    /// Whether carts are sliding to new places (arrivals, gaps closing).
+    pub fn has_motion(&self) -> bool { self.arrivals.is_some() }
+
     /// Whether some cart is still moving in place.
     pub fn playing(&self) -> bool {
         self.effects.iter().any(|(_, fx, at)| at.elapsed().as_secs_f32() < fx.seconds())
@@ -424,7 +445,7 @@ impl Shelf {
         let invalid = self.arrivals.as_ref().is_some_and(|batch| {
             batch.focus != self.index || self.is_scrolling()
                 || batch.started.is_none() && batch.created.elapsed().as_secs_f32() > 1.0
-                || batch.started.is_some_and(|at| at.elapsed().as_secs_f32() >= ARRIVAL_MAX_S)
+                || batch.started.is_some_and(|at| at.elapsed().as_secs_f32() >= ARRIVAL_MAX_S + batch.lag)
                 || !visible && batch.started.is_some()
         });
         if invalid { self.arrivals = None; }
@@ -987,7 +1008,7 @@ impl Shelf {
         if self.star_pulse.as_ref().is_some_and(|(_,at)|at.elapsed().as_secs_f32()>=0.26){self.star_pulse=None;}
         self.effects.retain(|(_, fx, at)| at.elapsed().as_secs_f32() < fx.seconds());
         if self.arrivals.as_ref().is_some_and(|b| b.started.is_some_and(|at|
-            at.elapsed().as_secs_f32() >= ARRIVAL_MAX_S)) { self.arrivals = None; }
+            at.elapsed().as_secs_f32() >= ARRIVAL_MAX_S + b.lag)) { self.arrivals = None; }
         match self.motion {
             Motion::Finger => { self.vel = 0.0; return; }
             Motion::Coast => {
@@ -1346,7 +1367,7 @@ pub fn cart_fx(fx: CartFx, t: f32, ghost: bool) -> (f32, f32) {
 /// The most carts fanned behind a moved one; more stay out of sight.
 pub const MAX_FAN: usize = 6;
 /// A hidden game shown while editing: see-through (beta17).
-const GHOST_ALPHA: f32 = 0.38;
+pub const GHOST_ALPHA: f32 = 0.38;
 /// How far a marked cart rises in the edit mode, at most (beta17.1: the
 /// title above stays clear of it).
 pub const EDIT_RAISE: f32 = 10.0;
@@ -1572,6 +1593,25 @@ mod konkr_navigation_tests {
         assert_eq!(shelf.showcase_indices(), vec![1, 0]);
         shelf.update_carts(vec![]);
         assert!(shelf.showcase_indices().is_empty());
+    }
+
+    #[test]
+    fn carts_gone_leave_their_neighbours_closing_in_after_the_fade() {
+        let mut shelf = Shelf::new((0..7).map(|i| cart(&format!("game{i}"))).collect());
+        shelf.select(3);
+        // The middle one and another hidden: the right neighbour takes the
+        // middle, the others slide in once the hidden ones have faded.
+        let kept: Vec<Cart> = [0, 1, 2, 4, 6].iter().map(|i| cart(&format!("game{i}"))).collect();
+        shelf.update_carts_animated(kept);
+        assert_eq!(shelf.carts[shelf.index].stem, "game4");
+        let batch = shelf.arrivals.as_ref().expect("the row closes in");
+        assert!(batch.motions.iter().any(|m| m.slot == 0 && m.dx > 0.0), "the neighbour slides to the middle");
+        assert!(batch.motions.iter().all(|m| (m.delay - REMOVE_FADE_S).abs() < 1e-6));
+        assert!((batch.lag - REMOVE_FADE_S).abs() < 1e-6);
+        // Not animated (another shelf): nothing moves.
+        let mut still = Shelf::new((0..4).map(|i| cart(&format!("game{i}"))).collect());
+        still.update_carts(vec![cart("game0"), cart("game2")]);
+        assert!(still.arrivals.is_none());
     }
 
     #[test]
