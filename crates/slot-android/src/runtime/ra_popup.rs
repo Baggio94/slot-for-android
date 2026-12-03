@@ -55,6 +55,21 @@ pub(super) struct Popups {
     pub(super) indicators: Indicators,
 }
 
+impl Popups {
+    /// What shows and waits, for a new Engine after a library rebuild: its
+    /// textures belonged to the old one, so they are made again.
+    pub(super) fn carried(&mut self) -> Popups {
+        let mut kept = std::mem::take(self);
+        kept.face = None;
+        kept.dot = None;
+        kept.key.clear();
+        kept.indicators.badges.clear();
+        kept.indicators.tracker = None;
+        kept.indicators.tracker_key.clear();
+        kept
+    }
+}
+
 const QUEUE: usize = 12;
 const LEAVE_MS: u64 = 130;
 const PICTURE_WAIT: Duration = Duration::from_millis(1000);

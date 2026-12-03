@@ -561,9 +561,10 @@ internal class SlotFolder(private val activity: MainActivity) {
             SlotLog.i(TAG, "Slot folder initial copy complete: ${SystemClock.elapsedRealtime() - copyStarted} ms")
             ui {
                 activity.nativeSetSlotFolder(place())
-                // Files came in (labels, favourites, settings): the shelf shows
-                // them. Nothing new: Library stays on its row (Siham 2026-11-16).
-                if (report.changedPrivate) activity.nativeExternalClose() else activity.nativeExternalReturn()
+                // slot. stays where the player is: the page, or the carousel
+                // if they left it; files that came in show once the library
+                // is built again behind (beta17, Siham 2026-12-03).
+                activity.nativeExternalReturn()
                 toast(if (report.changedPrivate) "slot. folder ready: your saves and settings are back."
                     else "slot. folder ready.")
                 // The rest never over a game (beta38): the player may have

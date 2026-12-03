@@ -1674,6 +1674,36 @@ struct ClearMaterial {
     tex:[slot_gfx::TexId;3], // official back -> PCB -> plastic front
 }
 
+/// The page open when the library is built again, put back on the new
+/// Engine (beta17): the overlay with Library's own page and its way back.
+struct KeptPage {
+    overlay: ShelfOverlay,
+    pending: bool,
+    org_page: organizer_ui::OrgPage,
+    org_stack: Vec<(organizer_ui::OrgPage, usize)>,
+    org_return: ShelfOverlay,
+}
+
+impl KeptPage {
+    fn take(engine: &mut Engine) -> KeptPage {
+        KeptPage {
+            overlay: engine.overlay,
+            pending: engine.external_pending,
+            org_page: std::mem::replace(&mut engine.org_page, organizer_ui::OrgPage::Home),
+            org_stack: std::mem::take(&mut engine.org_stack),
+            org_return: engine.org_return,
+        }
+    }
+
+    fn restore(self, engine: &mut Engine) {
+        engine.overlay = self.overlay;
+        engine.external_pending = self.pending;
+        engine.org_page = self.org_page;
+        engine.org_stack = self.org_stack;
+        engine.org_return = self.org_return;
+    }
+}
+
 struct Engine {
     gpu: Compositor,
     size: (u32, u32),

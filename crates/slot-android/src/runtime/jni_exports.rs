@@ -279,11 +279,6 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeDrawFrame(
                     ).collect::<Vec<_>>(),
                 ));
             // Other ROMs: the shelves take them in place, their faces kept.
-            let library_page = holder.borrow().as_ref().and_then(|engine| {
-                matches!(engine.overlay, ShelfOverlay::Library { .. } | ShelfOverlay::SavesStates { .. }
-                    | ShelfOverlay::Menu { .. })
-                    .then_some((engine.overlay, engine.external_pending))
-            });
             let in_place = !reload && holder.borrow_mut().as_mut()
                 // An empty list on the cold start's placeholder: nothing to
                 // show, so nothing to rebuild (5 s: 2.4.1-beta16 log).
@@ -291,15 +286,26 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeDrawFrame(
                         || snapshot.as_deref().is_some_and(|games| games.is_empty()))
                     && engine.update_library(version, snapshot.as_deref()));
             if !in_place {
+                // The page open stays open across a rebuild, Library's own
+                // pages (slot. Folder…) included, with its message and the RA
+                // card (beta17: the slot. folder's copy ends on its page).
+                let library_page = holder.borrow_mut().as_mut().and_then(|engine| {
+                    matches!(engine.overlay, ShelfOverlay::Library { .. } | ShelfOverlay::SavesStates { .. }
+                        | ShelfOverlay::Menu { .. } | ShelfOverlay::Organizer { .. })
+                        .then(|| super::KeptPage::take(engine))
+                });
+                let kept_card = holder.borrow_mut().as_mut()
+                    .map(|engine| (engine.ra_popup.carried(), engine.shelf_toast.take()));
                 // Destruct old GL resources on the GL thread before recreating them.
                 let size = holder.borrow().as_ref().map(|engine| engine.size).unwrap_or_else(panel_size);
                 *holder.borrow_mut() = None;
                 match Engine::new(version, snapshot.as_deref()) {
                     Ok(mut engine) => {
                         engine.size = size;
-                        if let Some((overlay, pending)) = library_page {
-                            engine.overlay = overlay;
-                            engine.external_pending = pending;
+                        if let Some(page) = library_page { page.restore(&mut engine); }
+                        if let Some((popups, toast)) = kept_card {
+                            engine.ra_popup = popups;
+                            engine.shelf_toast = toast;
                         }
                         if let Some((active, uris)) = selected_uris {
                             let active = restore_shelf_focus(&mut engine.shelves, active, &uris);
