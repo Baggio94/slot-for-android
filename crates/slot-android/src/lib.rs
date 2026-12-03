@@ -206,6 +206,8 @@ mod link_animation_tests {
 #[allow(dead_code)]
 mod cable;
 mod link_state;
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod fbneo_zip;
 #[cfg(any(target_os = "android", all(test, feature = "runtime-tests")))]
 mod game;
 #[cfg(any(target_os = "android", all(test, feature = "runtime-tests")))]
