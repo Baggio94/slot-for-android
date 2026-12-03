@@ -23,7 +23,16 @@ pub(super) struct EditFaces {
     footer_keys:Vec<&'static str>,
     footer_key:String,
     footer_pool:Vec<slot_gfx::TexId>,
+    /// The title and buttons they replace, fading out over 120 ms as the
+    /// new ones fade in (beta20); each keeps its own textures meanwhile.
+    title_prev:Option<(Face,Instant)>,
+    title_spare:Option<slot_gfx::TexId>,
+    footer_prev:Vec<(slot_gfx::TexId,u32)>,
+    footer_prev_at:Option<Instant>,
+    footer_spare:Vec<slot_gfx::TexId>,
 }
+/// The title's and buttons' crossfade.
+const SWAP_S:f32=0.12;
 fn update_pill(gpu:&mut Compositor,slot:&mut (String,Face),text:String,light:bool) {
     let key=format!("{light}:{text}");
     if slot.0==key{return;}
@@ -600,10 +609,23 @@ impl Engine {
         if self.collection_edit_faces.is_none(){
             let f=pill(&title,light);
             let tex=self.gpu.create_face(&f);
-            self.collection_edit_faces=Some(EditFaces{title:(format!("{light}:{title}"),(tex,f.w,f.h)),action_face:None,footer:Vec::new(),footer_keys:Vec::new(),footer_key:String::new(),footer_pool:Vec::new()});
+            self.collection_edit_faces=Some(EditFaces{title:(format!("{light}:{title}"),(tex,f.w,f.h)),action_face:None,footer:Vec::new(),footer_keys:Vec::new(),footer_key:String::new(),footer_pool:Vec::new(),
+                title_prev:None,title_spare:None,footer_prev:Vec::new(),footer_prev_at:None,footer_spare:Vec::new()});
         }
         if let Some(f)=self.collection_edit_faces.as_mut(){
-            update_pill(&mut self.gpu,&mut f.title,title,light);
+            let key=format!("{light}:{title}");
+            if f.title.0!=key {
+                // The new title on the spare texture, the old one fading.
+                let face=pill(&title,light);
+                let tex=match f.title_spare.take() {
+                    Some(tex)=>{self.gpu.update_face(tex,&face);tex}
+                    None=>self.gpu.create_face(&face),
+                };
+                let old=f.title.1;
+                f.title_spare=Some(old.0);
+                f.title_prev=Some((old,Instant::now()));
+                f.title=(key,(tex,face.w,face.h));
+            }
             if let Some(text)=action_text {
                 if let Some(slot)=f.action_face.as_mut(){update_pill(&mut self.gpu,slot,text,light);}
                 else{
@@ -612,7 +634,12 @@ impl Engine {
                 }
             }
             if f.footer_key!=footer_key {
-                f.footer.clear();
+                // The old buttons keep their textures while they fade; the
+                // new ones are drawn on the spare set.
+                let had=!f.footer.is_empty();
+                std::mem::swap(&mut f.footer_pool,&mut f.footer_spare);
+                f.footer_prev=std::mem::take(&mut f.footer);
+                f.footer_prev_at=had.then(Instant::now);
                 f.footer_keys.clear();
                 let mut faces:Vec<(&'static str,slot_ui::UndoFace)>=legend.iter()
                     .map(|&(key,label)|(key,collection_hint_face(key,label,swap,light))).collect();
@@ -760,14 +787,19 @@ impl Engine {
             }
             _=>{}
         }
-        let title_y=if matches!(mode,EditMode::Select{action:None,..}|EditMode::MoveGame{..}) {
-            self.edit_title_y(f.title.1.2 as f32)
-        }else{52.0};
-        draw_text(out,f.title.1,title_y,t);
+        let carousel=matches!(mode,EditMode::Select{action:None,..}|EditMode::MoveGame{..});
+        let title_y=|face:Face| if carousel {self.edit_title_y(face.2 as f32)} else {52.0};
+        // The old title and buttons fade out as the new ones fade in.
+        let swap=|at:Option<Instant>| at.map_or(1.0,|at|slot_ui::ease((at.elapsed().as_secs_f32()/SWAP_S).clamp(0.0,1.0)));
+        let u=swap(f.title_prev.map(|(_,at)|at));
+        if let Some((old,_))=f.title_prev.filter(|_|u<1.0) {draw_text(out,old,title_y(old),t*(1.0-u));}
+        draw_text(out,f.title.1,title_y(f.title.1),t*u);
         // A message takes the buttons' place while it shows (beta16.1).
         let hints=self.shelf_toast.as_ref().map_or(1.0,|(_,long,at)|
             slot_ui::shelf_feedback_mix(at.elapsed().as_millis() as u64,if *long {3500}else{2000}).0);
-        draw_collection_hints(&f.footer,t*hints,out);
+        let v=swap(f.footer_prev_at);
+        if v<1.0 {draw_collection_hints(&f.footer_prev,t*hints*(1.0-v),out);}
+        draw_collection_hints(&f.footer,t*hints*v,out);
         out.push(Draw::Ink(None));
     }
 }
