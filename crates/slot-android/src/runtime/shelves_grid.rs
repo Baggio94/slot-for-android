@@ -114,7 +114,20 @@ pub(super) struct GridState {
     glide: Option<(f32, Instant)>,
     touch: Option<(f32, f32, i64)>,
     glider: Glider,
+    /// The order last drawn: when it changes, each tile slides from where
+    /// it was (`relayout`), new ones fade in (beta20).
+    seen_order: Vec<usize>,
+    relayout: Option<(Vec<(usize, [f32; 4])>, Instant, bool)>,
+    /// A tile fading into a ghost (true) or back, since when.
+    tile_fx: Vec<(usize, bool, Instant)>,
+    /// B in the edit mode: hidden tiles fade out first, then it ends.
+    leaving_edit: Option<Instant>,
 }
+
+/// A tile's slide to its new place, and its fades (slot. original's 200 ms
+/// fade, then 300 ms to close in).
+const RELAYOUT_S: f32 = 0.3;
+const TILE_FADE_S: f32 = 0.2;
 
 impl GridState {
     fn blend(&self, to: f32, _at: Instant) -> f32 {
@@ -336,6 +349,9 @@ impl Engine {
     /// Y in the edit mode: the tile hidden, or shown again, at once.
     fn shelves_edit_hide(&mut self,id:usize) {
         let hidden=self.hidden_tile(id);
+        // It fades into a ghost or back (beta20).
+        self.shelves_grid.tile_fx.retain(|(t,_,_)|*t!=id);
+        self.shelves_grid.tile_fx.push((id,!hidden,Instant::now()));
         let (command,notice)=if id>=COLLECTION_BASE {
             let Some(c)=self.organization.collection(id-COLLECTION_BASE) else {return};
             (serde_json::json!({"action":"hide_collection","id":c.id,"enabled":!hidden}),
@@ -384,13 +400,11 @@ impl Engine {
         }
         match key {
             97 | 110 => {
-                self.shelves_grid.edit=None;
-                // A hidden tile chosen goes with the edit mode: the first one.
-                let order=self.shelf_grid_order();
-                if !order.contains(&id) {
-                    if let Some(&first)=order.first() { self.overlay=ShelfOverlay::Shelves{rack:first}; }
-                    self.shelves_grid.glide=None;
-                }
+                // Hidden tiles fade out first; then the edit mode ends and
+                // the others close in (tick_shelves_edit).
+                let hidden=order.iter().any(|&t|self.hidden_tile(t));
+                if hidden { self.shelves_grid.leaving_edit.get_or_insert_with(Instant::now); }
+                else { self.end_shelves_edit(); }
                 true
             }
             100 if id!=NEW_TILE && id!=RECENTS_RACK && id!=FAVORITES_RACK => { self.shelves_edit_hide(id); true }
@@ -414,6 +428,63 @@ impl Engine {
             109 => true,
             _ => false,
         }
+    }
+
+    fn end_shelves_edit(&mut self) {
+        let id=match self.overlay { ShelfOverlay::Shelves{rack}=>rack, _=>return };
+        self.shelves_grid.leaving_edit=None;
+        self.shelves_grid.edit=None;
+        // A hidden tile chosen goes with the edit mode: the first one.
+        let order=self.shelf_grid_order();
+        if !order.contains(&id) {
+            if let Some(&first)=order.first() { self.overlay=ShelfOverlay::Shelves{rack:first}; }
+            self.shelves_grid.glide=None;
+        }
+    }
+
+    /// A tile's opacity: a ghost while editing if hidden, fading into one
+    /// or back, fading out as the edit mode ends (beta20).
+    fn tile_see(&self,id:usize,editing:bool)->f32 {
+        let hidden=self.hidden_tile(id);
+        let mut see=if editing && hidden {slot_ui::GHOST_ALPHA} else {1.0};
+        if let Some((_,to_ghost,at))=self.shelves_grid.tile_fx.iter().find(|(t,_,_)|*t==id) {
+            let u=slot_ui::ease((at.elapsed().as_secs_f32()/TILE_FADE_S).clamp(0.0,1.0));
+            let g=slot_ui::GHOST_ALPHA;
+            see=if *to_ghost {1.0+(g-1.0)*u} else {g+(1.0-g)*u};
+        }
+        if let (Some(at),true)=(self.shelves_grid.leaving_edit,hidden) {
+            see*=1.0-slot_ui::ease((at.elapsed().as_secs_f32()/TILE_FADE_S).clamp(0.0,1.0));
+        }
+        see
+    }
+
+    /// Where each tile of `order` is on screen, `rack` chosen.
+    fn shelves_tile_rects(&self,order:&[usize],rack:usize)->Vec<(usize,[f32;4])> {
+        let layout=self.shelves_layout(order);
+        let selected=order.iter().position(|&r|r==rack).unwrap_or(0);
+        let scroll=self.shelves_scroll(&layout,selected);
+        order.iter().zip(layout.cells.iter()).map(|(&id,&[x,y,w,h])| (id,match layout.scroll {
+            Scroll::Across=>[x-scroll,y,w,h], Scroll::Down=>[x,y-scroll,w,h], Scroll::Still=>[x,y,w,h],
+        })).collect()
+    }
+
+    /// Per frame: the order changed (edit mode in or out, a tile hidden,
+    /// shown, moved, the other group): the tiles slide there (beta20).
+    fn follow_shelves_order(&mut self,rack:usize) {
+        let now=Instant::now();
+        let edit_over=self.shelves_grid.leaving_edit.is_some_and(|at|at.elapsed().as_secs_f32()>=TILE_FADE_S);
+        if edit_over {self.end_shelves_edit();}
+        let tile_fx=std::mem::take(&mut self.shelves_grid.tile_fx);
+        self.shelves_grid.tile_fx=tile_fx.into_iter().filter(|(t,to_ghost,at)|
+            at.elapsed().as_secs_f32()<TILE_FADE_S || self.hidden_tile(*t)!=*to_ghost).collect();
+        let order=self.shelf_grid_order();
+        if order==self.shelves_grid.seen_order {return;}
+        let old=std::mem::replace(&mut self.shelves_grid.seen_order,order.clone());
+        if old.is_empty() || self.shelves_grid.closing.is_some() {return;}
+        // The other group: nothing in common, the new tiles come in sliding.
+        let other_group=!order.iter().any(|t|old.contains(t));
+        let old_rack=if old.contains(&rack) {rack} else {old[0]};
+        self.shelves_grid.relayout=Some((self.shelves_tile_rects(&old,old_rack),now,other_group));
     }
 
     /// Per frame on Shelves: SELECT or a finger held opens the edit mode.
@@ -560,7 +631,10 @@ impl Engine {
             return;
         }
         self.shelves_grid.edit = None;
+        self.shelves_grid.leaving_edit = None;
         self.shelves_grid.moving = None;
+        self.shelves_grid.seen_order.clear();
+        self.shelves_grid.relayout = None;
         // "+" names a new collection; an empty one opens its page, to add
         // games: neither has a shelf to go to (beta17).
         if select && rack == NEW_TILE {
@@ -980,6 +1054,7 @@ impl Engine {
             ]);
         }
         self.tick_shelves_edit();
+        if let ShelfOverlay::Shelves{rack}=self.overlay { self.follow_shelves_order(rack); }
         if self.shelves_grid.extra.is_none() {
             let mut make=|text:&str| {
                 let f=quick_value_face(text,true);
@@ -1355,12 +1430,26 @@ impl Engine {
         } else {
             self.organization.collections.iter().find(|c| &c.id == id).map(|c| COLLECTION_BASE + c.slot)
         });
+        // The order just changed: each tile slides from where it was, new
+        // ones fade in; the other group comes in from the side (beta20).
+        let relayout = self.shelves_grid.relayout.as_ref().map(|(old, at, other)|
+            (old, slot_ui::ease((at.elapsed().as_secs_f32() / RELAYOUT_S).clamp(0.0, 1.0)), *other))
+            .filter(|(_, e, _)| *e < 1.0);
         for (index, &id) in order.iter().enumerate() {
-            let [mut x, mut y, w, h] = layout.cells[index];
+            let [mut x, mut y, mut w, mut h] = layout.cells[index];
             match layout.scroll {
                 Scroll::Across => x -= scroll,
                 Scroll::Down => y -= scroll,
                 Scroll::Still => {}
+            }
+            let mut appear = 1.0;
+            if let Some((old, e, other)) = relayout {
+                if let Some((_, from)) = old.iter().find(|(o, _)| *o == id) {
+                    [x, y, w, h] = morph_pose(*from, [x, y, w, h], e);
+                } else {
+                    appear = e;
+                    if other { x += 80.0 * (1.0 - e); }
+                }
             }
             // B may cancel from another column/row. Even a completely
             // off-screen destination tile supplies its actual flight origin.
@@ -1369,10 +1458,10 @@ impl Engine {
             // Scrolling down, a row on its way in or out fades at the edge.
             let outside = (top - y).max(0.0) + (y + h - bottom).max(0.0);
             if outside > h * 0.4 && !owns_flight { continue; }
-            let alpha = alpha * (1.0 - outside / (h * 0.4)).clamp(0.0,1.0);
+            let alpha = alpha * (1.0 - outside / (h * 0.4)).clamp(0.0,1.0) * appear;
             // Editing: hidden tiles see-through, the moved one lifted, the
-            // carts swaying (beta17).
-            let alpha = if editing && self.hidden_tile(id) { alpha * 0.38 } else { alpha };
+            // carts swaying (beta17); fading in or out of it (beta20).
+            let alpha = alpha * self.tile_see(id, editing);
             if moving_rack == Some(id) { y -= 8.0; }
             // Recents and Favorites never move: they keep still.
             let fixed = id == RECENTS_RACK || id == FAVORITES_RACK;

@@ -264,6 +264,9 @@ static SHOW_HIDDEN: AtomicBool = AtomicBool::new(false);
 /// The shelves to be built again in place from the library they have (the
 /// edit mode on or off, with hidden games).
 static RESHELVE: AtomicBool = AtomicBool::new(false);
+/// Shelves' edit mode: hidden systems keep their carts, their tiles shown
+/// as ghosts with them (beta20).
+static SHOW_HIDDEN_SYSTEMS: AtomicBool = AtomicBool::new(false);
 /// A two-finger gesture from Android: 1 held, 2 down, 3 up (beta17); 4 two
 /// fingers down, 5 they moved or left before the hold (beta17.1).
 static TWO_FINGERS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -1466,10 +1469,13 @@ fn library_carts(library: Option<&[RomEntry]>, root: Option<&std::path::Path>,
         let keys = crate::library::game_keys(library.unwrap_or_default());
         // Editing: hidden games stay (as ghosts), hidden systems still go.
         let ghosts = SHOW_HIDDEN.load(Ordering::Acquire);
+        let systems_too = SHOW_HIDDEN_SYSTEMS.load(Ordering::Acquire);
         for carts in &mut systems {
-            carts.retain(|cart| if ghosts {
-                !organization.hidden_systems.contains(&cart.platform.dir_name().to_ascii_lowercase())
-            } else { !organization.hidden(cart, &keys) });
+            carts.retain(|cart| {
+                if organization.hidden_systems.contains(&cart.platform.dir_name().to_ascii_lowercase()) {
+                    systems_too
+                } else { ghosts || !organization.hidden(cart, &keys) }
+            });
         }
     }
     let video = systems.pop().unwrap_or_default();
@@ -10998,6 +11004,11 @@ impl Engine {
         self.tick_menu_repeat();
         self.tick_collection_picker();
         self.leaving.retain(|(_, _, at, ..)| at.elapsed().as_secs_f32() < 0.3);
+        // Shelves' edit mode on or off: hidden systems' carts come or go.
+        let want = self.shelves_grid.edit.is_some();
+        if SHOW_HIDDEN_SYSTEMS.swap(want, Ordering::AcqRel) != want && !self.organization.hidden_systems.is_empty() {
+            RESHELVE.store(true, Ordering::Release);
+        }
         if self.recents_after_eject && self.game.is_none() && !self.inserted && self.progress == 0.0
             && !self.awaiting_game && self.pending_game.is_none() {
             self.recents_after_eject=false;
