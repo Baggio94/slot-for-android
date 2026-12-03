@@ -14,7 +14,16 @@ pub(super) struct CollectionPicker {
     at: usize,
     opened: Instant,
     moved: Option<(Instant,i32)>,
+    /// Chosen and written: after a pause, the page fades and the cart flies
+    /// back to its place (slot. original's ADD_PAUSE and HOME, beta19).
+    returning: Option<Instant>,
 }
+
+/// The pause in its collection, then the flight home (slot. original).
+const ADD_PAUSE_S:f32=0.2;
+const HOME_S:f32=0.36;
+const OUT_S:f32=0.11;
+fn ease_in_out(t:f32)->f32 { let t=t.clamp(0.0,1.0); if t<0.5 {4.0*t*t*t} else {1.0-(-2.0*t+2.0).powi(3)/2.0} }
 
 pub(super) struct PickerFaces {
     title: Face,
@@ -76,7 +85,7 @@ impl Engine {
         self.cancel_shelves_triggers();
         if multi {self.collection_edit_fan=self.selection_positions(&keys).into_iter().take(5).collect();}
         else {self.collection_edit_fan.clear();}
-        self.collection_picker=Some(CollectionPicker{uri,keys,multi,choices,at,opened:Instant::now(),moved:None,accepted:None});
+        self.collection_picker=Some(CollectionPicker{uri,keys,multi,choices,at,opened:Instant::now(),moved:None,accepted:None,returning:None});
     }
 
     pub(super) fn collection_picker_key(&mut self,code:i32,pressed:bool)->bool {
@@ -122,6 +131,16 @@ impl Engine {
             Choice::New => self.open_organizer(serde_json::json!({"page":"native_new","keys":p.keys})),
         }
         self.last_cart_navigation=Instant::now();
+        // An existing collection: the page stays a moment for the flight
+        // home. A new one's name is asked for at once.
+        if matches!(p.choices[p.at],Choice::Collection(_)) {
+            self.collection_picker=Some(CollectionPicker{returning:Some(Instant::now()),..p});
+        }
+    }
+
+    /// The cart flying home over the carousel: not drawn in its place.
+    pub(super) fn picker_returning_cart(&self)->bool {
+        self.collection_picker.as_ref().is_some_and(|p|!p.multi && p.returning.is_some())
     }
 
     pub(super) fn collection_picker_touch(&mut self,action:u8,x:f32,y:f32)->bool {
@@ -140,6 +159,11 @@ impl Engine {
     }
 
     pub(super) fn tick_collection_picker(&mut self) {
+        if let Some(at)=self.collection_picker.as_ref().and_then(|p|p.returning) {
+            if at.elapsed().as_secs_f32()>=ADD_PAUSE_S+HOME_S || self.lid_covered || self.inserted
+                || self.game.is_some() {self.collection_picker=None;}
+            return;
+        }
         if self.collection_picker.as_ref().and_then(|p|p.accepted).is_some_and(|at|at.elapsed()>=Duration::from_millis(360)) {
             self.finish_collection_picker();return;
         }
@@ -155,10 +179,16 @@ impl Engine {
     pub(super) fn draw_collection_picker(&self,out:&mut Vec<Draw>) {
         let (Some(p),Some(f))=(&self.collection_picker,&self.collection_picker_faces) else {return;};
         let (w,h)=(out_w() as f32,OUT_H as f32);
-        let t=ease(p.opened.elapsed().as_secs_f32()/0.36);
+        // Going home: after the pause the page fades out (OUT 110 ms) and
+        // its ground with the flight (HOME 360 ms), the carousel under it.
+        let home=p.returning.map_or(0.0,|at|ease_in_out((at.elapsed().as_secs_f32()-ADD_PAUSE_S)/HOME_S));
+        let fade=p.returning.map_or(1.0,|at|1.0-ease((at.elapsed().as_secs_f32()-ADD_PAUSE_S)/OUT_S));
+        let t=ease(p.opened.elapsed().as_secs_f32()/0.36)*fade;
         let ink=menu_style::ink_map();
         out.push(Draw::Ink(None));
-        out.push(Draw::Rect{x:0.0,y:0.0,w,h,colour:menu_style::menu_ground()});
+        let mut ground=menu_style::menu_ground();
+        ground[3]*=1.0-home;
+        out.push(Draw::Rect{x:0.0,y:0.0,w,h,colour:ground});
         out.push(Draw::Ink(ink));
         face(out,f.title,w/2.0,h*0.075,w*0.86,23.0,t);
         out.push(Draw::Ink(None));
@@ -171,6 +201,17 @@ impl Engine {
         if p.multi {
             self.draw_selection_fan(w/2.0+(target_x-w/2.0)*accepted,h*(0.29+0.355*accepted),
                 w*0.52*(1.0-0.65*accepted),h*0.26*(1.0-0.65*accepted),t*(1.0-accepted),t,out);
+        } else if p.returning.is_some() {
+            // From its collection back to its place on the shelf, whole.
+            let (cx,cy,bw,bh)=(target_x,h*0.645,w*0.34*0.35,h*0.29*0.35);
+            let (hx,hy,hw,hh)=shelf.selected_rect().unwrap_or((w/2.0-bw/2.0,cy-bh/2.0,bw,bh));
+            let k=(bw/hw.max(1.0)).min(bh/hh.max(1.0));
+            let (bw,bh)=(hw*k,hh*k);
+            let lerp=|a:f32,b:f32|a+(b-a)*home;
+            let (cw,ch)=(lerp(bw,hw),lerp(bh,hh));
+            if home>0.0 {
+                shelf.draw_selected_at(lerp(cx,hx+hw/2.0)-cw/2.0,lerp(cy,hy+hh/2.0)-ch/2.0,cw,ch,1.0,out);
+            }
         } else {
             shelf.draw_selected_centred(w/2.0+(target_x-w/2.0)*accepted,h*(0.29+0.355*accepted),
                 w*0.34*(1.0-0.65*accepted),h*0.29*(1.0-0.65*accepted),t,1.0-accepted,out);

@@ -1762,6 +1762,9 @@ struct Engine {
     collection_edit_fan:Vec<(usize,usize)>,
     /// Hidden games on the shelves while editing (their ROMs), drawn see-through.
     ghosts: std::collections::HashSet<PathBuf>,
+    /// Carts flying up out of the carousel as they leave it (hidden, taken
+    /// out of a collection), slot. original's REMOVE_RISE (beta19).
+    leaving: Vec<(slot_gfx::TexId, [f32; 4], Instant)>,
     /// The game a two-finger swipe just hid: a swipe up shows it again.
     last_swipe_hidden: Option<(String, Instant)>,
     /// Two fingers down on the middle cart: since when (it rises as with one).
@@ -2313,6 +2316,15 @@ fn shelf_wallpaper_pixels(root: Option<&Path>, pick: &crate::settings::Wallpaper
     }
 }
 
+/// The carousel as an update found it (Engine::shelf_seen).
+struct ShelfSeen {
+    rack: usize,
+    roms: Vec<PathBuf>,
+    ghosts: std::collections::HashSet<PathBuf>,
+    selected: usize,
+    on_screen: Vec<(PathBuf, slot_gfx::TexId, [f32; 4])>,
+}
+
 impl Engine {
     fn new(library_version: u64, library: Option<&[RomEntry]>) -> Result<Self, String> {
         let mut steps = crate::frame_watch::Steps::new();
@@ -2793,6 +2805,7 @@ impl Engine {
             collection_edit:None,
             collection_edit_fan:Vec::new(),
             ghosts: Default::default(),
+            leaving: Vec::new(),
             last_swipe_hidden: None,
             two_finger_lift: None,
             edit_touch: None,
@@ -6435,8 +6448,9 @@ impl Engine {
                 let active = self.active;
                 let on_screen = self.shelves[active].on_screen();
                 let flying=self.studio_flight.filter(|f|f.from_library&&(f.flying()||f.opening)).map(|f|f.texture());
+                let leaving=&self.leaving;
                 let victim = self.texture_cache.iter().position(|(sid, index, tex)| {
-                    if flying==Some(*tex){return false;}
+                    if flying==Some(*tex) || leaving.iter().any(|(t,_,_)|t==tex){return false;}
                     self.shelves.get(*sid).is_none_or(|shelf|
                         shelf.carts.is_empty()
                             || (cyclic_distance(shelf.index, *index, shelf.carts.len()) > 1
@@ -8327,7 +8341,11 @@ impl Engine {
             Ok(added) => {
                 self.rebuild_favorites();
                 if added {
-                    if let Some(shelf)=self.shelves.get_mut(self.active){shelf.pulse_favorite(&uri);}
+                    if let Some(shelf)=self.shelves.get_mut(self.active){
+                        shelf.pulse_favorite(&uri);
+                        // A small hop as its star pops (beta19).
+                        shelf.play(std::path::Path::new(&uri), slot_ui::CartFx::Hop);
+                    }
                 }
             },
             Err(error)=>set_error_message("Couldn't save this favorite.", &error),
@@ -8340,6 +8358,13 @@ impl Engine {
     /// to do (true). The same ROMs with other titles or shells are taken
     /// in place as well, each changed cart drawn again (beta19).
     pub(super) fn update_library(&mut self, version: u64, library: Option<&[RomEntry]>) -> bool {
+        let seen = self.shelf_seen();
+        let done = self.update_library_in_place(version, library);
+        if done { self.play_shelf_changes(seen); }
+        done
+    }
+
+    fn update_library_in_place(&mut self, version: u64, library: Option<&[RomEntry]>) -> bool {
         let organization = crate::organizer::load(Self::recents_root().as_deref());
         self.library_has_games = library.is_some_and(|entries| !entries.is_empty());
         let (systems, video) = library_carts(library, Self::recents_root().as_deref(), &organization);
@@ -8401,6 +8426,68 @@ impl Engine {
         self.focus_dirty_since = Some(Instant::now());
         true
     }
+    /// The carousel before an update: its rack, carts, ghosts, the cart in
+    /// the middle and each cart on screen with its face and place.
+    fn shelf_seen(&self) -> ShelfSeen {
+        let rack = self.active;
+        let shelf = &self.shelves[rack];
+        let visible = !self.inserted && self.game.is_none() && self.progress == 0.0
+            && matches!(self.overlay, ShelfOverlay::None) && self.collection_picker.is_none();
+        let on_screen = if visible {
+            shelf.transition_poses().into_iter().filter(|(_, i, _)| shelf.face(*i).is_some())
+                .filter_map(|(_, i, rect)| Some((shelf.carts.get(i)?.rom.clone(), shelf.face(i)?, rect)))
+                .collect()
+        } else { Vec::new() };
+        ShelfSeen {
+            rack, roms: shelf.carts.iter().map(|c| c.rom.clone()).collect(),
+            ghosts: self.ghosts.clone(), selected: shelf.index, on_screen,
+        }
+    }
+
+    /// After an update, on the carousel seen before it (beta19): a cart
+    /// gone flies up and fades (the selected one's neighbours closing the
+    /// gap), a cart hidden while editing fades into a ghost, one shown
+    /// again comes back. Ghosts leaving with the edit mode just go.
+    fn play_shelf_changes(&mut self, seen: ShelfSeen) {
+        if seen.rack != self.active || seen.on_screen.is_empty() { return; }
+        let rack = seen.rack;
+        let now: std::collections::HashSet<PathBuf> = self.shelves[rack].carts.iter().map(|c| c.rom.clone()).collect();
+        let before: std::collections::HashSet<&PathBuf> = seen.roms.iter().collect();
+        let on_screen: std::collections::HashSet<&PathBuf> = seen.on_screen.iter().map(|(rom, _, _)| rom).collect();
+        let mut effects = Vec::new();
+        for rom in self.shelves[rack].carts.iter().map(|c| &c.rom).filter(|r| before.contains(r) && on_screen.contains(r)) {
+            match (seen.ghosts.contains(rom), self.ghosts.contains(rom)) {
+                (false, true) => effects.push((rom.clone(), slot_ui::CartFx::ToGhost)),
+                (true, false) => effects.push((rom.clone(), slot_ui::CartFx::FromGhost)),
+                _ => {}
+            }
+        }
+        for (rom, fx) in effects { self.shelves[rack].play(&rom, fx); }
+        let gone: Vec<&(PathBuf, slot_gfx::TexId, [f32; 4])> = seen.on_screen.iter()
+            .filter(|(rom, _, _)| !now.contains(rom) && !seen.ghosts.contains(rom)).collect();
+        if gone.is_empty() || gone.len() > 3 { return; }
+        let selected = seen.roms.get(seen.selected);
+        for (rom, tex, rect) in gone {
+            self.leaving.push((*tex, *rect, Instant::now()));
+            if Some(rom) == selected && !self.shelves[rack].carts.iter().any(|c| Some(&c.rom) == selected) {
+                // Its right neighbour takes its place, the row closing in.
+                let i = seen.roms.iter().take(seen.selected).filter(|r| now.contains(*r)).count();
+                self.shelves[rack].close_in_at(i);
+            }
+        }
+    }
+
+    /// The carts leaving the carousel: each rises 150 px and fades in
+    /// 300 ms (slot. original's REMOVE_RISE).
+    fn draw_leaving(&self, out: &mut Vec<Draw>) {
+        for &(tex, [x, y, w, h], at) in &self.leaving {
+            let g = at.elapsed().as_secs_f32() / 0.3;
+            if g >= 1.0 { continue; }
+            let alpha = (1.0 - g).powi(3);
+            out.push(Draw::Tex { x, y: y - 150.0 * g * g, w, h, tex, alpha });
+        }
+    }
+
     fn collection_order(&self) -> Vec<usize> {
         self.organization.visible_collections()
             .map(|c| COLLECTION_BASE + c.slot)
@@ -10876,6 +10963,7 @@ impl Engine {
         LINK_ACTIVE.store(self.game.as_ref().is_some_and(|game| game.linked()), Ordering::Release);
         self.tick_menu_repeat();
         self.tick_collection_picker();
+        self.leaving.retain(|(_, _, at)| at.elapsed().as_secs_f32() < 0.3);
         self.tick_long_presses();
         self.tick_collection_edit();
         // A game on screen, no menu or polaroid over it: Android keeps the
@@ -11975,6 +12063,7 @@ impl Engine {
         let ejecting_stem = self.ejecting_stem().map(str::to_owned);
         let mut trigger_draws = Vec::new();
         self.draw_triggers(&mut trigger_draws);
+        self.draw_leaving(&mut trigger_draws);
         // The shelf's own wallpaper, else General's, read before the shelf
         // is borrowed for drawing.
         let wallpaper_none = self.wallpaper_none();
@@ -11982,7 +12071,8 @@ impl Engine {
         // A long press lifts the selected cart; it hides while it flies to or
         // from Cart Studio (Siham 2026-11-17). Read before the shelf's borrow.
         let press_lift = self.press_lift();
-        let flight_hides = self.studio_flight_hides_cart();
+        // The cart flying home from the collection picker is drawn by it.
+        let flight_hides = self.studio_flight_hides_cart() || self.picker_returning_cart();
         // Keep the existing short/long button actions while introducing the
         // original's physical 150ms hold feedback. No extra texture work.
         let edit_motion = self.organizer_hold.as_ref().and_then(|(_,since,uri)| {
@@ -12382,6 +12472,8 @@ impl Engine {
             && self.last_cart_navigation.elapsed() >= Duration::from_millis(3200)
             && self.menu_opened.elapsed() >= Duration::from_millis(1200)
             && !self.shelves[self.active].is_scrolling()
+            // A cart moving in place or leaving (beta19) plays smoothly.
+            && !self.shelves[self.active].playing() && self.leaving.is_empty()
             // The delete hold and the eject animate with no key held down
             // anew: dozing there made them stutter (Siham 2026-11-10).
             && self.triggers.hold.is_none() && self.triggers.ejecting.is_none()

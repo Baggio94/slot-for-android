@@ -145,6 +145,9 @@ pub struct Shelf {
     starred: Vec<bool>,
     star: Option<(TexId, f32, f32)>,
     star_pulse: Option<(std::path::PathBuf,std::time::Instant)>,
+    /// A cart's short move in place (beta19): its hop as it becomes a
+    /// favourite, its fading into a ghost or back.
+    effects: Vec<(std::path::PathBuf, CartFx, std::time::Instant)>,
     arrivals: Option<ArrivalBatch>,
     ride: f32,
     vel: f32,
@@ -175,6 +178,7 @@ impl Shelf {
             restyled: Vec::new(),
             star: None,
             star_pulse:None,
+            effects: Vec::new(),
             arrivals:None,
             shells: carts.iter().map(body_of).collect(),
             home_shadows: [None; HomeMould::ALL.len()],
@@ -235,6 +239,16 @@ impl Shelf {
         self.release_hold();
         self.closing = if n > 1 { 1.0 } else { 0.0 };
         moves
+    }
+
+    /// The selected cart left in an update (hidden, taken out of its
+    /// collection): the cart that took its place `i` is selected, it and
+    /// those on its right sliding into the gap, as [remove_closing] (beta19).
+    pub fn close_in_at(&mut self, i: usize) {
+        let n = self.carts.len();
+        if n == 0 { return; }
+        self.select(if i < n { i } else { 0 });
+        self.closing = if n > 1 { 1.0 } else { 0.0 };
     }
 
     /// Reorder the Recents rack without discarding reusable GPU faces or
@@ -377,6 +391,26 @@ impl Shelf {
 
     pub fn pulse_favorite(&mut self,uri:&str) {
         self.star_pulse=Some((std::path::PathBuf::from(uri),std::time::Instant::now()));
+    }
+
+    /// `fx` on the cart at `rom`, from now (a new one replaces its last).
+    pub fn play(&mut self, rom: &std::path::Path, fx: CartFx) {
+        self.effects.retain(|(r, _, _)| r != rom);
+        self.effects.push((rom.to_path_buf(), fx, std::time::Instant::now()));
+    }
+
+    /// Whether some cart is still moving in place.
+    pub fn playing(&self) -> bool {
+        self.effects.iter().any(|(_, fx, at)| at.elapsed().as_secs_f32() < fx.seconds())
+    }
+
+    /// The cart at `i`: how far down it is drawn and how opaque, as a
+    /// ghost (`ghost`) or not, with its effect if any.
+    fn effect_at(&self, i: usize, ghost: bool) -> (f32, f32) {
+        let rest = if ghost { GHOST_ALPHA } else { 1.0 };
+        let Some(cart) = self.carts.get(i) else { return (0.0, rest) };
+        let Some((_, fx, at)) = self.effects.iter().find(|(r, _, _)| *r == cart.rom) else { return (0.0, rest) };
+        cart_fx(*fx, at.elapsed().as_secs_f32(), ghost)
     }
 
     fn favorite_scale(&self,i:usize)->f32 {
@@ -951,6 +985,7 @@ impl Shelf {
     pub fn update(&mut self, dt: f32) {
         self.closing = (self.closing - dt / CLOSE_S).max(0.0);
         if self.star_pulse.as_ref().is_some_and(|(_,at)|at.elapsed().as_secs_f32()>=0.26){self.star_pulse=None;}
+        self.effects.retain(|(_, fx, at)| at.elapsed().as_secs_f32() < fx.seconds());
         if self.arrivals.as_ref().is_some_and(|b| b.started.is_some_and(|at|
             at.elapsed().as_secs_f32() >= ARRIVAL_MAX_S)) { self.arrivals = None; }
         match self.motion {
@@ -1200,7 +1235,11 @@ impl Shelf {
             let lift = if raised.contains(&i) { (h * 0.07).min(EDIT_RAISE) } else { 0.0 };
             let y = body_foot_y(body) - h + dy - lift;
             let ghost = ghosts.contains(&i);
-            let alpha = if ghost { alpha * GHOST_ALPHA } else { alpha };
+            let (fx_dy, see) = self.effect_at(i, ghost);
+            let y = y + fx_dy;
+            // A cart fading into a ghost or back is see-through as one.
+            let ghost = ghost || see < 1.0;
+            let alpha = alpha * see;
             let (turn, neighbor) = editing.unwrap_or((0.0,1.0));
             let turn = turns.iter().find(|(index,_)|*index==i).map(|(_,turn)|*turn)
                 .unwrap_or(if slot==0{turn}else{0.0})
@@ -1270,6 +1309,40 @@ impl Shelf {
     }
 }
 
+/// A cart's short move in place (beta19), in slot. original's manner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CartFx {
+    /// Made a favourite: a 5 px hop while its star pops.
+    Hop,
+    /// Hidden while editing: it sinks 6 px and back, fading to a ghost.
+    ToGhost,
+    /// Shown again: it rises 8 px and settles, opaque again.
+    FromGhost,
+}
+
+impl CartFx {
+    pub fn seconds(self) -> f32 {
+        match self { CartFx::Hop => 0.22, CartFx::ToGhost => 0.2, CartFx::FromGhost => 0.26 }
+    }
+}
+
+/// Where `fx` puts a cart `t` seconds in (down in pixels, opacity): back
+/// at its rest (ghost or not) at the end.
+pub fn cart_fx(fx: CartFx, t: f32, ghost: bool) -> (f32, f32) {
+    let u = (t / fx.seconds()).clamp(0.0, 1.0);
+    let out = 1.0 - (1.0 - u).powi(3);
+    let arc = (u * std::f32::consts::PI).sin();
+    let rest = if ghost { GHOST_ALPHA } else { 1.0 };
+    match fx {
+        CartFx::Hop => {
+            let hop = ((t - 0.04) / 0.18).clamp(0.0, 1.0);
+            (-5.0 * (hop * std::f32::consts::PI).sin(), rest)
+        }
+        CartFx::ToGhost => (6.0 * arc, 1.0 + (GHOST_ALPHA - 1.0) * out),
+        CartFx::FromGhost => (-8.0 * arc, GHOST_ALPHA + (1.0 - GHOST_ALPHA) * out),
+    }
+}
+
 /// The most carts fanned behind a moved one; more stay out of sight.
 pub const MAX_FAN: usize = 6;
 /// A hidden game shown while editing: see-through (beta17).
@@ -1315,6 +1388,20 @@ fn visible_rect([x, y, w, h]: [f32; 4]) -> bool {
 fn arrival_opacity(t:f32)->f32 {
     let t=t.clamp(0.0,1.0);
     1.0 - (1.0 - t).powi(3)
+}
+
+#[cfg(test)]
+#[test]
+fn each_cart_effect_ends_where_the_cart_rests() {
+    for fx in [CartFx::Hop, CartFx::ToGhost, CartFx::FromGhost] {
+        let (dy, _) = cart_fx(fx, fx.seconds(), false);
+        assert!(dy.abs() < 0.01, "{fx:?} lands back in place");
+    }
+    assert_eq!(cart_fx(CartFx::ToGhost, 0.0, true), (0.0, 1.0));
+    assert!((cart_fx(CartFx::ToGhost, 1.0, true).1 - GHOST_ALPHA).abs() < 0.001);
+    assert!((cart_fx(CartFx::FromGhost, 0.0, false).1 - GHOST_ALPHA).abs() < 0.001);
+    assert_eq!(cart_fx(CartFx::FromGhost, 1.0, false).1, 1.0);
+    assert!(cart_fx(CartFx::Hop, 0.13, false).0 < -4.0, "the hop goes up");
 }
 
 #[cfg(test)]
