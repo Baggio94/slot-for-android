@@ -427,6 +427,12 @@ impl Shelf {
 
     /// The cart at `i`: how far down it is drawn and how opaque, as a
     /// ghost (`ghost`) or not, with its effect if any.
+    /// The effect playing on the cart at `i`, and for how long, if any.
+    fn effect_of(&self, i: usize) -> Option<(CartFx, f32)> {
+        let cart = self.carts.get(i)?;
+        self.effects.iter().find(|(r, _, _)| *r == cart.rom).map(|(_, fx, at)| (*fx, at.elapsed().as_secs_f32()))
+    }
+
     fn effect_at(&self, i: usize, ghost: bool) -> (f32, f32) {
         let rest = if ghost { GHOST_ALPHA } else { 1.0 };
         let Some(cart) = self.carts.get(i) else { return (0.0, rest) };
@@ -1253,7 +1259,7 @@ impl Shelf {
             }
             let x = x + shake;
             let body = self.shells.get(i).copied().unwrap_or_else(|| body_of(cart));
-            let lift = if raised.contains(&i) { (h * 0.07).min(EDIT_RAISE) } else { 0.0 };
+            let lift = (h * 0.07).min(EDIT_RAISE) * raise_mix(self.effect_of(i), raised.contains(&i));
             let y = body_foot_y(body) - h + dy - lift;
             let ghost = ghosts.contains(&i);
             let (fx_dy, see) = self.effect_at(i, ghost);
@@ -1308,11 +1314,14 @@ impl Shelf {
                 },
             });
             // Faithful original v1.7 pixel-star with label-relative geometry.
-            if let (Some(true), Some((tex, sw, sh))) = (self.starred.get(i), self.star) {
+            // A star going away shrinks out (beta20).
+            let unstar = match self.effect_of(i) { Some((CartFx::Unstar, t)) => unstar_scale(t), _ => None };
+            let star_on = self.starred.get(i) == Some(&true) || unstar.is_some();
+            if let (true, Some((tex, sw, sh))) = (star_on, self.star) {
                 let (lx, ly, lw, _) = label_rect(cart);
                 let k = shelf_grow(body);
                 let (lx, ly, lw) = (lx as f32 * k, ly as f32 * k, lw as f32 * k);
-                let pulse=self.favorite_scale(i);
+                let pulse=unstar.unwrap_or_else(||self.favorite_scale(i));
                 let (sw,sh)=(sw*pulse,sh*pulse);
                 out.push(Draw::Tex {
                     x: (x + (lx + lw) * scale - sw - STAR_INSET).round(),
@@ -1339,11 +1348,20 @@ pub enum CartFx {
     ToGhost,
     /// Shown again: it rises 8 px and settles, opaque again.
     FromGhost,
+    /// Marked in the edit mode: it rises to its raised place in 120 ms.
+    Raise,
+    /// Unmarked: it comes back down in 120 ms.
+    Lower,
+    /// No longer a favourite: its star shrinks away (200 ms).
+    Unstar,
 }
 
 impl CartFx {
     pub fn seconds(self) -> f32 {
-        match self { CartFx::Hop => 0.22, CartFx::ToGhost => 0.2, CartFx::FromGhost => 0.26 }
+        match self {
+            CartFx::Hop => 0.22, CartFx::ToGhost => 0.2, CartFx::FromGhost => 0.26,
+            CartFx::Raise | CartFx::Lower => 0.12, CartFx::Unstar => 0.2,
+        }
     }
 }
 
@@ -1361,7 +1379,28 @@ pub fn cart_fx(fx: CartFx, t: f32, ghost: bool) -> (f32, f32) {
         }
         CartFx::ToGhost => (6.0 * arc, 1.0 + (GHOST_ALPHA - 1.0) * out),
         CartFx::FromGhost => (-8.0 * arc, GHOST_ALPHA + (1.0 - GHOST_ALPHA) * out),
+        // Their motion is the raise's and the star's own (raise_at, star_at).
+        CartFx::Raise | CartFx::Lower | CartFx::Unstar => (0.0, rest),
     }
+}
+
+/// How far up a cart is between its rest and its raised place (0 to 1),
+/// marked (`raised`) or not, `fx` `t` seconds in if any.
+pub fn raise_mix(fx: Option<(CartFx, f32)>, raised: bool) -> f32 {
+    let ease = |t: f32| { let u = (t / 0.12).clamp(0.0, 1.0); 1.0 - (1.0 - u).powi(3) };
+    match fx {
+        Some((CartFx::Raise, t)) => ease(t),
+        Some((CartFx::Lower, t)) => 1.0 - ease(t),
+        _ => if raised { 1.0 } else { 0.0 },
+    }
+}
+
+/// The star of a cart no longer a favourite, `t` seconds in: a slight
+/// swell, then gone (None once it is).
+pub fn unstar_scale(t: f32) -> Option<f32> {
+    let u = (t / 0.2).clamp(0.0, 1.0);
+    if u >= 1.0 { return None; }
+    Some(if u < 0.3 { 1.0 + 0.15 * u / 0.3 } else { 1.15 * (1.0 - (1.0 - (1.0 - (u - 0.3) / 0.7).powi(3))) })
 }
 
 /// The most carts fanned behind a moved one; more stay out of sight.
@@ -1423,6 +1462,13 @@ fn each_cart_effect_ends_where_the_cart_rests() {
     assert!((cart_fx(CartFx::FromGhost, 0.0, false).1 - GHOST_ALPHA).abs() < 0.001);
     assert_eq!(cart_fx(CartFx::FromGhost, 1.0, false).1, 1.0);
     assert!(cart_fx(CartFx::Hop, 0.13, false).0 < -4.0, "the hop goes up");
+    assert_eq!(raise_mix(Some((CartFx::Raise, 0.0)), true), 0.0);
+    assert_eq!(raise_mix(Some((CartFx::Raise, 0.2)), true), 1.0);
+    assert_eq!(raise_mix(Some((CartFx::Lower, 0.2)), false), 0.0);
+    assert_eq!(raise_mix(None, true), 1.0);
+    assert!(unstar_scale(0.05).unwrap() > 1.0);
+    assert!(unstar_scale(0.199).unwrap() < 0.01);
+    assert!(unstar_scale(0.2).is_none());
 }
 
 #[cfg(test)]

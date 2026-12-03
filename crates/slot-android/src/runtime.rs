@@ -8348,6 +8348,9 @@ impl Engine {
                         // A small hop as its star pops (beta19).
                         shelf.play(std::path::Path::new(&uri), slot_ui::CartFx::Hop);
                     }
+                } else if let Some(shelf)=self.shelves.get_mut(self.active) {
+                    // Its star shrinks away (beta20).
+                    shelf.play(std::path::Path::new(&uri), slot_ui::CartFx::Unstar);
                 }
             },
             Err(error)=>set_error_message("Couldn't save this favorite.", &error),

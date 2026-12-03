@@ -257,8 +257,13 @@ impl Engine {
                         // marked games, or the one in the middle.
                         (None,109)=>{
                             if let Some(key)=self.current_edit_key() {
-                                if let Some(i)=keys.iter().position(|k|k==&key){keys.remove(i);}
-                                else if keys.len()<4096{keys.push(key);}
+                                let marked=if let Some(i)=keys.iter().position(|k|k==&key){keys.remove(i);false}
+                                    else if keys.len()<4096{keys.push(key);true}else{false};
+                                // It rises or comes down in 120 ms (beta20).
+                                if let Some(rom)=self.selected_rom_uri() {
+                                    self.shelves[self.active].play(std::path::Path::new(&rom),
+                                        if marked {slot_ui::CartFx::Raise} else {slot_ui::CartFx::Lower});
+                                }
                             }
                         }
                         // A moves the marked games (fanned behind the first)
@@ -545,10 +550,13 @@ impl Engine {
         let shelf=&self.shelves[self.active];
         let Some(cart)=shelf.cart_at_offset(slot).and_then(|i|shelf.carts.get(i)) else{return};
         let key=crate::organizer::game_id(cart.platform,&cart.rom.to_string_lossy());
+        let rom=cart.rom.clone();
+        let mut fx=None;
         if let Some(EditMode::Select{keys,action:None})=self.collection_edit.as_mut() {
-            if let Some(i)=keys.iter().position(|k|*k==key){keys.remove(i);}
-            else if keys.len()<4096{keys.push(key);}
+            if let Some(i)=keys.iter().position(|k|*k==key){keys.remove(i);fx=Some(slot_ui::CartFx::Lower);}
+            else if keys.len()<4096{keys.push(key);fx=Some(slot_ui::CartFx::Raise);}
         }
+        if let Some(fx)=fx {self.shelves[self.active].play(&rom,fx);}
     }
     pub(super) fn tick_collection_edit(&mut self) {
         if self.game.is_some()||self.inserted||self.lid_covered {
