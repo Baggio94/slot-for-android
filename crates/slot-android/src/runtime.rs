@@ -1720,6 +1720,9 @@ impl KeptPage {
         engine.org_page = self.org_page;
         engine.org_stack = self.org_stack;
         engine.org_return = self.org_return;
+        // The page's own lists (slot. Folder's Local/Shared…) are read
+        // again: the new Engine has none yet.
+        if matches!(engine.overlay, ShelfOverlay::Organizer { .. }) { engine.org_refresh(); }
     }
 }
 
