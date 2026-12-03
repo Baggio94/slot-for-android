@@ -19,6 +19,8 @@ pub(super) struct EditFaces {
     title:(String,Face),
     action_face:Option<(String,Face)>,
     footer:Vec<(slot_gfx::TexId,u32)>,
+    /// Each button's key, for a tap on it (beta17.1).
+    footer_keys:Vec<&'static str>,
     footer_key:String,
     footer_pool:Vec<slot_gfx::TexId>,
 }
@@ -259,11 +261,13 @@ impl Engine {
                                 else if keys.len()<4096{keys.push(key);}
                             }
                         }
-                        // A moves the game in the middle, live, in a collection.
+                        // A moves the marked games (fanned behind the first)
+                        // or the one in the middle, live, in a collection.
                         (None,96)=>{
                             if self.active>=COLLECTION_BASE {
-                                if let Some(key)=self.current_edit_key() {
-                                    self.begin_move_game(vec![key]);
+                                let picked=if keys.is_empty(){self.current_edit_key().into_iter().collect()}else{keys.clone()};
+                                if !picked.is_empty() {
+                                    self.begin_move_game(picked);
                                     if self.collection_edit.is_some(){return true;}
                                 }
                             }
@@ -374,7 +378,13 @@ impl Engine {
     }
     pub(super) fn collection_edit_touch(&mut self,action:u8,x:f32,y:f32)->bool {
         let Some(mode)=&self.collection_edit else{return false;};
-        if action!=2||!self.settings.touchscreen{return true;}
+        if !self.settings.touchscreen{return true;}
+        // The edit mode on the carousel, all by finger (beta17.1).
+        if matches!(mode,EditMode::Select{action:None,..}|EditMode::MoveGame{..}) {
+            self.live_edit_touch(action,x*out_w() as f32,y*OUT_H as f32);
+            return true;
+        }
+        if action!=2{return true;}
         let key=if y>0.79 {
             match mode {
                 // The buttons' row: Done, Hide, Move, Actions (beta17).
@@ -393,6 +403,86 @@ impl Engine {
         self.collection_edit_key(key,true);
         self.collection_edit_key(key,false);
         true
+    }
+    /// A finger in the edit mode: sliding scrolls the carousel (or, moving,
+    /// takes the moved games along); a tap marks the cart under it (or,
+    /// moving, puts them there; on them, drops them); the buttons answer
+    /// where they are drawn.
+    fn live_edit_touch(&mut self,action:u8,x:f32,y:f32) {
+        match action {
+            0=>self.edit_touch=Some((x,y,x,false)),
+            1=>{
+                let Some((sx,sy,mut anchor,mut dragging))=self.edit_touch else{return};
+                if !dragging && (x-sx).abs()>14.0 {dragging=true;}
+                if dragging {
+                    let step=self.shelves[self.active].slot_spacing().max(40.0);
+                    let moving=matches!(self.collection_edit,Some(EditMode::MoveGame{..}));
+                    while (x-anchor).abs()>=step {
+                        let left=x<anchor;
+                        // Scrolling, the carts follow the finger; moving,
+                        // the moved games do.
+                        let code=if moving {if left{21}else{22}} else if left {22} else {21};
+                        self.edit_step(code);
+                        anchor+=if left{-step}else{step};
+                    }
+                }
+                self.edit_touch=Some((sx,sy,anchor,dragging));
+            }
+            2=>{
+                let Some((_,_,_,dragging))=self.edit_touch.take() else{return};
+                if !dragging {self.live_edit_tap(x,y);}
+            }
+            _=>self.edit_touch=None,
+        }
+    }
+    fn edit_step(&mut self,code:i32) {
+        self.collection_edit_key(code,true);
+        self.collection_edit_key(code,false);
+    }
+    fn live_edit_tap(&mut self,x:f32,y:f32) {
+        // The buttons' row, each button where it is drawn.
+        if y>=386.0-10.0 {
+            let Some(f)=&self.collection_edit_faces else{return};
+            let gap=LEGEND_GAP;
+            let total=f.footer.iter().map(|(_,w)|w.saturating_sub(HINT_EDGE) as f32).sum::<f32>()
+                +gap*f.footer.len().saturating_sub(1) as f32;
+            let scale=((out_w() as f32-24.0)/total.max(1.0)).min(1.0);
+            let mut left=((out_w() as f32-total*scale)/2.0).round();
+            let mut hit=None;
+            for (&(_,w),&key) in f.footer.iter().zip(f.footer_keys.iter()) {
+                let width=w.saturating_sub(HINT_EDGE) as f32*scale;
+                if x>=left-gap*scale/2.0 && x<=left+width+gap*scale/2.0 {
+                    hit=Some(match key {
+                        "B"=>97,"A"=>96,"Y"=>100,"START"=>108,"SELECT"=>109,
+                        _=>if x<left+width/2.0 {21} else {22},
+                    });
+                }
+                left+=width+gap*scale;
+            }
+            if let Some(code)=hit {
+                // The keys as pressed: B and A as the player has them.
+                let code=crate::controls::menu_action(code,self.controls.menu_swap_ab);
+                self.edit_step(code);
+            }
+            return;
+        }
+        let Some(slot)=self.shelves[self.active].cart_under(x,y) else{return};
+        if matches!(self.collection_edit,Some(EditMode::MoveGame{..})) {
+            if slot==0 {
+                self.edit_step(crate::controls::menu_action(96,self.controls.menu_swap_ab));
+            } else {
+                let code=if slot<0{21}else{22};
+                for _ in 0..slot.unsigned_abs() {self.edit_step(code);}
+            }
+            return;
+        }
+        let shelf=&self.shelves[self.active];
+        let Some(cart)=shelf.cart_at_offset(slot).and_then(|i|shelf.carts.get(i)) else{return};
+        let key=crate::organizer::game_id(cart.platform,&cart.rom.to_string_lossy());
+        if let Some(EditMode::Select{keys,action:None})=self.collection_edit.as_mut() {
+            if let Some(i)=keys.iter().position(|k|*k==key){keys.remove(i);}
+            else if keys.len()<4096{keys.push(key);}
+        }
     }
     pub(super) fn tick_collection_edit(&mut self) {
         if self.game.is_some()||self.inserted||self.lid_covered {
@@ -436,7 +526,7 @@ impl Engine {
         if self.collection_edit_faces.is_none(){
             let f=pill(&title,light);
             let tex=self.gpu.create_face(&f);
-            self.collection_edit_faces=Some(EditFaces{title:(format!("{light}:{title}"),(tex,f.w,f.h)),action_face:None,footer:Vec::new(),footer_key:String::new(),footer_pool:Vec::new()});
+            self.collection_edit_faces=Some(EditFaces{title:(format!("{light}:{title}"),(tex,f.w,f.h)),action_face:None,footer:Vec::new(),footer_keys:Vec::new(),footer_key:String::new(),footer_pool:Vec::new()});
         }
         if let Some(f)=self.collection_edit_faces.as_mut(){
             update_pill(&mut self.gpu,&mut f.title,title,light);
@@ -449,7 +539,8 @@ impl Engine {
             }
             if f.footer_key!=footer_key {
                 f.footer.clear();
-                let mut faces:Vec<(&str,slot_ui::UndoFace)>=legend.iter()
+                f.footer_keys.clear();
+                let mut faces:Vec<(&'static str,slot_ui::UndoFace)>=legend.iter()
                     .map(|&(key,label)|(key,collection_hint_face(key,label,swap,light))).collect();
                 // A narrow screen drops the obvious B, then A, never the gaps.
                 for dropped in ["B","A"] {
@@ -458,7 +549,8 @@ impl Engine {
                     if total<=out_w() as f32-16.0 {break;}
                     faces.retain(|(key,_)|*key!=dropped);
                 }
-                for (i,(_,face)) in faces.into_iter().enumerate() {
+                for (i,(key,face)) in faces.into_iter().enumerate() {
+                    f.footer_keys.push(key);
                     let tex=if let Some(&tex)=f.footer_pool.get(i) {
                         self.gpu.update_face(tex,&face);tex
                     }else{let tex=self.gpu.create_face(&face);f.footer_pool.push(tex);tex};
@@ -498,6 +590,13 @@ impl Engine {
         if keys.is_empty(){return Vec::new();}
         shelf.on_screen().into_iter().filter(|&i|shelf.carts.get(i).is_some_and(|cart|
             keys.contains(&crate::organizer::game_id(cart.platform,&cart.rom.to_string_lossy())))).collect()
+    }
+    /// The moved games after the first, fanned behind it.
+    pub(super) fn collection_edit_fan_count(&self)->usize {
+        match self.collection_edit.as_ref() {
+            Some(EditMode::MoveGame{picked,..})=>picked.len().saturating_sub(1),
+            _=>0,
+        }
     }
     /// Hidden games shown while editing: see-through.
     pub(super) fn collection_edit_ghosts(&self)->Vec<usize> {

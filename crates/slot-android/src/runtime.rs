@@ -1766,6 +1766,9 @@ struct Engine {
     last_swipe_hidden: Option<(String, Instant)>,
     /// Two fingers down on the middle cart: since when (it rises as with one).
     two_finger_lift: Option<Instant>,
+    /// A finger in the edit mode: where it went down, the last step's
+    /// place, whether it slides.
+    edit_touch: Option<(f32, f32, f32, bool)>,
     collection_edit_started:Instant,
     collection_edit_faces:Option<collection_session::EditFaces>,
     collection_picker_faces: Option<collection_picker::PickerFaces>,
@@ -2786,6 +2789,7 @@ impl Engine {
             ghosts: Default::default(),
             last_swipe_hidden: None,
             two_finger_lift: None,
+            edit_touch: None,
             collection_edit_started:Instant::now(),
             collection_edit_faces:None,
             collection_picker_faces: None,
@@ -11957,6 +11961,7 @@ impl Engine {
         let (title_shift, _) = self.title_scroll();
         let edit_turns=self.collection_edit_turns();
         let (edit_raised,edit_ghosts)=(self.collection_edit_raised(),self.collection_edit_ghosts());
+        let edit_fan=self.collection_edit_fan_count();
         let editing=self.collection_edit.is_some();
         let lifted = self.shelves[self.active].selected_rect().map(|(x, y, w, h)| self.lifted([x, y, w, h]));
         let mut studio_return = Vec::new();
@@ -12042,7 +12047,7 @@ impl Engine {
                 let grey = missing_mix;
                 if grey < 1.0 {
                     if editing && hidden.is_none() {
-                        shelf.draw_row_edit(&edit_turns,&edit_raised,&edit_ghosts,1.0,&mut commands);
+                        shelf.draw_row_edit(&edit_turns,&edit_raised,&edit_ghosts,edit_fan,1.0,&mut commands);
                     } else if let Some((turn,dim)) = edit_motion.filter(|_|hidden.is_none()) {
                         shelf.draw_row_editing(turn,dim,1.0,&mut commands);
                     } else { shelf.draw_row(hidden, shake, 0.0, 1.0, &mut commands); }
@@ -12055,7 +12060,7 @@ impl Engine {
                 if grey > 0.0 {
                     commands.push(Draw::Ink(Some(missing_ink)));
                     if editing && hidden.is_none() {
-                        shelf.draw_row_edit(&edit_turns,&edit_raised,&edit_ghosts,grey,&mut commands);
+                        shelf.draw_row_edit(&edit_turns,&edit_raised,&edit_ghosts,edit_fan,grey,&mut commands);
                     } else if let Some((turn,dim)) = edit_motion.filter(|_|hidden.is_none()) {
                         shelf.draw_row_editing(turn,dim,grey,&mut commands);
                     } else { shelf.draw_row(hidden, shake, 0.0, grey, &mut commands); }

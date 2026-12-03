@@ -890,6 +890,11 @@ impl Shelf {
     }
 
     /// Which cart is under (`x`, `y`), as places from the selected one.
+    /// How far apart two carts' places are, for a finger's steps.
+    pub fn slot_spacing(&self) -> f32 {
+        (self.centre(1) - self.centre(0)).abs()
+    }
+
     pub fn cart_under(&self, x: f32, y: f32) -> Option<i32> {
         let target = self.scroll_target();
         let order: [i32; 7] = [0, -1, 1, -2, 2, -3, 3];
@@ -1034,7 +1039,7 @@ impl Shelf {
         clear: Option<[f32; 2]>,
         out: &mut Vec<Draw>,
     ) {
-        self.draw_row_filtered(hidden,shake,recede,dim,clear,&[],None,&[],&[],&[],out);
+        self.draw_row_filtered(hidden,shake,recede,dim,clear,&[],None,&[],&[],&[],0,out);
     }
 
     /// Exact resting row geometry, by offset and cart identity. A two-cart
@@ -1078,28 +1083,30 @@ impl Shelf {
     /// A morph owns the skipped copies and their cast shadows. Draw every
     /// other cart normally, including stars and loading silhouettes.
     pub fn draw_row_except(&self,skip:&[i32],dim:f32,out:&mut Vec<Draw>) {
-        self.draw_row_filtered(None,0.0,0.0,dim,None,skip,None,&[],&[],&[],out);
+        self.draw_row_filtered(None,0.0,0.0,dim,None,skip,None,&[],&[],&[],0,out);
     }
 
     /// Same geometry, cache and materials as the resting carousel. Only
     /// the selected cart turns; its label star and cast shadow follow it.
     pub fn draw_row_editing(&self, turn: f32, neighbor_dim: f32, dim: f32, out: &mut Vec<Draw>) {
-        self.draw_row_filtered(None,0.0,0.0,dim,None,&[],Some((turn,neighbor_dim)),&[],&[],&[],out);
+        self.draw_row_filtered(None,0.0,0.0,dim,None,&[],Some((turn,neighbor_dim)),&[],&[],&[],0,out);
     }
 
     pub fn draw_row_selected(&self,turns:&[(usize,f32)],dim:f32,out:&mut Vec<Draw>) {
-        self.draw_row_filtered(None,0.0,0.0,dim,None,&[],None,turns,&[],&[],out);
+        self.draw_row_filtered(None,0.0,0.0,dim,None,&[],None,turns,&[],&[],0,out);
     }
 
     /// The edit mode (beta17): each cart's sway, the marked ones raised,
-    /// hidden ones (ghosts) see-through.
-    pub fn draw_row_edit(&self,turns:&[(usize,f32)],raised:&[usize],ghosts:&[usize],dim:f32,out:&mut Vec<Draw>) {
-        self.draw_row_filtered(None,0.0,0.0,dim,None,&[],None,turns,raised,ghosts,out);
+    /// hidden ones (ghosts) see-through. `fan`: the carts after the middle
+    /// one moved with it, fanned behind it, the row closing up after them
+    /// (beta17.1).
+    pub fn draw_row_edit(&self,turns:&[(usize,f32)],raised:&[usize],ghosts:&[usize],fan:usize,dim:f32,out:&mut Vec<Draw>) {
+        self.draw_row_filtered(None,0.0,0.0,dim,None,&[],None,turns,raised,ghosts,fan,out);
     }
 
     fn draw_row_filtered(&self,hidden:Option<&str>,shake:f32,recede:f32,dim:f32,
         clear:Option<[f32;2]>,skip:&[i32],editing:Option<(f32,f32)>,turns:&[(usize,f32)],
-        raised:&[usize],ghosts:&[usize],out:&mut Vec<Draw>) {
+        raised:&[usize],ghosts:&[usize],fan:usize,out:&mut Vec<Draw>) {
         let recede = recede.clamp(0.0, 1.0);
         let dim = dim.clamp(0.0, 1.0);
         let target = self.scroll_target();
@@ -1111,13 +1118,27 @@ impl Shelf {
         // Shadows go under every cart: gathered here (no allocation), then
         // put in front of the row's draws.
         let row_start = out.len();
-        let mut shadows = [Draw::Game; (2 * SLOTS + 1) as usize];
+        let mut shadows = [Draw::Game; (2 * SLOTS + 1) as usize + MAX_FAN];
         let mut shadow_count = 0;
-        for slot in -SLOTS..=SLOTS {
+        // A fan: the followers drawn first (behind the middle cart, the far
+        // ones first), then the middle one, then the row after them.
+        let fan = fan.min(MAX_FAN) as i32;
+        let mut slots = [0i32; (2 * SLOTS + 1) as usize + MAX_FAN];
+        let mut count = 0;
+        for slot in (-SLOTS..0).chain((1..=fan).rev()).chain(std::iter::once(0)).chain(fan + 1..=SLOTS + fan) {
+            slots[count] = slot;
+            count += 1;
+        }
+        for &slot in &slots[..count] {
             if skip.contains(&slot) {continue;}
             let Some(i) = self.cart_at_offset(slot) else {
                 continue;
             };
+            let follower = fan > 0 && (1..=fan).contains(&slot);
+            let real_slot = slot;
+            // Where it is drawn: followers on the middle cart, the rest
+            // closed up after them.
+            let slot = if follower { 0 } else if fan > 0 && slot > fan { slot - fan } else { slot };
             let cart = &self.carts[i];
             if hidden == Some(cart.stem.as_str()) && (!middle || slot == 0) {
                 continue;
@@ -1128,13 +1149,15 @@ impl Shelf {
             let scale = fit() * shrink(offset);
             let alpha = (1.0 + (SIDE_ALPHA - 1.0) * t) * (1.0 - recede);
             let (cw, ch) = shelf_box_for(cart);
-            let (w, h) = (cw * scale, ch * scale);
+            let fanned = if follower { 1.0 - 0.05 * real_slot as f32 } else { 1.0 };
+            let (w, h) = (cw * scale * fanned, ch * scale * fanned);
             let away = offset.signum() * (1.0 + offset.abs());
             let centre = if shift > 0.0 {
                 let (here, next) = (self.centre(slot), self.centre(slot + 1));
                 here + (next - here) * shift
             } else { self.centre(slot) };
-            let mut x = centre - w / 2.0 + away * PART * recede;
+            let mut x = centre - w / 2.0 + away * PART * recede
+                + if follower { real_slot as f32 * w * 0.16 } else { 0.0 };
             if let Some([left, right]) = clear {
                 if offset < 0.0 {
                     x -= (x + w - (left - CLEAR_GAP)).max(0.0);
@@ -1157,12 +1180,13 @@ impl Shelf {
             let alpha = if ghost { alpha * GHOST_ALPHA } else { alpha };
             let (turn, neighbor) = editing.unwrap_or((0.0,1.0));
             let turn = turns.iter().find(|(index,_)|*index==i).map(|(_,turn)|*turn)
-                .unwrap_or(if slot==0{turn}else{0.0});
+                .unwrap_or(if slot==0{turn}else{0.0})
+                + if follower { 0.11 * real_slot as f32 } else { 0.0 };
             let dim = if slot == 0 { dim } else { dim * neighbor };
             let centre = (x+w/2.0,y+h/2.0);
             let cart_draw_start = out.len();
             if self.shadow_kind().is_some() {
-                if let Some(shadow) = self.cast_shadow(i) {
+                if let Some(shadow) = self.cast_shadow(i).filter(|_| shadow_count < shadows.len()) {
                     shadows[shadow_count] = edit_turn(shadow.draw(x, y, w, h, alpha * dim * arrival), centre, turn);
                     shadow_count += 1;
                 }
@@ -1223,6 +1247,8 @@ impl Shelf {
     }
 }
 
+/// The most carts fanned behind a moved one; more stay out of sight.
+pub const MAX_FAN: usize = 6;
 /// A hidden game shown while editing: see-through (beta17).
 const GHOST_ALPHA: f32 = 0.38;
 /// How far a marked cart rises in the edit mode, at most (beta17.1: the
