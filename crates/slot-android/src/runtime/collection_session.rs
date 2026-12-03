@@ -542,9 +542,11 @@ impl Engine {
         const STATUS:f32=26.0;
         // The shelf's tallest cart at rest, not the selected one as drawn:
         // the title stays put while the carts scroll under it (beta16).
-        let top=self.shelves[self.active].rest_top().unwrap_or(80.0);
+        // Marked carts rise: the title clears them too (beta17.1, a Game
+        // Gear's top met it), up to the screen's top edge.
+        let top=self.shelves[self.active].rest_top().unwrap_or(80.0)-slot_ui::EDIT_RAISE;
         let room=top-STATUS;
-        if room>=h+8.0 {STATUS+room/2.0} else {(top-h/2.0-4.0).max(h/2.0+2.0)}
+        if room>=h+8.0 {STATUS+room/2.0} else {(top-h/2.0-4.0).max(h/2.0+1.0)}
     }
     pub(super) fn draw_collection_edit(&self,out:&mut Vec<Draw>) {
         let (Some(mode),Some(f))=(&self.collection_edit,&self.collection_edit_faces) else{return;};

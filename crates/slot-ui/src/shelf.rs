@@ -1151,7 +1151,7 @@ impl Shelf {
             }
             let x = x + shake;
             let body = self.shells.get(i).copied().unwrap_or_else(|| body_of(cart));
-            let lift = if raised.contains(&i) { (h * 0.07).min(14.0) } else { 0.0 };
+            let lift = if raised.contains(&i) { (h * 0.07).min(EDIT_RAISE) } else { 0.0 };
             let y = body_foot_y(body) - h + dy - lift;
             let ghost = ghosts.contains(&i);
             let alpha = if ghost { alpha * GHOST_ALPHA } else { alpha };
@@ -1225,6 +1225,9 @@ impl Shelf {
 
 /// A hidden game shown while editing: see-through (beta17).
 const GHOST_ALPHA: f32 = 0.38;
+/// How far a marked cart rises in the edit mode, at most (beta17.1: the
+/// title above stays clear of it).
+pub const EDIT_RAISE: f32 = 10.0;
 
 // Draw::Turned rotates around each sprite's centre. Move its centre about
 // the cartridge's pivot first, so the favorite star and shadow do not drift.
