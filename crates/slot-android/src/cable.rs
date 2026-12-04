@@ -291,6 +291,11 @@ impl Cable {
         self.adaptive.delay()
     }
 
+    /// Internet: the last round trip measured, in milliseconds.
+    pub fn last_rtt_ms(&self) -> Option<f64> {
+        self.rtts.back().copied()
+    }
+
     pub fn sample(&mut self, mask: ButtonMask) -> [u8; PACKET] {
         let frame = self.frame + DELAY;
         let mask = *self.local.entry(frame).or_insert(mask);
