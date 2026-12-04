@@ -353,12 +353,29 @@ impl Cable {
         let Some((frame, mask)) = decode(buf) else {
             return false;
         };
+        self.accept_remote(frame, mask);
+        true
+    }
+
+    /// The other player's input at `frame`, from TCP or from the fast lane
+    /// (link_lane.rs): the first copy is kept, both are the same input.
+    /// True when it was not here yet.
+    pub fn accept_remote(&mut self, frame: u64, mask: ButtonMask) -> bool {
         let floor = if self.rollback { self.kept_from } else { self.frame };
-        if frame < floor {
+        if frame < floor || self.remote.contains_key(&frame) {
             return false;
         }
         self.remote.insert(frame, mask);
         true
+    }
+
+    /// This console's last inputs sent, at most `max`: the first frame and
+    /// the masks, for the fast lane to repeat.
+    pub fn sent_tail(&self, max: usize) -> Option<(u64, Vec<u16>)> {
+        let end = self.next_local;
+        let start = end.saturating_sub(max as u64).max(*self.local.keys().next()?);
+        let masks: Option<Vec<u16>> = (start..end).map(|f| self.local.get(&f).map(|m| m.0)).collect();
+        masks.filter(|m| !m.is_empty()).map(|m| (start, m))
     }
 
     pub fn ready(&self) -> Option<(ButtonMask, ButtonMask)> {

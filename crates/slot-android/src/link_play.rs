@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::cable::{self, Cable};
 use crate::link_kind::LinkKind;
+use crate::link_lane::{self, Lane};
 use crate::link_state;
 use crate::link_sync::{self, Sync};
 use crate::multiplayer::Role;
@@ -35,6 +36,7 @@ fn valid_cable_packet_shape(packet: &[u8]) -> bool {
         Some(0) => cable::decode(packet).is_some(),
         Some(1 | 2) => (2..=MAX_STATE_CHUNK_PACKET).contains(&packet.len()),
         Some(3) => packet.len() == 1,
+        Some(&link_lane::KIND_LANE) => packet.len() == link_lane::LANE_PACKET_LEN,
         _ => false,
     }
 }
@@ -175,6 +177,9 @@ pub struct LinkPlay {
     rollback: Option<Rollback>,
     /// An mGBA pair: two consoles' states joined in one (SLK1).
     pair: bool,
+    /// Home consoles: inputs also over UDP, repeated (link_lane.rs).
+    lane: Option<Lane>,
+    lane_inputs: Vec<(u64, u16)>,
 }
 
 impl LinkPlay {
@@ -192,6 +197,23 @@ impl LinkPlay {
     }
 
     pub fn rollback_on(&self) -> bool { self.rollback.is_some() }
+
+    /// Home consoles: open the fast lane (UDP) next to the TCP link and tell
+    /// the other console its port. Without a socket address, or when the
+    /// lane cannot open, TCP carries everything as before.
+    pub fn with_fast_lane(mut self) -> Self {
+        if self.pair || self.cable.is_none() { return self; }
+        let Some(peer) = self.wire.peer_addr() else { return self };
+        let host = self.cable.as_ref().is_some_and(|cable| cable.player() == 0);
+        match Lane::open(host, peer, self.internet) {
+            Ok((lane, packet)) => {
+                self.wire.send(NETPACKET_RELIABLE, &packet);
+                self.lane = Some(lane);
+            }
+            Err(error) => report(&format!("Link fast lane: not opened ({error}); TCP only")),
+        }
+        self
+    }
 
     /// For a console whose state has no GBA BIOS checksum to compare, or an
     /// mGBA Cable pair whose two GBAs each keep their own player's BIOS.
@@ -304,6 +326,8 @@ impl LinkPlay {
             next_ping_frame: 0,
             rollback: None,
             pair,
+            lane: None,
+            lane_inputs: Vec::new(),
         })
     }
 
@@ -409,6 +433,16 @@ impl LinkPlay {
                 avg_core_us, pacing.core_max_us, pacing.max_call_us,
                 pacing.long_calls_16ms, pacing.long_calls_33ms,
                 pacing.delay_min.unwrap_or(0), pacing.delay_max, pacing.delay_changes);
+            let report = match self.lane.as_mut() {
+                Some(lane) => {
+                    let line = format!("{report} lane={:?} lane_datagrams={} lane_first={}",
+                        lane.route(), lane.datagrams, lane.first);
+                    lane.datagrams = 0;
+                    lane.first = 0;
+                    line
+                }
+                None => report,
+            };
             let report = match self.rollback.as_mut().map(Rollback::take_counts) {
                 Some((rollbacks, replayed, ahead_max)) => format!(
                     "{report} rollbacks={rollbacks} replayed={replayed} ahead_max={ahead_max}"),
@@ -453,6 +487,10 @@ impl LinkPlay {
                                 rtt.as_millis()));
                         }
                     }
+                    continue;
+                }
+                if let Some((port, token)) = link_lane::read_lane_packet(&packet) {
+                    if let Some(lane) = self.lane.as_mut() { lane.peer_said(port, token); }
                     continue;
                 }
                 if link_sync::is_sync_packet(&packet) && self.sync_off {
@@ -500,6 +538,17 @@ impl LinkPlay {
                 }
             } else {
                 self.net.push_inbound(packet);
+            }
+        }
+        if let (Some(cable), Some(lane)) = (self.cable.as_mut(), self.lane.as_mut()) {
+            lane.tick();
+            self.lane_inputs.clear();
+            lane.receive(&mut self.lane_inputs);
+            let limit = cable.frame().saturating_add(MAX_FUTURE_FRAMES);
+            for &(frame, mask) in &self.lane_inputs {
+                if frame <= limit && cable.armed() && cable.accept_remote(frame, ButtonMask(mask)) {
+                    lane.first += 1;
+                }
             }
         }
         if let Some(cable) = self.cable.as_mut() {
@@ -566,6 +615,15 @@ impl LinkPlay {
                     self.wire.send(NETPACKET_RELIABLE, packet);
                 }
                 if self.wire.is_closed() { return self.fail(LinkError::Disconnected); }
+            }
+            if let Some(lane) = self.lane.as_mut() {
+                // The last inputs again by UDP: once per new frame, and
+                // every 20 ms while this console waits (one may be lost).
+                if !packets.is_empty() || lane.resend_due() {
+                    if let Some((first, masks)) = cable.sent_tail(link_lane::REPEAT) {
+                        lane.send(first, &masks);
+                    }
+                }
             }
             if self.internet && cable.frame() >= self.next_ping_frame {
                 // Twice a second: the stamp is this side's link clock.
@@ -1165,8 +1223,10 @@ mod tests {
         send: Arc<Mutex<VecDeque<(u64, Vec<u8>)>>>,
         clock: Arc<std::sync::atomic::AtomicU64>,
         lag: Arc<std::sync::atomic::AtomicU64>,
+        addr: Option<std::net::SocketAddr>,
     }
     impl LinkChannel for LateWire {
+        fn peer_addr(&self) -> Option<std::net::SocketAddr> { self.addr }
         fn send(&mut self, _flags: i32, buf: &[u8]) {
             let at = self.clock.load(Ordering::Relaxed) + self.lag.load(Ordering::Relaxed);
             self.send.lock().unwrap().push_back((at, buf.to_vec()));
@@ -1183,8 +1243,20 @@ mod tests {
         let b = Arc::new(Mutex::new(VecDeque::new()));
         let clock: Clock = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let lag: Clock = Arc::new(std::sync::atomic::AtomicU64::new(lag));
-        (Box::new(LateWire { recv: a.clone(), send: b.clone(), clock: clock.clone(), lag: lag.clone() }),
-         Box::new(LateWire { recv: b, send: a, clock: clock.clone(), lag: lag.clone() }), clock, lag)
+        let addr = None;
+        (Box::new(LateWire { recv: a.clone(), send: b.clone(), clock: clock.clone(), lag: lag.clone(), addr }),
+         Box::new(LateWire { recv: b, send: a, clock: clock.clone(), lag: lag.clone(), addr }), clock, lag)
+    }
+
+    /// The same, with a socket address: the fast lane opens on loopback.
+    fn late_pair_on_loopback(lag: u64) -> (Box<dyn LinkChannel>, Box<dyn LinkChannel>, Clock) {
+        let a = Arc::new(Mutex::new(VecDeque::new()));
+        let b = Arc::new(Mutex::new(VecDeque::new()));
+        let clock: Clock = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let lag: Clock = Arc::new(std::sync::atomic::AtomicU64::new(lag));
+        let addr = Some("127.0.0.1:9".parse().unwrap());
+        (Box::new(LateWire { recv: a.clone(), send: b.clone(), clock: clock.clone(), lag: lag.clone(), addr }),
+         Box::new(LateWire { recv: b, send: a, clock: clock.clone(), lag, addr }), clock)
     }
 
     fn host_press(turn: u64) -> ButtonMask { ButtonMask(((turn / 7) % 5) as u16) }
@@ -1282,6 +1354,27 @@ mod tests {
         for frame in from + 1..=upto {
             assert_eq!(host.history.get(&frame), guest.history.get(&frame), "frame {frame}");
         }
+    }
+
+    #[test]
+    fn the_fast_lane_brings_inputs_before_a_slow_tcp_and_both_play_the_same_game() {
+        // TCP holds every packet 20 turns (a lost segment sent again).
+        let (host_wire, guest_wire, clock) = late_pair_on_loopback(20);
+        let (mut host, mut guest) = (InputCore::new(), InputCore::new());
+        let mut h = LinkPlay::begin(&mut host, Role::Host, LinkKind::Cable, host_wire).unwrap().with_fast_lane();
+        let mut g = LinkPlay::begin(&mut guest, Role::Join, LinkKind::Cable, guest_wire).unwrap().with_fast_lane();
+        assert!(h.lane.is_some() && g.lane.is_some());
+        let mut ran_h = 0;
+        for turn in 0..1500 {
+            // Loopback datagrams are there at once; give the kernel a moment.
+            if turn % 50 == 0 { std::thread::sleep(Duration::from_millis(1)); }
+            ran_h += play(&mut h, &mut host, &mut g, &mut guest, &clock, turn..turn + 1).0;
+        }
+        let (h_first, g_first) = (h.lane.as_ref().unwrap().first, g.lane.as_ref().unwrap().first);
+        assert!(h_first > 500 && g_first > 500, "inputs came first by the lane ({h_first}, {g_first})");
+        assert!(ran_h > 1300, "step by step did not wait for TCP ({ran_h} of 1500)");
+        same_history(&host, &guest, confirmed(&h).min(confirmed(&g)));
+        assert_eq!(h.sync.as_ref().unwrap().resyncs(), 0);
     }
 
     #[test]

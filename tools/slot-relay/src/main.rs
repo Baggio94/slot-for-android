@@ -11,10 +11,17 @@
 //!
 //! Standard library only. One thread per connection: a link is two sockets
 //! of a few kilobytes a second, and a small VPS holds thousands of them.
+//!
+//! The same port on UDP (3.2.3): the fast lane's meeting point
+//! (`crates/slot-android/src/link_lane.rs`). Each console of a linked pair
+//! says hello with the pair's token; once both have, each is told the
+//! other's public address so they can send inputs straight to each other,
+//! and the relay forwards their small input datagrams meanwhile. A relay
+//! without it only means TCP carries the game alone.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -295,8 +302,86 @@ fn copy(mut from: TcpStream, mut to: TcpStream) {
     let _ = to.shutdown(Shutdown::Both);
 }
 
+#[path = "../../../crates/slot-android/src/link_lane.rs"]
+#[allow(dead_code)]
+mod lane;
+
+/// Pairs remembered by the UDP meeting point.
+const MAX_PAIRS: usize = 4096;
+/// A pair nobody heard from for this long is forgotten.
+const PAIR_TTL: Duration = Duration::from_secs(120);
+
+#[derive(Default)]
+pub struct Meeting {
+    pairs: HashMap<u64, ([Option<SocketAddr>; 2], Instant)>,
+    by_addr: HashMap<SocketAddr, (u64, u8)>,
+    swept: Option<Instant>,
+}
+
+impl Meeting {
+    fn sweep(&mut self, now: Instant) {
+        if self.swept.is_some_and(|at| now.duration_since(at) < Duration::from_secs(30)) { return; }
+        self.swept = Some(now);
+        self.pairs.retain(|_, (_, seen)| now.duration_since(*seen) < PAIR_TTL);
+        let pairs = &self.pairs;
+        self.by_addr.retain(|_, (pair, _)| pairs.contains_key(pair));
+    }
+
+    /// One datagram from `from`: the datagrams to send, and where.
+    pub fn take(&mut self, datagram: &[u8], from: SocketAddr, now: Instant) -> Vec<(Vec<u8>, SocketAddr)> {
+        self.sweep(now);
+        if let Some((pair, side)) = lane::read_hello(datagram) {
+            if !self.pairs.contains_key(&pair) && self.pairs.len() >= MAX_PAIRS { return Vec::new(); }
+            // An address belongs to one pair, one side.
+            if self.by_addr.get(&from).is_some_and(|&known| known != (pair, side)) { return Vec::new(); }
+            let entry = self.pairs.entry(pair).or_insert(([None, None], now));
+            let slot = &mut entry.0[usize::from(side)];
+            if let Some(old) = slot.replace(from) {
+                if old != from { self.by_addr.remove(&old); }
+            }
+            entry.1 = now;
+            self.by_addr.insert(from, (pair, side));
+            let other = entry.0[usize::from(1 - side)];
+            return match other {
+                Some(other) => vec![
+                    (lane::hello_reply(pair, 1 - side, other), from),
+                    (lane::hello_reply(pair, side, from), other),
+                ],
+                None => Vec::new(),
+            };
+        }
+        if lane::is_inputs(datagram) {
+            let Some(&(pair, side)) = self.by_addr.get(&from) else { return Vec::new() };
+            let Some(entry) = self.pairs.get_mut(&pair) else { return Vec::new() };
+            entry.1 = now;
+            if let Some(other) = entry.0[usize::from(1 - side)] {
+                return vec![(datagram.to_vec(), other)];
+            }
+        }
+        Vec::new()
+    }
+}
+
+fn serve_udp(socket: UdpSocket) {
+    let mut meeting = Meeting::default();
+    let mut buf = [0u8; 64];
+    loop {
+        let Ok((len, from)) = socket.recv_from(&mut buf) else { continue };
+        for (datagram, to) in meeting.take(&buf[..len], from, Instant::now()) {
+            let _ = socket.send_to(&datagram, to);
+        }
+    }
+}
+
 fn main() {
     let listen = std::env::args().nth(1).unwrap_or_else(|| "0.0.0.0:7212".into());
+    match UdpSocket::bind(&listen) {
+        Ok(socket) => {
+            let _ = thread::Builder::new().name("udp".into()).spawn(move || serve_udp(socket));
+            log(&format!("fast lane meeting point on UDP {listen}"));
+        }
+        Err(e) => log(&format!("no UDP on {listen} ({e}): consoles keep to TCP")),
+    }
     let listener = match TcpListener::bind(&listen) {
         Ok(l) => l,
         Err(e) => {
@@ -451,6 +536,69 @@ mod tests {
         let mut b = [0u8; 1];
         s.read_exact(&mut b).unwrap();
         assert_eq!(b[0], REPLY_VERSION);
+    }
+
+    #[test]
+    fn both_consoles_of_a_pair_learn_each_others_address_and_inputs_are_forwarded() {
+        let mut meeting = Meeting::default();
+        let now = Instant::now();
+        let (a, b): (SocketAddr, SocketAddr) = ("198.51.100.1:4000".parse().unwrap(), "203.0.113.9:5000".parse().unwrap());
+        assert!(meeting.take(&lane::hello(77, 0), a, now).is_empty(), "alone, nothing to tell");
+        let told = meeting.take(&lane::hello(77, 1), b, now);
+        assert_eq!(told.len(), 2);
+        assert_eq!(lane::read_hello_reply(&told[0].0), Some((77, 0, a)));
+        assert_eq!(told[0].1, b);
+        assert_eq!(lane::read_hello_reply(&told[1].0), Some((77, 1, b)));
+        assert_eq!(told[1].1, a);
+        let inputs = lane::inputs(5, 10, &[1, 2]);
+        assert_eq!(meeting.take(&inputs, a, now), vec![(inputs.clone(), b)]);
+        assert_eq!(meeting.take(&inputs, b, now), vec![(inputs.clone(), a)]);
+        let stranger: SocketAddr = "192.0.2.3:1".parse().unwrap();
+        assert!(meeting.take(&inputs, stranger, now).is_empty(), "never forwards for strangers");
+        assert!(meeting.take(&lane::hello(78, 0), a, now).is_empty(), "an address is in one pair");
+    }
+
+    #[test]
+    fn real_sockets_meet_through_the_relay_port() {
+        let relay = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let relay_addr = relay.local_addr().unwrap();
+        thread::spawn(move || serve_udp(relay));
+        let (a, b) = (UdpSocket::bind("127.0.0.1:0").unwrap(), UdpSocket::bind("127.0.0.1:0").unwrap());
+        a.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        a.send_to(&lane::hello(9, 0), relay_addr).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        b.send_to(&lane::hello(9, 1), relay_addr).unwrap();
+        let mut buf = [0u8; 64];
+        let (len, _) = a.recv_from(&mut buf).unwrap();
+        assert_eq!(lane::read_hello_reply(&buf[..len]), Some((9, 1, b.local_addr().unwrap())));
+    }
+
+    #[test]
+    fn two_consoles_meet_at_the_relay_and_then_send_straight() {
+        let relay = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let relay_addr = relay.local_addr().unwrap();
+        thread::spawn(move || serve_udp(relay));
+        let (mut host, host_says) = lane::Lane::open(true, relay_addr, true).unwrap();
+        let (mut join, join_says) = lane::Lane::open(false, relay_addr, true).unwrap();
+        let (port, token) = lane::read_lane_packet(&join_says).unwrap();
+        host.peer_said(port, token);
+        let (port, token) = lane::read_lane_packet(&host_says).unwrap();
+        join.peer_said(port, token);
+        let mut got = Vec::new();
+        for frame in 0..200u64 {
+            host.tick();
+            join.tick();
+            host.send(frame, &[frame as u16]);
+            thread::sleep(Duration::from_millis(5));
+            let mut ignored = Vec::new();
+            host.receive(&mut ignored);
+            join.receive(&mut got);
+            if join.route() == lane::Route::Direct && !got.is_empty() { break; }
+        }
+        assert!(!got.is_empty(), "inputs arrived");
+        assert_eq!(join.route(), lane::Route::Direct, "straight once both know each other");
+        let (frame, mask) = *got.last().unwrap();
+        assert_eq!(u64::from(mask), frame);
     }
 
     #[test]

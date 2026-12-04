@@ -23,6 +23,10 @@ pub trait LinkChannel: Send {
     fn peer_ended(&self) -> bool {
         false
     }
+
+    /// The other end of a network link: the other console on Wi-Fi, the
+    /// relay over the Internet. None for links that are not sockets.
+    fn peer_addr(&self) -> Option<std::net::SocketAddr> { None }
 }
 
 #[derive(Default)]

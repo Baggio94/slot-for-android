@@ -148,6 +148,7 @@ mod link_play;
 // Desync check and resync for an mGBA pair in Cable lockstep.
 mod link_sync;
 mod rollback;
+mod link_lane;
 // The native Link menu consumes the same transitions as discovery and gameplay.
 mod app;
 mod link_screen;
