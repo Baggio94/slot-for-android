@@ -251,17 +251,98 @@ pub fn reorder_systems(saved: &[String], shown: &[String]) -> Vec<String> {
     all
 }
 
+/// `category`'s list in `to` becomes `from`'s (the systems' order goes
+/// with the hidden systems).
+fn copy_category(to: &mut Data, from: &Data, category: &str) -> io::Result<()> {
+    match category {
+        "collections" => to.collections = from.collections.clone(),
+        "hidden_games" => to.hidden_games = from.hidden_games.clone(),
+        "hidden_systems" => {
+            to.hidden_systems = from.hidden_systems.clone();
+            to.system_order = from.system_order.clone();
+        }
+        "hidden_collections" => to.hidden_collections = from.hidden_collections.clone(),
+        _ => return Err(io::Error::other("Unknown category")),
+    }
+    Ok(())
+}
+
+/// `from`'s list added to `to`'s: hidden ones together; collections
+/// together, one of the same id or name taking the other's games too, the
+/// rest in free places while there are places (12 at most).
+fn combine_category(to: &mut Data, from: &Data, category: &str) -> io::Result<()> {
+    match category {
+        "collections" => {
+            for theirs in &from.collections {
+                if let Some(ours) = to.collections.iter_mut()
+                    .find(|c| c.id == theirs.id || c.name.eq_ignore_ascii_case(&theirs.name)) {
+                    ours.games.extend(theirs.games.iter().cloned());
+                    if let Some(order) = ours.game_order.as_mut() {
+                        for game in theirs.game_order.iter().flatten() {
+                            if !order.contains(game) { order.push(game.clone()); }
+                        }
+                    }
+                    continue;
+                }
+                let used: HashSet<usize> = to.collections.iter().map(|c| c.slot).collect();
+                let Some(slot) = (0..MAX_COLLECTIONS).find(|slot| !used.contains(slot)) else { break };
+                to.collections.push(Collection { slot, ..theirs.clone() });
+            }
+        }
+        "hidden_games" => to.hidden_games.extend(from.hidden_games.iter().cloned()),
+        "hidden_systems" => {
+            to.hidden_systems.extend(from.hidden_systems.iter().cloned());
+            if to.system_order.is_empty() { to.system_order = from.system_order.clone(); }
+        }
+        "hidden_collections" => to.hidden_collections.extend(from.hidden_collections.iter().cloned()),
+        _ => return Err(io::Error::other("Unknown category")),
+    }
+    Ok(())
+}
+
+/// For a switch of `category` to Shared (`to_shared`) or Local: whether the
+/// list switched to is empty, and whether it differs from the one left.
+pub fn scope_lists(root: &Path, category: &str, to_shared: bool) -> (bool, bool, bool) {
+    let shared: Data = read(root, SHARED).unwrap_or_default();
+    let local: Data = read(root, LOCAL).unwrap_or_default();
+    let (to, from) = if to_shared { (&shared, &local) } else { (&local, &shared) };
+    let parts = |d: &Data| -> (bool, String) {
+        match category {
+            "collections" => (d.collections.is_empty(), serde_json::to_string(&d.collections).unwrap_or_default()),
+            "hidden_games" => (d.hidden_games.is_empty(), serde_json::to_string(&d.hidden_games).unwrap_or_default()),
+            "hidden_systems" => (d.hidden_systems.is_empty(), serde_json::to_string(&d.hidden_systems).unwrap_or_default()),
+            _ => (d.hidden_collections.is_empty(), serde_json::to_string(&d.hidden_collections).unwrap_or_default()),
+        }
+    };
+    let ((to_empty, to_text), (from_empty, from_text)) = (parts(to), parts(from));
+    (to_empty, from_empty, to_text != from_text)
+}
+
 fn mutate(shared: &mut Data, local: &mut Data, scopes: &mut Scopes, cmd: &Value) -> io::Result<()> {
     let action = field(cmd, "action")?;
     let enabled = cmd.get("enabled").and_then(Value::as_bool).unwrap_or(true);
     match action {
-        "scope" => match field(cmd, "category")? {
-            "collections" => scopes.collections = enabled,
-            "hidden_games" => scopes.hidden_games = enabled,
-            "hidden_systems" => scopes.hidden_systems = enabled,
-            "hidden_collections" => scopes.hidden_collections = enabled,
-            _ => return Err(io::Error::other("Unknown category")),
-        },
+        "scope" => {
+            let category = field(cmd, "category")?;
+            // What the list switched to starts from (beta21.5, Siham's
+            // choice 1): nothing (the list kept there), a copy of the one
+            // left, or both together. The list left is never touched.
+            let carry = cmd.get("carry").and_then(Value::as_str).unwrap_or("none");
+            let (to, from) = if enabled { (&mut *shared, &*local) } else { (&mut *local, &*shared) };
+            match carry {
+                "none" => {}
+                "copy" => copy_category(to, from, category)?,
+                "combine" => combine_category(to, from, category)?,
+                _ => return Err(io::Error::other("Unknown carry")),
+            }
+            match category {
+                "collections" => scopes.collections = enabled,
+                "hidden_games" => scopes.hidden_games = enabled,
+                "hidden_systems" => scopes.hidden_systems = enabled,
+                "hidden_collections" => scopes.hidden_collections = enabled,
+                _ => return Err(io::Error::other("Unknown category")),
+            }
+        }
         "hide_game" => {
             let keys = game_keys(cmd, true)?;
             let data = if scopes.hidden_games { shared } else { local };
@@ -543,5 +624,37 @@ mod tests {
         assert_eq!(view.visible_collections().count(),1);
         mutate(&mut shared,&mut local,&mut scopes,&json!({"action":"delete","id":"a"})).unwrap();
         assert_eq!(shared.collections.len(),1);
+    }
+
+    #[test]
+    fn a_switch_starts_the_list_from_the_one_left_when_asked() {
+        let (mut shared, mut local, mut scopes) = (Data::default(), Data::default(), Scopes::default());
+        shared.collections.push(Collection { id: "a".into(), slot: 0, name: "RPG".into(),
+            games: ["gba/golden sun.gba".to_owned()].into(), ..Default::default() });
+        shared.hidden_games.insert("gb/tetris.gb".into());
+        // Collections to Local, copied: this handheld starts from the shared ones.
+        mutate(&mut shared, &mut local, &mut scopes,
+            &json!({"action":"scope","category":"collections","enabled":false,"carry":"copy"})).unwrap();
+        assert!(!scopes.collections);
+        assert_eq!(local.collections, shared.collections);
+        // Hidden games to Shared, combined: both together, the local list kept.
+        local.hidden_games.insert("nes/zelda.nes".into());
+        mutate(&mut shared, &mut local, &mut scopes,
+            &json!({"action":"scope","category":"hidden_games","enabled":true,"carry":"combine"})).unwrap();
+        assert!(scopes.hidden_games);
+        assert_eq!(shared.hidden_games.len(), 2);
+        assert_eq!(local.hidden_games.len(), 1);
+        // A collection of the same name takes the other's games.
+        local.collections[0].games.insert("gba/mother 3.gba".into());
+        shared.collections[0].id = "b".into();
+        mutate(&mut shared, &mut local, &mut scopes,
+            &json!({"action":"scope","category":"collections","enabled":true,"carry":"combine"})).unwrap();
+        assert_eq!(shared.collections.len(), 1);
+        assert_eq!(shared.collections[0].games.len(), 2);
+        // Nothing carried: the list switched to stays as it was.
+        let before = local.clone();
+        mutate(&mut shared, &mut local, &mut scopes,
+            &json!({"action":"scope","category":"collections","enabled":false})).unwrap();
+        assert_eq!(local, before);
     }
 }

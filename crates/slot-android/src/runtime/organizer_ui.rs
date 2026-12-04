@@ -26,6 +26,9 @@ pub(super) enum OrgPage {
     Ra,
     /// A change that asks first (delete, storage switch).
     Confirm { title: String, text: String, button: &'static str, command: Value, notice: String },
+    /// A list switched to Shared or Local while both have their own: which
+    /// one to keep (beta21.5).
+    ScopeChoice { category: &'static str, name: &'static str, to_shared: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -44,6 +47,9 @@ enum Act {
     /// A list kept in the slot. folder for every handheld (Shared) or on
     /// this one (Local), switched at once with ← → or A (beta16.1).
     Scope(&'static str, &'static str, bool),
+    /// The switch made, the list switched to starting from nothing more,
+    /// a copy of the one left, or both ("none", "copy", "combine").
+    ScopeTo(&'static str, &'static str, bool, &'static str),
     /// A RetroAchievements notice turned on or off: its Android action and key.
     RaToggle(i32, &'static str),
     Back,
@@ -153,6 +159,7 @@ impl Engine {
             OrgPage::System(key) => Platform::parse(key).map_or("SYSTEM".into(), |p| p.name().to_uppercase()),
             OrgPage::Ra => "RETROACHIEVEMENTS".into(),
             OrgPage::Confirm { title, .. } => title.clone(),
+            OrgPage::ScopeChoice { name, .. } => name.to_uppercase(),
         }
     }
 
@@ -176,19 +183,32 @@ impl Engine {
         }
     }
 
-    /// Shared ⇄ Local at once: both sets are kept, nothing is copied or
-    /// deleted, so another press brings the other back (beta16.1). The
-    /// value turns at once; the worker saves it and says so.
-    fn switch_scope(&mut self, category: &str, name: &str, shared: bool) {
+    /// Shared ⇄ Local: both lists are kept, so another press brings the
+    /// other back (beta16.1). The list switched to, when empty, starts as
+    /// a copy of the one left, so nothing disappears (beta21.5); when both
+    /// have their own, a page asks which to keep. The value turns at once;
+    /// the worker saves it and says so.
+    fn switch_scope(&mut self, category: &'static str, name: &'static str, shared: bool) {
+        let to_shared = !shared;
+        let (to_empty, from_empty, differ) = Self::org_root()
+            .map_or((true, true, false), |root| crate::organizer::scope_lists(&root, category, to_shared));
+        if !to_empty && !from_empty && differ {
+            self.org_go(OrgPage::ScopeChoice { category, name, to_shared });
+            return;
+        }
+        self.apply_scope(category, name, to_shared, if to_empty && !from_empty { "copy" } else { "none" });
+    }
+
+    fn apply_scope(&mut self, category: &str, name: &str, to_shared: bool, carry: &str) {
         if let Some(scopes) = self.org_scopes.as_mut() {
             match category {
-                "collections" => scopes.collections = !shared, "hidden_games" => scopes.hidden_games = !shared,
-                "hidden_systems" => scopes.hidden_systems = !shared, _ => scopes.hidden_collections = !shared,
+                "collections" => scopes.collections = to_shared, "hidden_games" => scopes.hidden_games = to_shared,
+                "hidden_systems" => scopes.hidden_systems = to_shared, _ => scopes.hidden_collections = to_shared,
             }
         }
         self.open_organizer(json!({"page":"native_edit",
-            "notice": format!("{name}: {}", if shared { "Local" } else { "Shared" }),
-            "command": {"action":"scope","category":category,"enabled":!shared}}));
+            "notice": format!("{name}: {}", if to_shared { "Shared" } else { "Local" }),
+            "command": {"action":"scope","category":category,"enabled":to_shared,"carry":carry}}));
     }
 
     pub(super) fn org_rows(&self) -> Vec<OrgRow> {
@@ -319,6 +339,24 @@ impl Engine {
                     out.push(row("Achievements & Account", "", Act::RaWindow));
                 }
             },
+            OrgPage::ScopeChoice { category, name, to_shared } => {
+                let lower = name.to_lowercase();
+                let mut note = row(if *to_shared {
+                    format!("The slot. folder has its own {lower} for every handheld.")
+                } else {
+                    format!("This handheld has its own {lower}.")
+                }, "", Act::Nothing);
+                note.lit = false;
+                out.push(note);
+                let (keep, copy) = if *to_shared {
+                    ("Use the shared ones", "Share this handheld's")
+                } else {
+                    ("Use this handheld's", "Copy the shared ones")
+                };
+                out.push(row(keep, "", Act::ScopeTo(*category, *name, *to_shared, "none")));
+                out.push(row(copy, "", Act::ScopeTo(*category, *name, *to_shared, "copy")));
+                out.push(row("Combine both", "", Act::ScopeTo(*category, *name, *to_shared, "combine")));
+            }
             OrgPage::Confirm { text, button, command, notice, .. } => {
                 if !text.is_empty() {
                     let mut note = row(text.clone(), "", Act::Nothing);
@@ -371,6 +409,11 @@ impl Engine {
                     Act::Name(None) => self.open_organizer(json!({"page":"native_new","keys":[]})),
                     Act::Name(Some((id, name))) => self.open_organizer(json!({"page":"native_rename","id":id,"name":name})),
                     Act::Scope(category, name, shared) => self.switch_scope(category, name, shared),
+                    Act::ScopeTo(category, name, to_shared, carry) => {
+                        // Back on slot. Folder first: its value then turns.
+                        self.org_back();
+                        self.apply_scope(category, name, to_shared, carry);
+                    }
                     Act::FolderPlace => if !self.external_pending {
                         // The same Android choice as before (beta16): its
                         // picker and copy are unchanged; the page updates
