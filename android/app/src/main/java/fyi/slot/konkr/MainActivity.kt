@@ -356,6 +356,18 @@ class MainActivity : Activity() {
     external fun nativeLinkNetworkReady(ipv4: String)
     external fun nativeLinkNetworkError(reason: String)
     external fun nativeLinkNeedsMulticast(): Boolean
+    // Cart share (runtime/cart_share.rs): the Wi-Fi while a carousel waits
+    // for carts or a cart is sent, a cart's file, a game received, the
+    // save's choice at that game's first launch.
+    external fun nativeShareNeedsMulticast(): Boolean
+    external fun nativeShareNetworkReady(ipv4: String, name: String)
+    external fun nativeShareNetworkError(reason: String)
+    external fun nativeShareRomUri(): String?
+    external fun nativeShareRomReady(path: String)
+    external fun nativeShareImportInfo(): String?
+    external fun nativeShareImported(uri: String)
+    external fun nativeShareChoiceText(): String?
+    external fun nativeShareSaveChoice(choice: Int)
     external fun nativeLinkActive(): Boolean
     external fun nativeHomeNetplayActive(): Boolean
 
@@ -1193,6 +1205,73 @@ class MainActivity : Activity() {
         return null
     }
 
+    private var shareMulticastLock: WifiManager.MulticastLock? = null
+
+    private fun releaseShareMulticast() {
+        val current = shareMulticastLock
+        shareMulticastLock = null
+        try { if (current?.isHeld == true) current.release() }
+        catch (error: RuntimeException) { SlotLog.w(TAG, "Share multicast release failed", error) }
+    }
+
+    /** This handheld as its player named it in Android (Settings > About),
+     *  for "From …" on the other one. */
+    private fun shareName(): String =
+        try { android.provider.Settings.Global.getString(contentResolver, android.provider.Settings.Global.DEVICE_NAME) }
+        catch (_: Exception) { null }?.takeIf { it.isNotBlank() } ?: Build.MODEL
+
+    /** Cart share: the Wi-Fi's address with the multicast lock held, as for
+     *  Multiplayer, kept while the native side says it needs it. */
+    private fun requestShareWifi() {
+        if (!resumed) { nativeShareNetworkError("Return to slot. to share a cart."); return }
+        val address = linkWifiAddress()
+        if (address == null) {
+            nativeShareNetworkError("Connect both handhelds to the same Wi-Fi.")
+            return
+        }
+        try {
+            if (shareMulticastLock?.isHeld != true) {
+                val manager = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+                val lock = manager.createMulticastLock("slot-konkr-cart-share")
+                lock.setReferenceCounted(false)
+                lock.acquire()
+                shareMulticastLock = lock
+            }
+            nativeShareNetworkReady(address, shareName())
+        } catch (error: Exception) {
+            releaseShareMulticast()
+            SlotLog.w(TAG, "Unable to acquire cart share discovery lock", error)
+            nativeShareNetworkError("Couldn't look for other handhelds on this Wi-Fi.")
+        }
+    }
+
+    /** A received cart's first launch with a save: which one it starts with. */
+    private fun showShareSaveChoice() {
+        val text = nativeShareChoiceText().orEmpty().split('\n')
+        val from = text.getOrNull(0).orEmpty().ifBlank { "another handheld" }.take(40)
+        val local = text.getOrNull(1) == "1"
+        val title = text.getOrNull(2).orEmpty().take(60)
+        var answered = false
+        fun reply(choice: Int) {
+            if (answered) return
+            answered = true
+            nativeShareSaveChoice(choice)
+        }
+        try {
+            val dialog = SlotModalDialog(this, "SHARED CART",
+                if (local) "$title came from $from with its save. Which save do you want to play?"
+                else "$title came from $from with its save.",
+                onDismiss = { reply(0) })
+            if (local) dialog.addButton("KEEP MY SAVE") { reply(1); dialog.dismiss() }
+            dialog.addButton("USE ${from.uppercase()}'S SAVE".take(40)) { reply(2); dialog.dismiss() }
+            dialog.addButton("START FRESH") { reply(3); dialog.dismiss() }
+            dialog.show()
+        } catch (error: Exception) {
+            SlotLog.w(TAG, "Cannot show the shared save choice", error)
+            reply(0)
+        }
+    }
+
     private fun releaseLinkMulticast() {
         val current = linkMulticastLock
         linkMulticastLock = null
@@ -1476,6 +1555,12 @@ class MainActivity : Activity() {
                     }
                 }
                 16 -> requestLinkWifi()
+                24 -> requestShareWifi()
+                25 -> showShareSaveChoice()
+                26 -> CartShare.copyRom(this@MainActivity, nativeShareRomUri().orEmpty())
+                27 -> CartShare.importGame(this@MainActivity, nativeShareImportInfo().orEmpty(),
+                    getSharedPreferences(PREFS, MODE_PRIVATE).getString(ROM_ROOT, null)?.let(Uri::parse)
+                        ?.takeIf { uri -> contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission } })
                 17 -> toggleShareGbaSaves()
                 70 -> slotFolder.choose()
                 71 -> {
@@ -1516,6 +1601,9 @@ class MainActivity : Activity() {
             // emulation. Release on success, cancellation and timeout.
             if (linkMulticastLock != null && !nativeLinkNeedsMulticast()) {
                 releaseLinkMulticast()
+            }
+            if (shareMulticastLock != null && !nativeShareNeedsMulticast()) {
+                releaseShareMulticast()
             }
             if (resumed) holdLinkLowLatency(nativeLinkActive())
             val nowPerf = android.os.SystemClock.uptimeMillis()
@@ -5385,6 +5473,7 @@ class MainActivity : Activity() {
         if (::lidCover.isInitialized) lidCover.onDestroy()
         getSystemService(InputManager::class.java)?.unregisterInputDeviceListener(controllerListener)
         releaseLinkMulticast()
+        releaseShareMulticast()
         Choreographer.getInstance().removeFrameCallback(vsyncCallback)
         raConnectivity?.let { manager ->
             try { manager.unregisterNetworkCallback(raConnectivityCallback) }
@@ -5455,6 +5544,7 @@ class MainActivity : Activity() {
         // Rust nativeSuspend aborts discovery/linked play; never keep a
         // multicast lock across Android background sleep.
         releaseLinkMulticast()
+        releaseShareMulticast()
         if (::shelfStatus.isInitialized) shelfStatus.onPause()
         if (::autoLabelIndicator.isInitialized) autoLabelIndicator.hide()
         Choreographer.getInstance().removeFrameCallback(vsyncCallback)

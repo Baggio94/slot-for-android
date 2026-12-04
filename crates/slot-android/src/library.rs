@@ -170,7 +170,7 @@ pub fn path_in_tree(uri: &str) -> Option<String> {
 }
 
 /// The file's name from its address, when the scan didn't give one.
-fn file_name_of(uri: &str) -> String {
+pub(crate) fn file_name_of(uri: &str) -> String {
     let last = uri.rsplit('/').next().unwrap_or(uri);
     let decoded = percent_decode(last).unwrap_or_else(|| last.to_owned());
     decoded.rsplit(['/', ':']).next().unwrap_or(&decoded).to_owned()

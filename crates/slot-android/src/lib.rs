@@ -138,6 +138,8 @@ mod link_internet;
 mod multiplayer;
 mod link_rom;
 mod link_compat;
+// Cart share: one cart, its save and label, to a handheld on the same Wi-Fi.
+mod cart_share_net;
 // Every mGBA Link attempt gets a fresh session namespace, preserving historical
 // Host/Join progress and never writing into the solo/RetroArch save root.
 mod linked_storage;

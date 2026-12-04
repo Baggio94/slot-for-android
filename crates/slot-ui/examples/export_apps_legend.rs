@@ -60,6 +60,7 @@ fn export(destination: &std::path::Path) -> Result<(), Box<dyn std::error::Error
         // Menu > RetroAchievements > Achievements & Account (beta16).
         ("heading-achievements-account.png", heading("ACHIEVEMENTS & ACCOUNT")),
         ("heading-save-conflict.png", heading("SAVE CONFLICT")),
+        ("heading-shared-cart.png", heading("SHARED CART")),
         ("heading-save-state.png", heading("SAVE STATE")),
         ("heading-sign-out.png", heading("SIGN OUT")),
         ("heading-link-consent.png", heading("LINK — SHARE CARTRIDGE")),

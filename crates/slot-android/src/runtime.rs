@@ -150,6 +150,14 @@ enum Input {
     LidCover(bool, bool),
     /// While closed with no game: the shelf moves on by one cart.
     LidStep,
+    /// Cart share (runtime/cart_share.rs): the Wi-Fi's address and this
+    /// handheld's name, or why not; a cart's file copied for a send; a game
+    /// received, put in the ROM folder; the save's choice at its first launch.
+    ShareNetwork(String, String),
+    ShareNetworkError(String),
+    ShareRomReady(String),
+    ShareImported(String),
+    ShareSaveChoice(i32),
 }
 
 static INPUT: Mutex<VecDeque<Input>> = Mutex::new(VecDeque::new());
@@ -1797,6 +1805,7 @@ struct Engine {
     share_out: Option<cart_share::ShareOut>,
     share_in: Option<cart_share::ShareIn>,
     share_tex: Option<slot_gfx::TexId>,
+    share: cart_share::ShareLink,
     /// The game a two-finger swipe just hid: a swipe up shows it again.
     last_swipe_hidden: Option<(String, Instant)>,
     /// Two fingers down on the middle cart: since when (it rises as with one).
@@ -2845,6 +2854,7 @@ impl Engine {
             share_out: None,
             share_in: None,
             share_tex: None,
+            share: Default::default(),
             last_swipe_hidden: None,
             two_finger_lift: None,
             edit_touch: None,
@@ -4810,6 +4820,11 @@ impl Engine {
             }
             Input::StudioArt { uri, real, logo, kind, name } => self.studio_art(uri, real, logo, kind, name),
             Input::ReloadCartLabel { uri } => if !self.relabel.contains(&uri) { self.relabel.push_back(uri) },
+            Input::ShareNetwork(ip, name) => self.share_network(&ip, &name),
+            Input::ShareNetworkError(reason) => self.share_network_error(&reason),
+            Input::ShareRomReady(path) => self.share_rom_ready(&path),
+            Input::ShareImported(uri) => self.share_imported(&uri),
+            Input::ShareSaveChoice(choice) => self.share_choice(choice),
             Input::RommCatalog(entries) => self.romm_catalog(entries),
             Input::RommStatus(kind, text) => self.romm_status(kind, text),
             Input::RommLabel(id) => self.romm_label(id),
@@ -4908,6 +4923,7 @@ impl Engine {
                 self.collection_edit = None;
                 self.organizer_hold = None;
                 self.cancel_link_discovery();
+                self.stop_cart_share();
                 if let Some(session) = self.game.as_mut() { session.end_multiplayer(); }
                 self.hud.set_link(LinkBadge::Off);
                 // Android can go to sleep while a linked game is fullscreen,
@@ -6014,7 +6030,8 @@ impl Engine {
                 }
                 if pressed {
                     match code {
-                        // X edits the current cartridge directly without insertion.
+                        // X: Cart Studio on its release, the cart shared when held
+                        // (organizer_button); with no cart to hold, nothing.
                         99 if !self.inserted && !self.shelves[self.active].carts.is_empty() => {
                             self.open_cart_studio();
                             return;
@@ -6080,6 +6097,12 @@ impl Engine {
                             && !PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
                                 .is_some_and(|(storage, _)| crate::pico8::installed(storage)) => {
                             set_message(crate::pico8::MISSING.to_string());
+                        }
+                        // A cart received with a save: which save it starts with, first.
+                        96 if !self.inserted && !self.shelves[self.active].carts.is_empty()
+                            && self.share_choice_needed() => {
+                            self.ask_share_choice();
+                            return;
                         }
                         96 if !self.inserted && !self.shelves[self.active].carts.is_empty() => {
                             self.load_selected_emulation();
@@ -8697,14 +8720,14 @@ impl Engine {
     }
 
     fn organizer_button(&mut self, code: i32, pressed: bool) -> bool {
-        if !pressed && matches!(code, 100 | 109) && self.organizer_hold_fired == Some(code) {
+        if !pressed && matches!(code, 99 | 100 | 109) && self.organizer_hold_fired == Some(code) {
             self.organizer_hold_fired = None;
             return true;
         }
         if pressed && self.organizer_hold.as_ref().is_some_and(|(key, _, _)| *key != code) {
             self.organizer_hold = None;
         }
-        if !matches!(code, 100 | 109) || self.game.is_some() || self.inserted
+        if !matches!(code, 99 | 100 | 109) || self.game.is_some() || self.inserted
             || self.progress != 0.0 || self.overlay != ShelfOverlay::None || self.picker.is_some()
             || self.external_pending || self.lid_covered || self.lid_t > 0.0
             || self.triggers.hold.is_some() || self.triggers.ejecting.is_some()
@@ -8730,6 +8753,8 @@ impl Engine {
                     self.organizer_long(code, uri);
                 } else if code == 100 {
                     self.toggle_favorite();
+                } else if code == 99 {
+                    self.open_cart_studio();
                 } else {
                     self.open_core_picker();
                 }
@@ -8741,6 +8766,12 @@ impl Engine {
     /// Y or SELECT held long enough: as in the original, the action comes
     /// while the button is still down (Y 485 ms, SELECT 600 ms), not on release.
     fn organizer_long(&mut self, code: i32, uri: String) {
+        if code == 99 {
+            // Held to the top already: it goes from there.
+            self.request_share();
+            if let Some(out) = self.share_out.as_mut() { out.from_lift = 1.0; }
+            return;
+        }
         let name = crate::organizer::game_id(self.current_cart_platform(), &uri);
         if code==100 {
             if self.active>=COLLECTION_BASE {self.confirm_remove_current(vec![name],None);}
@@ -11064,6 +11095,7 @@ impl Engine {
         self.tick_label_fetch();
         self.tick_label_scene();
         self.tick_cart_share();
+        self.tick_share_link();
         // Shelves' edit mode on or off: hidden systems' carts come or go.
         let want = self.shelves_grid.edit.is_some();
         if SHOW_HIDDEN_SYSTEMS.swap(want, Ordering::AcqRel) != want && !self.organization.hidden_systems.is_empty() {
@@ -12185,7 +12217,7 @@ impl Engine {
         let (share_recede, share_dim) = self.share_row();
         // Keep the existing short/long button actions while introducing the
         // original's physical 150ms hold feedback. No extra texture work.
-        let edit_motion = self.organizer_hold.as_ref().and_then(|(_,since,uri)| {
+        let edit_motion = self.organizer_hold.as_ref().filter(|(code, _, _)| *code != 99).and_then(|(_,since,uri)| {
             let elapsed = since.elapsed().as_millis() as u64;
             (elapsed >= crate::collection_editing::JIGGLE_DELAY_MS
                 && self.overlay == ShelfOverlay::None && self.progress == 0.0
@@ -13734,4 +13766,4 @@ fn shelf_feedback_glyph(words: &str, long: bool) -> slot_ui::FeedbackGlyph {
 }
 
 /// The original's hold times (slot-input gesture.rs): Y 485 ms, SELECT 600 ms.
-fn organizer_hold_ms(code: i32) -> u64 { if code == 100 { 485 } else { 600 } }
+fn organizer_hold_ms(code: i32) -> u64 { if matches!(code, 99 | 100) { 485 } else { 600 } }

@@ -275,6 +275,8 @@ pub fn find<T>(
             continue;
         };
         for host in link_mdns::hosts(&p) {
+            // A handheld waiting for a shared cart is not a game's host.
+            if host.game == crate::cart_share_net::DISCOVERY_KEY && game != host.game { continue; }
             if host.game != game {
                 if other_codes.len() < 4 && !other_codes.contains(&host.game) {
                     other_codes.push(host.game.clone());

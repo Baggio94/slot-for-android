@@ -250,6 +250,11 @@ impl Engine {
     }
 
     fn hold_lift(&self) -> f32 {
+        // X held on the carousel lifts the cart as it gets ready to go.
+        if let Some((99, since, _)) = self.organizer_hold.as_ref() {
+            let t = ((since.elapsed().as_secs_f32() - 0.1) / 0.385).clamp(0.0, 1.0);
+            return t * t * (3.0 - 2.0 * t);
+        }
         // Two fingers down on the carousel lift the middle cart the same way
         // (beta17.1): Android sends them apart, as a gesture.
         if let Some(at) = self.two_finger_lift {
@@ -339,11 +344,15 @@ impl Engine {
                     "command":{"action":"hide_game","keys":[key.clone()],"enabled":true}}));
                 self.last_swipe_hidden = Some((key, Instant::now()));
             },
-            3 => if let Some((key, at)) = self.last_swipe_hidden.take() {
-                if at.elapsed() < Duration::from_secs(10) {
+            // Up: a game just hidden comes back; otherwise the middle cart
+            // is shared (cart share).
+            3 => match self.last_swipe_hidden.take() {
+                Some((key, at)) if at.elapsed() < Duration::from_secs(10) => {
+                    self.two_finger_lift = None;
                     self.open_organizer(serde_json::json!({"page":"native_edit","notice":"Game shown",
                         "command":{"action":"hide_game","keys":[key],"enabled":false}}));
                 }
+                _ => { self.request_share(); self.two_finger_lift = None; }
             },
             _ => {}
         }

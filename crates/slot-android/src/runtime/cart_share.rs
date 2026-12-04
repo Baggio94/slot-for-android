@@ -57,6 +57,8 @@ pub(super) struct ShareOut {
     pub(super) started: Instant,
     pub(super) done: Option<Instant>,
     pub(super) progress: f32,
+    /// How far it was already lifted (X or two fingers held).
+    pub(super) from_lift: f32,
 }
 
 /// A cart coming in.
@@ -89,10 +91,11 @@ impl Engine {
     /// X held (or the two-finger swipe up, or SELECT's Share): the middle
     /// cart is sent to `to`.
     pub(super) fn start_share_out(&mut self, to: String) {
+        let from_lift = self.press_lift();
         let shelf = &self.shelves[self.active];
         let Some(cart) = shelf.carts.get(shelf.index) else { return };
         self.share_out = Some(ShareOut { rack: self.active, rom: cart.rom.clone(), to,
-            started: Instant::now(), done: None, progress: 0.0 });
+            started: Instant::now(), done: None, progress: 0.0, from_lift });
     }
 
     /// The send's end: the cart comes back down.
@@ -198,6 +201,7 @@ impl Engine {
             self.share_out = None;
         }
         if self.share_in.as_ref().is_some_and(|s| s.phase == InPhase::Invite && since(s.started) >= WAIT_S) {
+            self.answer_share(false);
             self.decline_share_in();
         }
         if let Some(share) = self.share_in.as_mut() {
@@ -220,7 +224,7 @@ impl Engine {
         let out = self.share_out.as_ref().filter(|o| o.rack == self.active)?;
         Some(match out.done {
             Some(at) => 1.0 - smooth(since(at) / BACK_S),
-            None => smooth(since(out.started) / LIFT_S),
+            None => out.from_lift + (1.0 - out.from_lift) * smooth(since(out.started) / LIFT_S),
         })
     }
 
@@ -243,8 +247,8 @@ impl Engine {
         if !self.share_in.as_ref().is_some_and(|s| s.phase == InPhase::Invite) { return false; }
         if pressed {
             match crate::controls::menu_action(code, self.controls.menu_swap_ab) {
-                96 => self.accept_share_in(),
-                97 => self.decline_share_in(),
+                96 => { self.answer_share(true); self.accept_share_in(); }
+                97 => { self.answer_share(false); self.decline_share_in(); }
                 _ => {}
             }
         }
@@ -553,5 +557,496 @@ mod preview {
             e.tick_cart_share();
         });
         save_film(&dir, "4_decline", &frames, size);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The share itself: the network, what comes and goes, the save's choice.
+
+/// Android holds the Wi-Fi's multicast lock while this is up (MainActivity
+/// polls it every frame, as for Multiplayer).
+pub(super) static SHARE_NEEDS_MULTICAST: AtomicBool = AtomicBool::new(false);
+/// The cart's file Android copies for a send.
+pub(super) static SHARE_ROM_URI: Mutex<String> = Mutex::new(String::new());
+/// A game received, for Android to put in the ROM folder: its file, then
+/// its system ("path\nGBA").
+pub(super) static SHARE_IMPORT: Mutex<String> = Mutex::new(String::new());
+/// The save's question at a received cart's first launch: who it came
+/// from, whether this handheld has a save of its own, the game.
+pub(super) static SHARE_CHOICE_TEXT: Mutex<String> = Mutex::new(String::new());
+
+/// Android: ask for the Wi-Fi (address, lock), copy a cart's file, put a
+/// game in the ROM folder, ask the save's question.
+const UI_SHARE_WIFI: i32 = 24;
+const UI_SHARE_CHOICE: i32 = 25;
+const UI_SHARE_ROM: i32 = 26;
+const UI_SHARE_IMPORT: i32 = 27;
+/// The carousel left alone this long before the handheld waits for carts.
+const LISTEN_AFTER: Duration = Duration::from_millis(1200);
+
+/// The share's network side and what it waits for.
+#[derive(Default)]
+pub(super) struct ShareLink {
+    ip: Option<std::net::Ipv4Addr>,
+    /// This handheld, as its player named it in Android.
+    name: String,
+    asked_at: Option<Instant>,
+    failed_at: Option<Instant>,
+    idle_since: Option<Instant>,
+    listener: Option<crate::cart_share_net::Listener>,
+    sending: Option<crate::cart_share_net::Sending>,
+    /// A send waiting for its file and the network.
+    send_cart: Option<slot_store::Cart>,
+    rom_ready: Option<PathBuf>,
+    offer: Option<crate::cart_share_net::Offer>,
+    label_bytes: Option<Vec<u8>>,
+    importing: bool,
+    choice: Option<ShareChoice>,
+}
+
+struct ShareChoice {
+    pending: PathBuf,
+    platform: Platform,
+    stem: String,
+}
+
+fn share_root() -> Option<PathBuf> {
+    PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(root, _)| root.clone())
+}
+
+fn ui(action: i32) {
+    UI_ACTION.lock().unwrap_or_else(|e| e.into_inner()).push_back(action);
+}
+
+/// A game's portable key (library::game_keys), from its system and file.
+fn portable_file(platform: Platform, file: &str) -> String {
+    core_selection::key_of_name(&format!("{}/{}", platform.dir_name().to_lowercase(), file.to_lowercase()))
+}
+
+/// A game's battery files, in every core's folder: (core folder, file).
+fn local_saves(root: &Path, stem: &str) -> Vec<(String, PathBuf)> {
+    let mut found = Vec::new();
+    for core in std::fs::read_dir(root.join("Saves")).into_iter().flatten().flatten() {
+        if !core.path().is_dir() { continue; }
+        let name = core.file_name().to_string_lossy().into_owned();
+        for ext in ["srm", "rtc"] {
+            let file = core.path().join(format!("{stem}.{ext}"));
+            if file.is_file() { found.push((name.clone(), file)); }
+        }
+    }
+    found
+}
+
+/// Where a received save waits for its game's first launch.
+fn pending_dir(root: &Path, platform: Platform, stem: &str) -> PathBuf {
+    root.join("Shared").join("Pending").join(platform.dir_name()).join(stem)
+}
+
+/// Nothing is ever deleted: what a choice sets aside goes here.
+fn backup_dir(root: &Path, platform: Platform, stem: &str, what: &str) -> PathBuf {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    root.join("Shared").join("Backups").join(platform.dir_name()).join(format!("{stem} {now} {what}"))
+}
+
+fn move_into(file: &Path, dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let target = dir.join(file.file_name().unwrap_or_default());
+    std::fs::rename(file, &target).or_else(|_| {
+        std::fs::copy(file, &target)?;
+        std::fs::remove_file(file)
+    })
+}
+
+impl Engine {
+    /// Whether this handheld may wait for a cart now: on its carousel, the
+    /// screen up, nothing else going on.
+    fn share_can_listen(&self) -> bool {
+        self.game.is_none() && !self.inserted && self.progress == 0.0
+            && self.overlay == ShelfOverlay::None && self.picker.is_none()
+            && self.collection_picker.is_none() && self.collection_edit.is_none()
+            && !self.external_pending && !self.lid_covered && self.lid_t <= 0.0
+            && self.share_out.is_none() && self.share.sending.is_none() && self.share.send_cart.is_none()
+            && !ROMS_MISSING.load(Ordering::Acquire)
+    }
+
+    fn ask_share_wifi(&mut self) {
+        SHARE_NEEDS_MULTICAST.store(true, Ordering::Release);
+        if self.share.ip.is_none() && self.share.asked_at.is_none_or(|at| at.elapsed() > Duration::from_secs(5)) {
+            self.share.asked_at = Some(Instant::now());
+            ui(UI_SHARE_WIFI);
+        }
+    }
+
+    /// Android's answer: the Wi-Fi address (the lock held) and this
+    /// handheld's name, or why not.
+    pub(super) fn share_network(&mut self, ip: &str, name: &str) {
+        self.share.ip = ip.parse().ok();
+        self.share.name = name.chars().filter(|c| !c.is_control()).take(40).collect();
+        if self.share.name.trim().is_empty() { self.share.name = "a handheld".into(); }
+        self.share.asked_at = None;
+        self.continue_share_out();
+    }
+
+    pub(super) fn share_network_error(&mut self, reason: &str) {
+        self.share.ip = None;
+        self.share.failed_at = Some(Instant::now());
+        if self.share.send_cart.take().is_some() {
+            self.share_out_done();
+            set_message(reason.to_owned());
+        }
+    }
+
+    /// X held, or two fingers swiped up: the middle cart goes to the
+    /// handheld waiting on this Wi-Fi.
+    pub(super) fn request_share(&mut self) {
+        if self.share_out.is_some() || self.share_in.is_some() || self.share.sending.is_some() { return; }
+        let shelf = &self.shelves[self.active];
+        let Some(cart) = shelf.carts.get(shelf.index).cloned() else { return };
+        let uri = cart.rom.to_string_lossy().into_owned();
+        if !uri.starts_with("content://") {
+            set_message("This cart can't be shared.".into());
+            return;
+        }
+        // Its own carousel must not answer its own search.
+        self.share.listener = None;
+        self.start_share_out(String::new());
+        *SHARE_ROM_URI.lock().unwrap_or_else(|e| e.into_inner()) = uri;
+        self.share.rom_ready = None;
+        self.share.send_cart = Some(cart);
+        ui(UI_SHARE_ROM);
+        self.ask_share_wifi();
+        self.continue_share_out();
+    }
+
+    /// Android copied the cart's file (empty: it couldn't).
+    pub(super) fn share_rom_ready(&mut self, path: &str) {
+        if self.share.send_cart.is_none() { return; }
+        if path.is_empty() {
+            self.share.send_cart = None;
+            self.share_out_done();
+            set_message("Couldn't read this game's file.".into());
+            return;
+        }
+        self.share.rom_ready = Some(PathBuf::from(path));
+        self.continue_share_out();
+    }
+
+    /// The file and the network both there: the search starts.
+    fn continue_share_out(&mut self) {
+        let (Some(ip), Some(rom)) = (self.share.ip, self.share.rom_ready.clone()) else { return };
+        let Some(cart) = self.share.send_cart.take() else { return };
+        self.share.rom_ready = None;
+        let started = self.share_outgoing(&cart, &rom)
+            .and_then(|out| crate::cart_share_net::Sending::start(ip, out));
+        match started {
+            Ok(sending) => self.share.sending = Some(sending),
+            Err(error) => {
+                crate::log_warn(&format!("cart share: not sent: {error}"));
+                self.share_out_done();
+                set_message("Couldn't share this cart.".into());
+            }
+        }
+    }
+
+    fn share_outgoing(&self, cart: &slot_store::Cart, rom: &Path) -> std::io::Result<crate::cart_share_net::Outgoing> {
+        use crate::cart_share_net::{Offer, Outgoing, SaveFile};
+        let root = share_root().ok_or_else(|| std::io::Error::other("no app folder"))?;
+        let file = rom.file_name().and_then(|f| f.to_str()).unwrap_or_default().to_owned();
+        let rom_size = std::fs::metadata(rom)?.len();
+        let mut saves = Vec::new();
+        let mut bytes = Vec::new();
+        for (core, path) in local_saves(&root, &cart.stem).into_iter().take(16) {
+            let Ok(data) = std::fs::read(&path) else { continue };
+            if data.len() > 8 * 1024 * 1024 { continue; }
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            saves.push(SaveFile { path: format!("{core}/{name}"), size: data.len() as u32 });
+            bytes.push(data);
+        }
+        let label = cart.label.as_ref().and_then(|p| std::fs::read(p).ok())
+            .filter(|b| !b.is_empty() && b.len() <= 8 * 1024 * 1024);
+        let shell = std::fs::read_to_string(root.join("Studio").join(format!("{}.shell", portable_file(cart.platform, &file))))
+            .ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty() && s.len() <= 100);
+        let offer = Offer { v: 1, from: self.share.name.clone(), platform: cart.platform.dir_name().to_owned(),
+            title: cart.title.clone(), stem: cart.stem.clone(), file, code: cart.code.clone(), battery: cart.battery,
+            rom_size, shell, label: label.as_ref().map_or(0, |l| l.len() as u32), saves };
+        Ok(Outgoing { offer, label, saves: bytes, rom: rom.to_path_buf() })
+    }
+
+    /// Per frame: wait for carts while on the carousel, follow a send and
+    /// a cart coming in.
+    pub(super) fn tick_share_link(&mut self) {
+        let listening_scene = self.share_in.is_some();
+        if self.share_can_listen() || listening_scene {
+            let idle = *self.share.idle_since.get_or_insert_with(Instant::now);
+            if idle.elapsed() >= LISTEN_AFTER && self.share.listener.is_none()
+                && self.share.failed_at.is_none_or(|at| at.elapsed() > Duration::from_secs(15)) {
+                match (self.share.ip, share_root()) {
+                    (Some(ip), Some(root)) => {
+                        match crate::cart_share_net::Listener::start(ip, root.join("Cache").join("share-in")) {
+                            Ok(listener) => self.share.listener = Some(listener),
+                            Err(error) => {
+                                crate::log_warn(&format!("cart share: not listening: {error}"));
+                                self.share.ip = None;
+                                self.share.failed_at = Some(Instant::now());
+                            }
+                        }
+                    }
+                    _ => self.ask_share_wifi(),
+                }
+            }
+        } else {
+            self.share.idle_since = None;
+            self.share.listener = None;
+        }
+        let busy = self.share.listener.is_some() || self.share.sending.is_some() || self.share.send_cart.is_some()
+            || self.share.idle_since.is_some_and(|at| at.elapsed() >= LISTEN_AFTER);
+        if !busy && SHARE_NEEDS_MULTICAST.swap(false, Ordering::AcqRel) {
+            // Android lets the lock go: the address may change by next time.
+            self.share.ip = None;
+        }
+        self.poll_share_in();
+        self.poll_share_out();
+    }
+
+    fn poll_share_out(&mut self) {
+        use crate::cart_share_net::OutEvent;
+        let Some(sending) = self.share.sending.as_ref() else { return };
+        let mut end: Option<Option<String>> = None;
+        while let Ok(event) = sending.events.try_recv() {
+            match event {
+                OutEvent::Offered | OutEvent::Accepted => {}
+                OutEvent::Progress(p) => if let Some(out) = self.share_out.as_mut() { out.progress = p },
+                OutEvent::Done => end = Some(None),
+                OutEvent::Declined => end = Some(Some("Not accepted.".into())),
+                OutEvent::Failed(error) => {
+                    crate::log_warn(&format!("cart share: send failed: {error}"));
+                    end = Some(Some(if error.contains("no host answered") || error.contains("cancelled") {
+                        "No handheld waiting. Open slot. on the other one, on its carousel.".into()
+                    } else { "The cart didn't go. Try again.".into() }));
+                }
+            }
+        }
+        if let Some(message) = end {
+            self.share.sending = None;
+            self.share_out_done();
+            match message {
+                Some(text) => {
+                    self.refusal = Some(slot_ui::Refusal::started(self.born.elapsed().as_millis() as u64));
+                    set_message(text);
+                }
+                None => set_message("Cart shared.".into()),
+            }
+        }
+    }
+
+    fn poll_share_in(&mut self) {
+        use crate::cart_share_net::InEvent;
+        let mut events = Vec::new();
+        if let Some(listener) = self.share.listener.as_ref() {
+            while let Ok(event) = listener.events.try_recv() { events.push(event); }
+        }
+        for event in events {
+            match event {
+                InEvent::Offer(offer, label) => self.share_offered(offer, label),
+                InEvent::Progress(p) => if let Some(share) = self.share_in.as_mut() {
+                    share.progress = share.progress.max(p * 0.95);
+                },
+                InEvent::Done { dir, rom } => self.share_arrived(&dir, rom),
+                InEvent::Failed(error) => {
+                    crate::log_warn(&format!("cart share: receive failed: {error}"));
+                    self.share.offer = None;
+                    if self.share_in.is_some() {
+                        self.decline_share_in();
+                        set_message("The cart didn't arrive.".into());
+                    }
+                }
+            }
+        }
+    }
+
+    fn share_offered(&mut self, offer: crate::cart_share_net::Offer, label: Option<Vec<u8>>) {
+        let Some(platform) = Platform::parse(&offer.platform) else { return };
+        if self.share_in.is_some() || !self.share_can_listen() {
+            if let Some(l) = self.share.listener.as_ref() {
+                let _ = l.decide.send(crate::cart_share_net::Decision { accept: false, want_rom: false });
+            }
+            return;
+        }
+        // The label shows on the cart coming down.
+        let label_path = label.as_ref().and_then(|bytes| {
+            let path = share_root()?.join("Cache").join("share-label.png");
+            std::fs::create_dir_all(path.parent()?).ok()?;
+            std::fs::write(&path, bytes).ok()?;
+            Some(path)
+        });
+        let cart = slot_store::Cart { platform, stem: offer.stem.clone(), title: offer.title.clone(),
+            code: offer.code.clone(), rom: PathBuf::from(format!("share://{}", offer.file)), label: label_path,
+            shell: offer.shell.as_deref().and_then(slot_store::ShellChoice::parse), battery: offer.battery };
+        let from = offer.from.clone();
+        self.share.offer = Some(offer);
+        self.share.label_bytes = label;
+        self.start_share_in(cart, from);
+    }
+
+    /// A or B, or no answer: the other handheld is told.
+    fn answer_share(&mut self, accept: bool) {
+        let want_rom = self.share_in.as_ref().is_some_and(|s| s.existing.is_none());
+        if let Some(l) = self.share.listener.as_ref() {
+            let _ = l.decide.send(crate::cart_share_net::Decision { accept, want_rom });
+        }
+        if !accept { self.share.offer = None; }
+    }
+
+    /// All of it came: the saves wait for the game's first launch, the
+    /// label and shell go to the game (unless it has its own), the game
+    /// goes to the ROM folder.
+    fn share_arrived(&mut self, dir: &Path, rom: Option<PathBuf>) {
+        let (Some(offer), Some(root)) = (self.share.offer.take(), share_root()) else { return };
+        let Some(platform) = Platform::parse(&offer.platform) else { return };
+        let existing = self.share_in.as_ref().and_then(|s| s.existing.clone());
+        let (stem, file) = match &existing {
+            Some((rack, rom)) => {
+                let stem = self.shelves.get(*rack).and_then(|s| s.carts.iter().find(|c| &c.rom == rom))
+                    .map_or(offer.stem.clone(), |c| c.stem.clone());
+                (stem, crate::library::file_name_of(&rom.to_string_lossy()))
+            }
+            None => (offer.stem.clone(), offer.file.clone()),
+        };
+        // The saves.
+        let saves = dir.join("saves");
+        let has_saves = std::fs::read_dir(&saves).into_iter().flatten().flatten()
+            .any(|core| std::fs::read_dir(core.path()).into_iter().flatten().next().is_some());
+        if has_saves {
+            let pending = pending_dir(&root, platform, &stem);
+            if pending.exists() {
+                let _ = std::fs::rename(&pending, backup_dir(&root, platform, &stem, "earlier share"));
+            }
+            let moved = std::fs::create_dir_all(&pending)
+                .and_then(|_| std::fs::rename(&saves, pending.join("saves")));
+            if let Err(error) = moved { crate::log_warn(&format!("cart share: save not kept: {error}")); }
+            let meta = serde_json::json!({ "from": offer.from, "stem": offer.stem });
+            let _ = std::fs::write(pending.join("from.json"), meta.to_string());
+        }
+        // The label, the shell.
+        let key = portable_file(platform, &file);
+        if let Some(bytes) = self.share.label_bytes.take() {
+            let own = root.join("Labels").join(format!("{key}.png"));
+            let target = if own.is_file() { root.join("Shared").join("Labels").join(format!("{key}.png")) } else { own.clone() };
+            if let Some(parent) = target.parent() { let _ = std::fs::create_dir_all(parent); }
+            if std::fs::write(&target, bytes).is_ok() && target == own {
+                if let Some((_, rom)) = &existing {
+                    self.handle(Input::ReloadCartLabel { uri: rom.to_string_lossy().into_owned() });
+                }
+            }
+        }
+        if let Some(shell) = offer.shell.as_ref() {
+            let path = root.join("Studio").join(format!("{key}.shell"));
+            if !path.exists() {
+                let _ = std::fs::create_dir_all(root.join("Studio"));
+                let _ = std::fs::write(path, shell);
+            }
+        }
+        // The game.
+        match rom {
+            Some(path) if existing.is_none() => {
+                *SHARE_IMPORT.lock().unwrap_or_else(|e| e.into_inner()) =
+                    format!("{}\n{}", path.to_string_lossy(), platform.dir_name());
+                self.share.importing = true;
+                ui(UI_SHARE_IMPORT);
+            }
+            _ => if let Some(share) = self.share_in.as_mut() { share.progress = 1.0 },
+        }
+    }
+
+    /// Android put the game in the ROM folder (empty: it couldn't).
+    pub(super) fn share_imported(&mut self, uri: &str) {
+        if !std::mem::take(&mut self.share.importing) { return; }
+        if uri.is_empty() {
+            self.decline_share_in();
+            set_message("Couldn't save the game. Choose the ROM folder again in Library.".into());
+        } else if let Some(share) = self.share_in.as_mut() {
+            share.progress = 1.0;
+        }
+    }
+
+    /// Android going to sleep: no waiting, no sending; a cart on its way
+    /// is let go (the other handheld sees it fail).
+    pub(super) fn stop_cart_share(&mut self) {
+        self.share.listener = None;
+        self.share.sending = None;
+        self.share.send_cart = None;
+        self.share.offer = None;
+        self.share.importing = false;
+        self.share.idle_since = None;
+        self.share.ip = None;
+        self.share_out = None;
+        self.share_in = None;
+        SHARE_NEEDS_MULTICAST.store(false, Ordering::Release);
+    }
+
+    /// A received save waiting for this cart's first launch.
+    pub(super) fn share_choice_needed(&self) -> bool {
+        let Some(root) = share_root() else { return false };
+        let shelf = &self.shelves[self.active];
+        shelf.carts.get(shelf.index).is_some_and(|cart|
+            pending_dir(&root, cart.platform, &cart.stem).join("saves").is_dir())
+    }
+
+    /// Before that launch: keep this handheld's save, take the one that
+    /// came, or start fresh.
+    pub(super) fn ask_share_choice(&mut self) {
+        let Some(root) = share_root() else { return };
+        let shelf = &self.shelves[self.active];
+        let Some(cart) = shelf.carts.get(shelf.index).cloned() else { return };
+        let pending = pending_dir(&root, cart.platform, &cart.stem);
+        let from = std::fs::read(pending.join("from.json")).ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| v["from"].as_str().map(str::to_owned)).unwrap_or_else(|| "another handheld".into());
+        let local = local_saves(&root, &cart.stem).iter().any(|(_, p)| p.extension().is_some_and(|e| e == "srm"));
+        *SHARE_CHOICE_TEXT.lock().unwrap_or_else(|e| e.into_inner()) =
+            format!("{}\n{}\n{}", from, if local { 1 } else { 0 }, cart.navigation_title());
+        self.share.choice = Some(ShareChoice { pending, platform: cart.platform, stem: cart.stem.clone() });
+        ui(UI_SHARE_CHOICE);
+    }
+
+    /// The answer: 1 keep mine, 2 the one that came, 3 fresh, 0 not now.
+    pub(super) fn share_choice(&mut self, choice: i32) {
+        let Some(job) = self.share.choice.take() else { return };
+        if choice == 0 { return; }
+        let Some(root) = share_root() else { return };
+        let sender_stem = std::fs::read(job.pending.join("from.json")).ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| v["stem"].as_str().map(str::to_owned)).unwrap_or_else(|| job.stem.clone());
+        if choice == 2 || choice == 3 {
+            // This handheld's own save is set aside, never deleted.
+            let aside = backup_dir(&root, job.platform, &job.stem, "own save");
+            for (core, file) in local_saves(&root, &job.stem) {
+                if let Err(error) = move_into(&file, &aside.join(core)) {
+                    crate::log_warn(&format!("cart share: own save not set aside: {error}"));
+                    set_message("Couldn't set your save aside. Nothing changed.".into());
+                    return;
+                }
+            }
+            // And its save state does not come back over the new start.
+            NEXT_RESUME_MODE.store(0, Ordering::Release);
+        }
+        if choice == 2 {
+            for core in std::fs::read_dir(job.pending.join("saves")).into_iter().flatten().flatten() {
+                let target = root.join("Saves").join(core.file_name());
+                let _ = std::fs::create_dir_all(&target);
+                for file in std::fs::read_dir(core.path()).into_iter().flatten().flatten() {
+                    let name = file.file_name().to_string_lossy().into_owned();
+                    let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
+                    if !matches!(ext, "srm" | "rtc") || !name.starts_with(&sender_stem) { continue; }
+                    if let Err(error) = std::fs::copy(file.path(), target.join(format!("{}.{ext}", job.stem))) {
+                        crate::log_warn(&format!("cart share: save not taken: {error}"));
+                    }
+                }
+            }
+        }
+        let what = match choice { 2 => "taken", 3 => "not taken (fresh)", _ => "not taken (kept own)" };
+        let _ = std::fs::rename(&job.pending, backup_dir(&root, job.platform, &job.stem, &format!("received {what}")));
+        // Then the game starts, as A asked.
+        self.handle(Input::Key(96, true));
     }
 }
