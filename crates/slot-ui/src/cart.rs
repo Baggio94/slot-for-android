@@ -706,6 +706,13 @@ pub fn handwritten_label_art(cart: &Cart) -> (Vec<u8>, u32, u32) {
 /// The cart with no label at all, its bare plastic (slot. original's
 /// bare_face): under a label as it peels off and is put on (beta21).
 pub fn bare_face(cart: &Cart) -> CartFace {
+    // A clear cart stays clear (Siham 2026-12-04: it turned solid as its
+    // label came off): its board and backing under the plastic, the well
+    // frosted as under a title by hand.
+    if is_clear(cart) {
+        let (w, h) = label_size(cart);
+        return cart_face_with_material(cart, Some(vec![0u8; (px(w) * px(h) * 4) as usize]));
+    }
     let s = spec(shape_of(cart));
     let mut face = shell_face_of(&s, &shell_for(cart), true);
     if let Body::Home(_) = s.body {
