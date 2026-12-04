@@ -139,7 +139,17 @@ impl StudioFlight {
 /// Where Cart Studio draws a cart of this size (its preview's).
 /// A preview made on a worker: the face, its box, the cart, and when the
 /// label changed on the same mould, what its scene needs (beta21).
-type Made = (slot_ui::CartFace, (u32, u32), Cart, Option<(super::label_scene::Prep, super::label_scene::Work)>);
+/// And a digest of the face: a label that looks the same plays no scene.
+type Made = (slot_ui::CartFace, (u32, u32), Cart, Option<(super::label_scene::Prep, super::label_scene::Work)>, u64);
+
+/// A face's digest, to tell whether another label changed how it looks.
+fn face_digest(face: &slot_ui::CartFace) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    face.rgba.hash(&mut h);
+    (face.w, face.h).hash(&mut h);
+    h.finish()
+}
 
 fn studio_cart_rect(size: (u32, u32)) -> [f32; 4] {
     let layout = studio_layout(Some(size));
@@ -276,6 +286,8 @@ pub(super) struct Studio {
     /// The label choice shown, and the one being drawn: another one on the
     /// same mould is put on as slot. original does (beta21).
     label_key: (usize, usize),
+    /// The preview's face digest (face_digest).
+    face_digest: Option<u64>,
     next_key: (usize, usize),
     minis: Minis,
     stale: bool,
@@ -538,7 +550,7 @@ impl Studio {
             colour: start.0, finish: start.1, outline: start.2, start, colours, fun_start, pending_label,
             real_png: None, real: None, logo: None, waiting: true, alt: None, picture: None, search: None,
             chart: None, preview: None, preview_rx: None, preview_cart: None, shadow_rx: None,
-            pending_shadow: None, spare: None, label_key: (0, 0), next_key: (0, 0), minis: Minis::default(), stale: true, from_library,
+            pending_shadow: None, spare: None, label_key: (0, 0), face_digest: None, next_key: (0, 0), minis: Minis::default(), stale: true, from_library,
         }
     }
 
@@ -701,10 +713,27 @@ impl Studio {
         }
     }
 
+    /// Whether the Label row offers `label` for this cart.
+    fn offered(&self, label: usize) -> bool {
+        match label {
+            1 => self.waiting || self.real.is_some(),
+            2 => self.waiting || self.logo.is_some(),
+            _ => true,
+        }
+    }
+
     fn cycle(&mut self, right: bool) {
         let step = |v: usize, n: usize| if right { (v + 1) % n } else { (v + n - 1) % n };
         match self.row_id() {
-            ROW_LABEL => self.label = step(self.label, LABELS.len()),
+            // Only the labels this cart has: Real Label and Logo Only once
+            // found (or while still looked for); Search and Picture always,
+            // as actions (Siham 2026-12-04).
+            ROW_LABEL => {
+                for _ in 0..LABELS.len() {
+                    self.label = step(self.label, LABELS.len());
+                    if self.offered(self.label) { break; }
+                }
+            }
             ROW_BACKGROUND if self.shown_logo().is_some() => self.background = step(self.background, BACKGROUNDS.len()),
             ROW_COLOUR => self.colour = step(self.colour, self.colours.len()),
             ROW_FINISH => self.finish = step(self.finish, FINISHES.len()),
@@ -1305,7 +1334,9 @@ impl Engine {
             }).filter(|w| !matches!(w, super::label_scene::Work::Write { old: false }) || !studio.writes(studio.label_key));
             let make = move || {
                 let scene = work.map(|w| (super::label_scene::prep(&cart, matches!(w, super::label_scene::Work::Write { .. })), w));
-                (slot_ui::cart_face_with_material(&cart, art), slot_ui::cart_box_for(&cart), cart, scene)
+                let face = slot_ui::cart_face_with_material(&cart, art);
+                let digest = face_digest(&face);
+                (face, slot_ui::cart_box_for(&cart), cart, scene, digest)
             };
             if first {
                 studio.preview_rx = None;
@@ -1329,14 +1360,18 @@ impl Engine {
         self.show_studio_preview(made);
     }
 
-    fn show_studio_preview(&mut self, (face, (w, h), cart, scene): Made) {
+    fn show_studio_preview(&mut self, (face, (w, h), cart, scene, digest): Made) {
         let missing = self.settings.cart_shadow != 0 && self.cached_cart_shadow(&cart).is_none();
         // A scene playing ends on its face before the next one is shown.
         if matches!(self.label_scene.as_ref().map(|s| &s.place), Some(super::label_scene::Place::Studio)) {
             self.end_label_scene();
         }
         let Some(studio) = self.studio.as_mut() else { return };
-        match (scene, studio.preview) {
+        // Another label that looks the same (Current and Real Label as one
+        // picture, Search game… before a game is found): no scene.
+        let same = studio.face_digest == Some(digest);
+        studio.face_digest = Some(digest);
+        match (scene.filter(|_| !same), studio.preview) {
             (Some((prep, work)), Some((old, _, _))) => {
                 // The old face stays the scene's while the new one is put on.
                 let new = match studio.spare.take() {
