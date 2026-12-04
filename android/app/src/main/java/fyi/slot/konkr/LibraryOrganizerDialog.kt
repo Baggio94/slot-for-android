@@ -577,10 +577,12 @@ internal class LibraryOrganizerDialog(
             setText(existing?.optString("name").orEmpty())
             selectAll()
         }
-        prompt.addButton("SAVE") {
+        var saved=false
+        val save={
             val name=input.text.toString().trim()
             if(name.isBlank()) prompt.setError("Enter a collection name")
-            else {
+            else if(!saved) {
+                saved=true
                 val command=if(existing==null) cmd("create","id" to UUID.randomUUID().toString(),"name" to name)
                 else cmd("rename","id" to existing.optString("id"),"name" to name)
                 if(key!=null) command.put("key",key)
@@ -588,6 +590,9 @@ internal class LibraryOrganizerDialog(
                 read(command)
             }
         }
+        // Confirmed on the keyboard: saved, as with SAVE.
+        SlotUi.onKeyboardDone(input) { save() }
+        prompt.addButton("SAVE") { save() }
         prompt.setLegend("B" to "Back","A" to "Select")
         prompt.show()
     }

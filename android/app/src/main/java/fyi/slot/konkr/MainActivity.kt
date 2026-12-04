@@ -243,10 +243,10 @@ class MainActivity : Activity() {
             filters=arrayOf(android.text.InputFilter.LengthFilter(32))
             if (oldName.isNotEmpty()) { setText(oldName); selectAll() }
         }
-        prompt.addButton("SAVE") {
+        val save={
             val name=input.text.toString().trim()
             if(name.isEmpty()) prompt.setError("Enter a collection name")
-            else {
+            else if (!submitted) {
                 submitted=true
                 prompt.dismiss()
                 if (renameId != null) applyNativeCollection(JSONObject().put("action","rename")
@@ -256,6 +256,9 @@ class MainActivity : Activity() {
                     if (keys.length() == 0) "$name created" else "Added to $name")
             }
         }
+        // Confirmed on the keyboard: saved, as with SAVE (Siham, 2026-12-04).
+        SlotUi.onKeyboardDone(input) { save() }
+        prompt.addButton("SAVE") { save() }
         prompt.setLegend("B" to "Back","A" to "Select")
         prompt.show()
     }

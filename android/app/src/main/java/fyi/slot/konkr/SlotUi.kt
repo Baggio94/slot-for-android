@@ -351,6 +351,17 @@ internal object SlotUi {
         }
     }
 
+
+    /** The keyboard's own confirm key (Done, Go, Next, Enter) does what the
+     *  page's button does: a name typed and confirmed is saved (beta20.1). */
+    fun onKeyboardDone(field: EditText, action: () -> Unit) {
+        field.imeOptions = EditorInfo.IME_ACTION_DONE
+        field.setOnEditorActionListener { _, actionId, event ->
+            val enter = event?.keyCode == android.view.KeyEvent.KEYCODE_ENTER && event.action == android.view.KeyEvent.ACTION_DOWN
+            if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_GO
+                || actionId == EditorInfo.IME_ACTION_NEXT || enter) { action(); true } else false
+        }
+    }
     fun field(context: Context, hint: String, password: Boolean = false): EditText =
         EditText(context).apply {
             this.hint = hint
