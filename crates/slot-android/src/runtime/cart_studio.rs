@@ -645,6 +645,28 @@ impl Studio {
             .map(|art| (art, slot_ui::density::px(lw), slot_ui::density::px(lh)))
     }
 
+    /// What to tell the player about the label, as label_art says it,
+    /// without making the art: each frame needs only this (beta21.2: making
+    /// the art twice a frame, about 23 ms each on the KPA, held the whole
+    /// page and its label scenes near 40 frames a second).
+    fn label_note(&self) -> Option<String> {
+        if self.shown_logo().is_some() { return None; }
+        match self.label {
+            1 if self.real.is_none() => Some(if self.waiting { "Looking for the real label…" }
+                else { "No real label for this cart yet." }.into()),
+            2 => Some(if self.waiting { "Looking for the logo…" } else { "No logo for this cart yet." }.into()),
+            SEARCH_LABEL => match &self.alt {
+                Some(Alt { real: Some(_), name, .. }) => Some(name.clone()),
+                Some(Alt { name, .. }) if self.waiting => Some(format!("Getting {name}…")),
+                Some(Alt { name, .. }) => Some(format!("No label for {name}.")),
+                None => Some("A: search a game by name.".into()),
+            },
+            PICTURE_LABEL if self.picture.is_none() => Some(if self.waiting { "Opening your picture…" }
+                else { "A: choose a picture." }.into()),
+            _ => None,
+        }
+    }
+
     /// The label art for the cart (None: the shelf's own label file), and
     /// what to tell the player about it.
     fn label_art(&self, cart: &Cart) -> (Option<Rgba>, Option<String>) {
@@ -1291,8 +1313,7 @@ impl Engine {
             }
         }
         let cart = studio.draft_cart();
-        let (art, note) = studio.label_art(&cart);
-        if let Some(note) = note { texts.push((note, false)); }
+        if let Some(note) = studio.label_note() { texts.push((note, false)); }
         if let Some(search) = &studio.search {
             texts.push(("SEARCH GAME".to_owned(), true));
             texts.push((if search.query.is_empty() { "Type a name".to_owned() } else { search.query.clone() },
@@ -1317,9 +1338,10 @@ impl Engine {
         // (Siham 2026-11-17). The flying cart stands in meanwhile.
         if self.studio_flight.is_some_and(|f| f.opening && f.flying()) { return; }
         self.prepare_minis(wanted);
-        let art = art.map(|(rgba, _, _)| rgba);
         let studio = self.studio.as_mut().expect("checked above");
         if stale {
+            // The art only when the cart changed, never each frame.
+            let art = studio.label_art(&cart).0.map(|(rgba, _, _)| rgba);
             studio.stale = false;
             // The first one at once: the page never opens without its cart.
             // Then each change on a worker, the newest winning.
@@ -1534,8 +1556,7 @@ impl Engine {
         let (lines, scale) = self.studio_name_lines(studio);
         let tall = self.draw_caption(out, &lines, centre, right_edge - left, below, scale,
             0.85 * fade, (usize::MAX - 3, 0));
-        let cart = studio.draft_cart();
-        if let Some(note) = studio.label_art(&cart).1 {
+        if let Some(note) = studio.label_note() {
             if let Some((tex, w, h)) = face(&note, false) {
                 let scale = 0.56f32.min((right_edge - left) / w.max(1) as f32);
                 let dw = w as f32 * scale;
@@ -1865,6 +1886,30 @@ fn studio_layout_in(width: f32, cart: Option<(u32, u32)>) -> StudioLayout {
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+
+    #[test]
+    fn the_note_drawn_each_frame_is_the_one_the_label_art_gives() {
+        let cart = Cart {
+            platform: slot_store::Platform::Gba, stem: "Golden Sun".into(), title: "Golden Sun".into(), code: "AGSE".into(),
+            rom: std::path::PathBuf::from("content://golden"), label: None, shell: None, battery: false,
+        };
+        let mut studio = Studio::new(cart, None, false);
+        let rgba: Rgba = (vec![200u8; 16 * 16 * 4], 16, 16);
+        for waiting in [true, false] {
+            studio.waiting = waiting;
+            for (real, logo, alt, picture) in [(false, false, false, false), (true, true, true, true), (true, false, true, false)] {
+                studio.real = real.then(|| rgba.clone());
+                studio.logo = logo.then(|| rgba.clone());
+                studio.alt = alt.then(|| Alt { name: "Mother 3".into(), real_png: None, real: real.then(|| rgba.clone()), logo: None });
+                studio.picture = picture.then(|| Picture { png: Vec::new(), rgba: rgba.clone(), transparent: false });
+                for label in 0..LABELS.len() {
+                    studio.label = label;
+                    let cart = studio.draft_cart();
+                    assert_eq!(studio.label_note(), studio.label_art(&cart).1, "label {label}, waiting {waiting}");
+                }
+            }
+        }
+    }
 
     #[cfg(feature = "runtime-tests")]
     #[test]
