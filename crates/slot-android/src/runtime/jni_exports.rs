@@ -265,6 +265,36 @@ fn finish_library_job(holder: &std::cell::RefCell<Option<Engine>>) {
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeDrawFrame(
+    env: JNIEnv<'_>,
+    activity: JObject<'_>,
+    vsync_frame_ns: jni::sys::jlong,
+) {
+    // A panic must not leave the frame across the JNI boundary (the whole
+    // app would stop at once, the game unsaved): the game in play is saved
+    // first, what happened is logged, then slot. stops.
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        draw_frame(env, activity, vsync_frame_ns)
+    }));
+    if let Err(panic) = run {
+        let what = panic.downcast_ref::<&str>().map(|s| s.to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown".into());
+        crate::log_warn(&format!("slot. stopped after an error in a frame: {what}"));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ENGINE.with(|holder| {
+                if let Ok(mut engine) = holder.try_borrow_mut() {
+                    if let Some(session) = engine.as_mut().and_then(|e| e.game.as_mut()) {
+                        let saved = session.save(false);
+                        crate::log_warn(&format!("game saved before stopping: {saved}"));
+                    }
+                }
+            });
+        }));
+        std::process::abort();
+    }
+}
+
+fn draw_frame(
     mut env: JNIEnv<'_>,
     activity: JObject<'_>,
     vsync_frame_ns: jni::sys::jlong,
