@@ -114,7 +114,8 @@ pub struct LibraryState {
     pub version: u64,
     /// None: no folder selected yet, show empty shelf and onboarding.
     /// Some([]): scanned folder has no supported games; show empty shelf.
-    pub entries: Option<Vec<RomEntry>>,
+    /// Shared: the frame takes a snapshot without copying every entry.
+    pub entries: Option<std::sync::Arc<Vec<RomEntry>>>,
     /// Each cart's portable name (see `game_key`), by its Android address.
     pub keys: BTreeMap<String, String>,
 }
@@ -337,7 +338,7 @@ pub fn remember_shell(uri: &str, chosen: Option<ShellChoice>) {
         .get_or_insert_with(Default::default)
         .insert(uri.to_owned(), chosen.map(|c| c.to_value()));
     let mut state = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(entry) = state.entries.as_mut().and_then(|e| e.iter_mut().find(|e| e.uri == uri)) {
+    if let Some(entry) = state.entries.as_mut().and_then(|e| std::sync::Arc::make_mut(e).iter_mut().find(|e| e.uri == uri)) {
         entry.shell_override = chosen.map(|c| c.to_value());
     }
 }
@@ -417,7 +418,7 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetLibrary(
     let keys = game_keys(&entries);
     let mut state = LIBRARY.lock().unwrap_or_else(|err| err.into_inner());
     state.keys = keys;
-    state.entries = Some(entries);
+    state.entries = Some(std::sync::Arc::new(entries));
     state.version = state.version.wrapping_add(1);
     crate::game::log_launch_timing(&format!(
         "ROM shelf JSON import: {count} carts in {}ms", started.elapsed().as_millis()));
