@@ -1792,6 +1792,11 @@ struct Engine {
     scene_textures: label_scene::SceneTextures,
     label_arrivals: Vec<PathBuf>,
     label_fetch: Option<(slot_store::Cart, slot_gfx::TexId, slot_ui::CartFace, std::sync::mpsc::Receiver<label_scene::Prep>)>,
+    /// Cart share (beta22): the cart being sent, the one coming in, and
+    /// the texture of the faces that come in.
+    share_out: Option<cart_share::ShareOut>,
+    share_in: Option<cart_share::ShareIn>,
+    share_tex: Option<slot_gfx::TexId>,
     /// The game a two-finger swipe just hid: a swipe up shows it again.
     last_swipe_hidden: Option<(String, Instant)>,
     /// Two fingers down on the middle cart: since when (it rises as with one).
@@ -2837,6 +2842,9 @@ impl Engine {
             scene_textures: Default::default(),
             label_arrivals: Vec::new(),
             label_fetch: None,
+            share_out: None,
+            share_in: None,
+            share_tex: None,
             last_swipe_hidden: None,
             two_finger_lift: None,
             edit_touch: None,
@@ -5197,6 +5205,7 @@ impl Engine {
                     if code == 109 { self.select_physical = false; }
                     if code == self.controls.hotkeys.hotkey_button() { self.screen_hotkey_held = false; }
                 }
+                if self.game.is_none() && self.share_key(code, pressed) { return; }
                 if self.collection_picker_key(code,pressed) || self.collection_edit_key(code,pressed) {return;}
                 if self.organizer_button(code, pressed) { return; }
                 if self.shelves_back_button(code,pressed) {return;}
@@ -11054,6 +11063,7 @@ impl Engine {
         self.leaving.retain(|(_, _, at, ..)| at.elapsed().as_secs_f32() < 0.3);
         self.tick_label_fetch();
         self.tick_label_scene();
+        self.tick_cart_share();
         // Shelves' edit mode on or off: hidden systems' carts come or go.
         let want = self.shelves_grid.edit.is_some();
         if SHOW_HIDDEN_SYSTEMS.swap(want, Ordering::AcqRel) != want && !self.organization.hidden_systems.is_empty() {
@@ -11324,6 +11334,7 @@ impl Engine {
             use crate::frame_watch::{span, SPAN_MENU_CONTROLS, SPAN_MENU_LIBRARY, SPAN_MENU_LOOK, SPAN_MENU_ROMM, SPAN_MENU_STUDIO};
             let at = Instant::now();
             self.prepare_controls();
+            self.prepare_cart_share();
             span(SPAN_MENU_CONTROLS, at.elapsed());
             let at = Instant::now();
             self.prepare_menu_look();
@@ -12160,6 +12171,7 @@ impl Engine {
         self.draw_triggers(&mut trigger_draws);
         self.draw_leaving(&mut trigger_draws);
         self.draw_label_scene(&mut trigger_draws);
+        self.draw_cart_share(&mut trigger_draws);
         // The shelf's own wallpaper, else General's, read before the shelf
         // is borrowed for drawing.
         let wallpaper_none = self.wallpaper_none();
@@ -12168,7 +12180,9 @@ impl Engine {
         // from Cart Studio (Siham 2026-11-17). Read before the shelf's borrow.
         let press_lift = self.press_lift();
         // The cart flying home from the collection picker is drawn by it.
-        let flight_hides = self.studio_flight_hides_cart() || self.picker_returning_cart();
+        let flight_hides = self.studio_flight_hides_cart() || self.picker_returning_cart() || self.share_hides_cart();
+        // A cart offered: the carousel steps back under it.
+        let (share_recede, share_dim) = self.share_row();
         // Keep the existing short/long button actions while introducing the
         // original's physical 150ms hold feedback. No extra texture work.
         let edit_motion = self.organizer_hold.as_ref().and_then(|(_,since,uri)| {
@@ -12274,7 +12288,7 @@ impl Engine {
                         shelf.draw_row_edit(&edit_turns,&edit_raised,&edit_ghosts,edit_fan,edit_dx,1.0,&mut commands);
                     } else if let Some((turn,dim)) = edit_motion.filter(|_|hidden.is_none()) {
                         shelf.draw_row_editing(turn,dim,1.0,&mut commands);
-                    } else { shelf.draw_row(hidden, shake, 0.0, 1.0, &mut commands); }
+                    } else { shelf.draw_row(hidden, shake, share_recede, share_dim, &mut commands); }
                     if let Some([x, y, w, h]) = lifted.filter(|_| press_lift > 0.0 && !flight_hides) {
                         // The lifted cart keeps its shadow, half gone by the top.
                         shelf.draw_selected_shadow([x, y, w, h], 1.0 - 0.5 * press_lift, 1.0, &mut commands);
@@ -12287,7 +12301,7 @@ impl Engine {
                         shelf.draw_row_edit(&edit_turns,&edit_raised,&edit_ghosts,edit_fan,edit_dx,grey,&mut commands);
                     } else if let Some((turn,dim)) = edit_motion.filter(|_|hidden.is_none()) {
                         shelf.draw_row_editing(turn,dim,grey,&mut commands);
-                    } else { shelf.draw_row(hidden, shake, 0.0, grey, &mut commands); }
+                    } else { shelf.draw_row(hidden, shake, share_recede, grey * share_dim, &mut commands); }
                     if let Some([x, y, w, h]) = lifted.filter(|_| press_lift > 0.0 && !flight_hides) {
                         shelf.draw_selected_shadow([x, y, w, h], 1.0 - 0.5 * press_lift, grey, &mut commands);
                         shelf.draw_selected_at(x, y, w, h, grey, &mut commands);
@@ -13253,6 +13267,7 @@ mod touch;
 mod pokedaisy_hud;
 mod shelves_grid;
 mod label_scene;
+mod cart_share;
 mod collection_picker;
 mod collection_session;
 mod organizer_ui;

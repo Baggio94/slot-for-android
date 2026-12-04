@@ -390,6 +390,15 @@ jobs:
           bash .github/scripts/apt-install.sh libegl-dev
           cargo test -p slot-android --features runtime-tests --lib runtime:: 2>&1 | tee "$RUNNER_TEMP/menu-tests.log"
           grep -F 'test runtime::settings_value_tests::every_settings_row_shows_its_value ... ok' "$RUNNER_TEMP/menu-tests.log"
+      - name: Film the cart share scenes on the real carousel
+        run: |
+          set -euo pipefail
+          SCRATCH_SHARE="$RUNNER_TEMP/cart-share" cargo test -p slot-android --features runtime-tests --lib runtime::cart_share::preview -- --nocapture
+      - uses: actions/upload-artifact@v6
+        with:
+          name: cart-share-previews
+          path: ${{ runner.temp }}/cart-share
+          if-no-files-found: error
       - name: Test Android debug and release policies on JVM
         run: gradle --no-daemon -p android :app:testDebugUnitTest :app:testReleaseUnitTest
 

@@ -245,6 +245,11 @@ impl Engine {
 
     /// How far the held cart has risen, 0 to 1 (0 with no long press).
     pub(super) fn press_lift(&self) -> f32 {
+        // A cart being sent is lifted the same way (cart share).
+        self.hold_lift().max(self.share_lift().unwrap_or(0.0))
+    }
+
+    fn hold_lift(&self) -> f32 {
         // Two fingers down on the carousel lift the middle cart the same way
         // (beta17.1): Android sends them apart, as a gesture.
         if let Some(at) = self.two_finger_lift {
