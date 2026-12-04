@@ -173,6 +173,9 @@ impl Offer {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "another version of cart share"));
         }
         plain_name(&self.file)?;
+        // The stem names folders here (Shared/Pending/<system>/<stem>):
+        // one plain name, never a path that climbs out of them.
+        plain_name(&self.stem)?;
         if slot_store::Platform::parse(&self.platform).is_none() || self.saves.len() > MAX_SAVES
             || self.label as usize > MAX_LABEL || self.rom_size > MAX_ROM
             || self.saves.iter().any(|s| s.size as usize > MAX_SAVE)
@@ -447,6 +450,15 @@ mod tests {
         Offer { v: VERSION, from: "Siham's KPA".into(), platform: "GBA".into(), title: "Mother 3".into(),
             stem: "Mother 3".into(), file: "Mother 3.gba".into(), code: "A3UJ".into(), battery: true,
             rom_size: 5, shell: None, drawn_shell: None, label: 3, saves: vec![SaveFile { path: "mGBA/Mother 3.srm".into(), size: 4 }] }
+    }
+
+    #[test]
+    fn an_offer_whose_stem_is_a_path_is_refused() {
+        for stem in ["../../../Saves", "..", "Saves/mGBA", "a\\b", ".hidden", ""] {
+            let bad = Offer { stem: stem.into(), ..offer() };
+            assert!(bad.check().is_err(), "{stem:?} must be refused");
+        }
+        assert!(offer().check().is_ok());
     }
 
     #[test]
