@@ -655,7 +655,7 @@ enum ShelfOverlay {
     Organizer { row: usize },
 }
 
-const MENU_TEXT: [&str; 193] = [
+const MENU_TEXT: [&str; 194] = [
     "MENU",                             // 0
     "Library",                          // 1
     "Cart Studio",                      // 2
@@ -854,6 +854,7 @@ const MENU_TEXT: [&str; 193] = [
     "Collections & Visibility",          // 190, Library organization
     "ALL GAMES HIDDEN",                    // 191, reversible library filter
     "Collections",                        // 192, Wallpapers: each collection's own (beta16)
+    "Multiplayer Rollback",               // 193, Gameplay: run ahead and correct (3.2.3)
 ];
 
 /// Settings > Systems, top to bottom.
@@ -1258,6 +1259,7 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
             match scoped.rumble_level.clamp(1,4) { 1 => 23, 2 => 24, 3 => 25, _ => 118 }
         },
         9 => if scoped.eject_save { 4 } else { 5 },
+        crate::settings::MULTIPLAYER_ROLLBACK_KEY => if settings.multiplayer_rollback { 4 } else { 5 },
         10 => if profile.show_fps { 4 } else { 5 },
         11 => if profile.responsive_loop { 11 } else { 45 },
         12 => match profile.run_ahead_frames { 1 => 12, 2 => 13, _ => 5 },
@@ -1680,8 +1682,9 @@ const SAVES_STATES_ROW: usize = 4;
 
 /// X/Y Buttons (38, key 7) moved to Systems > Controls (X / Y), where its
 /// old value is the default until a system or game chooses.
-const GAMEPLAY_ROWS: [usize; 5] = [27, 28, 37, 30, 39];
-const GAMEPLAY_KEYS: [usize; 5] = [4, 5, 6, 8, 9];
+/// Multiplayer Rollback (193) is for the next session: not on a paused game's page.
+const GAMEPLAY_ROWS: [usize; 6] = [27, 28, 37, 30, 39, 193];
+const GAMEPLAY_KEYS: [usize; 6] = [4, 5, 6, 8, 9, crate::settings::MULTIPLAYER_ROLLBACK_KEY];
 
 /// Settings > Status Bar (Siham 2026-11-09).
 const INTERFACE_ROWS: [usize; 5] = [127, 128, 129, 130, 116];
@@ -4331,6 +4334,7 @@ impl Engine {
                           peer_bios: crate::link_net::PeerBios) -> Result<(), String> {
         let game = self.game.as_ref().ok_or("No game active")?;
         if game.core_kind().netplay() {
+            crate::link_play::set_rollback_wanted(self.settings.multiplayer_rollback);
             self.game.as_mut().ok_or("No game active")?
                 .begin_home_netplay(role, Box::new(wire))?;
             self.reset_time_controls();
@@ -12896,6 +12900,7 @@ fn pause_gameplay_page(core: Option<Core>, platform: Platform) -> (Vec<usize>, V
     GAMEPLAY_ROWS.into_iter().zip(GAMEPLAY_KEYS)
         .filter(|&(label, _)| label != 30 || rumble_offered(platform))
         .filter(|&(label, _)| label != 37 || core != Some(Core::Pico8))
+        .filter(|&(label, _)| label != 193)
         .unzip()
 }
 fn pause_rows(linked: bool, requires_relaunch: bool, offered: bool) -> &'static [PauseRow] {
