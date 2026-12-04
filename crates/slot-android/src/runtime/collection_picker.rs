@@ -177,6 +177,10 @@ impl Engine {
     }
 
     pub(super) fn draw_collection_picker(&self,out:&mut Vec<Draw>) {
+        // The others' size beside the one pointed at, and how long the
+        // pointed one takes to grow.
+        const SMALL:f32=0.87;
+        const GROW_S:f32=0.15;
         let (Some(p),Some(f))=(&self.collection_picker,&self.collection_picker_faces) else {return;};
         let (w,h)=(out_w() as f32,OUT_H as f32);
         // Going home: after the pause the page fades out (OUT 110 ms) and
@@ -220,11 +224,23 @@ impl Engine {
         let motion=if p.choices.len()>3 {
             p.moved.map_or(0.0,|(at,d)|d as f32*pitch*(1.0-ease(at.elapsed().as_secs_f32()/0.22)))
         } else {0.0};
+        // The collection pointed at stands a little bigger, as NEW does,
+        // growing as the pointer reaches it and the one left shrinking
+        // (Siham 2026-12-04: the limit below undid it for a collection
+        // with games in it).
+        let reached=p.moved.map_or(1.0,|(at,_)|ease(at.elapsed().as_secs_f32()/GROW_S));
+        let left=p.moved.map(|(_,d)|(p.at as i32-d).rem_euclid(p.choices.len().max(1) as i32) as usize);
+        let grow=|index:usize|{
+            let (small,big)=(SMALL,1.0);
+            if index==p.at {small+(big-small)*reached}
+            else if Some(index)==left {big-(big-small)*reached}
+            else {small}
+        };
         for (index,cx0) in cells(p.choices.len(),p.at,w) {
             let cx=cx0+motion;
             let selected=index==p.at;
             let base=h*0.73+(1.0-t)*h*0.15;
-            let front_h=(h*0.245).min(pitch*0.79)*if selected {1.0}else{0.87};
+            let front_h=(h*0.245).min(pitch*0.79);
             let choice=&p.choices[index];
             let collection=match choice {
                 Choice::Collection(id)=>self.organization.collections.iter().find(|c|&c.id==id),
@@ -232,10 +248,10 @@ impl Engine {
             };
             let carts=collection.map_or_else(Vec::new,|c|self.showcase_carts(COLLECTION_BASE+c.slot));
             let max_aspect=carts.iter().map(|c|c.1).fold(1.0f32,f32::max);
-            let front_h=front_h.min(pitch*0.67/max_aspect);
+            let front_h=front_h.min(pitch*0.67/max_aspect)*grow(index);
             if carts.is_empty() {
                 // A cart's dashed outline, its sign inside (beta20, choice A).
-                let ch=(h*0.19).min(pitch*0.58/0.86)*if selected {1.0}else{0.87};
+                let ch=(h*0.19).min(pitch*0.58/0.86)*grow(index);
                 let [r,g,b]=menu_style::pill_rgb().map(|x|x as f32/255.0);
                 let color=[r,g,b,t*if selected {1.0}else{0.65}];
                 super::shelves_grid::dashed_cart(out,cx,base,ch,color);
