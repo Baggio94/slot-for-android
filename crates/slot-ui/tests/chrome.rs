@@ -61,6 +61,7 @@ fn quad(d: &Draw) -> Quad {
         Draw::Rect { x, y, w, h, .. }
         | Draw::Tex { x, y, w, h, .. }
         | Draw::Turned { x, y, w, h, .. } => Quad { x, y, w, h },
+        Draw::Quad { corners, .. } => Quad { x: corners[0][0], y: corners[0][1], w: corners[1][0] - corners[0][0], h: corners[3][1] - corners[0][1] },
         Draw::Game | Draw::Shot { .. } | Draw::Ink(_) | Draw::Span(_) => Quad {
             x: 0.0,
             y: 0.0,
@@ -110,7 +111,7 @@ fn as_lip(d: &Draw) -> Option<Quad> {
 fn alpha(d: &Draw) -> f32 {
     match *d {
         Draw::Rect { colour, .. } => colour[3],
-        Draw::Tex { alpha, .. } | Draw::Turned { alpha, .. } => alpha,
+        Draw::Tex { alpha, .. } | Draw::Turned { alpha, .. } | Draw::Quad { alpha, .. } => alpha,
         Draw::Game | Draw::Shot { .. } | Draw::Ink(_) | Draw::Span(_) => 1.0,
     }
 }

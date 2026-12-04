@@ -137,6 +137,10 @@ impl StudioFlight {
 }
 
 /// Where Cart Studio draws a cart of this size (its preview's).
+/// A preview made on a worker: the face, its box, the cart, and when the
+/// label changed on the same mould, what its scene needs (beta21).
+type Made = (slot_ui::CartFace, (u32, u32), Cart, Option<(super::label_scene::Prep, super::label_scene::Work)>);
+
 fn studio_cart_rect(size: (u32, u32)) -> [f32; 4] {
     let layout = studio_layout(Some(size));
     [layout.cart_x + (layout.cart_room - layout.cart_w) / 2.0, layout.cart_y, layout.cart_w, layout.cart_h]
@@ -259,7 +263,7 @@ pub(super) struct Studio {
     preview: Option<(slot_gfx::TexId, u32, u32)>,
     /// The cart as it stands, being drawn on a worker (50 to 110 ms on the
     /// RG Rotate): the preview on screen stays until it is ready.
-    preview_rx: Option<std::sync::mpsc::Receiver<(slot_ui::CartFace, (u32, u32), Cart)>>,
+    preview_rx: Option<std::sync::mpsc::Receiver<Made>>,
     // The metadata belongs to the displayed face, not the next draft still
     // being rendered. Never put a new mould's shadow behind an old face.
     preview_cart: Option<Cart>,
@@ -269,6 +273,10 @@ pub(super) struct Studio {
     /// The last page's preview texture, reused for this cart's first one:
     /// never shown with the other cart on it (a flash of its label).
     spare: Option<slot_gfx::TexId>,
+    /// The label choice shown, and the one being drawn: another one on the
+    /// same mould is put on as slot. original does (beta21).
+    label_key: (usize, usize),
+    next_key: (usize, usize),
     minis: Minis,
     stale: bool,
     /// Opened from the library page: B and A go back there.
@@ -530,8 +538,19 @@ impl Studio {
             colour: start.0, finish: start.1, outline: start.2, start, colours, fun_start, pending_label,
             real_png: None, real: None, logo: None, waiting: true, alt: None, picture: None, search: None,
             chart: None, preview: None, preview_rx: None, preview_cart: None, shadow_rx: None,
-            pending_shadow: None, spare: None, minis: Minis::default(), stale: true, from_library,
+            pending_shadow: None, spare: None, label_key: (0, 0), next_key: (0, 0), minis: Minis::default(), stale: true, from_library,
         }
+    }
+
+    /// A texture back from a label's scene: the next preview's.
+    pub(super) fn give_back(&mut self, tex: slot_gfx::TexId) {
+        if self.spare.is_none() && self.preview.is_none_or(|(t, _, _)| t != tex) { self.spare = Some(tex); }
+    }
+
+    /// The label choice `key` is writing: the title by hand (the slot.
+    /// label), or the cart's own when it has no label file.
+    fn writes(&self, key: (usize, usize)) -> bool {
+        key.0 == 3 || (key.0 == 0 && self.original.label.is_none())
     }
 
     /// The cart's size on the page: its preview's, or before the preview is
@@ -1274,7 +1293,20 @@ impl Engine {
             // The first one at once: the page never opens without its cart.
             // Then each change on a worker, the newest winning.
             let first = studio.preview.is_none() || cfg!(test);
-            let make = move || (slot_ui::cart_face_with_material(&cart, art), slot_ui::cart_box_for(&cart), cart);
+            // Another label on the same mould: its scene, as slot. original
+            // (peeled off and put on, or written by hand with the marker).
+            let next = (studio.label, studio.background);
+            studio.next_key = next;
+            let same_mould = studio.preview_cart.as_ref().is_some_and(|c| slot_ui::body_of(c) == slot_ui::body_of(&cart));
+            let work = (!first && same_mould && next != studio.label_key).then(|| {
+                use super::label_scene::Work;
+                let was_ink = studio.writes(studio.label_key);
+                if studio.writes(next) { Work::Write { old: !was_ink } } else { Work::Apply { inked: was_ink } }
+            }).filter(|w| !matches!(w, super::label_scene::Work::Write { old: false }) || !studio.writes(studio.label_key));
+            let make = move || {
+                let scene = work.map(|w| (super::label_scene::prep(&cart, matches!(w, super::label_scene::Work::Write { .. })), w));
+                (slot_ui::cart_face_with_material(&cart, art), slot_ui::cart_box_for(&cart), cart, scene)
+            };
             if first {
                 studio.preview_rx = None;
                 let made = make();
@@ -1297,13 +1329,34 @@ impl Engine {
         self.show_studio_preview(made);
     }
 
-    fn show_studio_preview(&mut self, (face, (w, h), cart): (slot_ui::CartFace, (u32, u32), Cart)) {
+    fn show_studio_preview(&mut self, (face, (w, h), cart, scene): Made) {
         let missing = self.settings.cart_shadow != 0 && self.cached_cart_shadow(&cart).is_none();
+        // A scene playing ends on its face before the next one is shown.
+        if matches!(self.label_scene.as_ref().map(|s| &s.place), Some(super::label_scene::Place::Studio)) {
+            self.end_label_scene();
+        }
         let Some(studio) = self.studio.as_mut() else { return };
-        studio.preview = Some(match studio.preview.map(|(tex, _, _)| tex).or(studio.spare.take()) {
-            Some(tex) => { self.gpu.update_face(tex, &face); (tex, w, h) }
-            None => (self.gpu.create_face(&face), w, h),
-        });
+        match (scene, studio.preview) {
+            (Some((prep, work)), Some((old, _, _))) => {
+                // The old face stays the scene's while the new one is put on.
+                let new = match studio.spare.take() {
+                    Some(tex) => { self.gpu.update_face(tex, &face); tex }
+                    None => self.gpu.create_face(&face),
+                };
+                studio.preview = Some((new, w, h));
+                studio.label_key = studio.next_key;
+                let size = slot_ui::Face::texels(&face);
+                self.start_label_scene(super::label_scene::Place::Studio, work, &cart, old, new, size, prep, None);
+            }
+            _ => {
+                studio.label_key = studio.next_key;
+                studio.preview = Some(match studio.preview.map(|(tex, _, _)| tex).or(studio.spare.take()) {
+                    Some(tex) => { self.gpu.update_face(tex, &face); (tex, w, h) }
+                    None => (self.gpu.create_face(&face), w, h),
+                });
+            }
+        }
+        let Some(studio) = self.studio.as_mut() else { return };
         studio.preview_cart = Some(cart.clone());
         studio.pending_shadow = missing.then_some((cart, face));
         self.prepare_studio_shadow();
@@ -1424,7 +1477,11 @@ impl Engine {
                 if let Some(shadow) = studio.preview_cart.as_ref().and_then(|cart| self.cached_cart_shadow(cart)) {
                     out.push(shadow.draw(x, y, dw, dh, fade));
                 }
-                out.push(Draw::Tex { x, y, w: dw, h: dh, tex, alpha: fade });
+                // A label being put on or written (beta21), or the cart.
+                match self.label_scene.as_ref().filter(|s| s.place == super::label_scene::Place::Studio) {
+                    Some(scene) => scene.draw([x, y, dw, dh], fade, &self.scene_textures, out),
+                    None => out.push(Draw::Tex { x, y, w: dw, h: dh, tex, alpha: fade }),
+                }
             });
             below = y + dh + 12.0;
         }

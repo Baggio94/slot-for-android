@@ -270,8 +270,17 @@ pub fn write(stage: &Stage, marker: &Marker, pens: &[[f32; 2]], old: bool, ms: f
     }
     let lead = MARKER_SLIDE_MS + UNCAP_MS;
     let p = ((t - lead.max(PEEL_MS as f32)) / WRITE_MS as f32).clamp(0.0, 1.0);
-    if p <= 0.0 {
-        // Sliding in from below the screen, then the cap pulled off.
+    // Written: the cap goes back on and the marker slides away.
+    let after = t - lead.max(PEEL_MS as f32) - WRITE_MS as f32;
+    let (slide, uncap) = if after > 0.0 {
+        (1.0 - ease((after - UNCAP_MS) / MARKER_SLIDE_MS), 1.0 - ease(after / UNCAP_MS))
+    } else { (slide, uncap) };
+    if p <= 0.0 || after > 0.0 {
+        if after > 0.0 && !pens.is_empty() {
+            out.push(Quad { corners: turned(stage.label(), stage.centre(), stage.tilt), tex: Tex::Ink(pens.len() - 1), uv: WHOLE, alpha: 1.0 });
+        }
+        // Sliding in from below the screen, then the cap pulled off (or
+        // put back on, and away).
         let drop = (1.0 - slide) * (stage.screen.1 - marker.at[1] + marker.len);
         let body = [marker.at[0], marker.at[1] + drop];
         let r = marker.deg.to_radians();
@@ -317,7 +326,7 @@ pub fn write(stage: &Stage, marker: &Marker, pens: &[[f32; 2]], old: bool, ms: f
 }
 
 /// How long the writing lasts, the marker back to its rest.
-pub fn write_ms() -> f64 { (MARKER_SLIDE_MS + UNCAP_MS) as f64 + WRITE_MS }
+pub fn write_ms() -> f64 { 2.0 * (MARKER_SLIDE_MS + UNCAP_MS) as f64 + WRITE_MS }
 
 #[cfg(test)]
 mod tests {
@@ -351,9 +360,12 @@ mod tests {
         let s = stage();
         let m = Marker::beside(&s);
         let pens: Vec<[f32; 2]> = (0..8).map(|i| [20.0 * i as f32, 70.0]).collect();
-        let mid = write(&s, &m, &pens, true, write_ms() * 0.6);
+        let mid = write(&s, &m, &pens, true, 740.0 + WRITE_MS * 0.5);
         assert!(mid.iter().any(|q| matches!(q.tex, Tex::Ink(_))));
         let start = write(&s, &m, &pens, true, 0.0);
         assert!(start.iter().any(|q| q.tex == Tex::Old), "the old label still on as the marker comes");
+        let gone = write(&s, &m, &pens, true, write_ms());
+        let below = gone.iter().filter(|q| q.tex == Tex::Marker).all(|q| q.corners.iter().all(|c| c[1] >= s.screen.1 - 1.0));
+        assert!(below, "the marker is gone below the screen at the end");
     }
 }

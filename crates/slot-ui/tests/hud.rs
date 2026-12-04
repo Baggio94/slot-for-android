@@ -6,6 +6,7 @@ use slot_ui::{
 fn bottom_edge(d: &Draw) -> Option<f32> {
     match *d {
         Draw::Rect { y, h, .. } | Draw::Tex { y, h, .. } | Draw::Turned { y, h, .. } => Some(y + h),
+        Draw::Quad { corners, .. } => Some(corners.iter().map(|c| c[1]).fold(f32::MIN, f32::max)),
         Draw::Game | Draw::Shot { .. } | Draw::Ink(_) | Draw::Span(_) => None,
     }
 }

@@ -39,6 +39,15 @@ pub enum Draw {
         alpha: f32,
         turn: f32,
     },
+    /// A part of a texture (`uv`: left, top, width, height in 0..1 of it)
+    /// on any four corners (top left, top right, bottom right, bottom
+    /// left): a label's strip as it curls, a marker (beta21).
+    Quad {
+        corners: [[f32; 2]; 4],
+        tex: TexId,
+        uv: [f32; 4],
+        alpha: f32,
+    },
     Game,
     Shot {
         tex: TexId,
@@ -94,6 +103,10 @@ pub struct Sprites {
     u_rect: gl::types::GLint,
     u_colour: gl::types::GLint,
     u_turn: gl::types::GLint,
+    u_uv: gl::types::GLint,
+    u_quad: gl::types::GLint,
+    u_c01: gl::types::GLint,
+    u_c23: gl::types::GLint,
     u_map: gl::types::GLint,
     u_paper: gl::types::GLint,
     u_ink: gl::types::GLint,
@@ -166,7 +179,7 @@ impl Sprites {
             gl::RGBA,
             Some(&[255u8; 4]),
         );
-        let (u_rect, u_colour, u_turn, u_map, u_paper, u_ink, u_span);
+        let (u_rect, u_colour, u_turn, u_map, u_paper, u_ink, u_span, u_uv, u_quad, u_c01, u_c23);
         unsafe {
             gl::UseProgram(prog);
             gl::Uniform1i(crate::gl::uniform_location(prog, "u_tex"), 0);
@@ -182,6 +195,12 @@ impl Sprites {
             u_paper = crate::gl::uniform_location(prog, "u_paper");
             u_ink = crate::gl::uniform_location(prog, "u_ink");
             u_span = crate::gl::uniform_location(prog, "u_span");
+            u_uv = crate::gl::uniform_location(prog, "u_uv");
+            u_quad = crate::gl::uniform_location(prog, "u_quad");
+            u_c01 = crate::gl::uniform_location(prog, "u_c01");
+            u_c23 = crate::gl::uniform_location(prog, "u_c23");
+            gl::Uniform4f(u_uv, 0.0, 0.0, 1.0, 1.0);
+            gl::Uniform1f(u_quad, 0.0);
             gl::Uniform1f(u_map, 0.0);
             gl::Uniform4f(u_span, SPAN_ALL[0], SPAN_ALL[1], SPAN_ALL[2], SPAN_ALL[3]);
         }
@@ -198,6 +217,10 @@ impl Sprites {
             u_rect,
             u_colour,
             u_turn,
+            u_uv,
+            u_quad,
+            u_c01,
+            u_c23,
             u_map,
             u_paper,
             u_ink,
@@ -302,7 +325,24 @@ impl Sprites {
         }
         self.set_span(self.span.get());
         let mut mapped = false;
+        // A quad's own corners and texture part; set back after one.
+        let mut cornered = false;
         for item in items {
+            match *item {
+                Draw::Quad { corners: c, uv, .. } => unsafe {
+                    gl::Uniform1f(self.u_quad, 1.0);
+                    gl::Uniform4f(self.u_uv, uv[0], uv[1], uv[2], uv[3]);
+                    gl::Uniform4f(self.u_c01, c[0][0], c[0][1], c[1][0], c[1][1]);
+                    gl::Uniform4f(self.u_c23, c[2][0], c[2][1], c[3][0], c[3][1]);
+                    cornered = true;
+                },
+                _ if cornered => unsafe {
+                    gl::Uniform1f(self.u_quad, 0.0);
+                    gl::Uniform4f(self.u_uv, 0.0, 0.0, 1.0, 1.0);
+                    cornered = false;
+                },
+                _ => {}
+            }
             let (x, y, w, h, tex, colour, turn) = match *item {
                 Draw::Ink(map) => {
                     self.ink.set(map);
@@ -349,13 +389,17 @@ impl Sprites {
                     Some(t) => (x, y, w, h, *t, [1.0, 1.0, 1.0, alpha], turn),
                     None => continue,
                 },
+                Draw::Quad { tex, alpha, .. } => match self.textures.get(tex.0) {
+                    Some(t) => (0.0, 0.0, 1.0, 1.0, *t, [1.0, 1.0, 1.0, alpha], 0.0),
+                    None => continue,
+                },
                 Draw::Game | Draw::Shot { .. } => continue,
             };
             // Recolour text and normal sprites, but never a cast shadow.
             // In particular a light paper value must not turn its black
             // coverage white during the missing-card and Cart Studio fades.
             let map = self.ink.get().is_some() && match *item {
-                Draw::Tex { tex, .. } | Draw::Turned { tex, .. } =>
+                Draw::Tex { tex, .. } | Draw::Turned { tex, .. } | Draw::Quad { tex, .. } =>
                     !self.shadow_textures.get(tex.0).copied().unwrap_or(false),
                 _ => false,
             };
@@ -378,6 +422,12 @@ impl Sprites {
         }
         if mapped {
             unsafe { gl::Uniform1f(self.u_map, 0.0) };
+        }
+        if cornered {
+            unsafe {
+                gl::Uniform1f(self.u_quad, 0.0);
+                gl::Uniform4f(self.u_uv, 0.0, 0.0, 1.0, 1.0);
+            }
         }
         if self.span.get().is_some() {
             self.set_span(None);

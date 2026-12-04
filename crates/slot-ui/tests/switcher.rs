@@ -53,6 +53,13 @@ fn quads(out: &[Draw]) -> Vec<Quad> {
             Draw::Turned {
                 x, y, w, h, alpha, ..
             } => Quad { x, y, w, h, alpha },
+            Draw::Quad { corners, alpha, .. } => Quad {
+                x: corners[0][0],
+                y: corners[0][1],
+                w: corners[1][0] - corners[0][0],
+                h: corners[3][1] - corners[0][1],
+                alpha,
+            },
             Draw::Game | Draw::Shot { .. } | Draw::Ink(_) | Draw::Span(_) => Quad {
                 x: 0.0,
                 y: 0.0,
