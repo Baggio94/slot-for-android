@@ -34,10 +34,11 @@ const WAIT_S: f32 = 20.0;
 /// over the carousel).
 const AWAY_SIZE: f32 = 0.6;
 const GHOST: f32 = 0.55;
-/// Under a cart waiting for A or B the carousel steps back: the middle cart
-/// makes way (it fades out), the side carts part a little and dim.
-const RECEDE: f32 = 0.25;
-const DIM: f32 = 0.5;
+/// Under a cart waiting for A or B the carousel makes way, as for a cart
+/// going into the slot: the side carts part and fade, the middle one fades,
+/// and the cart offered floats alone, as on a page of its own (Siham's
+/// idea). They come back the same way.
+const RECEDE: f32 = 1.0;
 
 fn ease_out(t: f32) -> f32 { 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3) }
 fn ease_in(t: f32) -> f32 { t.clamp(0.0, 1.0).powi(3) }
@@ -152,9 +153,9 @@ impl Engine {
                 if let Some(i) = shelf.carts.iter().position(|c| c.rom == rom) { shelf.select(i); }
             }
             None => {
-                // In title order, where the library will put it.
-                let key = cart.navigation_title().to_lowercase();
-                let at = shelf.carts.iter().position(|c| c.navigation_title().to_lowercase() > key)
+                // In the library's own order, where it will be once read.
+                let key = slot_store::sort_key(cart.navigation_title());
+                let at = shelf.carts.iter().position(|c| slot_store::sort_key(c.navigation_title()) > key)
                     .unwrap_or(shelf.carts.len());
                 let mut carts = shelf.carts.clone();
                 carts.insert(at, cart.clone());
@@ -230,7 +231,7 @@ impl Engine {
 
     /// Whether the middle cart is drawn by a scene rather than by the row.
     pub(super) fn share_hides_cart(&self) -> bool {
-        self.share_in.is_some()
+        self.share_in.is_some() || self.share_out.as_ref().is_some_and(|o| o.rack == self.active)
     }
 
     /// How far the carousel has stepped back (0 to 1).
@@ -244,6 +245,13 @@ impl Engine {
 
     /// A key while a cart waits: A takes it, B leaves it; nothing else.
     pub(super) fn share_key(&mut self, code: i32, pressed: bool) -> bool {
+        // A cart going: B calls it back; the carousel stays put meanwhile.
+        if self.share_out.as_ref().is_some_and(|o| o.done.is_none()) {
+            if pressed && crate::controls::menu_action(code, self.controls.menu_swap_ab) == 97 {
+                self.cancel_share_out();
+            }
+            return code != crate::controls::MODE;
+        }
         if !self.share_in.as_ref().is_some_and(|s| s.phase == InPhase::Invite) { return false; }
         if pressed {
             match crate::controls::menu_action(code, self.controls.menu_swap_ab) {
@@ -277,8 +285,7 @@ impl Engine {
     /// with no cart offered).
     pub(super) fn share_row(&self) -> (f32, f32) {
         let Some(share) = self.share_in.as_ref() else { return (0.0, 1.0) };
-        let back = self.share_back(share);
-        (RECEDE * back, 1.0 - DIM * back)
+        (RECEDE * self.share_back(share), 1.0)
     }
 
     /// The faces the scenes write (who sends, A and B).
@@ -302,23 +309,38 @@ impl Engine {
     fn draw_share_out(&self, send: &ShareOut, out: &mut Vec<Draw>) {
         let Some(place) = self.share_place() else { return };
         let shelf = &self.shelves[self.active];
+        let lift = self.share_lift().unwrap_or(0.0);
         let lifted = self.lifted(place);
-        // A ghost of it leaves the lifted cart, getting smaller as it goes
-        // up through the top of the screen.
+        let [x, y, w, h] = lifted;
+        // The cart lifted, as when held: its shadow under it.
+        shelf.draw_selected_shadow(lifted, 1.0 - 0.5 * lift, 1.0, out);
+        // Once a ghost of it has gone, it is a ghost itself, whole again
+        // from the bottom up as it is sent (as on the other handheld).
         let t = (since(send.started) - LIFT_S) / LEAVE_S;
+        let whole = send.done.is_some() || t <= 0.0;
+        match (whole, shelf.face(shelf.index)) {
+            (false, Some(face)) => {
+                let ghosting = smooth(t / 0.3);
+                shelf.draw_selected_at(x, y, w, h, 1.0 + (GHOST - 1.0) * ghosting, out);
+                if send.progress > 0.0 {
+                    let filled = send.progress.clamp(0.0, 1.0);
+                    let top = y + h * (1.0 - filled);
+                    out.push(Draw::Quad { corners: [[x, top], [x + w, top], [x + w, y + h], [x, y + h]],
+                        tex: face, uv: [0.0, 1.0 - filled, 1.0, filled], alpha: 1.0 });
+                }
+            }
+            _ => shelf.draw_selected_at(x, y, w, h, 1.0, out),
+        }
+        // A ghost of it leaves, getting smaller as it goes up through the
+        // top of the screen.
         if send.done.is_none() && (0.0..1.0).contains(&t) {
-            let [x, y, w, h] = lifted;
             let e = ease_in(t);
             let size = 1.0 + (AWAY_SIZE - 1.0) * smooth(t);
             let (gw, gh) = (w * size, h * size);
             let to = -gh - 12.0;
-            // It turns to a ghost as it lets go of the cart.
             let alpha = 1.0 + (GHOST - 1.0) * smooth(t / 0.3);
             shelf.draw_selected_at(x + (w - gw) / 2.0, y + (to - y) * e, gw, gh, alpha, out);
         }
-        // The bar under the lifted cart while it goes.
-        let shown = match send.done { Some(at) => 1.0 - smooth(since(at) / (BACK_S * 0.6)), None => smooth(t) };
-        if shown > 0.0 { share_bar(lifted, send.progress, shown, out); }
     }
 
     /// Where a cart received ends: its place, with its own proportions.
@@ -391,21 +413,17 @@ impl Engine {
     /// shows), once it waits.
     fn draw_share_invite(&self, share: &ShareIn, out: &mut Vec<Draw>) {
         let shown = smooth((since(share.started) - DESCEND_S * 0.6) / 0.25);
-        let Some(place) = self.share_place() else { return };
-        let below = place[1] + place[3] * 1.16;
-        if let Some(&(tex, w, h)) = self.controls_faces.get(&Self::face_key(&format!("FROM {}", share.from.to_uppercase()), true)) {
+        let [_, y, _, h] = self.share_waiting_rect(share);
+        if let Some(&(tex, w, th)) = self.controls_faces.get(&Self::face_key(&format!("FROM {}", share.from.to_uppercase()), true)) {
             let s = 0.7;
-            let (dw, dh) = (w as f32 * s, h as f32 * s);
-            out.push(Draw::Tex { x: out_w() as f32 / 2.0 - dw / 2.0, y: below, w: dw, h: dh, tex, alpha: shown });
+            let (dw, dh) = (w as f32 * s, th as f32 * s);
+            out.push(Draw::Tex { x: out_w() as f32 / 2.0 - dw / 2.0, y: y + h + 18.0, w: dw, h: dh, tex, alpha: shown });
         }
+        // A and B where a page shows its buttons.
         let hints: Vec<(slot_gfx::TexId, u32)> = [("A", "ACCEPT"), ("B", "DECLINE")].iter()
             .filter_map(|key| self.controls_hint_faces.get(key).copied()).collect();
-        let gap = 28.0;
-        let total = hints.iter().map(|(_, w)| *w as f32).sum::<f32>() + gap * hints.len().saturating_sub(1) as f32;
-        let mut x = out_w() as f32 / 2.0 - total / 2.0;
-        for (tex, w) in hints {
-            out.push(Draw::Tex { x, y: below + 34.0, w: w as f32, h: slot_ui::HINT_H as f32, tex, alpha: shown });
-            x += w as f32 + gap;
+        for (tex, w, x) in slot_ui::centred_hints(&hints, slot_ui::LEGEND_GAP) {
+            out.push(Draw::Tex { x, y: self.legend_y(), w: w as f32, h: slot_ui::HINT_H as f32, tex, alpha: shown });
         }
     }
 }
@@ -420,15 +438,6 @@ fn share_fill(rect: [f32; 4], tex: slot_gfx::TexId, filled: f32, out: &mut Vec<D
         out.push(Draw::Quad { corners: [[x, top], [x + w, top], [x + w, y + h], [x, y + h]],
             tex, uv: [0.0, v, 1.0, filled], alpha: 1.0 });
     }
-}
-
-/// The bar under a cart, `progress` of it filled.
-fn share_bar(cart: [f32; 4], progress: f32, alpha: f32, out: &mut Vec<Draw>) {
-    let [x, y, w, h] = cart;
-    let (bw, bh) = ((w * 0.62).max(40.0), 4.0);
-    let (bx, by) = (x + w / 2.0 - bw / 2.0, y + h + 10.0);
-    out.push(Draw::Rect { x: bx, y: by, w: bw, h: bh, colour: [1.0, 1.0, 1.0, 0.22 * alpha] });
-    out.push(Draw::Rect { x: bx, y: by, w: bw * progress.clamp(0.0, 1.0), h: bh, colour: [1.0, 1.0, 1.0, 0.92 * alpha] });
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -602,6 +611,9 @@ pub(super) struct ShareLink {
     label_bytes: Option<Vec<u8>>,
     importing: bool,
     choice: Option<ShareChoice>,
+    /// A game received, to keep in the middle once the library has it:
+    /// its rack and file name (lowercase).
+    keep_selected: Option<(usize, String, Instant)>,
 }
 
 struct ShareChoice {
@@ -644,7 +656,7 @@ fn pending_dir(root: &Path, platform: Platform, stem: &str) -> PathBuf {
 
 /// Nothing is ever deleted: what a choice sets aside goes here.
 fn backup_dir(root: &Path, platform: Platform, stem: &str, what: &str) -> PathBuf {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
     root.join("Shared").join("Backups").join(platform.dir_name()).join(format!("{stem} {now} {what}"))
 }
 
@@ -716,6 +728,16 @@ impl Engine {
         ui(UI_SHARE_ROM);
         self.ask_share_wifi();
         self.continue_share_out();
+    }
+
+    /// B while a cart goes: nothing more is sent; the other handheld's cart
+    /// goes back up.
+    fn cancel_share_out(&mut self) {
+        self.share.sending = None;
+        self.share.send_cart = None;
+        self.share.rom_ready = None;
+        self.share_out_done();
+        set_message("Cancelled.".into());
     }
 
     /// Android copied the cart's file (empty: it couldn't).
@@ -806,6 +828,23 @@ impl Engine {
         }
         self.poll_share_in();
         self.poll_share_out();
+        self.keep_received_selected();
+    }
+
+    /// The library read again with the game received in it: that game in
+    /// the middle, not the one beside it.
+    fn keep_received_selected(&mut self) {
+        let Some((rack, file, at)) = self.share.keep_selected.clone() else { return };
+        if at.elapsed() > Duration::from_secs(30) { self.share.keep_selected = None; return; }
+        let Some(shelf) = self.shelves.get_mut(rack) else { return };
+        let found = shelf.carts.iter().position(|c| {
+            let uri = c.rom.to_string_lossy();
+            !uri.starts_with("share://") && crate::library::file_name_of(&uri).to_lowercase() == file
+        });
+        if let Some(i) = found {
+            if shelf.index != i { shelf.select(i); }
+            self.share.keep_selected = None;
+        }
     }
 
     fn poll_share_out(&mut self) {
@@ -857,7 +896,8 @@ impl Engine {
                     self.share.offer = None;
                     if self.share_in.is_some() {
                         self.decline_share_in();
-                        set_message("The cart didn't arrive.".into());
+                        set_message(if error.contains("cancelled") { "Cancelled by the other handheld.".into() }
+                            else { "The cart didn't arrive.".into() });
                     }
                 }
             }
@@ -919,7 +959,9 @@ impl Engine {
         if has_saves {
             let pending = pending_dir(&root, platform, &stem);
             if pending.exists() {
-                let _ = std::fs::rename(&pending, backup_dir(&root, platform, &stem, "earlier share"));
+                let earlier = backup_dir(&root, platform, &stem, "earlier share");
+                if let Some(parent) = earlier.parent() { let _ = std::fs::create_dir_all(parent); }
+                let _ = std::fs::rename(&pending, earlier);
             }
             let moved = std::fs::create_dir_all(&pending)
                 .and_then(|_| std::fs::rename(&saves, pending.join("saves")));
@@ -952,6 +994,7 @@ impl Engine {
                 *SHARE_IMPORT.lock().unwrap_or_else(|e| e.into_inner()) =
                     format!("{}\n{}", path.to_string_lossy(), platform.dir_name());
                 self.share.importing = true;
+                self.share.keep_selected = Some((self.active, file.to_lowercase(), Instant::now()));
                 ui(UI_SHARE_IMPORT);
             }
             _ => if let Some(share) = self.share_in.as_mut() { share.progress = 1.0 },
@@ -1045,7 +1088,14 @@ impl Engine {
             }
         }
         let what = match choice { 2 => "taken", 3 => "not taken (fresh)", _ => "not taken (kept own)" };
-        let _ = std::fs::rename(&job.pending, backup_dir(&root, job.platform, &job.stem, &format!("received {what}")));
+        let kept = backup_dir(&root, job.platform, &job.stem, &format!("received {what}"));
+        let moved = kept.parent().map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|_| std::fs::rename(&job.pending, &kept));
+        if let Err(error) = moved {
+            // Asked once: whatever happened, the question does not come back.
+            crate::log_warn(&format!("cart share: received save not set aside: {error}"));
+            let _ = std::fs::remove_dir_all(&job.pending);
+        }
         // Then the game starts, as A asked.
         self.handle(Input::Key(96, true));
     }

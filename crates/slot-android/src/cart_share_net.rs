@@ -248,6 +248,13 @@ fn receive(mut stream: TcpStream, incoming: &Path, tx: &Sender<InEvent>,
     let _ = tx.send(InEvent::Offer(offer.clone(), label));
     let deadline = Instant::now() + ANSWER_WAIT;
     let decision = loop {
+        // The one sending called it back (B): its end is closed.
+        stream.set_nonblocking(true)?;
+        let closed = matches!(stream.peek(&mut [0u8; 1]), Ok(0));
+        stream.set_nonblocking(false)?;
+        if closed {
+            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "cancelled by the other handheld"));
+        }
         if stop.load(Ordering::SeqCst) {
             let _ = say(&mut stream, &Answer { accept: false, rom: false });
             return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped listening"));
@@ -328,6 +335,9 @@ pub struct Outgoing {
 /// A cart being sent.
 pub struct Sending {
     cancel: Cancel,
+    /// Its connection, closed when it is called back so the other end knows
+    /// at once.
+    stream: Arc<std::sync::Mutex<Option<TcpStream>>>,
     pub events: Receiver<OutEvent>,
 }
 
@@ -336,6 +346,8 @@ impl Sending {
         let cancel = Cancel::new();
         let (tx, events) = mpsc::channel();
         let stop = cancel.clone();
+        let stream_slot: Arc<std::sync::Mutex<Option<TcpStream>>> = Arc::default();
+        let slot = stream_slot.clone();
         std::thread::Builder::new().name("slot-share-out".into()).spawn(move || {
             let result = (|| {
                 let mut wire = Multicast::open(local)?;
@@ -343,6 +355,10 @@ impl Sending {
                     TcpStream::connect_timeout(&SocketAddr::V4(addr), Duration::from_secs(3))
                 })?;
                 drop(wire);
+                if let Ok(clone) = stream.try_clone() {
+                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(clone);
+                }
+                if stop.is_cancelled() { return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled")); }
                 send(stream, &out, &tx, &stop)
             })();
             match result {
@@ -353,12 +369,17 @@ impl Sending {
                 Err(e) => { let _ = tx.send(OutEvent::Failed(e.to_string())); }
             }
         })?;
-        Ok(Sending { cancel, events })
+        Ok(Sending { cancel, stream: stream_slot, events })
     }
 }
 
 impl Drop for Sending {
-    fn drop(&mut self) { self.cancel.cancel(); }
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        if let Some(stream) = self.stream.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
 }
 
 fn send(mut stream: TcpStream, out: &Outgoing, tx: &Sender<OutEvent>, cancel: &Cancel) -> io::Result<()> {
