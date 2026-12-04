@@ -210,7 +210,7 @@ internal object RommSaves {
             if (useServer) {
                 if (local != null) {
                     // The handheld's save, kept beside the new one.
-                    File(target.saveLocal.parentFile, target.saveLocal.name + ".before-romm").writeBytes(local)
+                    setAside(File(target.saveLocal.parentFile, target.saveLocal.name + ".before-romm"), local)
                 }
                 RetroArchStorage.stage(target.saveLocal, bytes)
                 bringRtc(context, target, saves)
@@ -223,12 +223,26 @@ internal object RommSaves {
                 Outcome("Save brought in from RomM.", pick = Pick.BROUGHT, serverAt = at)
             } else {
                 // The server's save, kept beside ours; ours goes up after the game.
-                File(target.saveLocal.parentFile, target.saveLocal.name + ".romm").writeBytes(bytes)
+                setAside(File(target.saveLocal.parentFile, target.saveLocal.name + ".romm"), bytes)
                 keep(context, target, Record(romId, server.id, server.updatedAt, ""))
                 return Outcome(null, pick = Pick.KEPT_HANDHELD, serverAt = at)
             }
         }
     }
+
+    /** A save set aside beside the one in use: the last three are kept
+     *  (`x.romm`, then `x.romm.1`, `x.romm.2`), never only the last. */
+    internal fun setAside(file: File, bytes: ByteArray) {
+        val dir = file.parentFile ?: return file.writeBytes(bytes)
+        if (file.isFile && file.readBytes().contentEquals(bytes)) return
+        for (n in KEPT_ASIDE - 1 downTo 1) {
+            val from = if (n == 1) file else File(dir, "${file.name}.${n - 1}")
+            if (from.isFile) from.renameTo(File(dir, "${file.name}.$n"))
+        }
+        file.writeBytes(bytes)
+    }
+
+    private const val KEPT_ASIDE = 3
 
     /** Record saveId: the save was deleted, the server too. */
     private const val DELETED = -1L
@@ -370,13 +384,13 @@ internal object RommSaves {
             }
             val handheldChanged = here != null && (last == null || last.sha1 != hereSha)
             if (outcome.pick == Pick.BROUGHT || !handheldChanged) {
-                if (here != null) File(local.parentFile, local.name + ".before-romm").writeBytes(here)
+                if (here != null) setAside(File(local.parentFile, local.name + ".before-romm"), here)
                 RetroArchStorage.stage(local, bytes)
                 companions[name] = Companion(serverSha, server.updatedAt)
                 brought = true
                 if (server.updatedAt > broughtAt) broughtAt = server.updatedAt
             } else {
-                File(local.parentFile, local.name + ".romm").writeBytes(bytes)
+                setAside(File(local.parentFile, local.name + ".romm"), bytes)
                 companions[name] = Companion("", server.updatedAt)
             }
         }
