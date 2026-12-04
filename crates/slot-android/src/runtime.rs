@@ -12617,6 +12617,8 @@ impl Engine {
             // A cart moving in place or leaving (beta19) plays smoothly.
             && !self.shelves[self.active].playing() && self.leaving.is_empty()
             && self.label_scene.is_none() && self.label_fetch.is_none()
+            // A cart shared, going or coming: its scenes play smoothly.
+            && self.share_in.is_none() && self.share_out.is_none() && self.two_finger_lift.is_none()
             // The delete hold and the eject animate with no key held down
             // anew: dozing there made them stutter (Siham 2026-11-10).
             && self.triggers.hold.is_none() && self.triggers.ejecting.is_none()
