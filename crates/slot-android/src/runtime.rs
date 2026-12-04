@@ -8508,8 +8508,10 @@ impl Engine {
             // A shelf the download left alone keeps its faces being drawn.
             if self.shelves[rack].carts == carts { continue; }
             self.cart_render.invalidate_shelf(rack);
+            // A cart received in place: the provisional cart becomes the
+            // real one where it is, without the row moving again.
             let visible = rack == self.active && !self.inserted && self.game.is_none()
-                && self.progress == 0.0;
+                && self.progress == 0.0 && self.share_in.is_none();
             let moves = if visible {
                 self.shelves[rack].update_carts_animated(carts)
             } else {
@@ -12388,7 +12390,8 @@ impl Engine {
                     }
                 }
                 // HOLD TO DELETE takes the title's place while L2 + R2 are held.
-                if self.settings.show_titles && self.triggers.hold.is_none() && self.triggers.ejecting.is_none() {
+                if self.settings.show_titles && self.triggers.hold.is_none() && self.triggers.ejecting.is_none()
+                    && self.share_in.is_none() && self.share_out.is_none() {
                     let alpha=name.map_or(1.0,|(_,elapsed,_)|slot_title_alpha(elapsed)) * title_feedback_alpha;
                     slot_ui::draw_slot_title_scrolled(self.selected_title_face,alpha,title_shift,&mut commands);
                 }

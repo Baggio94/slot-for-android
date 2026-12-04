@@ -872,6 +872,15 @@ impl Shelf {
     }
 
     /// Where the selected cart is drawn now: x, y, w, h.
+    /// Where `cart` would rest in the middle of this shelf, at the size the
+    /// shelf gives its kind of cart: a cart coming in from elsewhere (cart
+    /// share) is sized as it will be drawn.
+    pub fn resting_rect_for(&self, cart: &Cart) -> (f32, f32, f32, f32) {
+        let (cw, ch) = shelf_box_for(cart);
+        let (w, h) = (cw * fit(), ch * fit());
+        (self.centre(0) - w / 2.0, body_foot_y(body_of(cart)) - h, w, h)
+    }
+
     pub fn selected_rect(&self) -> Option<(f32, f32, f32, f32)> {
         let cart = self.carts.get(self.index)?;
         let offset = self.scroll_target() - self.scroll + self.shift(0);

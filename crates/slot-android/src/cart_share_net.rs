@@ -61,6 +61,10 @@ pub struct Offer {
     pub rom_size: u64,
     /// The cart's shell (Cart Studio), if it has one of its own.
     pub shell: Option<String>,
+    /// The shell it is drawn with, its own or the one its game gets (a
+    /// gold Zelda): the cart coming in looks as it will once read.
+    #[serde(default)]
+    pub drawn_shell: Option<String>,
     /// Bytes of the label that follows (0: none).
     pub label: u32,
     /// The saves: their path under Saves (core folder, file) and size.
@@ -442,7 +446,7 @@ mod tests {
     fn offer() -> Offer {
         Offer { v: VERSION, from: "Siham's KPA".into(), platform: "GBA".into(), title: "Mother 3".into(),
             stem: "Mother 3".into(), file: "Mother 3.gba".into(), code: "A3UJ".into(), battery: true,
-            rom_size: 5, shell: None, label: 3, saves: vec![SaveFile { path: "mGBA/Mother 3.srm".into(), size: 4 }] }
+            rom_size: 5, shell: None, drawn_shell: None, label: 3, saves: vec![SaveFile { path: "mGBA/Mother 3.srm".into(), size: 4 }] }
     }
 
     #[test]

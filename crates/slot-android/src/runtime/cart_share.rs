@@ -27,13 +27,15 @@ const SETTLE_S: f32 = 0.40;
 const AWAY_S: f32 = 0.36;
 /// Once whole, a cart received on the same game melts into it.
 const MERGE_S: f32 = 0.32;
+/// The fill of a cart received takes at least this long.
+const FILL_S: f32 = 0.6;
 /// A cart offered with no answer goes back up on its own.
 const WAIT_S: f32 = 20.0;
 /// Away from its place a shared cart is a ghost, smaller: it goes and comes
 /// at this size and opacity (a little more than a hidden game's, to read
 /// over the carousel).
-const AWAY_SIZE: f32 = 0.6;
-const GHOST: f32 = 0.55;
+const AWAY_SIZE: f32 = 0.8;
+const GHOST: f32 = 0.7;
 /// Under a cart waiting for A or B the carousel makes way, as for a cart
 /// going into the slot: the side carts part and fade, the middle one fades,
 /// and the cart offered floats alone, as on a page of its own (Siham's
@@ -207,14 +209,18 @@ impl Engine {
         }
         if let Some(share) = self.share_in.as_mut() {
             if let InPhase::Accepted { at, .. } = share.phase {
-                if share.full.is_none() && share.progress >= 1.0 && since(at) >= SETTLE_S {
+                if share.full.is_none() && share.progress >= 1.0 && since(at) >= SETTLE_S + FILL_S {
                     share.full = Some(Instant::now());
                 }
             }
         }
         let over = self.share_in.as_ref().is_some_and(|s| match s.phase {
             InPhase::Declined { at, .. } => since(at) >= AWAY_S,
-            InPhase::Accepted { .. } => s.full.is_some_and(|at| since(at) >= MERGE_S),
+            // Handed back to the shelf once its face is ready there (a cart
+            // just read draws its outline first otherwise).
+            InPhase::Accepted { .. } => s.full.is_some_and(|at| since(at) >= MERGE_S
+                && ((self.share.keep_selected.is_none() && !self.share.importing
+                    && self.shelves[self.active].face(self.shelves[self.active].index).is_some()) || since(at) > 4.0)),
             InPhase::Invite => false,
         });
         if over { self.end_share_in(); }
@@ -231,7 +237,7 @@ impl Engine {
 
     /// Whether the middle cart is drawn by a scene rather than by the row.
     pub(super) fn share_hides_cart(&self) -> bool {
-        self.share_in.is_some() || self.share_out.as_ref().is_some_and(|o| o.rack == self.active)
+        self.share_in.is_some()
     }
 
     /// How far the carousel has stepped back (0 to 1).
@@ -271,12 +277,10 @@ impl Engine {
     /// Where a cart offered waits: above the middle of the carousel, at the
     /// middle cart's height.
     fn share_waiting_rect(&self, share: &ShareIn) -> [f32; 4] {
-        let (fw, fh) = (share.size.0.max(1) as f32, share.size.1.max(1) as f32);
-        let place = self.share_place().unwrap_or([0.0, OUT_H as f32 * 0.35, 0.0, OUT_H as f32 * 0.4]);
-        let h = place[3];
-        let w = h * fw / fh;
+        // The size this kind of cart has on a shelf, whichever shelf shows.
+        let (x, y, w, h) = self.shelves[self.active].resting_rect_for(&share.cart);
         // Smaller, centred where a held cart would be.
-        let [x, y, lw, lh] = touch::lifted_fully([out_w() as f32 / 2.0 - w / 2.0, place[1], w, h]);
+        let [x, y, lw, lh] = touch::lifted_fully([x, y, w, h]);
         let (sw, sh) = (lw * AWAY_SIZE, lh * AWAY_SIZE);
         [x + (lw - sw) / 2.0, y + (lh - sh) / 2.0, sw, sh]
     }
@@ -294,13 +298,30 @@ impl Engine {
             if self.share.pill.is_none() {
                 self.share.pill = Some(self.gpu.create_texture(PILL_W, PILL_H, &pill_rgba()));
             }
-            self.controls_hint("B", "CANCEL");
+            self.share_hint("B", "CANCEL");
         }
         let Some(from) = self.share_in.as_ref().filter(|s| s.phase == InPhase::Invite).map(|s| s.from.clone())
             else { return };
         self.controls_face(&format!("FROM {}", from.to_uppercase()), true);
-        self.controls_hint("A", "ACCEPT");
-        self.controls_hint("B", "DECLINE");
+        self.share_hint("A", "ACCEPT");
+        self.share_hint("B", "DECLINE");
+    }
+
+    /// A button for the carousel's line: in white, or in the dark ink a
+    /// light wallpaper gives the carousel's words, the keycap as it is (as
+    /// the core picker's and a collection's edit buttons).
+    fn share_hint(&mut self, key: &'static str, label: &'static str) -> (slot_gfx::TexId, u32) {
+        let light = self.shelf_ink().is_some();
+        let swap = self.controls.menu_swap_ab;
+        if let Some(&hint) = self.share.hints.get(&(key, label, light, swap)) { return hint; }
+        let face = collection_session::collection_hint_face(key, label, swap, light);
+        let hint = (self.gpu.create_face(&face), face.w);
+        self.share.hints.insert((key, label, light, swap), hint);
+        hint
+    }
+
+    fn share_hint_face(&self, key: &'static str, label: &'static str) -> Option<(slot_gfx::TexId, u32)> {
+        self.share.hints.get(&(key, label, self.shelf_ink().is_some(), self.controls.menu_swap_ab)).copied()
     }
 
     /// Over the carousel: the copy leaving and the bar of a send; a cart
@@ -315,12 +336,9 @@ impl Engine {
     fn draw_share_out(&self, send: &ShareOut, out: &mut Vec<Draw>) {
         let Some(place) = self.share_place() else { return };
         let shelf = &self.shelves[self.active];
-        let lift = self.share_lift().unwrap_or(0.0);
-        let lifted = self.lifted(place);
-        let [x, y, w, h] = lifted;
-        // The cart lifted, as when held: its shadow under it.
-        shelf.draw_selected_shadow(lifted, 1.0 - 0.5 * lift, 1.0, out);
-        shelf.draw_selected_at(x, y, w, h, 1.0, out);
+        // The cart itself is lifted and set down by the row, as a long
+        // press does: nothing to hand back at the end.
+        let [x, y, w, h] = self.lifted(place);
         // A ghost of it leaves, getting smaller as it goes up through the
         // top of the screen.
         let t = (since(send.started) - LIFT_S) / LEAVE_S;
@@ -346,22 +364,31 @@ impl Engine {
                 out.push(Draw::Tex { x: bx, y: by, w: fw, h: bh, tex: pill, alpha: 0.95 * shown });
             }
         }
-        // B to call it back, where a page shows its buttons.
-        if send.done.is_none() {
-            if let Some(&(tex, w)) = self.controls_hint_faces.get(&("B", "CANCEL")) {
-                for (tex, w, x) in slot_ui::centred_hints(&[(tex, w)], slot_ui::LEGEND_GAP) {
-                    out.push(Draw::Tex { x, y: self.legend_y(), w: w as f32, h: slot_ui::HINT_H as f32, tex, alpha: shown });
-                }
-            }
+        // B to call it back; it fades with the bar once it has gone.
+        if let Some(hint) = self.share_hint_face("B", "CANCEL") {
+            self.draw_share_hints(&[hint], shown, out);
+        }
+    }
+
+    /// The scene's buttons on the carousel's own line for them (above the
+    /// slot, where the core picker shows its keys); a message shown there
+    /// takes their place for as long as it stays, as for the picker's.
+    fn draw_share_hints(&self, hints: &[(slot_gfx::TexId, u32)], shown: f32, out: &mut Vec<Draw>) {
+        let message = self.shelf_toast.as_ref().map_or(1.0, |(_, long, at)| {
+            slot_ui::shelf_feedback_mix(at.elapsed().as_millis() as u64, if *long { 3500 } else { 2000 }).0
+        });
+        let alpha = shown * message;
+        if alpha <= 0.0 { return; }
+        for (tex, w, x) in slot_ui::centred_hints(hints, slot_ui::LEGEND_GAP) {
+            out.push(Draw::Tex { x, y: 386.0, w: w as f32, h: slot_ui::HINT_H as f32, tex, alpha });
         }
     }
 
     /// Where a cart received ends: its place, with its own proportions.
-    fn share_landing(&self, share: &ShareIn, or: [f32; 4]) -> [f32; 4] {
-        self.share_place().map(|p| {
-            let w = p[3] * share.size.0.max(1) as f32 / share.size.1.max(1) as f32;
-            [p[0] + p[2] / 2.0 - w / 2.0, p[1], w, p[3]]
-        }).unwrap_or(or)
+    fn share_landing(&self, _share: &ShareIn, or: [f32; 4]) -> [f32; 4] {
+        // Exactly where and as large as the shelf draws it: no jump when
+        // the shelf takes it back.
+        self.share_place().unwrap_or(or)
     }
 
     /// Where a cart offered is drawn: coming down, then floating.
@@ -379,7 +406,11 @@ impl Engine {
         let new_in_place = matches!(share.phase, InPhase::Accepted { .. }) && share.existing.is_none();
         if let (false, Some([x, y, w, h])) = (new_in_place, self.share_place()) {
             let alpha = 1.0 - self.share_back(share);
-            if alpha > 0.0 { self.shelves[self.active].draw_selected_at(x, y, w, h, alpha, out); }
+            if alpha > 0.0 {
+                let shelf = &self.shelves[self.active];
+                shelf.draw_selected_shadow([x, y, w, h], 1.0, alpha, out);
+                shelf.draw_selected_at(x, y, w, h, alpha, out);
+            }
         }
         match share.phase {
             InPhase::Invite => {
@@ -405,7 +436,14 @@ impl Engine {
                     out.push(Draw::Tex { x: x - (sw - w) / 2.0, y: y - (sh - h) / 2.0, w: sw, h: sh,
                         tex: share.face, alpha: 1.0 - merge });
                 } else {
-                    let filled = if t < 1.0 { 0.0 } else { share.progress.clamp(0.0, 1.0) };
+                    // Its shadow comes as it lands, as the shelf will draw it.
+                    if share.existing.is_none() {
+                        self.shelves[self.active].draw_selected_shadow(rect, 1.0, e, out);
+                    }
+                    // Never faster than FILL_S once landed: a small game
+                    // already whole went from ghost to whole in one frame.
+                    let filled = if t < 1.0 { 0.0 }
+                        else { share.progress.clamp(0.0, 1.0).min(smooth((since(at) - SETTLE_S) / FILL_S)) };
                     share_fill(rect, share.face, filled, out);
                 }
             }
@@ -430,14 +468,15 @@ impl Engine {
         if let Some(&(tex, w, th)) = self.controls_faces.get(&Self::face_key(&format!("FROM {}", share.from.to_uppercase()), true)) {
             let s = 0.7;
             let (dw, dh) = (w as f32 * s, th as f32 * s);
+            // Dark over a light wallpaper, as the carousel's own words.
+            let ink = self.shelf_ink();
+            if ink.is_some() { out.push(Draw::Ink(ink)); }
             out.push(Draw::Tex { x: out_w() as f32 / 2.0 - dw / 2.0, y: y + h + 18.0, w: dw, h: dh, tex, alpha: shown });
+            if ink.is_some() { out.push(Draw::Ink(None)); }
         }
-        // A and B where a page shows its buttons.
         let hints: Vec<(slot_gfx::TexId, u32)> = [("A", "ACCEPT"), ("B", "DECLINE")].iter()
-            .filter_map(|key| self.controls_hint_faces.get(key).copied()).collect();
-        for (tex, w, x) in slot_ui::centred_hints(&hints, slot_ui::LEGEND_GAP) {
-            out.push(Draw::Tex { x, y: self.legend_y(), w: w as f32, h: slot_ui::HINT_H as f32, tex, alpha: shown });
-        }
+            .filter_map(|&(k, l)| self.share_hint_face(k, l)).collect();
+        self.draw_share_hints(&hints, shown, out);
     }
 }
 
@@ -480,9 +519,10 @@ mod preview {
     fn entries() -> Vec<RomEntry> {
         let json: Vec<String> = [("Advance Wars", "GBA"), ("Golden Sun", "GBA"), ("Kirby Nightmare in Dream Land", "GBA"),
             ("Metroid Fusion", "GBA"), ("Pokemon Emerald", "GBA"), ("Wario Ware", "GBA"),
-            ("Chrono Trigger", "SNES"), ("Super Metroid", "SNES")].iter().map(|(n, p)| format!(
+            ("Chrono Trigger", "SNES"), ("Super Metroid", "SNES"),
+            ("Kirby's Adventure", "NES"), ("Metroid", "NES")].iter().map(|(n, p)| format!(
             r#"{{"title":"{n}","platform":"{p}","uri":"content://roms/{n}.{e}","code":""}}"#,
-            e = if *p == "GBA" { "gba" } else { "sfc" })).collect();
+            e = match *p { "GBA" => "gba", "NES" => "nes", _ => "sfc" })).collect();
         serde_json::from_str(&format!("[{}]", json.join(","))).unwrap()
     }
 
@@ -550,6 +590,9 @@ mod preview {
         std::fs::create_dir_all(&dir).unwrap();
         let _surface = slot_gfx::TestEgl::new();
         let mut engine = Engine::new(1, Some(&entries())).unwrap();
+        // With a wallpaper, to see the ghosts over a picture.
+        engine.settings.wallpaper = crate::settings::WallpaperPick::Slot;
+        engine.reload_wallpaper(None);
         let gba = Platform::Gba as usize;
         engine.active = gba;
         engine.shelves[gba].select(1);
@@ -602,6 +645,17 @@ mod preview {
             e.tick_cart_share();
         });
         save_film(&dir, "4_decline", &frames, size);
+        settle(&mut engine);
+        // A NES cart offered while the GBA shelf shows: its own size.
+        let nes = slot_store::Cart { platform: Platform::Nes, stem: "Zelda".into(), title: "The Legend of Zelda".into(),
+            code: String::new(), rom: PathBuf::from("content://roms/Zelda.nes"), label: None, shell: None, battery: true };
+        engine.start_share_in(nes, "KPA 2".into());
+        let frames = film(&mut engine, 4100, |e, at| {
+            if at >= 1500 && e.share_in.as_ref().is_some_and(|s| s.phase == InPhase::Invite) { e.accept_share_in(); }
+            if let Some(s) = e.share_in.as_mut() { s.progress = ((at as f32 - 1900.0) / 1500.0).clamp(0.0, 1.0); }
+            e.tick_cart_share();
+        });
+        save_film(&dir, "5_receive_nes", &frames, size);
     }
 }
 
@@ -654,8 +708,10 @@ pub(super) struct ShareLink {
     /// A game received, to keep in the middle once the library has it:
     /// its rack and file name (lowercase).
     keep_selected: Option<(usize, String, Instant)>,
-    /// The send's bar (a rounded white pill).
+    /// The send's bar (a rounded white pill), and the scenes' buttons by
+    /// key, word, light shelf and A/B swapped.
     pill: Option<slot_gfx::TexId>,
+    hints: std::collections::HashMap<(&'static str, &'static str, bool, bool), (slot_gfx::TexId, u32)>,
 }
 
 struct ShareChoice {
@@ -842,7 +898,8 @@ impl Engine {
             .ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty() && s.len() <= 100);
         let offer = Offer { v: 1, from: self.share.name.clone(), platform: cart.platform.dir_name().to_owned(),
             title: cart.title.clone(), stem: cart.stem.clone(), file, code: cart.code.clone(), battery: cart.battery,
-            rom_size, shell, label: label.as_ref().map_or(0, |l| l.len() as u32), saves };
+            rom_size, shell, drawn_shell: cart.shell.as_ref().map(|s| s.to_value()),
+            label: label.as_ref().map_or(0, |l| l.len() as u32), saves };
         Ok(Outgoing { offer, label, saves: bytes, rom: rom.to_path_buf() })
     }
 
@@ -986,7 +1043,8 @@ impl Engine {
         });
         let cart = slot_store::Cart { platform, stem: offer.stem.clone(), title: offer.title.clone(),
             code: offer.code.clone(), rom: PathBuf::from(format!("share://{}", offer.file)), label: label_path,
-            shell: offer.shell.as_deref().and_then(slot_store::ShellChoice::parse), battery: offer.battery };
+            shell: offer.drawn_shell.as_deref().or(offer.shell.as_deref()).and_then(slot_store::ShellChoice::parse),
+            battery: offer.battery };
         let from = offer.from.clone();
         self.share.offer = Some(offer);
         self.share.label_bytes = label;
