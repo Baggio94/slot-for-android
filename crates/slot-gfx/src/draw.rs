@@ -300,6 +300,36 @@ impl Sprites {
         }
     }
 
+    /// `w` x `h` texels of `rgba` put at `x`, `y` in a texture already that
+    /// size or larger, without reallocating it: a texture changing in small
+    /// parts while it is drawn (a label's writing, step by step).
+    pub fn update_texture_region(&mut self, id: TexId, x: u32, y: u32, w: u32, h: u32, rgba: &[u8]) {
+        let (Some(tex), Some(&(tw, th))) = (self.textures.get(id.0), self.sizes.get(id.0)) else {
+            return;
+        };
+        if w == 0 || h == 0 || x + w > tw || y + h > th || rgba.len() < (w * h * 4) as usize {
+            return;
+        }
+        if let Some(pixels) = self.recovery.as_ref().and_then(|r| r.get(id.0)) {
+            pixels.rgba.patch(tw, x, y, w, h, rgba);
+        }
+        unsafe {
+            gl::BindTexture(gl::TEXTURE_2D, *tex);
+            gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
+            gl::TexSubImage2D(
+                gl::TEXTURE_2D,
+                0,
+                x as i32,
+                y as i32,
+                w as i32,
+                h as i32,
+                gl::RGBA,
+                gl::UNSIGNED_BYTE,
+                rgba.as_ptr() as *const std::ffi::c_void,
+            );
+        }
+    }
+
     /// Opt in only for static UI sprites, never live frames or scrolling carts.
     pub(crate) fn pack_static_recovery(&self, id: TexId) {
         if let Some(pixels) = self.recovery.as_ref().and_then(|r| r.get(id.0)) {

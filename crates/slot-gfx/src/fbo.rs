@@ -263,6 +263,10 @@ impl Compositor {
         self.sprites.update_texture(id, w, h, rgba);
     }
 
+    pub fn update_texture_region(&mut self, id: TexId, x: u32, y: u32, w: u32, h: u32, rgba: &[u8]) {
+        self.sprites.update_texture_region(id, x, y, w, h, rgba);
+    }
+
     /// Compress the CPU recovery copy of a static sprite asynchronously.
     pub fn pack_static_recovery(&self, id: TexId) {
         self.sprites.pack_static_recovery(id);
