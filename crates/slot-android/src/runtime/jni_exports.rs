@@ -229,6 +229,40 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeReloadVisualAssets
     INPUT.lock().unwrap_or_else(|e| e.into_inner()).push_back(Input::ReloadVisuals);
 }
 
+/// A library update being read on a worker (Engine::prepare_library).
+struct LibraryJob {
+    version: u64,
+    /// REFRESH_SHELF's value taken with it: 2, labels came in.
+    refresh: u8,
+    rx: std::sync::mpsc::Receiver<PreparedLibrary>,
+}
+
+static LIBRARY_JOB: Mutex<Option<LibraryJob>> = Mutex::new(None);
+
+/// The worker's library, once ready, taken by the shelves in place; if
+/// they cannot (or the worker failed), the whole library is built again.
+fn finish_library_job(holder: &std::cell::RefCell<Option<Engine>>) {
+    let mut job = LIBRARY_JOB.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(pending) = job.as_ref() else { return };
+    let prepared = match pending.rx.try_recv() {
+        Ok(prepared) => Some(prepared),
+        Err(std::sync::mpsc::TryRecvError::Empty) => return,
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+    };
+    let Some(LibraryJob { version, refresh, .. }) = job.take() else { return };
+    drop(job);
+    let Some(prepared) = prepared else { RELOAD_ALL.store(true, Ordering::Release); return };
+    crate::frame_watch::did(crate::frame_watch::WORK_LIBRARY);
+    let mut engine = holder.borrow_mut();
+    let Some(engine) = engine.as_mut() else { return };
+    if engine.game.is_some() { RELOAD_ALL.store(true, Ordering::Release); return; }
+    if engine.update_library_prepared(version, prepared) {
+        if refresh == 2 { engine.redraw_faces(); }
+    } else {
+        RELOAD_ALL.store(true, Ordering::Release);
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeDrawFrame(
     mut env: JNIEnv<'_>,
@@ -246,21 +280,45 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeDrawFrame(
                 && !matches!(e.overlay, ShelfOverlay::Romm));
         LIBRARY_UPDATE_SAFE.store(safe, Ordering::Release);
         let current = holder.borrow().as_ref().map(|engine| engine.library_version);
+        // A library made ready on a worker: the shelf takes it now.
+        if safe { finish_library_job(holder); }
+        // While a worker reads, the next change waits for it.
+        let busy = LIBRARY_JOB.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        let ready = safe && !busy && current.is_some();
         // The slot. folder brought settings, favourites or labels in: the
         // shelf is built again from them (SlotFolder.kt, 2.5).
-        let reload = safe && current.is_some() && RELOAD_ALL.swap(false, Ordering::AcqRel);
+        let reload = ready && RELOAD_ALL.swap(false, Ordering::AcqRel);
         // The edit mode on or off: the same library, its hidden games kept or not.
-        let reshelve = safe && current.is_some() && RESHELVE.swap(false, Ordering::AcqRel);
+        let reshelve = ready && RESHELVE.swap(false, Ordering::AcqRel);
         // The slot. folder brought only labels, favourites, recents or
         // collections: the shelves take them in place (no flash, beta19).
-        let refresh = if safe && current.is_some() { REFRESH_SHELF.swap(0, Ordering::AcqRel) } else { 0 };
-        let updated = {
+        let refresh = if ready { REFRESH_SHELF.swap(0, Ordering::AcqRel) } else { 0 };
+        let updated = if !ready { None } else {
             let state = LIBRARY.lock().unwrap_or_else(|err| err.into_inner());
             if safe && current.is_some_and(|version| version != state.version || reload || reshelve || refresh != 0) {
                 Some((state.version, state.entries.clone()))
             } else {
                 None
             }
+        };
+        // The shelves on hand take the update in place: what it reads from
+        // the disk is read on a worker, the shelf takes it a frame later
+        // (beta21.2: 50 to 80 ms frames at each Shared/Local switch or each
+        // collection's Games page left, on the KPA).
+        let updated = match updated {
+            Some((version, snapshot)) if !reload && holder.borrow().as_ref().is_some_and(|engine|
+                engine.game.is_none() && engine.shelves.len() > VIDEO_RACK
+                    && (engine.has_library || engine.shelves.iter().any(|s| !s.carts.is_empty()))) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                match std::thread::Builder::new().name("slot-library".into())
+                    .spawn(move || { let _ = tx.send(Engine::prepare_library(snapshot.as_deref())); }) {
+                    Ok(_) => *LIBRARY_JOB.lock().unwrap_or_else(|e| e.into_inner()) = Some(LibraryJob { version, refresh, rx }),
+                    // No worker: the whole library built again next frame.
+                    Err(_) => RELOAD_ALL.store(true, Ordering::Release),
+                }
+                None
+            }
+            other => other,
         };
         if let Some((version, snapshot)) = updated {
             crate::frame_watch::did(crate::frame_watch::WORK_LIBRARY);

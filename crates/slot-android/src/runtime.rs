@@ -1415,6 +1415,18 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
 /// The library's carts by system shelf, and the GBA Video carts (their own
 /// shelf, behind the GBA's, as slot. original 1.15), each with its
 /// app-private label path.
+/// A library made ready on a worker (Engine::prepare_library): the shelf
+/// takes it in a frame.
+pub(super) struct PreparedLibrary {
+    organization: crate::organizer::Data,
+    systems: Vec<Vec<slot_store::Cart>>,
+    video: Vec<slot_store::Cart>,
+    /// Each game's portable name, only when some game is hidden.
+    keys: std::collections::BTreeMap<String, String>,
+    given: bool,
+    has_games: bool,
+}
+
 fn library_carts(library: Option<&[RomEntry]>, root: Option<&std::path::Path>,
     organization: &crate::organizer::Data)
     -> (Vec<Vec<slot_store::Cart>>, Vec<slot_store::Cart>)
@@ -8396,13 +8408,38 @@ impl Engine {
         done
     }
 
+    /// The shelf update the same, `library` taken already by the
+    /// worker of prepare_library.
+    pub(super) fn update_library_prepared(&mut self, version: u64, prepared: PreparedLibrary) -> bool {
+        let seen = self.shelf_seen();
+        let done = self.apply_library(version, prepared);
+        if done { self.play_shelf_changes(seen); }
+        done
+    }
+
+    /// What an update reads from the disk (the organizer's data, shells,
+    /// labels, saves) and makes of the library: off the GL thread, as a
+    /// worker can (beta21.2: 50 to 80 ms a frame on the KPA at each
+    /// Shared/Local switch or each collection's Games page left).
+    pub(super) fn prepare_library(library: Option<&[RomEntry]>) -> PreparedLibrary {
+        let root = Self::recents_root();
+        let organization = crate::organizer::load(root.as_deref());
+        let (systems, video) = library_carts(library, root.as_deref(), &organization);
+        let keys = if organization.hidden_games.is_empty() { Default::default() }
+            else { crate::library::game_keys(library.unwrap_or_default()) };
+        PreparedLibrary { organization, systems, video, keys, given: library.is_some(),
+            has_games: library.is_some_and(|entries| !entries.is_empty()) }
+    }
+
     fn update_library_in_place(&mut self, version: u64, library: Option<&[RomEntry]>) -> bool {
-        let organization = crate::organizer::load(Self::recents_root().as_deref());
-        self.library_has_games = library.is_some_and(|entries| !entries.is_empty());
-        let (systems, video) = library_carts(library, Self::recents_root().as_deref(), &organization);
+        self.apply_library(version, Self::prepare_library(library))
+    }
+
+    fn apply_library(&mut self, version: u64, prepared: PreparedLibrary) -> bool {
+        let PreparedLibrary { organization, systems, video, keys, given, has_games } = prepared;
+        self.library_has_games = has_games;
         self.ghosts.clear();
         if SHOW_HIDDEN.load(Ordering::Acquire) && !organization.hidden_games.is_empty() {
-            let keys = crate::library::game_keys(library.unwrap_or_default());
             self.ghosts = systems.iter().flatten().chain(video.iter())
                 .filter(|cart| organization.hidden(cart, &keys)).map(|cart| cart.rom.clone()).collect();
         }
@@ -8425,7 +8462,7 @@ impl Engine {
                 self.rebuild_favorites();
                 self.rebuild_collections(organization);
                 self.library_version = version;
-                self.has_library |= library.is_some();
+                self.has_library |= given;
                 return true;
             }
             // Other titles, labels or shells: taken in place below too, each
@@ -8450,7 +8487,7 @@ impl Engine {
         self.rebuild_favorites();
         self.rebuild_collections(organization);
         self.library_version = version;
-        self.has_library |= library.is_some();
+        self.has_library |= given;
         if self.shelves.get(self.active).is_none_or(|s| s.carts.is_empty()) {
             self.active = self.next_shelf(self.active.min(Platform::ALL.len()), 1);
             self.platform_shown_at = Some(Instant::now());
