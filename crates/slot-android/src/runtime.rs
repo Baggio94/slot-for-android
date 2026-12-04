@@ -1773,9 +1773,6 @@ struct Engine {
     /// (face, place, since, opacity at the start, rising): a ghost just
     /// fades where it is (beta20).
     leaving: Vec<(slot_gfx::TexId, [f32; 4], Instant, f32, bool)>,
-    /// A game played from Recents: its new order waits for the cart's
-    /// return to the shelf (beta20).
-    recents_after_eject: bool,
     /// The game a two-finger swipe just hid: a swipe up shows it again.
     last_swipe_hidden: Option<(String, Instant)>,
     /// Two fingers down on the middle cart: since when (it rises as with one).
@@ -2817,7 +2814,6 @@ impl Engine {
             collection_edit_fan:Vec::new(),
             ghosts: Default::default(),
             leaving: Vec::new(),
-            recents_after_eject: false,
             last_swipe_hidden: None,
             two_finger_lift: None,
             edit_touch: None,
@@ -8782,10 +8778,7 @@ impl Engine {
         let shelf = &self.shelves[self.active];
         shelf.carts.get(shelf.index).is_some_and(slot_ui::is_test_cart)
     }
-    fn rebuild_recents(&mut self) { self.rebuild_recents_as(false); }
-
-    /// Recents in its new order; `slide`: on screen, its carts slide there.
-    fn rebuild_recents_as(&mut self, slide: bool) {
+    fn rebuild_recents(&mut self) {
         let Some(root)=Self::recents_root() else { return };
         let ids=crate::recents::load(&root);
         let system_carts = self.system_carts();
@@ -8795,8 +8788,7 @@ impl Engine {
         if self.shelves[RECENTS_RACK].carts != carts {
             // Reject completed worker art from the previous URI->index mapping.
             self.cart_render.invalidate_shelf(RECENTS_RACK);
-            let moves=if slide && was_recent { self.shelves[RECENTS_RACK].reorder_carts_animated(carts) }
-                else { self.shelves[RECENTS_RACK].update_carts(carts) };
+            let moves=self.shelves[RECENTS_RACK].update_carts(carts);
             self.rekey_rack_visuals(RECENTS_RACK,&moves);
         }
         // Restocking Recents must not erase Favorite stars: its Shelf rebuild
@@ -8824,10 +8816,6 @@ impl Engine {
         let next=crate::recents::append(&crate::recents::load(&root),&uri);
         if let Err(err)=crate::recents::store(&root,&next) {
             crate::log_warn(&format!("unable to update recents rack: {err}"));
-        } else if self.active==RECENTS_RACK {
-            // Played from Recents: the shelf takes its new order once the
-            // cart is back in its place, sliding there (beta20).
-            self.recents_after_eject=true;
         } else {
             self.rebuild_recents();
         }
@@ -11008,11 +10996,6 @@ impl Engine {
         let want = self.shelves_grid.edit.is_some();
         if SHOW_HIDDEN_SYSTEMS.swap(want, Ordering::AcqRel) != want && !self.organization.hidden_systems.is_empty() {
             RESHELVE.store(true, Ordering::Release);
-        }
-        if self.recents_after_eject && self.game.is_none() && !self.inserted && self.progress == 0.0
-            && !self.awaiting_game && self.pending_game.is_none() {
-            self.recents_after_eject=false;
-            self.rebuild_recents_as(true);
         }
         self.tick_long_presses();
         self.tick_collection_edit();
