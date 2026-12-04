@@ -173,6 +173,27 @@ const QUERY_MAX: usize = 40;
 /// A picture decoded: straight RGBA and its size.
 type Rgba = (Vec<u8>, u32, u32);
 
+/// The label's art to make (Studio::art_job), owned, for a worker.
+enum ArtJob {
+    /// The shelf's own label file.
+    Own,
+    Fit(Rgba),
+    Logo { logo: Rgba, hue: Option<f32>, real: Option<Rgba> },
+    /// The title by hand.
+    Hand,
+}
+
+impl ArtJob {
+    fn make(&self, cart: &Cart) -> Option<Rgba> {
+        match self {
+            ArtJob::Own => None,
+            ArtJob::Fit(rgba) => Studio::fitted(cart, rgba),
+            ArtJob::Logo { logo, hue, real } => Some(Studio::logo_art(cart, logo, *hue, real.as_ref())),
+            ArtJob::Hand => Some(slot_ui::handwritten_label_art(cart)),
+        }
+    }
+}
+
 /// The label of another game, chosen by name (Search game…).
 pub(super) struct Alt {
     name: String,
@@ -633,14 +654,32 @@ impl Studio {
         }
     }
 
-    fn logo_art(&self, cart: &Cart, logo: &Rgba) -> Rgba {
+    fn logo_art(cart: &Cart, logo: &Rgba, hue: Option<f32>, real: Option<&Rgba>) -> Rgba {
         let luma = slot_ui::logo_label::logo_luma(&logo.0);
-        let hue = BACKGROUNDS[self.background].1.unwrap_or_else(|| {
-            self.real.as_ref().and_then(|(rgba, _, _)| slot_ui::logo_label::dominant_hue(rgba))
+        let hue = hue.unwrap_or_else(|| {
+            real.and_then(|(rgba, _, _)| slot_ui::logo_label::dominant_hue(rgba))
                 .unwrap_or_else(|| slot_ui::logo_label::rgb_to_hsl(slot_ui::label_colour(&slot_ui::label_text(cart))).0)
         });
         let (deep, pale) = slot_ui::logo_label::stops(hue, luma);
         slot_ui::logo_label_art(cart, &logo.0, logo.1, logo.2, deep, pale)
+    }
+
+    /// What the label's art is made from, taken out of the page so a
+    /// worker can make it (beta21.4: made on the GL thread at each change
+    /// and at the page's opening, up to 250 ms on the KPA).
+    fn art_job(&self) -> ArtJob {
+        if let Some(logo) = self.shown_logo() {
+            return ArtJob::Logo { logo: logo.clone(), hue: BACKGROUNDS[self.background].1, real: self.real.clone() };
+        }
+        let fit = |rgba: Option<&Rgba>| rgba.map_or(ArtJob::Own, |rgba| ArtJob::Fit(rgba.clone()));
+        match self.label {
+            0 => fit(self.pending_label.as_ref().map(|(_, rgba)| rgba)),
+            1 => fit(self.real.as_ref()),
+            3 => ArtJob::Hand,
+            SEARCH_LABEL => fit(self.alt.as_ref().and_then(|a| a.real.as_ref())),
+            PICTURE_LABEL => fit(self.picture.as_ref().map(|p| &p.rgba)),
+            _ => ArtJob::Own,
+        }
     }
 
     fn fitted(cart: &Cart, picture: &Rgba) -> Option<Rgba> {
@@ -674,8 +713,15 @@ impl Studio {
     /// The label art for the cart (None: the shelf's own label file), and
     /// what to tell the player about it.
     fn label_art(&self, cart: &Cart) -> (Option<Rgba>, Option<String>) {
+        (self.art_job().make(cart), self.label_note())
+    }
+
+    /// label_art as it was written first, kept for the test that the
+    /// jobs make the same art.
+    #[cfg(test)]
+    fn label_art_direct(&self, cart: &Cart) -> (Option<Rgba>, Option<String>) {
         if let Some(logo) = self.shown_logo() {
-            return (Some(self.logo_art(cart, logo)), None);
+            return (Some(Self::logo_art(cart, logo, BACKGROUNDS[self.background].1, self.real.as_ref())), None);
         }
         match self.label {
             0 => (self.pending_label.as_ref().and_then(|(_, rgba)| Self::fitted(cart, rgba)), None),
@@ -1345,8 +1391,9 @@ impl Engine {
         self.prepare_minis(wanted);
         let studio = self.studio.as_mut().expect("checked above");
         if stale {
-            // The art only when the cart changed, never each frame.
-            let art = studio.label_art(&cart).0.map(|(rgba, _, _)| rgba);
+            // The art only when the cart changed, never each frame, and
+            // made on the worker with the face.
+            let job = studio.art_job();
             studio.stale = false;
             // The first one at once: the page never opens without its cart.
             // Then each change on a worker, the newest winning.
@@ -1363,11 +1410,14 @@ impl Engine {
             }).filter(|w| !matches!(w, super::label_scene::Work::Write { old: false }) || !studio.writes(studio.label_key));
             let make = move || {
                 let scene = work.map(|w| (super::label_scene::prep(&cart, matches!(w, super::label_scene::Work::Write { .. })), w));
+                let art = job.make(&cart).map(|(rgba, _, _)| rgba);
                 let face = slot_ui::cart_face_with_material(&cart, art);
                 let digest = face_digest(&face);
                 (face, slot_ui::cart_box_for(&cart), cart, scene, digest)
             };
-            if first {
+            // The first one too: the flying cart stays in its place on the
+            // page until it is ready (draw_cart_studio), the tests at once.
+            if cfg!(test) {
                 studio.preview_rx = None;
                 let made = make();
                 self.show_studio_preview(made);
@@ -1893,7 +1943,7 @@ mod layout_tests {
     use super::*;
 
     #[test]
-    fn the_note_drawn_each_frame_is_the_one_the_label_art_gives() {
+    fn the_note_and_the_art_made_apart_are_the_label_arts() {
         let cart = Cart {
             platform: slot_store::Platform::Gba, stem: "Golden Sun".into(), title: "Golden Sun".into(), code: "AGSE".into(),
             rom: std::path::PathBuf::from("content://golden"), label: None, shell: None, battery: false,
@@ -1910,7 +1960,8 @@ mod layout_tests {
                 for label in 0..LABELS.len() {
                     studio.label = label;
                     let cart = studio.draft_cart();
-                    assert_eq!(studio.label_note(), studio.label_art(&cart).1, "label {label}, waiting {waiting}");
+                    assert_eq!(studio.label_note(), studio.label_art_direct(&cart).1, "label {label}, waiting {waiting}");
+                    assert_eq!(studio.art_job().make(&cart), studio.label_art_direct(&cart).0, "art of label {label}");
                 }
             }
         }
