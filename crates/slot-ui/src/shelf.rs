@@ -345,7 +345,10 @@ impl Shelf {
                     // A tiny wrapping shelf may display several copies of
                     // the same ROM. Match the closest copy on the same side.
                     if let Some((_, _, from, opacity)) = old_poses.iter()
-                        .filter(|(off, id, _, _)| *id == old && off.signum() == slot.signum())
+                        .filter(|(off, id, _, _)| *id == old
+                            // The middle place is taken by a neighbour
+                            // coming from either side.
+                            && (slot == 0 || off.signum() == slot.signum()))
                         .min_by_key(|(off, _, _, _)| (*off - slot).abs()) {
                         let dx = from[0] + from[2] * 0.5 - rect[0] - rect[2] * 0.5;
                         let dy = from[1] - rect[1];
