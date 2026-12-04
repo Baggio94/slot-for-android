@@ -1929,6 +1929,11 @@ impl GameSession {
 
     pub fn linked(&self) -> bool { self.link.is_some() || self.game_link.is_some() }
 
+    /// Multiplayer: the input delay (frames) and last round trip (ms).
+    pub fn link_net_status(&self) -> Option<(u64, Option<f64>)> {
+        self.link.as_ref().and_then(|link| link.net_status())
+    }
+
     /// Keep the connected gameplay session alive while a native overlay
     /// is open. The peer stops at its next emulation callback without
     /// sending any artificial GBA serial packets.
