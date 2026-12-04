@@ -273,6 +273,12 @@ impl LinkPlay {
     #[cfg(test)]
     pub fn mode(&self) -> LinkKind { self.mode }
 
+    /// Cable lockstep: the input delay in frames, and the last round trip
+    /// (Internet only), for the player to see.
+    pub fn net_status(&self) -> Option<(u64, Option<f64>)> {
+        self.cable.as_ref().map(|cable| (cable.delay(), cable.last_rtt_ms()))
+    }
+
     /// The overlay does not advance libretro frames, so the UI must be able
     /// to observe a remote END or TCP loss without calling frame().
     pub fn fault(&self) -> Option<LinkError> {

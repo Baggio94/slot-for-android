@@ -1968,6 +1968,8 @@ struct Engine {
     /// fade played while the other console is late.
     link_audio_tail: Vec<i16>,
     link_waits: u32,
+    /// The input delay last shown to the player, and when.
+    link_shown: Option<(u64, Instant)>,
     home_pcm_active: bool,
     ra_adjust: f64,
     /// RETROARCH mode's automatic Frame Delay; `frame_delay_used_ns` is the
@@ -2975,6 +2977,7 @@ impl Engine {
             home_pcm_resampler: crate::ra_sync::Resampler::default(),
             link_audio_tail: Vec::new(),
             link_waits: 0,
+            link_shown: None,
             home_pcm_active: false,
             ra_adjust: 1.0,
             frame_delay: crate::ra_sync::FrameDelay::default(),
@@ -11976,6 +11979,22 @@ impl Engine {
                         }
                         break;
                     }
+                    if let Some((delay, rtt)) = session.link_net_status() {
+                        // A change of input delay is shown (at most every
+                        // ten seconds), with the round trip over the Internet.
+                        let changed = self.link_shown.is_none_or(|(shown, at)|
+                            shown != delay && at.elapsed() >= Duration::from_secs(10));
+                        if changed {
+                            if self.link_shown.is_some() || delay != crate::cable::DELAY {
+                                let ms = (1000.0 * delay as f64 / 60.0).round();
+                                set_message(match rtt {
+                                    Some(rtt) => format!("Multiplayer: ping {} ms, input delay {delay} frames ({ms} ms)", rtt.round()),
+                                    None => format!("Multiplayer: input delay {delay} frames ({ms} ms)"),
+                                });
+                            }
+                            self.link_shown = Some((delay, Instant::now()));
+                        }
+                    } else { self.link_shown = None; }
                     if self.link_waits > 0 {
                         crate::game::log_launch_timing(&format!(
                             "Link wait: {} frames, sound faded over {}", self.link_waits,
