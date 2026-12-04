@@ -823,6 +823,10 @@ impl LinkChannel for TcpLink {
         self.ended.load(Ordering::Acquire)
     }
 
+    fn peer_addr(&self) -> Option<std::net::SocketAddr> {
+        self.stream.peer_addr().ok()
+    }
+
     fn set_paused(&mut self, paused: bool) {
         // The GL thread never blocks waiting for the writer; in-order TCP
         // guarantees the remote sees preceding game bytes before PAUSE.

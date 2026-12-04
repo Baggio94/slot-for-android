@@ -78,18 +78,22 @@ systemctl daemon-reload
 systemctl enable -q slot-relay
 systemctl restart slot-relay
 
-say "Opening TCP $PORT in this server's firewall"
+say "Opening TCP and UDP $PORT in this server's firewall"
 if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
     firewall-cmd -q --permanent --add-port="$PORT/tcp"
+    firewall-cmd -q --permanent --add-port="$PORT/udp"
     firewall-cmd -q --reload
     echo "firewalld: opened"
 elif command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
     ufw allow "$PORT/tcp" >/dev/null
+    ufw allow "$PORT/udp" >/dev/null
     echo "ufw: opened"
 elif command -v iptables >/dev/null && iptables -S INPUT 2>/dev/null | grep -q -- "-j REJECT"; then
     # Oracle's Ubuntu images end INPUT with a REJECT rule: accept before it.
     iptables -C INPUT -p tcp --dport "$PORT" -j ACCEPT 2>/dev/null \
         || iptables -I INPUT 1 -p tcp --dport "$PORT" -j ACCEPT
+    iptables -C INPUT -p udp --dport "$PORT" -j ACCEPT 2>/dev/null \
+        || iptables -I INPUT 1 -p udp --dport "$PORT" -j ACCEPT
     if command -v netfilter-persistent >/dev/null; then netfilter-persistent save >/dev/null 2>&1 || true
     elif [ -d /etc/iptables ]; then iptables-save > /etc/iptables/rules.v4; fi
     echo "iptables: opened"
