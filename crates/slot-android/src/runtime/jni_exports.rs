@@ -72,7 +72,7 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSurfaceCreated(
             let state = LIBRARY.lock().unwrap_or_else(|err| err.into_inner());
             (state.version, state.entries.clone())
         };
-        match Engine::new(version, snapshot.as_deref()) {
+        match Engine::new(version, snapshot.as_deref().map(|v| v.as_slice())) {
             Ok(engine) => {
                 *holder.borrow_mut() = Some(engine);
                 LIBRARY_UPDATE_SAFE.store(true, Ordering::Release);
@@ -341,7 +341,7 @@ fn draw_frame(
                     && (engine.has_library || engine.shelves.iter().any(|s| !s.carts.is_empty()))) => {
                 let (tx, rx) = std::sync::mpsc::channel();
                 match std::thread::Builder::new().name("slot-library".into())
-                    .spawn(move || { let _ = tx.send(Engine::prepare_library(snapshot.as_deref())); }) {
+                    .spawn(move || { let _ = tx.send(Engine::prepare_library(snapshot.as_deref().map(|v| v.as_slice()))); }) {
                     Ok(_) => *LIBRARY_JOB.lock().unwrap_or_else(|e| e.into_inner()) = Some(LibraryJob { version, refresh, rx }),
                     // No worker: the whole library built again next frame.
                     Err(_) => RELOAD_ALL.store(true, Ordering::Release),
@@ -376,8 +376,8 @@ fn draw_frame(
                 // An empty list on the cold start's placeholder: nothing to
                 // show, so nothing to rebuild (5 s: 2.4.1-beta16 log).
                 .is_some_and(|engine| (engine.has_library || engine.shelves.iter().any(|s| !s.carts.is_empty())
-                        || snapshot.as_deref().is_some_and(|games| games.is_empty()))
-                    && engine.update_library(version, snapshot.as_deref()));
+                        || snapshot.as_deref().map(|v| v.as_slice()).is_some_and(|games| games.is_empty()))
+                    && engine.update_library(version, snapshot.as_deref().map(|v| v.as_slice())));
             // Labels came in: each face on hand drawn again over the old one.
             if in_place && refresh == 2 {
                 if let Some(engine) = holder.borrow_mut().as_mut() { engine.redraw_faces(); }
@@ -396,7 +396,7 @@ fn draw_frame(
                 // Destruct old GL resources on the GL thread before recreating them.
                 let size = holder.borrow().as_ref().map(|engine| engine.size).unwrap_or_else(panel_size);
                 *holder.borrow_mut() = None;
-                match Engine::new(version, snapshot.as_deref()) {
+                match Engine::new(version, snapshot.as_deref().map(|v| v.as_slice())) {
                     Ok(mut engine) => {
                         engine.size = size;
                         if let Some(page) = library_page { page.restore(&mut engine); }

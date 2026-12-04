@@ -961,7 +961,7 @@ mod render {
         let _surface = slot_gfx::TestEgl::new();
         menu_style::set_palette(None);
         menu_style::set_oled(false);
-        crate::library::LIBRARY.lock().unwrap().entries = Some(entries.clone());
+        crate::library::LIBRARY.lock().unwrap().entries = Some(std::sync::Arc::new(entries.clone()));
         let mut engine = Engine::new(1, Some(&entries)).unwrap();
         engine.settings.show_titles = true;
         engine.settings.wallpaper = crate::settings::WallpaperPick::Default;
