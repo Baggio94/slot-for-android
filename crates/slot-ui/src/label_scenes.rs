@@ -267,11 +267,12 @@ pub struct Marker {
 const MARKER_CAP_GAP: f32 = 8.0;
 const MARKER_CAP_TILT: f32 = 6.0;
 const MARKER_PAD: f32 = 6.0;
-/// At rest, at most this many times the cart's height (Siham 2026-12-04:
-/// it was smaller than the cart); lifted to write, this many times the
-/// cart's longer side (the original's MARKER_CARTS), within the screen.
-const MARKER_REST_CARTS: f32 = 1.5;
-const MARKER_CARTS: f32 = 2.5;
+/// At rest, at most this many times the cart's height; lifted to write, a
+/// little taller, as nearer the eye (Siham 2026-12-04: at 1.5 and with
+/// the original's 2.5 carts it went off the top of the screen; our Cart
+/// Studio's cart is much bigger than the original's).
+const MARKER_REST_CARTS: f32 = 1.1;
+const MARKER_LIFT: f32 = 1.2;
 
 impl Marker {
     /// Standing upright in the gap from `left` to `right` (beside the cart),
@@ -284,11 +285,11 @@ impl Marker {
         let [cap_top, cap_end] = crate::hand::MARKER_CAP;
         let cap_len = cap_end - cap_top;
         let reach = (units + MARKER_CAP_GAP + cap_len) / units;
-        let [_, _, w, h] = stage.cart;
+        let h = stage.cart[3];
         let (top, bottom) = (top + MARKER_PAD, bottom - MARKER_PAD);
         let len = ((bottom - top) / reach).min((right - left - 2.0 * MARKER_PAD).max(0.0) / thin)
             .min(h * MARKER_REST_CARTS).max(1.0);
-        let full = (w.max(h) * MARKER_CARTS).min(stage.screen.1 * 0.75).max(len);
+        let full = len * MARKER_LIFT;
         let centre = [(left + right) / 2.0, (top + bottom) / 2.0];
         let unit = len / units;
         let along = |deg: f32, d: f32, from: [f32; 2]| {
