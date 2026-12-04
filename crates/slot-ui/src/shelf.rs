@@ -1356,16 +1356,6 @@ impl Shelf {
     }
 }
 
-/// Where a cart's label sits on its face, as parts of it (left, top,
-/// width, height in 0..1): a label peeled off or put on (beta20).
-pub fn label_uv(cart: &Cart) -> [f32; 4] {
-    let (lx, ly, lw, lh) = label_rect(cart);
-    let k = shelf_grow(body_of(cart));
-    let (cw, ch) = shelf_box_for(cart);
-    let (cw, ch) = (cw.max(1.0), ch.max(1.0));
-    [lx as f32 * k / cw, ly as f32 * k / ch, lw as f32 * k / cw, lh as f32 * k / ch]
-}
-
 /// A cart's short move in place (beta19), in slot. original's manner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CartFx {

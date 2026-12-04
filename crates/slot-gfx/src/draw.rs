@@ -39,18 +39,6 @@ pub enum Draw {
         alpha: f32,
         turn: f32,
     },
-    /// A part of a texture (`uv`: left, top, width, height in 0..1 of it),
-    /// turned about its centre: a label peeled off its cart (beta20).
-    Part {
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        tex: TexId,
-        alpha: f32,
-        turn: f32,
-        uv: [f32; 4],
-    },
     Game,
     Shot {
         tex: TexId,
@@ -106,7 +94,6 @@ pub struct Sprites {
     u_rect: gl::types::GLint,
     u_colour: gl::types::GLint,
     u_turn: gl::types::GLint,
-    u_uv: gl::types::GLint,
     u_map: gl::types::GLint,
     u_paper: gl::types::GLint,
     u_ink: gl::types::GLint,
@@ -179,7 +166,7 @@ impl Sprites {
             gl::RGBA,
             Some(&[255u8; 4]),
         );
-        let (u_rect, u_colour, u_turn, u_map, u_paper, u_ink, u_span, u_uv);
+        let (u_rect, u_colour, u_turn, u_map, u_paper, u_ink, u_span);
         unsafe {
             gl::UseProgram(prog);
             gl::Uniform1i(crate::gl::uniform_location(prog, "u_tex"), 0);
@@ -195,8 +182,6 @@ impl Sprites {
             u_paper = crate::gl::uniform_location(prog, "u_paper");
             u_ink = crate::gl::uniform_location(prog, "u_ink");
             u_span = crate::gl::uniform_location(prog, "u_span");
-            u_uv = crate::gl::uniform_location(prog, "u_uv");
-            gl::Uniform4f(u_uv, 0.0, 0.0, 1.0, 1.0);
             gl::Uniform1f(u_map, 0.0);
             gl::Uniform4f(u_span, SPAN_ALL[0], SPAN_ALL[1], SPAN_ALL[2], SPAN_ALL[3]);
         }
@@ -213,7 +198,6 @@ impl Sprites {
             u_rect,
             u_colour,
             u_turn,
-            u_uv,
             u_map,
             u_paper,
             u_ink,
@@ -318,15 +302,7 @@ impl Sprites {
         }
         self.set_span(self.span.get());
         let mut mapped = false;
-        // Whole textures unless a part is drawn; set back after one.
-        let mut parted = false;
         for item in items {
-            let part = match *item { Draw::Part { uv, .. } => Some(uv), _ => None };
-            if part.is_some() || parted {
-                let [u, v, du, dv] = part.unwrap_or([0.0, 0.0, 1.0, 1.0]);
-                unsafe { gl::Uniform4f(self.u_uv, u, v, du, dv) };
-                parted = part.is_some();
-            }
             let (x, y, w, h, tex, colour, turn) = match *item {
                 Draw::Ink(map) => {
                     self.ink.set(map);
@@ -373,17 +349,13 @@ impl Sprites {
                     Some(t) => (x, y, w, h, *t, [1.0, 1.0, 1.0, alpha], turn),
                     None => continue,
                 },
-                Draw::Part { x, y, w, h, tex, alpha, turn, .. } => match self.textures.get(tex.0) {
-                    Some(t) => (x, y, w, h, *t, [1.0, 1.0, 1.0, alpha], turn),
-                    None => continue,
-                },
                 Draw::Game | Draw::Shot { .. } => continue,
             };
             // Recolour text and normal sprites, but never a cast shadow.
             // In particular a light paper value must not turn its black
             // coverage white during the missing-card and Cart Studio fades.
             let map = self.ink.get().is_some() && match *item {
-                Draw::Tex { tex, .. } | Draw::Turned { tex, .. } | Draw::Part { tex, .. } =>
+                Draw::Tex { tex, .. } | Draw::Turned { tex, .. } =>
                     !self.shadow_textures.get(tex.0).copied().unwrap_or(false),
                 _ => false,
             };
@@ -406,9 +378,6 @@ impl Sprites {
         }
         if mapped {
             unsafe { gl::Uniform1f(self.u_map, 0.0) };
-        }
-        if parted {
-            unsafe { gl::Uniform4f(self.u_uv, 0.0, 0.0, 1.0, 1.0) };
         }
         if self.span.get().is_some() {
             self.set_span(None);

@@ -1776,11 +1776,6 @@ struct Engine {
     /// A game played from Recents: its new order waits for the cart's
     /// return to the shelf (beta20).
     recents_after_eject: bool,
-    /// A label put on a cart, playing (beta20), its spare texture, and the
-    /// carts whose labels just came down (their scene may play).
-    label_scene: Option<label_scene::LabelScene>,
-    label_scene_spare: Option<slot_gfx::TexId>,
-    label_arrivals: Vec<PathBuf>,
     /// The game a two-finger swipe just hid: a swipe up shows it again.
     last_swipe_hidden: Option<(String, Instant)>,
     /// Two fingers down on the middle cart: since when (it rises as with one).
@@ -2823,9 +2818,6 @@ impl Engine {
             ghosts: Default::default(),
             leaving: Vec::new(),
             recents_after_eject: false,
-            label_scene: None,
-            label_scene_spare: None,
-            label_arrivals: Vec::new(),
             last_swipe_hidden: None,
             two_finger_lift: None,
             edit_touch: None,
@@ -6359,12 +6351,6 @@ impl Engine {
     }
 
     fn reload_cart_label(&mut self, uri: &str) {
-        // A label downloaded: the cart in the middle shows it put on (beta20).
-        let rom = PathBuf::from(uri);
-        if !self.label_arrivals.contains(&rom) {
-            if self.label_arrivals.len() >= 32 { self.label_arrivals.remove(0); }
-            self.label_arrivals.push(rom);
-        }
         for (sid, shelf) in self.shelves.iter().enumerate() {
             for (index, cart) in shelf.carts.iter().enumerate() {
                 if cart.rom.to_string_lossy() == uri {
@@ -6457,13 +6443,10 @@ impl Engine {
             }
             if let Some(tex) = self.shelves[shelf_id].face(index) {
                 if let Some((kind, shadow)) = cast { self.shelves[shelf_id].set_render_shadow(index, kind, shadow); }
-                // A new label's face over the old one: put on as a scene on
-                // the cart in the middle when it was downloaded (beta20).
+                // A new label's face over the old one.
                 if let Some(at) = self.relabelled.iter().position(|k| *k == (shelf_id, index)) {
                     self.relabelled.swap_remove(at);
-                    if let Err(face) = self.start_label_scene(shelf_id, index, tex, face) {
-                        self.gpu.update_face(tex, &face);
-                    }
+                    self.gpu.update_face(tex, &face);
                 }
                 continue
             }
@@ -6479,7 +6462,7 @@ impl Engine {
                 let flying=self.studio_flight.filter(|f|f.from_library&&(f.flying()||f.opening)).map(|f|f.texture());
                 let leaving=&self.leaving;
                 let victim = self.texture_cache.iter().position(|(sid, index, tex)| {
-                    if flying==Some(*tex) || leaving.iter().any(|(t,..)|t==tex) || self.label_scene_holds(*tex){return false;}
+                    if flying==Some(*tex) || leaving.iter().any(|(t,..)|t==tex){return false;}
                     self.shelves.get(*sid).is_none_or(|shelf|
                         shelf.carts.is_empty()
                             || (cyclic_distance(shelf.index, *index, shelf.carts.len()) > 1
@@ -11021,7 +11004,6 @@ impl Engine {
         self.tick_menu_repeat();
         self.tick_collection_picker();
         self.leaving.retain(|(_, _, at, ..)| at.elapsed().as_secs_f32() < 0.3);
-        self.tick_label_scene();
         // Shelves' edit mode on or off: hidden systems' carts come or go.
         let want = self.shelves_grid.edit.is_some();
         if SHOW_HIDDEN_SYSTEMS.swap(want, Ordering::AcqRel) != want && !self.organization.hidden_systems.is_empty() {
@@ -12132,7 +12114,6 @@ impl Engine {
         let mut trigger_draws = Vec::new();
         self.draw_triggers(&mut trigger_draws);
         self.draw_leaving(&mut trigger_draws);
-        self.draw_label_scene(&mut trigger_draws);
         // The shelf's own wallpaper, else General's, read before the shelf
         // is borrowed for drawing.
         let wallpaper_none = self.wallpaper_none();
@@ -12542,7 +12523,7 @@ impl Engine {
             && self.menu_opened.elapsed() >= Duration::from_millis(1200)
             && !self.shelves[self.active].is_scrolling()
             // A cart moving in place or leaving (beta19) plays smoothly.
-            && !self.shelves[self.active].playing() && self.leaving.is_empty() && self.label_scene.is_none()
+            && !self.shelves[self.active].playing() && self.leaving.is_empty()
             // The delete hold and the eject animate with no key held down
             // anew: dozing there made them stutter (Siham 2026-11-10).
             && self.triggers.hold.is_none() && self.triggers.ejecting.is_none()
@@ -12568,8 +12549,6 @@ fn ghost(draw: Draw) -> Option<Draw> {
             Some(Draw::Tex { x, y, w, h, tex, alpha: alpha * GHOST }),
         Draw::Turned { x, y, w, h, tex, alpha, turn } =>
             Some(Draw::Turned { x, y, w, h, tex, alpha: alpha * GHOST, turn }),
-        Draw::Part { x, y, w, h, tex, alpha, turn, uv } =>
-            Some(Draw::Part { x, y, w, h, tex, alpha: alpha * GHOST, turn, uv }),
         Draw::Game | Draw::Shot { .. } | Draw::Ink(_) | Draw::Span(_) => None,
     }
 }
@@ -13000,7 +12979,7 @@ fn shift_down(draws: &mut [Draw], dy: f32) {
     if dy == 0.0 { return; }
     for draw in draws {
         match draw {
-            Draw::Rect { y, .. } | Draw::Tex { y, .. } | Draw::Turned { y, .. } | Draw::Part { y, .. } => *y += dy,
+            Draw::Rect { y, .. } | Draw::Tex { y, .. } | Draw::Turned { y, .. } => *y += dy,
             Draw::Game | Draw::Shot { .. } | Draw::Ink(_) | Draw::Span(_) => {}
         }
     }
@@ -13224,7 +13203,6 @@ mod carousel_delete;
 mod touch;
 mod pokedaisy_hud;
 mod shelves_grid;
-mod label_scene;
 mod collection_picker;
 mod collection_session;
 mod organizer_ui;
