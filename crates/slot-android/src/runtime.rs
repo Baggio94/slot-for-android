@@ -4302,13 +4302,16 @@ impl Engine {
             mode: self.link_mode,
             trusted_dir: storage.join("TrustedLinkDevices"),
             home_bios: match kind {
-                Core::FbNeo => vec![storage.join("BIOS/neogeo.zip"), storage.join("BIOS/aes.zip")],
+                Core::FbNeo | Core::Geolith => vec![storage.join("BIOS/neogeo.zip"), storage.join("BIOS/aes.zip")],
                 _ => Vec::new(),
             },
             home_options: {
                 let extras = crate::settings::CoreExtras::current();
                 match kind {
                     Core::FbNeo => format!("neogeo bios={} region={}",
+                        extras.neogeo_bios, extras.neogeo_region),
+                    // Geolith: another core, never the same as FinalBurn Neo's.
+                    Core::Geolith => format!("geolith bios={} region={}",
                         extras.neogeo_bios, extras.neogeo_region),
                     Core::BeetlePceFast | Core::BeetlePce => format!("pce six={}", extras.pce_six_buttons),
                     _ => String::new(),
