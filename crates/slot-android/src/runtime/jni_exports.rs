@@ -342,7 +342,15 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeDrawFrame(
                 inserting: engine.inserted && engine.game.is_none(),
                 ejecting: engine.exiting_screen || (!engine.inserted && engine.progress > 0.0),
             };
-            crate::frame_watch::frame(frame_at.elapsed(), moment);
+            let took = frame_at.elapsed();
+            // Which page a slow menu frame showed: named only then, never
+            // each frame (beta21.2).
+            if moment.menu && took > std::time::Duration::from_millis(17) {
+                let name = format!("{:?}", engine.overlay);
+                let end = name.find(|c: char| c == ' ' || c == '{' || c == '(').unwrap_or(name.len());
+                crate::frame_watch::page(name[..end].to_owned());
+            }
+            crate::frame_watch::frame(took, moment);
             let now = uptime_ms();
             let since = FIRST_FRAME_SINCE.swap(0, Ordering::AcqRel);
             if since != 0 {
