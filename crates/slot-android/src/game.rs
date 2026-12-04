@@ -457,6 +457,9 @@ pub struct GameSession {
     sun_auto_minutes: Option<u32>,
     palette_live: bool,
     core_kind: Core,
+    /// bsnes's own Run-Ahead frames (its `bsnes_run_ahead_frames`), the one
+    /// it runs inside the core: slot.'s Run-Ahead cannot rewind bsnes.
+    core_runahead: u8,
     /// SNES / Mega Drive: every face button goes to the core as is.
     full_pad: bool,
     /// A WonderSwan game held upright: its Controls are "wsv"'s.
@@ -1063,7 +1066,11 @@ impl GameSession {
                     core.set_option(&format!("{key}_overscan_v_bottom"), lines);
                 }
             }
-            Core::Snes9x | Core::Bsnes => {}
+            Core::Snes9x => {}
+            // States made before 3.2.3 ran the DSP chips at low level (the
+            // core's own fallback): keep it, so they still load. RetroArch's
+            // default (HLE) is lighter but not state-compatible.
+            Core::Bsnes => core.set_option("bsnes_coprocessor_prefer_hle", "OFF"),
             Core::GenesisPlusGx => {
                 // Sega CD and the lock-on adapters are not carts slot. shows.
                 core.set_option("genesis_plus_gx_lock_on", "disabled");
@@ -1145,7 +1152,12 @@ impl GameSession {
             Core::BeetlePce => {
                 core.set_option("pce_initial_scanline", "11");
                 core.set_option("pce_last_scanline", "234");
+                // Its picture as before declared defaults were answered:
+                // no side overscan (the core's own fallback; "auto" would
+                // change the frame's width under the PC Engine overlays).
+                core.set_option("pce_h_overscan", "disabled");
             }
+
             Core::PokeMini => {
                 let scale = crate::video_mode::pokemini_scale(crate::runtime::panel_size());
                 core.set_option("pokemini_video_scale", &format!("{scale}x"));
@@ -1569,7 +1581,7 @@ impl GameSession {
             save, rtc, manual_export_prefix, state, retroarch_export,
             gambatte_legacy_export, ring,
             rewind: RewindThread::spawn(REWIND_BYTES), rewind_frames: 0,
-            frame_count: 0, palette_live, core_kind: which,
+            frame_count: 0, palette_live, core_kind: which, core_runahead: 0,
             full_pad: matches!(platform, Platform::Snes | Platform::Md | Platform::Ws | Platform::NeoGeo),
             upright: which == Core::BeetleCygne && ws_upright(rom),
             square_listed: crate::square_games::listed(platform, rom),
@@ -2195,6 +2207,19 @@ impl GameSession {
         if !self.runahead_rollback_failed { return false; }
         if self.runahead_discard_confirm { true }
         else { self.runahead_discard_confirm = true; false }
+    }
+
+    /// bsnes: slot.'s Run-Ahead setting given to the core's own Run-Ahead,
+    /// never while two play together. Called once a frame; the core reads
+    /// it at its next frame.
+    pub fn drive_core_runahead(&mut self, frames: u8) {
+        if self.core_kind != Core::Bsnes { return; }
+        let frames = if self.in_multiplayer() || self.link.is_some() { 0 } else { frames.min(4) };
+        if frames == self.core_runahead { return; }
+        self.core_runahead = frames;
+        let value = if frames == 0 { "OFF".to_owned() } else { frames.to_string() };
+        self.core.set_option("bsnes_run_ahead_frames", &value);
+        log_launch_timing(&format!("bsnes Run-Ahead (in the core): {value}"));
     }
 
     pub fn runahead_supported(&self) -> bool {

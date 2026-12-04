@@ -74,6 +74,13 @@ struct Host {
     declared: std::collections::HashMap<String, Vec<String>>,
     /// Each declared option's description, as the core named it.
     declared_desc: std::collections::HashMap<String, String>,
+    /// An option slot. never set is answered with the default the core
+    /// declared (its list's first value), as RetroArch does. Off for the
+    /// cores whose own fallbacks Siham kept (FCEUmm, Nestopia, gpSP,
+    /// PicoDrive: 2026-11-11 bench, only their volume or rate would change).
+    answer_defaults: bool,
+    /// The defaults handed out, kept alive for the pointers the core holds.
+    answered: std::collections::HashMap<String, std::ffi::CString>,
     /// PokeDaisy's own commands and slot.'s to it, answered for it alone.
     pd: PdHost,
     /// The core ended the game (SHUTDOWN).
@@ -342,15 +349,13 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
             let Ok(key) = std::ffi::CStr::from_ptr(var.key).to_str() else {
                 return false;
             };
-            with_host(|h| match h.options.get(key) {
-                Some(value) => {
-                    var.value = value.as_ptr();
-                    true
-                }
-                None => {
-                    var.value = ptr::null();
-                    false
-                }
+            with_host(|h| {
+                let value = match h.options.get(key) {
+                    Some(value) => Some(value.as_ptr()),
+                    None => h.declared_default(key),
+                };
+                var.value = value.unwrap_or(ptr::null());
+                value.is_some()
             })
             .unwrap_or(false)
         }
@@ -405,7 +410,7 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
                 list.insert(key.to_string(), values);
                 p = p.add(1);
             }
-            with_host(|h| { h.declared = list; h.declared_desc = descs; }).is_some()
+            with_host(|h| { h.declared = list; h.declared_desc = descs; h.answered.clear(); }).is_some()
         }
         GET_RUMBLE_INTERFACE => {
             if data.is_null() {
@@ -448,6 +453,28 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
             .is_some()
         }
         _ => false,
+    }
+}
+
+/// Whether the core at `library` is answered its declared defaults for the
+/// options slot. leaves unset (see `Host::answer_defaults`).
+fn answers_declared_defaults(library: Option<&str>) -> bool {
+    !matches!(library, Some("libfceumm_libretro.so" | "libnestopia_libretro.so"
+        | "libgpsp_libretro.so" | "libpicodrive_libretro.so"))
+}
+
+impl Host {
+    /// The default the core declared for `key`, as a pointer that stays
+    /// valid while the core is loaded.
+    fn declared_default(&mut self, key: &str) -> Option<*const c_char> {
+        if !self.answer_defaults { return None; }
+        if let Some(value) = self.answered.get(key) { return Some(value.as_ptr()); }
+        let first = self.declared.get(key)?.first()?;
+        let value = CString::new(first.as_str()).ok()?;
+        let at = value.as_ptr();
+        // The CString's bytes live on the heap: moving it into the map keeps `at`.
+        self.answered.insert(key.to_owned(), value);
+        Some(at)
     }
 }
 
@@ -968,6 +995,7 @@ impl LibretroCore {
         let is_gpsp = name == Some("libgpsp_libretro.so");
         let is_mgba = name == Some("libmgba_libretro.so");
         let is_pokedaisy = name == Some("libpokedaisy_libretro.so");
+        let answer_defaults = answers_declared_defaults(name);
         // mGBA sizes its audio ring after a ROM is loaded. Resolve its
         // private exports now, but allocate only after core.load_game().
         let mgba_audio_exports = if is_mgba {
@@ -1051,6 +1079,8 @@ impl LibretroCore {
             options_dirty: false,
             declared: std::collections::HashMap::new(),
             declared_desc: std::collections::HashMap::new(),
+            answer_defaults,
+            answered: std::collections::HashMap::new(),
             pd: PdHost { enabled: is_pokedaisy, ..PdHost::default() },
         });
         unsafe {
@@ -1871,6 +1901,8 @@ mod tests {
             options_dirty,
             declared: HashMap::new(),
             declared_desc: HashMap::new(),
+            answer_defaults: true,
+            answered: HashMap::new(),
             pd: PdHost::default(),
         })
     }
@@ -2239,6 +2271,49 @@ mod tests {
         let ok = unsafe { environment(GET_VARIABLE, &mut var as *mut Variable as *mut c_void) };
 
         assert!(!ok);
+        assert!(var.value.is_null());
+    }
+
+    #[test]
+    fn an_option_never_set_is_answered_with_its_declared_default() {
+        let mut host = host_with(HashMap::new(), false);
+        host.declared.insert("bsnes_blur_emulation".into(), vec!["OFF".into(), "ON".into()]);
+        let _active = Active::bind(&mut host);
+        let key = CString::new("bsnes_blur_emulation").unwrap();
+        let mut var = Variable { key: key.as_ptr(), value: ptr::null() };
+        let ok = unsafe { environment(GET_VARIABLE, &mut var as *mut Variable as *mut c_void) };
+        assert!(ok);
+        assert_eq!(unsafe { std::ffi::CStr::from_ptr(var.value) }.to_str().unwrap(), "OFF");
+    }
+
+    #[test]
+    fn an_option_set_by_slot_wins_over_the_declared_default() {
+        let mut options = HashMap::new();
+        options.insert("bsnes_blur_emulation".to_string(), CString::new("ON").unwrap());
+        let mut host = host_with(options, false);
+        host.declared.insert("bsnes_blur_emulation".into(), vec!["OFF".into(), "ON".into()]);
+        let _active = Active::bind(&mut host);
+        let key = CString::new("bsnes_blur_emulation").unwrap();
+        let mut var = Variable { key: key.as_ptr(), value: ptr::null() };
+        assert!(unsafe { environment(GET_VARIABLE, &mut var as *mut Variable as *mut c_void) });
+        assert_eq!(unsafe { std::ffi::CStr::from_ptr(var.value) }.to_str().unwrap(), "ON");
+    }
+
+    #[test]
+    fn the_cores_kept_on_their_own_fallbacks_are_not_answered_defaults() {
+        for kept in ["libfceumm_libretro.so", "libnestopia_libretro.so", "libgpsp_libretro.so", "libpicodrive_libretro.so"] {
+            assert!(!answers_declared_defaults(Some(kept)), "{kept}");
+        }
+        for answered in ["libbsnes_libretro.so", "libmednafen_pce_libretro.so", "libmgba_libretro.so"] {
+            assert!(answers_declared_defaults(Some(answered)), "{answered}");
+        }
+        let mut host = host_with(HashMap::new(), false);
+        host.answer_defaults = false;
+        host.declared.insert("fceumm_sndvolume".into(), vec!["7".into(), "10".into()]);
+        let _active = Active::bind(&mut host);
+        let key = CString::new("fceumm_sndvolume").unwrap();
+        let mut var = Variable { key: key.as_ptr(), value: ptr::null() };
+        assert!(!unsafe { environment(GET_VARIABLE, &mut var as *mut Variable as *mut c_void) });
         assert!(var.value.is_null());
     }
 

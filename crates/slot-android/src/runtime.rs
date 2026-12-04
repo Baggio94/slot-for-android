@@ -11968,6 +11968,8 @@ impl Engine {
                 // home games carry their bounded debt to the next callback.
                 if ra_display_clocked || ff_max { self.game_accum = 0.0; }
             }
+            session.drive_core_runahead(if self.rewind_held || self.ff_held || self.ff_latched { 0 }
+                else { profile.run_ahead_frames });
             if stepped > 0 && !self.rewind_held && !self.ff_held && !self.ff_latched
                 && profile.run_ahead_frames > 0 && !preemptive {
                 // The normal frames and their audio are already consumed.
