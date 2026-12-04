@@ -24,6 +24,27 @@ pub(crate) fn enqueue_pcm_bounded(
     dropped
 }
 
+/// Multiplayer, while the other console's input is late (3.2.3): how many
+/// waiting frames the last frame's sound is played again, fading out, so a
+/// wait is a short fade instead of a click.
+pub(crate) const WAIT_FILL_FRAMES: u32 = 6;
+
+/// The sound to play for the `nth` (1-based) waiting frame: the last
+/// frame's interleaved stereo `tail`, its gain going down linearly over
+/// the waits. Empty past WAIT_FILL_FRAMES.
+pub(crate) fn wait_fill(tail: &[i16], nth: u32, out: &mut Vec<i16>) {
+    out.clear();
+    if nth == 0 || nth > WAIT_FILL_FRAMES || tail.len() < 2 { return; }
+    let steps = WAIT_FILL_FRAMES as f32 + 1.0;
+    let (from, to) = (1.0 - (nth - 1) as f32 / steps, 1.0 - nth as f32 / steps);
+    let frames = tail.len() / 2;
+    for (i, pair) in tail.chunks_exact(2).enumerate() {
+        let gain = from + (to - from) * i as f32 / frames as f32;
+        out.push((f32::from(pair[0]) * gain) as i16);
+        out.push((f32::from(pair[1]) * gain) as i16);
+    }
+}
+
 pub(crate) fn drain_pcm_into(audio: &mut VecDeque<i16>, destination: &mut [i16]) -> usize {
     let count = audio.len().min(destination.len()).min(PCM_READ_MAX_SHORTS);
     for (position, sample) in audio.drain(..count).enumerate() {
@@ -34,6 +55,24 @@ pub(crate) fn drain_pcm_into(audio: &mut VecDeque<i16>, destination: &mut [i16])
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_wait_fades_the_last_sound_out_and_stops() {
+        let tail = vec![1000i16; 200];
+        let mut out = Vec::new();
+        super::wait_fill(&tail, 1, &mut out);
+        assert_eq!(out.len(), 200);
+        assert_eq!(out[0], 1000, "starts where the sound was");
+        let mut last = out[198];
+        for nth in 2..=super::WAIT_FILL_FRAMES {
+            super::wait_fill(&tail, nth, &mut out);
+            assert!(out[0] <= last + 1 && out[198] < out[0], "keeps going down");
+            last = out[198];
+        }
+        assert!(last < 200, "nearly silent at the end");
+        super::wait_fill(&tail, super::WAIT_FILL_FRAMES + 1, &mut out);
+        assert!(out.is_empty(), "then nothing: Android's own silence");
+    }
+
     use super::*;
 
     #[test]

@@ -1958,6 +1958,10 @@ struct Engine {
     ra_resampler: crate::ra_sync::Resampler,
     ra_resampled: Vec<i16>,
     home_pcm_resampler: crate::ra_sync::Resampler,
+    /// Multiplayer: the last frame's sound and the waits since, for the
+    /// fade played while the other console is late.
+    link_audio_tail: Vec<i16>,
+    link_waits: u32,
     home_pcm_active: bool,
     ra_adjust: f64,
     /// RETROARCH mode's automatic Frame Delay; `frame_delay_used_ns` is the
@@ -2961,6 +2965,8 @@ impl Engine {
             ra_resampler: crate::ra_sync::Resampler::default(),
             ra_resampled: Vec::with_capacity(4096),
             home_pcm_resampler: crate::ra_sync::Resampler::default(),
+            link_audio_tail: Vec::new(),
+            link_waits: 0,
             home_pcm_active: false,
             ra_adjust: 1.0,
             frame_delay: crate::ra_sync::FrameDelay::default(),
@@ -11901,8 +11907,29 @@ impl Engine {
                         if let Some(fault) = session.link_fault() {
                             // Release the session borrow after its last frame, then recover.
                             peer_fault = Some(fault);
+                        } else if session.linked() && !fast {
+                            // The other console is late: rather than let the
+                            // sound run dry (a click), the last frame's sound
+                            // fades out, only when the queue is nearly empty.
+                            self.link_waits += 1;
+                            let mut audio = AUDIO.lock().unwrap_or_else(|e| e.into_inner());
+                            if audio.len() < self.link_audio_tail.len() {
+                                let mut fill = Vec::with_capacity(self.link_audio_tail.len());
+                                crate::audio_pcm::wait_fill(&self.link_audio_tail, self.link_waits, &mut fill);
+                                if !fill.is_empty() {
+                                    crate::audio_pcm::enqueue_pcm_bounded(&mut audio, &fill, 96_000);
+                                    drop(audio);
+                                    on_pcm_ready();
+                                }
+                            }
                         }
                         break;
+                    }
+                    if self.link_waits > 0 {
+                        crate::game::log_launch_timing(&format!(
+                            "Link wait: {} frames, sound faded over {}", self.link_waits,
+                            self.link_waits.min(crate::audio_pcm::WAIT_FILL_FRAMES)));
+                        self.link_waits = 0;
                     }
                     // This frame read every pending press: apply held releases.
                     self.unseen_presses = 0;
@@ -11945,6 +11972,10 @@ impl Engine {
                                 crate::ra_sync::fifo_limit_shorts(
                                     AUDIO_OUT_CAPACITY_FRAMES.load(Ordering::Acquire).max(0) as usize)
                             } else { 96_000 };
+                            if session.linked() {
+                                self.link_audio_tail.clear();
+                                self.link_audio_tail.extend_from_slice(pcm);
+                            }
                             let dropped = crate::audio_pcm::enqueue_pcm_bounded(
                                 &mut audio, pcm, limit);
                             if dropped > 0 {
