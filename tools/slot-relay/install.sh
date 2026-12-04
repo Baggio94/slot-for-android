@@ -114,13 +114,14 @@ cat <<EOF
 
 Done. slot-relay is running and starts with the server.
   Public address : $ip
-  Port           : $PORT (TCP)
+  Port           : $PORT (TCP, and UDP for the fast lane)
   Logs           : journalctl -u slot-relay -f
 
 Still to do:
-  1. Cloud VM: open TCP $PORT for 0.0.0.0/0 in the provider's network rules
-     (Oracle: Networking > Virtual cloud networks > your VCN > Security
-     Lists > Default > Add Ingress Rule, Destination port $PORT).
+  1. Cloud VM: open TCP $PORT and UDP $PORT for 0.0.0.0/0 in the provider's
+     network rules (Oracle: Networking > Virtual cloud networks > your VCN >
+     Security Lists > Default > Add Ingress Rules, Destination port $PORT,
+     one rule per protocol).
   2. GitHub: set the Actions variable SLOT_RELAY_ADDR to $ip
      and re-run the APK build.
 EOF
