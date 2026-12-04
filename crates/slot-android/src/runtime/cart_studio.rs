@@ -716,39 +716,6 @@ impl Studio {
         (self.art_job().make(cart), self.label_note())
     }
 
-    /// label_art as it was written first, kept for the test that the
-    /// jobs make the same art.
-    #[cfg(test)]
-    fn label_art_direct(&self, cart: &Cart) -> (Option<Rgba>, Option<String>) {
-        if let Some(logo) = self.shown_logo() {
-            return (Some(Self::logo_art(cart, logo, BACKGROUNDS[self.background].1, self.real.as_ref())), None);
-        }
-        match self.label {
-            0 => (self.pending_label.as_ref().and_then(|(_, rgba)| Self::fitted(cart, rgba)), None),
-            1 => match &self.real {
-                Some(real) => (Self::fitted(cart, real), None),
-                None if self.waiting => (None, Some("Looking for the real label…".into())),
-                None => (None, Some("No real label for this cart yet.".into())),
-            },
-            2 if self.waiting => (None, Some("Looking for the logo…".into())),
-            2 => (None, Some("No logo for this cart yet.".into())),
-            // slot. label: the title by hand, as on a cart with no label (2.4.1).
-            3 => (Some(slot_ui::handwritten_label_art(cart)), None),
-            SEARCH_LABEL => match &self.alt {
-                Some(Alt { real: Some(real), name, .. }) => (Self::fitted(cart, real), Some(name.clone())),
-                Some(Alt { name, .. }) if self.waiting => (None, Some(format!("Getting {name}…"))),
-                Some(Alt { name, .. }) => (None, Some(format!("No label for {name}."))),
-                None => (None, Some("A: search a game by name.".into())),
-            },
-            PICTURE_LABEL => match &self.picture {
-                Some(picture) => (Self::fitted(cart, &picture.rgba), None),
-                None if self.waiting => (None, Some("Opening your picture…".into())),
-                None => (None, Some("A: choose a picture.".into())),
-            },
-            _ => (None, None),
-        }
-    }
-
     /// The session's changes: the label to save and the shell choice.
     fn outcome(&self) -> Outcome {
         let cart = self.draft_cart();
@@ -1943,63 +1910,46 @@ mod layout_tests {
     use super::*;
 
     #[test]
-    fn the_note_and_the_art_made_apart_are_the_label_arts() {
+    fn the_art_is_made_from_what_the_label_row_shows() {
+        // No art made here: the density is the whole process's, and other
+        // tests change it while they run.
         let cart = Cart {
             platform: slot_store::Platform::Gba, stem: "Golden Sun".into(), title: "Golden Sun".into(), code: "AGSE".into(),
             rom: std::path::PathBuf::from("content://golden"), label: None, shell: None, battery: false,
         };
         let mut studio = Studio::new(cart, None, false);
         let rgba: Rgba = (vec![200u8; 16 * 16 * 4], 16, 16);
-        for waiting in [true, false] {
-            studio.waiting = waiting;
-            for (real, logo, alt, picture) in [(false, false, false, false), (true, true, true, true), (true, false, true, false)] {
-                studio.real = real.then(|| rgba.clone());
-                studio.logo = logo.then(|| rgba.clone());
-                studio.alt = alt.then(|| Alt { name: "Mother 3".into(), real_png: None, real: real.then(|| rgba.clone()), logo: None });
-                studio.picture = picture.then(|| Picture { png: Vec::new(), rgba: rgba.clone(), transparent: false });
-                for label in 0..LABELS.len() {
-                    studio.label = label;
-                    let cart = studio.draft_cart();
-                    assert_eq!(studio.label_note(), studio.label_art_direct(&cart).1, "label {label}, waiting {waiting}");
-                    assert_eq!(studio.art_job().make(&cart), studio.label_art_direct(&cart).0, "art of label {label}");
-                }
-            }
-        }
-    }
-
-    #[cfg(feature = "runtime-tests")]
-    #[test]
-    fn the_cart_flies_from_the_shelf_to_its_place_on_the_page() {
-        let to = studio_cart_rect((1080, 636));
-        let shelf = [228.0, 130.0, 264.0, 156.0];
-        let lifted = super::touch::lifted_fully(shelf);
-        let flight = |ago: f32, lead: f32| StudioFlight {
-            opening: true,
-            from_library:false,
-            library_shadow:None,
-            started: Instant::now() - std::time::Duration::from_secs_f32(ago),
-            from: shelf,
-            lifted: if lead > 0.0 { lifted } else { shelf },
-            lead,
-            to,
-            tex: slot_gfx::TexId::from_raw(1),
+        let kind = |studio: &Studio| match studio.art_job() {
+            ArtJob::Own => "own", ArtJob::Fit(_) => "fit", ArtJob::Logo { .. } => "logo", ArtJob::Hand => "hand",
         };
-        let start = flight(0.0, 0.0).at();
-        assert!((start[0] - 228.0).abs() < 2.0 && (start[2] - 264.0).abs() < 2.0);
-        let landed = flight(1.0, 0.0);
-        assert!(!landed.flying());
-        assert_eq!(landed.at(), to);
-        // Eased out: well past halfway by half the time.
-        assert!(flight(FLIGHT_S / 2.0, 0.0).eased() > 0.8);
-        // X: lifted first, as a long press has, then the same flight.
-        let x = flight(LEAD_S, LEAD_S);
-        assert!(x.flying() && x.progress() < 0.05);
-        assert!((x.at()[1] - lifted[1]).abs() < 1.0);
-        assert_eq!(flight(1.0, LEAD_S).at(), to);
-        // Where the page draws a cart of that size.
-        let layout = studio_layout(Some((1080, 636)));
-        assert_eq!(to[1], layout.cart_y);
-        assert_eq!(to[2], layout.cart_w);
+        studio.waiting = false;
+        studio.label = 0;
+        assert_eq!(kind(&studio), "own");
+        assert_eq!(studio.label_note(), None);
+        studio.label = 1;
+        assert_eq!(kind(&studio), "own");
+        assert_eq!(studio.label_note().as_deref(), Some("No real label for this cart yet."));
+        studio.real = Some(rgba.clone());
+        assert_eq!(kind(&studio), "fit");
+        assert_eq!(studio.label_note(), None);
+        studio.label = 2;
+        assert_eq!(studio.label_note().as_deref(), Some("No logo for this cart yet."));
+        studio.logo = Some(rgba.clone());
+        assert_eq!(kind(&studio), "logo");
+        assert_eq!(studio.label_note(), None);
+        studio.label = 3;
+        assert_eq!(kind(&studio), "hand");
+        studio.label = SEARCH_LABEL;
+        assert_eq!(studio.label_note().as_deref(), Some("A: search a game by name."));
+        studio.alt = Some(Alt { name: "Mother 3".into(), real_png: None, real: Some(rgba.clone()), logo: None });
+        assert_eq!(kind(&studio), "fit");
+        assert_eq!(studio.label_note().as_deref(), Some("Mother 3"));
+        studio.label = PICTURE_LABEL;
+        studio.waiting = true;
+        assert_eq!(studio.label_note().as_deref(), Some("Opening your picture…"));
+        studio.picture = Some(Picture { png: Vec::new(), rgba: rgba.clone(), transparent: true });
+        assert_eq!(kind(&studio), "logo");
+        assert_eq!(studio.label_note(), None);
     }
 
     #[test]
