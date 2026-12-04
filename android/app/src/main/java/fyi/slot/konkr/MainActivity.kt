@@ -293,6 +293,10 @@ class MainActivity : Activity() {
     // RETROARCH pacing: panel refresh (mHz) and AudioTrack fill for rate control.
     external fun nativeSetDisplayRefresh(millihz: Int)
     external fun nativeSetAudioOutputDepth(queuedFrames: Int, capacityFrames: Int)
+
+    /** The whole low-latency track, as before 3.2.3 (adb testing switch). */
+    private fun legacyAudioBuffer(): Boolean =
+        getSharedPreferences("slot-audio", MODE_PRIVATE).getBoolean("legacy_buffer", false)
     external fun nativeAudioQueuedShorts(): Int
     external fun nativeSetMgbaLinkRecoveryEnabled(enabled: Boolean)
     external fun nativeDisplaySyncEnabled(): Boolean
@@ -1872,6 +1876,12 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Testing switch (adb): `--es slot_audio_buffer legacy` uses the whole
+        // low-latency track again, as before 3.2.3; `short` the 32 ms part.
+        intent?.getStringExtra("slot_audio_buffer")?.let { mode ->
+            getSharedPreferences("slot-audio", MODE_PRIVATE).edit()
+                .putBoolean("legacy_buffer", mode == "legacy").apply()
+        }
         getSystemService(InputManager::class.java)
             ?.registerInputDeviceListener(controllerListener, Handler(Looper.getMainLooper()))
         // A staged sign-out must finish before any native HTTP worker is started.
@@ -3563,6 +3573,8 @@ class MainActivity : Activity() {
             var playerLowLatency = false
             var playerHomeNetplay = false
             var preloadTargetFrames = 0
+            // 3.2.3: the part of a low-latency track used, grown on underruns.
+            var bufferTuner: AudioBufferTuner? = null
             // The Fast Forward speed the track's buffer was sized for.
             var playerSpeedRoom = 1000
             // Diagnostic only: how fast AudioTrack's own playback-head clock
@@ -3639,6 +3651,20 @@ class MainActivity : Activity() {
                         if (capacityFrames > 0 && capacityFrames != bufferBytes / 4) {
                             audioBufferBytes = capacityFrames * 4
                             nativeSetAudioOutputDepth(0, capacityFrames)
+                        }
+                        // Solo play at 1x: use only RetroArch's 32 ms of the
+                        // track, more if Android reports underruns. Home
+                        // netplay keeps its whole track (its own preload).
+                        bufferTuner = null
+                        if (lowLatency && !homeNetplay && capacityFrames > 0 && !legacyAudioBuffer()) {
+                            val tuner = AudioBufferTuner(wanted, minBytes / 4, capacityFrames)
+                            val got = player.setBufferSizeInFrames(tuner.frames)
+                            if (got > 0) {
+                                bufferTuner = tuner
+                                audioBufferBytes = got * 4
+                                nativeSetAudioOutputDepth(0, got)
+                                SlotLog.i(TAG, "Audio buffer: using $got of $capacityFrames frames")
+                            }
                         }
                         playerHomeNetplay = homeNetplay
                         val writableFrames = player.bufferSizeInFrames.takeIf { it > 0 }
@@ -3799,6 +3825,13 @@ class MainActivity : Activity() {
                         if (underflows > observedUnderruns) {
                             SlotLog.i(TAG, "AudioTrack underruns: +${underflows - observedUnderruns}" +
                                 " over 5s (total=$underflows, rate=$wanted Hz)")
+                        }
+                        bufferTuner?.afterUnderruns(underflows - observedUnderruns)?.let { frames ->
+                            val got = player.setBufferSizeInFrames(frames)
+                            if (got > 0) {
+                                audioBufferBytes = got * 4
+                                SlotLog.i(TAG, "Audio buffer: underruns, now $got frames")
+                            }
                         }
                         if (underflows > observedUnderruns) {
                             SlotLog.i(TAG, "Audio diagnostic: rate=$wanted, " +
