@@ -1142,11 +1142,15 @@ impl Engine {
     /// The buttons, faded while a message takes their place.
     fn draw_shelves_legend(&self, alpha: f32, out: &mut Vec<Draw>) {
         if !matches!(self.overlay, ShelfOverlay::Shelves { .. }) { return; }
+        let start = out.len();
         out.push(Draw::Ink(self.menu_ink()));
         let fade = alpha * self.menu_feedback_alpha();
         for (tex, w, x) in centred_hints(&self.shelves_grid.legend, LEGEND_GAP) {
             out.push(Draw::Tex { x, y: self.legend_y(), w: w as f32, h: HINT_H as f32, tex, alpha: fade });
         }
+        // Light and Original: keycaps as in Dark, words in the page's ink,
+        // as on every other page (this page returns before theme_hints).
+        self.theme_hints(start, out);
         out.push(Draw::Ink(None));
     }
 
