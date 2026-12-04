@@ -27,16 +27,69 @@ pub(super) enum Work {
 }
 
 /// What a worker makes ahead of a scene: the cart bare, and to write by
-/// hand, the writing's steps and the marker (barrel, cap) in its ink.
+/// hand, the writing and the marker (barrel, cap) in its ink.
 pub(super) struct Prep {
     pub(super) bare: slot_ui::CartFace,
-    pub(super) hand: Option<(slot_ui::HandReveal, Vec<u8>, Vec<u8>)>,
+    pub(super) hand: Option<(Ink, Vec<u8>, Vec<u8>)>,
+}
+
+/// The writing as it grows: its size (well texels) and, step by step, only
+/// what each step adds (beta21.1: a whole step uploaded each time cost the
+/// writing its smoothness, 43 to 48 frames a second on the KPA).
+pub(super) struct Ink {
+    w: u32,
+    h: u32,
+    patches: Vec<Patch>,
+    pens: Vec<[f32; 2]>,
+}
+
+/// A step's change: `w` x `h` texels at `x`, `y` (none: nothing new).
+struct Patch { x: u32, y: u32, w: u32, h: u32, rgba: Vec<u8> }
+
+impl Ink {
+    fn of(hand: slot_ui::HandReveal) -> Ink {
+        let (w, h) = (hand.w, hand.h);
+        let blank = vec![0u8; (w * h * 4) as usize];
+        let mut before: &[u8] = &blank;
+        let mut patches = Vec::with_capacity(hand.frames.len());
+        for (rgba, _) in &hand.frames {
+            patches.push(Self::patch(before, rgba, w, h));
+            if rgba.len() == blank.len() { before = rgba; }
+        }
+        let pens = hand.frames.iter().map(|(_, pen)| *pen).collect();
+        Ink { w, h, patches, pens }
+    }
+
+    /// Where `after` differs from `before`, cut out of `after`.
+    fn patch(before: &[u8], after: &[u8], w: u32, h: u32) -> Patch {
+        let none = Patch { x: 0, y: 0, w: 0, h: 0, rgba: Vec::new() };
+        if after.len() != (w * h * 4) as usize || before.len() != after.len() { return none; }
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+        for y in 0..h {
+            let row = (y * w * 4) as usize..((y + 1) * w * 4) as usize;
+            if before[row.clone()] == after[row.clone()] { continue; }
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                if before[i..i + 4] != after[i..i + 4] {
+                    x0 = x0.min(x); x1 = x1.max(x + 1); y0 = y0.min(y); y1 = y1.max(y + 1);
+                }
+            }
+        }
+        if x1 <= x0 || y1 <= y0 { return none; }
+        let (pw, ph) = (x1 - x0, y1 - y0);
+        let mut rgba = Vec::with_capacity((pw * ph * 4) as usize);
+        for y in y0..y1 {
+            let from = ((y * w + x0) * 4) as usize;
+            rgba.extend_from_slice(&after[from..from + (pw * 4) as usize]);
+        }
+        Patch { x: x0, y: y0, w: pw, h: ph, rgba }
+    }
 }
 
 pub(super) fn prep(cart: &slot_store::Cart, write: bool) -> Prep {
     let hand = write.then(|| slot_ui::hand_reveal(cart, label_scenes::HAND_FRAMES)).flatten().map(|hand| {
         let (body, cap) = (slot_ui::hand::marker_sprite(false, hand.ink), slot_ui::hand::marker_sprite(true, hand.ink));
-        (hand, body, cap)
+        (Ink::of(hand), body, cap)
     });
     Prep { bare: slot_ui::bare_face(cart), hand }
 }
@@ -49,12 +102,13 @@ pub(super) struct LabelScene {
     pub(super) new: slot_gfx::TexId,
     face: (u32, u32),
     well: [u32; 4],
-    /// The writing's steps (well texels, straight RGBA) and nibs, and the
-    /// step on the ink texture now.
-    steps: Vec<Vec<u8>>,
+    /// The writing's steps and nibs, and the step on the ink texture now.
+    ink: Option<Ink>,
     pens: Vec<[f32; 2]>,
-    ink_size: (u32, u32),
     shown: Option<usize>,
+    /// Cart Studio's: the gap beside the cart where the marker stands
+    /// (left, right) and the page's height for it (top, bottom).
+    pub(super) marker_room: Option<[f32; 4]>,
     started: Instant,
     /// The carousel's: the new face, put on the cart's texture at the end.
     pub(super) end_face: Option<slot_ui::CartFace>,
@@ -74,7 +128,7 @@ pub(super) struct SceneTextures {
 impl LabelScene {
     fn length_ms(&self) -> f64 {
         match self.work {
-            Work::Apply { .. } => label_scenes::APPLY_MS,
+            Work::Apply { .. } => label_scenes::apply_ms(label_scenes::Origin::Above),
             Work::Fetch { .. } => label_scenes::FETCH_MS,
             Work::Write { .. } => label_scenes::write_ms(),
         }
@@ -93,15 +147,14 @@ impl LabelScene {
         let stage = self.stage(cart);
         let ms = self.ms();
         match self.work {
-            Work::Apply { inked } => {
-                // The new label waits on the page's right, above its rows.
-                let label_w = cart[2] * self.well[2] as f32 / self.face.0.max(1) as f32;
-                let spot = [stage.screen.0 * 0.5 + 40.0, 74.0];
-                label_scenes::apply(&stage, spot, label_w, inked, ms)
-            }
+            // The new label drops from above the screen onto the cart
+            // (Siham 2026-12-04, of the previews: from above, over the page).
+            Work::Apply { inked } => label_scenes::apply(&stage, label_scenes::Origin::Above, inked, ms),
             Work::Fetch { inked } => label_scenes::fetch(&stage, inked, ms),
             Work::Write { old } => {
-                let marker = label_scenes::Marker::beside(&stage);
+                let [left, right, top, bottom] = self.marker_room
+                    .unwrap_or([cart[0] + cart[2], cart[0] + cart[2] + 40.0, 60.0, 414.0]);
+                let marker = label_scenes::Marker::upright(&stage, left, right, top, bottom);
                 label_scenes::write(&stage, &marker, &self.pens, old, ms)
             }
         }
@@ -137,7 +190,7 @@ impl Engine {
             None => self.gpu.create_face(&prep.bare),
         });
         if t.back.is_none() { t.back = Some(self.gpu.create_texture(1, 1, &[236, 232, 222, 255])); }
-        let (mut steps, mut pens, mut ink_size) = (Vec::new(), Vec::new(), (0, 0));
+        let (mut ink, mut pens) = (None, Vec::new());
         if let Some((hand, body, cap)) = prep.hand {
             let (mw, mh) = slot_ui::hand::marker_size();
             t.marker = Some(match t.marker {
@@ -148,12 +201,19 @@ impl Engine {
                 }
                 None => (self.gpu.create_texture(mw, mh, &body), self.gpu.create_texture(mw, mh, &cap)),
             });
-            ink_size = (hand.w, hand.h);
-            for (rgba, pen) in hand.frames { steps.push(rgba); pens.push(pen); }
+            // The writing's texture, blank, at its size once: each step
+            // then puts in only what it adds.
+            let blank = vec![0u8; (hand.w * hand.h * 4) as usize];
+            t.ink = Some(match t.ink {
+                Some(tex) => { self.gpu.update_texture(tex, hand.w, hand.h, &blank); tex }
+                None => self.gpu.create_texture(hand.w, hand.h, &blank),
+            });
+            pens = hand.pens.clone();
+            ink = Some(hand);
         }
         self.label_scene = Some(LabelScene {
-            place, work, old, new, face, well: slot_ui::label_well(cart), steps, pens, ink_size,
-            shown: None, started: Instant::now(), end_face,
+            place, work, old, new, face, well: slot_ui::label_well(cart), ink, pens,
+            shown: None, started: Instant::now(), end_face, marker_room: None,
         });
     }
 
@@ -167,18 +227,13 @@ impl Engine {
                 || !self.shelves.get(self.active).and_then(|s| s.carts.get(s.index)).is_some_and(|c| c.rom == *rom),
         };
         if over { self.end_label_scene(); return; }
-        // The writing so far, uploaded once per step.
-        let step = scene.quads([0.0, 0.0, 100.0, 100.0]).iter()
-            .find_map(|q| if let Tex::Ink(n) = q.tex { Some(n) } else { None });
-        let Some(step) = step.filter(|n| Some(*n) != scene.shown) else { return };
-        let (w, h) = scene.ink_size;
-        let Some(rgba) = scene.steps.get(step) else { return };
-        if rgba.len() != (w * h * 4) as usize { return; }
-        let tex = match self.scene_textures.ink {
-            Some(tex) => { self.gpu.update_texture(tex, w, h, rgba); tex }
-            None => self.gpu.create_texture(w, h, rgba),
-        };
-        self.scene_textures.ink = Some(tex);
+        // The writing so far: what each step since the last one adds.
+        let (Some(ink), Some(tex)) = (scene.ink.as_ref(), self.scene_textures.ink) else { return };
+        let Some(step) = label_scenes::ink_step(scene.pens.len(), scene.ms()).filter(|n| Some(*n) != scene.shown) else { return };
+        let from = scene.shown.map_or(0, |n| n + 1);
+        for patch in ink.patches.get(from..=step).into_iter().flatten().filter(|p| p.w > 0) {
+            self.gpu.update_texture_region(tex, patch.x, patch.y, patch.w, patch.h, &patch.rgba);
+        }
         if let Some(scene) = self.label_scene.as_mut() { scene.shown = Some(step); }
     }
 

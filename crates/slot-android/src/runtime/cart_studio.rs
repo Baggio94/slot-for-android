@@ -156,6 +156,8 @@ fn studio_cart_rect(size: (u32, u32)) -> [f32; 4] {
     [layout.cart_x + (layout.cart_room - layout.cart_w) / 2.0, layout.cart_y, layout.cart_w, layout.cart_h]
 }
 const STRIP_BOTTOM: f32 = 414.0;
+/// The marker's room starts under the page's title.
+const MARKER_TOP: f32 = 64.0;
 /// The finish strip's height under the rows.
 const FINISH_STRIP_H: f32 = 68.0;
 /// Search game's keyboard, QWERTY: ten keys a row; "<" deletes, "_" is a space.
@@ -1382,6 +1384,12 @@ impl Engine {
                 studio.label_key = studio.next_key;
                 let size = slot_ui::Face::texels(&face);
                 self.start_label_scene(super::label_scene::Place::Studio, work, &cart, old, new, size, prep, None);
+                // The marker stands in the gap between the cart and the rows.
+                let layout = studio_layout(Some((w, h)));
+                let rect = studio_cart_rect((w, h));
+                if let Some(scene) = self.label_scene.as_mut() {
+                    scene.marker_room = Some([rect[0] + rect[2], layout.x0 - 8.0, MARKER_TOP, STRIP_BOTTOM]);
+                }
             }
             _ => {
                 studio.label_key = studio.next_key;

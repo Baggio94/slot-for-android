@@ -106,7 +106,7 @@ fn ease(t: f32) -> f32 { 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3) }
 pub enum Apply { Peel, Toss, Lift, ToCart, Roll }
 
 const APPLY_STAGES: [(Apply, f64); 5] = [
-    (Apply::Peel, 240.0), (Apply::Toss, 200.0), (Apply::Lift, 130.0), (Apply::ToCart, 220.0), (Apply::Roll, 220.0),
+    (Apply::Peel, 240.0), (Apply::Toss, 200.0), (Apply::Lift, LIFT_MS), (Apply::ToCart, 220.0), (Apply::Roll, 220.0),
 ];
 pub const APPLY_MS: f64 = 240.0 + 200.0 + 130.0 + 220.0 + 220.0;
 
@@ -126,22 +126,48 @@ fn tossed(seated: Pose, p: f32, far: f32, rise: f32, arc_h: f32, z: f32, turn: f
         turn_deg: seated.turn_deg - turn * q, scale: 1.0 }
 }
 
+/// Where the new label of Cart Studio comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Origin {
+    /// Lifted from a spot on the page (its top left where it waits, `w`
+    /// wide): the Label row's value, as if peeled off it.
+    Spot { at: [f32; 2], w: f32 },
+    /// Dropped from above the screen, over the cart: nothing to lift.
+    Above,
+}
+
+/// How long a label put on from `from` takes.
+pub fn apply_ms(from: Origin) -> f64 {
+    match from { Origin::Spot { .. } => APPLY_MS, Origin::Above => APPLY_MS - LIFT_MS }
+}
+
+const LIFT_MS: f64 = 130.0;
+/// The old label's peel and toss, before the new one comes.
+const PEEL_TOSS_MS: f64 = 240.0 + 200.0;
+
 /// A label chosen in Cart Studio, `ms` in: the old one curls off and is
-/// tossed away, the new one is lifted from `spot` (its top left where it
-/// waits, `spot_w` wide), brought over and rolled down flat. `inked`: the
-/// old one is the cart's own writing, nothing to peel.
-pub fn apply(stage: &Stage, spot: [f32; 2], spot_w: f32, inked: bool, ms: f64) -> Vec<Quad> {
+/// tossed away, the new one is lifted from its spot (or dropped from above),
+/// brought over and rolled down flat. `inked`: the old one is the cart's
+/// own writing, nothing to peel.
+pub fn apply(stage: &Stage, from: Origin, inked: bool, ms: f64) -> Vec<Quad> {
     let mut out = vec![stage.cart_quad(if inked { Tex::Old } else { Tex::Bare }, 1.0)];
     let seated = stage.seated();
     let rect = stage.label();
     let seat = turned(rect, stage.centre(), stage.tilt)[0];
+    let (spot, spot_w, ms) = match from {
+        Origin::Spot { at, w } => (at, w, ms),
+        // Above the screen over its seat, full size; the lift skipped.
+        Origin::Above => ([seat[0], -rect[3] * 1.4], rect[2], if ms >= PEEL_TOSS_MS { ms + LIFT_MS } else { ms }),
+    };
+    let above = matches!(from, Origin::Above);
     let pose_at = |p: f32| {
         let arc = (p * std::f32::consts::PI).sin();
         Pose {
             x: seated.x + (spot[0] - seat[0]) * p,
-            y: seated.y + (spot[1] - seat[1]) * p - 30.0 * arc,
+            y: seated.y + (spot[1] - seat[1]) * p - if above { 0.0 } else { 30.0 * arc },
             z: 90.0 * arc,
-            turn_deg: stage.tilt * (1.0 - p),
+            // Dropped, it sways a little as it falls.
+            turn_deg: stage.tilt * (1.0 - p) + if above { 9.0 * arc } else { 0.0 },
             scale: 1.0 + (spot_w / rect[2].max(1.0) - 1.0) * p,
         }
     };
@@ -223,31 +249,75 @@ const WRITE_LEAD: f32 = 0.10;
 const WRITE_SPAN: f32 = 0.80;
 pub const HAND_FRAMES: u32 = 64;
 
-/// The marker, `len` tall (its width the sprite's), lying at `at` turned
-/// `deg` degrees, its cap beside it at `cap`, `cap_deg`.
+/// The marker at rest, `len` tall (its width the sprite's), at `at` turned
+/// `deg` degrees, its cap off beside it at `cap`, `cap_deg`; `full`: how
+/// tall it grows as it is lifted to write (slot. original's marker_len).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Marker {
     pub len: f32,
+    pub full: f32,
     pub at: [f32; 2],
     pub deg: f32,
     pub cap: [f32; 2],
     pub cap_deg: f32,
 }
 
+/// slot. original's marker_rest: the gap between the marker's end and its
+/// cap laid past it, the cap's tilt, the room kept around it.
+const MARKER_CAP_GAP: f32 = 8.0;
+const MARKER_CAP_TILT: f32 = 6.0;
+const MARKER_PAD: f32 = 6.0;
+/// At rest, at most this many times the cart's height (Siham 2026-12-04:
+/// it was smaller than the cart); lifted to write, this many times the
+/// cart's longer side (the original's MARKER_CARTS), within the screen.
+const MARKER_REST_CARTS: f32 = 1.5;
+const MARKER_CARTS: f32 = 2.5;
+
 impl Marker {
-    /// Where the marker waits beside the cart, on the screen's right.
-    pub fn beside(stage: &Stage) -> Marker {
-        let [x, y, w, h] = stage.cart;
-        let len = h * 0.92;
-        let right = (x + w + len * 0.22).min(stage.screen.0 - len * 0.12);
-        Marker { len, at: [right, y + h * 0.55], deg: 18.0, cap: [right + len * 0.14, y + h * 0.2], cap_deg: 32.0 }
+    /// Standing upright in the gap from `left` to `right` (beside the cart),
+    /// between `top` and `bottom`, its cap pulled off downwards along it
+    /// and laid in line past its tip, a little askew (slot. original's
+    /// marker_rest, upright).
+    pub fn upright(stage: &Stage, left: f32, right: f32, top: f32, bottom: f32) -> Marker {
+        let units = crate::hand::MARKER_H as f32;
+        let thin = crate::hand::MARKER_W as f32 / units;
+        let [cap_top, cap_end] = crate::hand::MARKER_CAP;
+        let cap_len = cap_end - cap_top;
+        let reach = (units + MARKER_CAP_GAP + cap_len) / units;
+        let [_, _, w, h] = stage.cart;
+        let (top, bottom) = (top + MARKER_PAD, bottom - MARKER_PAD);
+        let len = ((bottom - top) / reach).min((right - left - 2.0 * MARKER_PAD).max(0.0) / thin)
+            .min(h * MARKER_REST_CARTS).max(1.0);
+        let full = (w.max(h) * MARKER_CARTS).min(stage.screen.1 * 0.75).max(len);
+        let centre = [(left + right) / 2.0, (top + bottom) / 2.0];
+        let unit = len / units;
+        let along = |deg: f32, d: f32, from: [f32; 2]| {
+            let r = deg.to_radians();
+            [from[0] - r.sin() * d * unit, from[1] + r.cos() * d * unit]
+        };
+        let whole = reach * units;
+        let at = along(0.0, units / 2.0 - whole / 2.0, centre);
+        let cap_mid = along(0.0, whole / 2.0 - cap_len / 2.0, centre);
+        let cap_deg = -MARKER_CAP_TILT;
+        let cap = along(cap_deg, units / 2.0 - (cap_top + cap_end) / 2.0, cap_mid);
+        Marker { len, full, at, deg: 0.0, cap, cap_deg }
     }
 
-    fn sprite(&self, centre: [f32; 2], deg: f32, k: f32, tex: Tex) -> Quad {
-        let h = self.len * k;
-        let w = h * crate::hand::MARKER_W as f32 / crate::hand::MARKER_H as f32;
-        Quad { corners: turned([centre[0] - w / 2.0, centre[1] - h / 2.0, w, h], centre, deg), tex, uv: WHOLE, alpha: 1.0 }
+    fn sprite(&self, centre: [f32; 2], deg: f32, len: f32, tex: Tex) -> Quad {
+        let w = len * crate::hand::MARKER_W as f32 / crate::hand::MARKER_H as f32;
+        Quad { corners: turned([centre[0] - w / 2.0, centre[1] - len / 2.0, w, len], centre, deg), tex, uv: WHOLE, alpha: 1.0 }
     }
+}
+
+/// The writing's step shown `ms` into the scene, of `frames` (None: none
+/// yet): the same step write() draws.
+pub fn ink_step(frames: usize, ms: f64) -> Option<usize> {
+    if frames == 0 { return None; }
+    let start = (MARKER_SLIDE_MS + UNCAP_MS).max(PEEL_MS as f32);
+    let p = (ms as f32 - start) / WRITE_MS as f32;
+    if p > 1.0 { return Some(frames - 1); }
+    let ink_p = ((p - WRITE_LEAD) / WRITE_SPAN).clamp(0.0, 1.0);
+    (ink_p > 0.0).then(|| ((ink_p * frames as f32).ceil() as usize).clamp(1, frames) - 1)
 }
 
 /// The title written by hand, `ms` in: the old label (if any) curls off
@@ -288,16 +358,15 @@ pub fn write(stage: &Stage, marker: &Marker, pens: &[[f32; 2]], old: bool, ms: f
         let off = [body[0] - r.sin() * pull + (marker.cap[0] - body[0]) * uncap,
             body[1] + r.cos() * pull + (marker.cap[1] - body[1]) * uncap];
         let deg = marker.deg + (marker.cap_deg - marker.deg) * uncap;
-        out.push(marker.sprite(body, marker.deg, 1.0, Tex::Marker));
-        out.push(marker.sprite(off, deg, 1.0, Tex::Cap));
+        out.push(marker.sprite(body, marker.deg, marker.len, Tex::Marker));
+        out.push(marker.sprite(off, deg, marker.len, Tex::Cap));
         return out;
     }
     let frames = pens.len();
     let ink_p = ((p - WRITE_LEAD) / WRITE_SPAN).clamp(0.0, 1.0);
     let label = stage.label();
     let (ww, wh) = (stage.well[2].max(1) as f32, stage.well[3].max(1) as f32);
-    if frames > 0 && ink_p > 0.0 {
-        let f = ((ink_p * frames as f32).ceil() as usize).clamp(1, frames) - 1;
+    if let Some(f) = ink_step(frames, ms) {
         out.push(Quad { corners: turned(label, stage.centre(), stage.tilt), tex: Tex::Ink(f), uv: WHOLE, alpha: 1.0 });
     }
     // The nib over the writing; coming from and going back to its rest.
@@ -318,10 +387,13 @@ pub fn write(stage: &Stage, marker: &Marker, pens: &[[f32; 2]], old: bool, ms: f
     let end = [marker.at[0] - r.sin() * half, marker.at[1] + r.cos() * half];
     let nib = [tip[0] + (end[0] - tip[0]) * e, tip[1] + (end[1] - tip[1]) * e];
     let deg = 24.0 + (marker.deg - 24.0) * e;
+    // Lifted to write, it grows to its full size (nearer the eye).
+    let len = marker.full + (marker.len - marker.full) * e;
     let r = deg.to_radians();
+    let half = len / 2.0;
     let centre = [nib[0] + r.sin() * half, nib[1] - r.cos() * half];
-    out.push(marker.sprite(marker.cap, marker.cap_deg, 1.0, Tex::Cap));
-    out.push(marker.sprite(centre, deg, 1.0, Tex::Marker));
+    out.push(marker.sprite(marker.cap, marker.cap_deg, marker.len, Tex::Cap));
+    out.push(marker.sprite(centre, deg, len, Tex::Marker));
     out
 }
 
@@ -340,8 +412,8 @@ mod tests {
     #[test]
     fn a_label_put_on_ends_on_the_new_face_alone() {
         let s = stage();
-        assert_eq!(apply(&s, [40.0, 60.0], 80.0, false, APPLY_MS), vec![s.cart_quad(Tex::New, 1.0)]);
-        let peeling = apply(&s, [40.0, 60.0], 80.0, false, 120.0);
+        assert_eq!(apply(&s, Origin::Spot { at: [40.0, 60.0], w: 80.0 }, false, APPLY_MS), vec![s.cart_quad(Tex::New, 1.0)]);
+        let peeling = apply(&s, Origin::Spot { at: [40.0, 60.0], w: 80.0 }, false, 120.0);
         assert_eq!(peeling[0].tex, Tex::Bare, "the bare cart under the label peeling off");
         assert!(peeling.iter().skip(1).all(|q| matches!(q.tex, Tex::Old | Tex::Back)));
         assert_eq!(apply_stage(240.0 + 200.0 + 1.0).0, Apply::Lift);
@@ -358,7 +430,7 @@ mod tests {
     #[test]
     fn the_marker_writes_then_goes_back() {
         let s = stage();
-        let m = Marker::beside(&s);
+        let m = Marker::upright(&s, 420.0, 460.0, 60.0, 414.0);
         let pens: Vec<[f32; 2]> = (0..8).map(|i| [20.0 * i as f32, 70.0]).collect();
         let mid = write(&s, &m, &pens, true, 740.0 + WRITE_MS * 0.5);
         assert!(mid.iter().any(|q| matches!(q.tex, Tex::Ink(_))));
@@ -367,5 +439,27 @@ mod tests {
         let gone = write(&s, &m, &pens, true, write_ms());
         let below = gone.iter().filter(|q| q.tex == Tex::Marker).all(|q| q.corners.iter().all(|c| c[1] >= s.screen.1 - 1.0));
         assert!(below, "the marker is gone below the screen at the end");
+        assert_eq!(ink_step(pens.len(), 0.0), None);
+        assert_eq!(ink_step(pens.len(), write_ms()), Some(pens.len() - 1));
+    }
+
+    #[test]
+    fn the_cap_lies_in_line_past_the_tip_and_the_marker_stands_taller_than_the_cart() {
+        let s = stage();
+        let m = Marker::upright(&s, 420.0, 460.0, 60.0, 414.0);
+        assert_eq!(m.deg, 0.0);
+        assert!(m.len > s.cart[3], "taller than the cart");
+        assert!(m.cap[1] > m.at[1] + m.len * 0.3, "the cap below the marker, past its tip");
+        assert!((m.cap[0] - m.at[0]).abs() < m.len * 0.1, "in line with it");
+        assert!(m.full >= m.len);
+    }
+
+    #[test]
+    fn a_label_dropped_from_above_skips_the_lift() {
+        let s = stage();
+        assert!((apply_ms(Origin::Above) - (APPLY_MS - LIFT_MS)).abs() < 1e-6);
+        assert_eq!(apply(&s, Origin::Above, false, apply_ms(Origin::Above)), vec![s.cart_quad(Tex::New, 1.0)]);
+        let falling = apply(&s, Origin::Above, false, PEEL_TOSS_MS + 1.0);
+        assert!(falling.iter().skip(1).all(|q| q.corners.iter().all(|c| c[1] < s.cart[1])), "still above the cart, falling");
     }
 }
