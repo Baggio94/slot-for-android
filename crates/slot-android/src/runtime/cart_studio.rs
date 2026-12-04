@@ -267,6 +267,10 @@ pub(super) struct Studio {
     real: Option<Rgba>,
     logo: Option<Rgba>,
     waiting: bool,
+    /// Art that came from Android (a picture picked, a game found, the
+    /// cart's own label or logo): another round puts the label on again,
+    /// though the Label row still says Picture… or Search game… (beta21.2).
+    art_round: usize,
     alt: Option<Alt>,
     picture: Option<Picture>,
     search: Option<Search>,
@@ -287,10 +291,10 @@ pub(super) struct Studio {
     spare: Option<slot_gfx::TexId>,
     /// The label choice shown, and the one being drawn: another one on the
     /// same mould is put on as slot. original does (beta21).
-    label_key: (usize, usize),
+    label_key: (usize, usize, usize),
     /// The preview's face digest (face_digest).
     face_digest: Option<u64>,
-    next_key: (usize, usize),
+    next_key: (usize, usize, usize),
     minis: Minis,
     stale: bool,
     /// Opened from the library page: B and A go back there.
@@ -552,7 +556,7 @@ impl Studio {
             colour: start.0, finish: start.1, outline: start.2, start, colours, fun_start, pending_label,
             real_png: None, real: None, logo: None, waiting: true, alt: None, picture: None, search: None,
             chart: None, preview: None, preview_rx: None, preview_cart: None, shadow_rx: None,
-            pending_shadow: None, spare: None, label_key: (0, 0), face_digest: None, next_key: (0, 0), minis: Minis::default(), stale: true, from_library,
+            pending_shadow: None, spare: None, label_key: (0, 0, 0), face_digest: None, next_key: (0, 0, 0), art_round: 0, minis: Minis::default(), stale: true, from_library,
         }
     }
 
@@ -563,7 +567,7 @@ impl Studio {
 
     /// The label choice `key` is writing: the title by hand (the slot.
     /// label), or the cart's own when it has no label file.
-    fn writes(&self, key: (usize, usize)) -> bool {
+    fn writes(&self, key: (usize, usize, usize)) -> bool {
         key.0 == 3 || (key.0 == 0 && self.original.label.is_none())
     }
 
@@ -1030,6 +1034,7 @@ impl Engine {
             }
         }
         studio.waiting = false;
+        studio.art_round += 1;
         studio.stale = true;
     }
 
@@ -1348,7 +1353,7 @@ impl Engine {
             let first = studio.preview.is_none() || cfg!(test);
             // Another label on the same mould: its scene, as slot. original
             // (peeled off and put on, or written by hand with the marker).
-            let next = (studio.label, studio.background);
+            let next = (studio.label, studio.background, studio.art_round);
             studio.next_key = next;
             let same_mould = studio.preview_cart.as_ref().is_some_and(|c| slot_ui::body_of(c) == slot_ui::body_of(&cart));
             let work = (!first && same_mould && next != studio.label_key).then(|| {
