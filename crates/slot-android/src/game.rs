@@ -1885,7 +1885,8 @@ impl GameSession {
         let link = LinkPlay::begin(self.core.as_mut(), role, LinkKind::Cable, transport)?
             .without_bios_check()
             .with_home_lan_policy()
-            .with_rollback(crate::link_play::rollback_wanted());
+            .with_rollback(crate::link_play::rollback_wanted())
+            .with_fast_lane();
         self.link = Some(link);
         self.home_netplay = Some(HomeNetplay { own });
         if !self.cheats.is_empty() { self.apply_cheats(); }
