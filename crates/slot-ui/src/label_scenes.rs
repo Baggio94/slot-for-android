@@ -270,9 +270,11 @@ const MARKER_PAD: f32 = 6.0;
 /// At rest, at most this many times the cart's height; lifted to write, a
 /// little taller, as nearer the eye (Siham 2026-12-04: at 1.5 and with
 /// the original's 2.5 carts it went off the top of the screen; our Cart
-/// Studio's cart is much bigger than the original's).
+/// Studio's cart is much bigger than the original's). Lifted to write, a
+/// half taller (1.2 looked small as it wrote, Siham 2026-12-05): 1.65
+/// carts, well under the 2.5 that went off the screen.
 const MARKER_REST_CARTS: f32 = 1.1;
-const MARKER_LIFT: f32 = 1.2;
+const MARKER_LIFT: f32 = 1.5;
 
 impl Marker {
     /// Standing upright in the gap from `left` to `right` (beside the cart),
