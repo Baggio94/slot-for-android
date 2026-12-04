@@ -6034,7 +6034,7 @@ impl Engine {
                         96 if !self.inserted && ROMS_MISSING.load(Ordering::Acquire) => {
                             self.refusal = Some(slot_ui::Refusal::started(
                                 self.born.elapsed().as_millis() as u64));
-                            set_message("The SD card with your games isn't in.".into());
+                            set_message("Insert the SD card".into());
                             return;
                         }
                         96 if !self.inserted && !self.shelves[self.active].carts.is_empty()
