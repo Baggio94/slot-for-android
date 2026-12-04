@@ -3265,9 +3265,19 @@ impl Engine {
             self.organization.collection(slot).and_then(|c|c.wallpaper.as_ref())
         } else {self.settings.shelf_wallpaper(rack)}
     }
+    /// A collection without a wallpaper of its own while General shows
+    /// the shelves' mosaics: no mosaic is a collection's, so it shows the
+    /// theme's plain colour, as Wallpaper None does (Siham 2026-12-05). It
+    /// showed whichever system's mosaic General had last made.
+    fn collection_plain(&self, rack: usize) -> bool {
+        rack >= COLLECTION_BASE && self.effective_shelf_wallpaper(rack).is_none()
+            && (self.settings.wallpaper.is_mosaic() || self.settings.wallpaper == crate::settings::WallpaperPick::Shelf)
+    }
+
     fn active_wallpaper(&self) -> Option<(slot_gfx::TexId, f32, Option<f32>)> {
         use crate::settings::WallpaperPick;
         let shelf = self.active;
+        if self.collection_plain(shelf) { return None; }
         if *self.effective_shelf_wallpaper(shelf).unwrap_or(&self.settings.wallpaper) == WallpaperPick::None { return None; }
         if (self.effective_shelf_wallpaper(shelf).is_some() || self.settings.wallpaper.is_mosaic())
             && self.shelf_wallpaper_ready.get(shelf).copied().unwrap_or(false) {
@@ -3284,7 +3294,8 @@ impl Engine {
 
     /// The shelf on screen shows Wallpaper None: the theme's own colour.
     fn wallpaper_none(&self) -> bool {
-        *self.effective_shelf_wallpaper(self.active).unwrap_or(&self.settings.wallpaper) == crate::settings::WallpaperPick::None
+        self.collection_plain(self.active)
+            || *self.effective_shelf_wallpaper(self.active).unwrap_or(&self.settings.wallpaper) == crate::settings::WallpaperPick::None
     }
 
     /// The status bar's top line is inked black on a light wallpaper, white
