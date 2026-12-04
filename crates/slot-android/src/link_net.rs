@@ -92,7 +92,9 @@ impl LabGreeting {
     fn bytes(&self) -> [u8; LAB_GREETING_LEN] {
         let mut bytes = [0u8; LAB_GREETING_LEN];
         bytes[..4].copy_from_slice(b"KMLB");
-        bytes[4] = if self.backend == 1 { 5 } else { 3 };
+        // KMLB/4 for home consoles (3.2.3): they check for desyncs, an
+        // older slot. would take those packets for an error mid-game.
+        bytes[4] = match self.backend { 1 => 5, 4 => 4, _ => 3 };
         // Gambatte Game Link (backend 3) exchanges nothing but the greeting:
         // each console runs only its own cartridge.
         // KMLB/5: signed device identity precedes mGBA mixed-ROM KMLB/4 transfer.
@@ -108,7 +110,7 @@ impl LabGreeting {
     }
     fn decode(bytes:&[u8])->Option<Self>{
         if bytes.len()!=LAB_GREETING_LEN || &bytes[0..4]!=b"KMLB" ||
-            !matches!((bytes[4], bytes[9]), (5, 1) | (3, 2) | (3, 3) | (3, 4)) {return None;}
+            !matches!((bytes[4], bytes[9]), (5, 1) | (3, 2) | (3, 3) | (4, 4)) {return None;}
         let mut game=[0;4]; game.copy_from_slice(&bytes[5..9]);
         let mut rom_sha256=[0;32];rom_sha256.copy_from_slice(&bytes[11..43]);
         let mut core_sha256=[0;32];core_sha256.copy_from_slice(&bytes[43..75]);
