@@ -353,12 +353,17 @@ impl Engine {
         self.overlay = to;
     }
 
-    /// Whether the local shelf already has a cart of that name.
-    fn on_local_shelf(&self, platform: Platform, stem: &str) -> bool {
-        let video = (platform == Platform::Gba).then_some(VIDEO_RACK);
-        std::iter::once(platform as usize).chain(video).filter_map(|rack| self.shelves.get(rack))
-            .any(|shelf| shelf.carts.iter().any(|c| c.stem.eq_ignore_ascii_case(stem)))
+    /// Every local cart's system and name, lowercased, to look each server
+    /// game up at once (beta21.4: a scan of the shelf per game took the
+    /// page's opening 140 ms on the KPA).
+    fn local_names(&self) -> HashSet<(usize, String)> {
+        let racks = (0..Platform::ALL.len()).map(|rack| (rack, rack))
+            .chain(std::iter::once((VIDEO_RACK, Platform::Gba as usize)));
+        racks.filter_map(|(rack, platform)| self.shelves.get(rack).map(|shelf| (platform, shelf)))
+            .flat_map(|(platform, shelf)| shelf.carts.iter().map(move |c| (platform, c.stem.to_ascii_lowercase())))
+            .collect()
     }
+
 
     pub(super) fn romm_catalog(&mut self, entries: Vec<RommEntry>) {
         let Some(page) = self.romm.as_mut() else { return };
@@ -379,13 +384,14 @@ impl Engine {
     fn romm_rebuild(&mut self) {
         let Some(page) = self.romm.as_ref() else { return };
         let filter = page.filter.clone();
+        let local = self.local_names();
+        let on_shelf = |p: Platform, stem: &str| local.contains(&(p as usize, stem.to_ascii_lowercase()));
         let shown: Vec<RommEntry> = page.all.iter().filter(|entry| {
-            let on_shelf = Platform::parse(&entry.platform)
-                .is_some_and(|p| self.on_local_shelf(p, entry.title.trim()));
+            let on_shelf = Platform::parse(&entry.platform).is_some_and(|p| on_shelf(p, entry.title.trim()));
             filter.keeps(entry, on_shelf)
         }).cloned().collect();
         let any = !page.all.is_empty();
-        let systems = systems_of(&shown, |p, stem| self.on_local_shelf(p, stem));
+        let systems = systems_of(&shown, on_shelf);
         let first = systems.iter().position(|s| !s.carts.is_empty());
         let mut freed = Vec::new();
         if let Some(page) = self.romm.as_mut() {
