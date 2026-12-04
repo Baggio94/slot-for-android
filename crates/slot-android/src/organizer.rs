@@ -480,7 +480,7 @@ pub fn request(root: &Path, raw: &str) -> io::Result<Value> {
     if cmd.get("catalog").and_then(Value::as_bool) == Some(true) {
         result["wallpapers"]=json!(crate::wallpaper::list(root));
         let library = crate::library::LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
-        let games: Vec<Value> = library.entries.iter().flatten().filter_map(|entry| {
+        let games: Vec<Value> = library.entries.iter().flat_map(|e| e.iter()).filter_map(|entry| {
             let platform = Platform::parse(&entry.platform)?;
             let key = identity(platform, &entry.uri, library.keys.get(&entry.uri).unwrap_or(&entry.uri));
             let title = if !entry.display_title.is_empty() { &entry.display_title } else { &entry.title };
