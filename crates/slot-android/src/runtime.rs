@@ -4827,9 +4827,11 @@ impl Engine {
                 if self.external_pending {
                     self.external_pending = false;
                     self.menu_held = None;
-                    self.menu_seen = 0;
                     // Keep the original Menu and selected row when coming back
                     // from Cart Studio, Apps or the RetroAchievements panel.
+                    // The page stays as it is, never faded in again from
+                    // nothing (beta21.4: each Shared/Local switch and each
+                    // collection's Games page left flashed the page blank).
                 }
             }
             Input::Reset => {
