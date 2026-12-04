@@ -125,6 +125,9 @@ pub struct AdaptiveDelay {
     /// Internet: the delay the measured round trip calls for.
     rtt_target: Option<u64>,
     home_lan: bool,
+    /// Rollback: a wait only comes when the frames run ahead are used up,
+    /// so the delay may come down to one frame after a short calm.
+    rollback: bool,
     stalls: u32,
     window: u32,
     calm: u32,
@@ -139,7 +142,7 @@ impl AdaptiveDelay {
     pub fn with_ceiling(delay: u64, ceiling: u64) -> Self {
         let ceiling = ceiling.max(MIN_DELAY);
         AdaptiveDelay { delay: delay.clamp(MIN_DELAY, ceiling), ceiling, rtt_target: None, home_lan: false,
-            stalls: 0, window: 0, calm: 0, hold: 0 }
+            rollback: false, stalls: 0, window: 0, calm: 0, hold: 0 }
     }
 
     /// Both consoles delay their own inputs, so together they must cover one
@@ -156,7 +159,7 @@ impl AdaptiveDelay {
     pub fn set_rtt_target(&mut self, target: u64) {
         let target = target.clamp(MIN_DELAY, self.ceiling);
         self.rtt_target = Some(target);
-        if self.delay < target {
+        if self.delay < target && !self.rollback {
             self.delay = target;
             self.hold = RTT_HOLD_AFTER_RAISE;
             self.calm = 0;
@@ -169,6 +172,10 @@ impl AdaptiveDelay {
 
     pub fn rtt_target(&self) -> Option<u64> {
         self.rtt_target
+    }
+
+    pub fn use_rollback(&mut self) {
+        self.rollback = true;
     }
 
     /// Let this link climb to `ceiling` (Internet play). Never lowers the
@@ -206,6 +213,8 @@ impl AdaptiveDelay {
         }
         self.calm = self.calm.saturating_add(1);
         let (after, floor) = match self.rtt_target {
+            // Rollback covers the round trip: no floor from it.
+            _ if self.rollback => (HOME_LAN_CALM, MIN_DELAY),
             Some(target) => (RTT_LOWER_AFTER_CALM, target.max(MIN_DELAY)),
             None if self.home_lan => (HOME_LAN_CALM, HOME_LAN_FLOOR),
             None => (LOWER_AFTER_CALM, MIN_DELAY),
@@ -233,6 +242,10 @@ pub struct Cable {
     incoming: Vec<u8>,
     complete: bool,
     peer_ready: bool,
+    /// Rollback: inputs are kept from this frame on (the first frame whose
+    /// other player's input is not known yet), not only from `frame`.
+    rollback: bool,
+    kept_from: u64,
 }
 
 impl Cable {
@@ -252,6 +265,8 @@ impl Cable {
             incoming: Vec::new(),
             complete: false,
             peer_ready: player != 0,
+            rollback: false,
+            kept_from: 0,
         }
     }
 
@@ -338,7 +353,8 @@ impl Cable {
         let Some((frame, mask)) = decode(buf) else {
             return false;
         };
-        if frame < self.frame {
+        let floor = if self.rollback { self.kept_from } else { self.frame };
+        if frame < floor {
             return false;
         }
         self.remote.insert(frame, mask);
@@ -358,10 +374,51 @@ impl Cable {
     }
 
     pub fn advance(&mut self) {
-        self.local.remove(&self.frame);
-        self.remote.remove(&self.frame);
+        if !self.rollback {
+            self.local.remove(&self.frame);
+            self.remote.remove(&self.frame);
+        }
         self.frame += 1;
         self.stalled = 0;
+    }
+
+    /// Rollback: frames run ahead of the other player's input, which is
+    /// guessed and checked when it comes. Purely local: the packets stay
+    /// the same, so a peer playing step by step is still in step.
+    pub fn use_rollback(&mut self) {
+        self.rollback = true;
+        self.kept_from = self.frame;
+        self.adaptive.use_rollback();
+    }
+
+    pub fn rollback(&self) -> bool {
+        self.rollback
+    }
+
+    /// This player's input at `frame` (sampled `delay` frames before).
+    pub fn local_at(&self, frame: u64) -> Option<ButtonMask> {
+        self.local.get(&frame).copied()
+    }
+
+    /// The other player's input at `frame`, once it has arrived.
+    pub fn remote_at(&self, frame: u64) -> Option<ButtonMask> {
+        self.remote.get(&frame).copied()
+    }
+
+    /// Port 1 and port 2 for this console's mask and the other's.
+    pub fn ports(&self, mine: ButtonMask, theirs: ButtonMask) -> (ButtonMask, ButtonMask) {
+        match self.player {
+            0 => (mine, theirs),
+            _ => (theirs, mine),
+        }
+    }
+
+    /// Rollback: inputs before `frame` are confirmed and run for good.
+    pub fn forget_before(&mut self, frame: u64) {
+        if frame <= self.kept_from { return; }
+        self.kept_from = frame;
+        self.local = self.local.split_off(&frame);
+        self.remote = self.remote.split_off(&frame);
     }
 
     /// Internet: a measured round trip. The worst of the last few sets the
