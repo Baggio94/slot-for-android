@@ -703,6 +703,53 @@ pub fn handwritten_label_art(cart: &Cart) -> (Vec<u8>, u32, u32) {
     (rgba, tw, th)
 }
 
+/// The cart with no label at all, its bare plastic (slot. original's
+/// bare_face): under a label as it peels off and is put on (beta21).
+pub fn bare_face(cart: &Cart) -> CartFace {
+    let s = spec(shape_of(cart));
+    let mut face = shell_face_of(&s, &shell_for(cart), true);
+    if let Body::Home(_) = s.body {
+        shade_label_well(&s, &mut face);
+    }
+    clip_to_silhouette(&s, &mut face);
+    face
+}
+
+/// The label's well on the face, in the face's own pixels: x, y, w, h.
+pub fn label_well(cart: &Cart) -> [u32; 4] {
+    let (lx, ly, lw, lh) = spec(shape_of(cart)).label;
+    [px(lx), px(ly), px(lw), px(lh)]
+}
+
+/// The title written by hand step by step (slot. original's hand_reveal):
+/// the bare cart it is written on, the ink, and each step's writing (well
+/// texels, straight RGBA) with where the marker's nib is.
+pub struct HandReveal {
+    pub blank: CartFace,
+    pub ink: [u8; 3],
+    pub frames: Vec<(Vec<u8>, [f32; 2])>,
+    pub w: u32,
+    pub h: u32,
+}
+
+pub fn hand_reveal(cart: &Cart, frames: u32) -> Option<HandReveal> {
+    let s = spec(shape_of(cart));
+    let font = crate::hand::hand_font()?;
+    let (lx, ly, lw, lh) = s.label;
+    let (tx, ty, tw, th) = (px(lx), px(ly), px(lw), px(lh));
+    let blank = bare_face(cart);
+    let face = shell_face_of(&s, &shell_for(cart), true);
+    let fw = px(s.w);
+    let c = (((ty + th / 2) * fw + tx + tw / 2) * 4) as usize;
+    let recess = [face.rgba[c], face.rgba[c + 1], face.rgba[c + 2]];
+    let written = font.write(&label_text(cart), &cart.stem, tw, th, recess);
+    let colour = written.colour;
+    let frames = crate::hand::reveal(&written, frames).into_iter()
+        .map(|(cov, pen)| (cov.iter().flat_map(|a| [colour[0], colour[1], colour[2], *a]).collect(), pen))
+        .collect();
+    Some(HandReveal { blank, ink: colour, frames, w: written.w, h: written.h })
+}
+
 /// A home cart's label sits in a well: the well's top and left edges shade
 /// it, as on the support-2D captures.
 fn shade_label_well(s: &Spec, face: &mut CartFace) {

@@ -2,7 +2,9 @@
 //! black or white marker (slot. original 1.16, Siham 2026-11-16). The hand
 //! is "No Smear" (Brandon T. Kowalski, SIL Open Font License 1.1): its
 //! `rand` alternates and a seed from the game's name make each cart's
-//! writing its own. Written still, without the original's pen animation.
+//! writing its own. Each glyph's strokes (NoSmear.strokes.json, from the
+//! original) let the title be written stroke by stroke with a marker in
+//! Cart Studio (beta21, as slot. original).
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -13,6 +15,9 @@ use rustybuzz::{
 };
 
 const HAND_TTF: &[u8] = include_bytes!("../assets/NoSmear.ttf");
+const HAND_STROKES: &[u8] = include_bytes!("../assets/NoSmear.strokes.json");
+
+type Strokes = Vec<Vec<[f32; 2]>>;
 
 const CAP: f32 = 0.70;
 const LEADING: f32 = 1.02;
@@ -23,6 +28,7 @@ const DESCENT: f32 = 0.20;
 pub struct Hand {
     face: Face<'static>,
     raster: Font,
+    strokes: HashMap<String, (f32, Strokes)>,
     alternates: HashMap<u16, Vec<u16>>,
 }
 
@@ -39,6 +45,42 @@ pub struct Written {
     pub h: u32,
     pub ink: Vec<u8>,
     pub colour: [u8; 3],
+    /// The pen's way through the writing, stroke by stroke (well texels),
+    /// and its nib's width.
+    pub path: Vec<Vec<[f32; 2]>>,
+    pub nib: f32,
+}
+
+fn load_strokes() -> HashMap<String, (f32, Strokes)> {
+    let mut out = HashMap::new();
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(HAND_STROKES) else {
+        return out;
+    };
+    let Some(glyphs) = json.get("glyphs").and_then(|g| g.as_object()) else {
+        return out;
+    };
+    for (name, g) in glyphs {
+        let nib = g.get("nib").and_then(|n| n.as_f64()).unwrap_or(150.0) as f32;
+        let strokes = g
+            .get("strokes")
+            .and_then(|s| s.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|s| s.as_array())
+                    .map(|pts| {
+                        pts.iter()
+                            .filter_map(|p| {
+                                let p = p.as_array()?;
+                                Some([p.first()?.as_f64()? as f32, p.get(1)?.as_f64()? as f32])
+                            })
+                            .collect()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.insert(name.clone(), (nib, strokes));
+    }
+    out
 }
 
 fn load_alternates(face: &Face) -> HashMap<u16, Vec<u16>> {
@@ -104,6 +146,7 @@ pub fn hand_font() -> Option<&'static Hand> {
     FONT.get_or_init(|| {
         let face = Face::from_slice(HAND_TTF, 0)?;
         Some(Hand {
+            strokes: load_strokes(),
             alternates: load_alternates(&face),
             raster: Font::from_bytes(HAND_TTF, FontSettings::default()).ok()?,
             face,
@@ -142,6 +185,11 @@ fn noise(seed: u64, i: u32) -> f32 {
 }
 
 impl Hand {
+    fn glyph_strokes(&self, glyph: u16) -> Option<&(f32, Strokes)> {
+        let name = self.face.glyph_name(GlyphId(glyph))?;
+        self.strokes.get(name)
+    }
+
     fn shape_from(&self, text: &str, px: f32, seed: u64) -> (Vec<Placed>, f32) {
         let picks = picks(text, seed);
         let off = |tag: &[u8; 4]| Feature::new(Tag::from_bytes(tag), 0, ..);
@@ -226,6 +274,9 @@ impl Hand {
         let colour = ink_for(recess);
         let (lines, px) = self.fit(title, seed, bw, bh, one_line);
         let mut ink = vec![0u8; (w * h) as usize];
+        let mut path = Vec::new();
+        let mut nib = 150.0 * px / 1000.0;
+        let scale = px / self.face.units_per_em() as f32;
         let block = CAP * px + gaps(&lines) * px;
         let mut baseline = by + (bh - block - DESCENT * px) / 2.0 + CAP * px;
         let mid = fw / 2.0;
@@ -250,9 +301,15 @@ impl Hand {
                     m.width as u32,
                     m.height as u32,
                 );
+                if let Some((n, strokes)) = self.glyph_strokes(g.glyph) {
+                    nib = nib.max(n * scale);
+                    for st in strokes {
+                        path.push(st.iter().map(|[x, y]| [gx + x * scale, base - y * scale]).collect());
+                    }
+                }
             }
         }
-        Written { w, h, ink, colour }
+        Written { w, h, ink, colour, path, nib }
     }
 }
 
@@ -290,4 +347,272 @@ fn stamp(dst: &mut [u8], dst_w: u32, dst_h: u32, x: i32, y: i32, cov: &[u8], gw:
             dst[i] = dst[i].max(cov[(gy * gw + gx) as usize]);
         }
     }
+}
+
+/// The writing as it is written, `frames` steps: each step's coverage and
+/// where the pen's nib is (slot. original's reveal).
+pub fn reveal(written: &Written, frames: u32) -> Vec<(Vec<u8>, [f32; 2])> {
+    let (w, h) = (written.w, written.h);
+    let r = (written.nib * 0.75).max(1.5);
+    let step = (r / 3.0).max(0.5);
+    let mut segs: Vec<(Vec<[f32; 2]>, bool)> = Vec::new();
+    let mut prev: Option<[f32; 2]> = None;
+    for stroke in &written.path {
+        if let (Some(from), Some(&to)) = (prev, stroke.first()) {
+            let mut air = Vec::new();
+            trace(&mut air, from, to, step * AIR_SPEED);
+            segs.push((air, false));
+        }
+        let mut pts = Vec::new();
+        for pair in stroke.windows(2) {
+            trace(&mut pts, pair[0], pair[1], step);
+        }
+        if let Some(last) = stroke.last() {
+            pts.push(*last);
+            prev = Some(*last);
+        }
+        segs.push((pts, true));
+    }
+    let total: usize = segs.iter().map(|(pts, _)| pts.len()).sum();
+    let least = (total as f32 * MIN_STROKE_FRAMES / frames.max(1) as f32).ceil() as usize;
+    let points: Vec<([f32; 2], bool)> = segs
+        .into_iter()
+        .flat_map(|(pts, ink)| {
+            let pts = if ink && pts.len() < least {
+                stretch(&pts, least)
+            } else {
+                pts
+            };
+            pts.into_iter().map(move |p| (p, ink))
+        })
+        .collect();
+    let mut mask = vec![0u8; (w * h) as usize];
+    let mut out = Vec::with_capacity(frames as usize);
+    let mut done = 0usize;
+    for f in 1..=frames {
+        let upto = points.len() * f as usize / frames as usize;
+        for (p, ink) in &points[done..upto] {
+            if *ink {
+                disc(&mut mask, w, h, *p, r);
+            }
+        }
+        done = upto;
+        let frame: Vec<u8> = if f == frames {
+            written.ink.clone()
+        } else {
+            written
+                .ink
+                .iter()
+                .zip(&mask)
+                .map(|(i, m)| (*i as u32 * *m as u32 / 255) as u8)
+                .collect()
+        };
+        let pen = points
+            .get(upto.saturating_sub(1))
+            .map_or([w as f32 / 2.0, h as f32 / 2.0], |(p, _)| *p);
+        out.push((frame, pen));
+    }
+    out
+}
+
+const MIN_STROKE_FRAMES: f32 = 2.5;
+const AIR_SPEED: f32 = 1.0;
+
+fn trace(points: &mut Vec<[f32; 2]>, a: [f32; 2], b: [f32; 2], step: f32) {
+    let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+    let n = (len / step.max(0.05)).ceil().max(1.0) as u32;
+    for k in 0..n {
+        let t = k as f32 / n as f32;
+        points.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    }
+}
+
+fn stretch(pts: &[[f32; 2]], n: usize) -> Vec<[f32; 2]> {
+    if pts.len() < 2 {
+        return vec![pts.first().copied().unwrap_or([0.0; 2]); n];
+    }
+    (0..n)
+        .map(|k| {
+            let at = k as f32 * (pts.len() - 1) as f32 / (n - 1).max(1) as f32;
+            let i = (at as usize).min(pts.len() - 2);
+            let t = at - i as f32;
+            let (a, b) = (pts[i], pts[i + 1]);
+            [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+        })
+        .collect()
+}
+
+fn disc(mask: &mut [u8], w: u32, h: u32, c: [f32; 2], r: f32) {
+    let (x0, x1) = (
+        (c[0] - r - 1.0).max(0.0) as u32,
+        ((c[0] + r + 1.0) as u32).min(w),
+    );
+    let (y0, y1) = (
+        (c[1] - r - 1.0).max(0.0) as u32,
+        ((c[1] + r + 1.0) as u32).min(h),
+    );
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let d = (x as f32 + 0.5 - c[0]).hypot(y as f32 + 0.5 - c[1]);
+            let a = ((r + 0.5 - d).clamp(0.0, 1.0) * 255.0) as u8;
+            let i = (y * w + x) as usize;
+            mask[i] = mask[i].max(a);
+        }
+    }
+}
+
+pub const MARKER_W: u32 = 14;
+pub const MARKER_H: u32 = 140;
+const MARKER_SCALE: u32 = 7;
+pub const MARKER_CAP: [f32; 2] = [84.0, 139.0];
+
+fn shade(ink: [u8; 3], k: f32, lift: f32) -> String {
+    let c = ink.map(|v| {
+        (v as f32 * k + (255.0 - v as f32) * lift)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    });
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
+
+fn marker_svg(cap: bool, ink: [u8; 3]) -> String {
+    let stops = [
+        (0.0, 0.45, 0.0),
+        (0.32, 1.0, 0.16),
+        (0.5, 0.85, 0.0),
+        (1.0, 0.3, 0.0),
+    ]
+    .map(|(at, k, lift)| {
+        format!(
+            r#"<stop offset="{at}" stop-color="{}"/>"#,
+            shade(ink, k, lift)
+        )
+    })
+    .concat();
+    let (rim, clip, tip) = (
+        shade(ink, 0.2, 0.0),
+        shade(ink, 0.75, 0.06),
+        shade(ink, 0.9, 0.0),
+    );
+    let defs = format!(
+        r##"<defs>
+<linearGradient id="ink" x1="0" x2="1" y1="0" y2="0">{stops}</linearGradient>
+<linearGradient id="barrel" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="#8d8f93"/><stop offset="0.34" stop-color="#eeeff1"/><stop offset="0.55" stop-color="#c9cacd"/><stop offset="1" stop-color="#7c7e82"/>
+</linearGradient>
+</defs>"##
+    );
+    let body = if cap {
+        format!(
+            r##"<rect x="0.5" y="84" width="13" height="55" rx="3" fill="url(#ink)"/>
+<rect x="1.5" y="136.5" width="11" height="3.5" rx="1.5" fill="{rim}"/>
+<rect x="10.5" y="88" width="2" height="36" rx="1" fill="{clip}"/>"##
+        )
+    } else {
+        format!(
+            r##"<rect x="1.5" y="0.5" width="11" height="8" rx="3.5" fill="url(#ink)"/>
+<rect x="1.5" y="5" width="11" height="103" fill="url(#barrel)"/>
+<path d="M1.5 106 H12.5 V122 L10.5 130 H3.5 L1.5 122 Z" fill="url(#ink)"/>
+<path d="M4.5 129.5 H9.5 L8.8 136 H5.2 Z" fill="#202024"/>
+<path d="M5.6 135.5 H8.4 L7.6 139.6 Q7 140.2 6.4 139.6 Z" fill="{tip}"/>"##
+        )
+    };
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {MARKER_W} {MARKER_H}" width="{}" height="{}">{defs}{body}</svg>"##,
+        MARKER_W * MARKER_SCALE,
+        MARKER_H * MARKER_SCALE
+    )
+}
+
+pub fn marker_size() -> (u32, u32) {
+    (MARKER_W * MARKER_SCALE, MARKER_H * MARKER_SCALE)
+}
+
+pub fn marker_sprite(cap: bool, ink: [u8; 3]) -> Vec<u8> {
+    let (w, h) = marker_size();
+    crate::art::render_svg(&marker_svg(cap, ink), w, h)
+        .unwrap_or_else(|| vec![0; (w * h * 4) as usize])
+}
+
+pub const GLOW_PAD: u32 = 12;
+const GLOW_RADIUS: usize = 16;
+
+pub struct MarkerArt {
+    pub body: Vec<u8>,
+    pub cap: Vec<u8>,
+    pub body_glow: Vec<u8>,
+    pub cap_glow: Vec<u8>,
+}
+
+pub fn glow_size() -> (u32, u32) {
+    let (w, h) = marker_size();
+    let pad = GLOW_PAD * MARKER_SCALE;
+    (w + 2 * pad, h + 2 * pad)
+}
+
+pub fn marker_art(ink: [u8; 3]) -> &'static MarkerArt {
+    static ART: std::sync::Mutex<Vec<([u8; 3], &'static MarkerArt)>> =
+        std::sync::Mutex::new(Vec::new());
+    let made = || ART.lock().unwrap_or_else(|e| e.into_inner());
+    let find = |list: &[([u8; 3], &'static MarkerArt)]| {
+        list.iter().find(|(c, _)| *c == ink).map(|(_, art)| *art)
+    };
+    if let Some(art) = find(&made()) {
+        return art;
+    }
+    let (body, cap) = (marker_sprite(false, ink), marker_sprite(true, ink));
+    let built = MarkerArt {
+        body_glow: glow(&body),
+        cap_glow: glow(&cap),
+        body,
+        cap,
+    };
+    let mut list = made();
+    if let Some(art) = find(&list) {
+        return art;
+    }
+    let art: &'static MarkerArt = Box::leak(Box::new(built));
+    list.push((ink, art));
+    art
+}
+
+fn glow(sprite: &[u8]) -> Vec<u8> {
+    let (w, h) = marker_size();
+    let (gw, gh) = glow_size();
+    let pad = (GLOW_PAD * MARKER_SCALE) as usize;
+    let (w, h, gw, gh) = (w as usize, h as usize, gw as usize, gh as usize);
+    let mut a = vec![0f32; gw * gh];
+    for y in 0..h {
+        for x in 0..w {
+            a[(y + pad) * gw + x + pad] = sprite[(y * w + x) * 4 + 3] as f32;
+        }
+    }
+    for _ in 0..3 {
+        a = box_blur(&a, gw, gh, true);
+        a = box_blur(&a, gw, gh, false);
+    }
+    a.iter()
+        .flat_map(|v| [255, 255, 255, (v * 2.0).min(255.0) as u8])
+        .collect()
+}
+
+fn box_blur(src: &[f32], w: usize, h: usize, across: bool) -> Vec<f32> {
+    let r = GLOW_RADIUS;
+    let n = (2 * r + 1) as f32;
+    let (lines, len) = if across { (h, w) } else { (w, h) };
+    let at = |line: usize, i: usize| if across { line * w + i } else { i * w + line };
+    let mut out = vec![0f32; w * h];
+    for line in 0..lines {
+        let mut sum: f32 = (0..=r.min(len - 1)).map(|i| src[at(line, i)]).sum();
+        for i in 0..len {
+            out[at(line, i)] = sum / n;
+            if i + r + 1 < len {
+                sum += src[at(line, i + r + 1)];
+            }
+            if i >= r {
+                sum -= src[at(line, i - r)];
+            }
+        }
+    }
+    out
 }
