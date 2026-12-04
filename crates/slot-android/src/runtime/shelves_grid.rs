@@ -219,6 +219,12 @@ fn shelf_order(nonempty: impl Fn(usize) -> bool, show_recents: bool, systems: &[
 /// slot.'s own order of the systems' racks.
 fn default_systems() -> Vec<usize> { (0..Platform::ALL.len()).collect() }
 
+/// The tile a tile goes with: GBA Video's is the GBA's (hidden, shown,
+/// moved and set up with it, Siham 2026-12-04); every other its own.
+fn tile_unit(id: usize) -> usize {
+    if id == VIDEO_RACK { Platform::Gba as usize } else { id }
+}
+
 fn system_key(rack: usize) -> Option<String> {
     Platform::ALL.get(rack).map(|p| p.dir_name().to_ascii_lowercase())
 }
@@ -368,6 +374,7 @@ impl Engine {
     /// A hidden system's or collection's tile, shown while editing.
     fn hidden_tile(&self,id:usize)->bool {
         if id==NEW_TILE {return false;}
+        let id=tile_unit(id);
         if id>=COLLECTION_BASE {
             return self.organization.collection(id-COLLECTION_BASE)
                 .is_some_and(|c|self.organization.hidden_collections.contains(&c.id));
@@ -396,7 +403,8 @@ impl Engine {
     /// The edit mode's keys (beta17): B done, Y hide or show, A moves a
     /// collection live (B puts it back, A drops it). False: the usual key.
     fn shelves_edit_key(&mut self,key:i32,order:&[usize],current:usize)->bool {
-        let id=order[current];
+        // GBA Video is the GBA's: hidden, shown and moved with it (beta21).
+        let id=tile_unit(order[current]);
         if let Some((mut ids,original,moving,systems))=self.shelves_grid.moving.take() {
             match key {
                 21|19|22|20|102|103 => {
@@ -476,7 +484,7 @@ impl Engine {
     fn tile_see(&self,id:usize,editing:bool)->f32 {
         let hidden=self.hidden_tile(id);
         let mut see=if editing && hidden {slot_ui::GHOST_ALPHA} else {1.0};
-        if let Some((_,to_ghost,at))=self.shelves_grid.tile_fx.iter().find(|(t,_,_)|*t==id) {
+        if let Some((_,to_ghost,at))=self.shelves_grid.tile_fx.iter().find(|(t,_,_)|*t==tile_unit(id)) {
             let u=slot_ui::ease((at.elapsed().as_secs_f32()/TILE_FADE_S).clamp(0.0,1.0));
             let g=slot_ui::GHOST_ALPHA;
             see=if *to_ghost {1.0+(g-1.0)*u} else {g+(1.0-g)*u};
@@ -1112,8 +1120,6 @@ impl Engine {
             vec![("B", "DONE"), ("L2 R2", other)]
         } else if editing && rack >= COLLECTION_BASE {
             vec![("B", "DONE"), ("L2 R2", other), ("Y", hide), ("X", "OPTIONS"), ("A", "MOVE")]
-        } else if editing && rack == VIDEO_RACK {
-            vec![("B", "DONE"), ("L2 R2", other), ("X", "OPTIONS")]
         } else if editing {
             vec![("B", "DONE"), ("L2 R2", other), ("Y", hide), ("X", "OPTIONS"), ("A", "MOVE")]
         } else if rack == NEW_TILE {
