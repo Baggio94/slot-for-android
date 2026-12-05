@@ -378,6 +378,17 @@ pub fn monotonic_ns() -> i64 {
 /// Output frames per input frame for a core whose audio is produced at
 /// `core_rate` per emulated second while running at `display_hz` frames per
 /// real second, before Dynamic Rate Control.
+/// RA CLOCK commits one frame per display callback (two-frame catch-up felt
+/// worse on the KONKR), unless the core itself runs faster than the panel:
+/// Beetle Lynx at 75 Hz on a 60 Hz screen ran at 60 fps, 20 % of its sound
+/// missing (a constant crackle). Such a core may run the frames its rate
+/// needs per callback, as RetroArch does.
+pub fn ra_clock_frame_limit(display_hz: f64, core_fps: f64) -> usize {
+    if !(display_hz.is_finite() && core_fps.is_finite()) || display_hz <= 0.0 { return 1; }
+    if core_fps <= display_hz * (1.0 + MAX_TIMING_SKEW) { return 1; }
+    ((core_fps / display_hz).ceil() as usize).clamp(1, 4)
+}
+
 pub fn base_ratio(core_rate: f64, core_fps: f64, display_hz: f64) -> f64 {
     let real_input_rate = core_rate * display_hz / core_fps;
     f64::from(OUTPUT_RATE) / real_input_rate
@@ -389,6 +400,16 @@ mod tests {
 
     const GBA_FPS: f64 = 59.7275;
     const GBA_RATE: f64 = 32_768.0;
+
+    #[test]
+    fn ra_clock_runs_a_faster_core_at_its_own_rate() {
+        assert_eq!(ra_clock_frame_limit(60.0, GBA_FPS), 1);
+        assert_eq!(ra_clock_frame_limit(90.0, GBA_FPS), 1);
+        assert_eq!(ra_clock_frame_limit(60.0, 75.0), 2, "Lynx on a 60 Hz panel");
+        assert_eq!(ra_clock_frame_limit(60.0, 75.47), 2, "WonderSwan at 75 Hz");
+        assert_eq!(ra_clock_frame_limit(0.0, 75.0), 1);
+        assert_eq!(ra_clock_frame_limit(f64::NAN, 75.0), 1);
+    }
 
     #[test]
     fn ra_sync_gba_on_60hz_is_within_skew_but_120hz_is_not() {

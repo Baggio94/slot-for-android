@@ -12250,7 +12250,8 @@ impl Engine {
                     else if ff_max { FF_MAX_FRAMES }
                     else if ff_clocked { usize::from(live.ff_speed) }
                     else if fast { usize::from(live.ff_speed) + 1 }
-                    else if ra_clock { 1 } else { 4 };
+                    else if ra_clock { crate::ra_sync::ra_clock_frame_limit(display_hz, session.fps) }
+                    else { 4 };
                 // A13.1: revert the experimental second-frame budget.
                 // Real-world A13 KONKR/AVD tests suffered repeated Link
                 // wait_peer stalls and severe AudioTrack starvation.
