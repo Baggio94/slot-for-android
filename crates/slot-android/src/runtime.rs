@@ -5611,6 +5611,7 @@ impl Engine {
                                     let linked=self.game.as_ref().is_some_and(GameSession::linked);
                                     self.overlay=match row {
                                         0 => ShelfOverlay::PauseScreenSettings { row: 0 },
+                                        1 if linked => ShelfOverlay::PauseEmulationSettings { row: 0 },
                                         1 if !linked => ShelfOverlay::PauseGameplaySettings { row: 0 },
                                         2 if !linked => ShelfOverlay::PauseEmulationSettings { row: 0 },
                                         3 if !linked => Self::layout_entry(self.current_cart_platform(), true),
@@ -5674,7 +5675,9 @@ impl Engine {
                                     Some(key) => self.change_game_emulation(key, code == 22),
                                     None => {}
                                 },
-                                97 => self.overlay = ShelfOverlay::PauseSettings { row: 2 },
+                                97 => self.overlay = ShelfOverlay::PauseSettings {
+                                    row: if self.game.as_ref().is_some_and(GameSession::linked) { 1 } else { 2 },
+                                },
                                 _ => {}
                             },
                             _ => {}
@@ -8272,6 +8275,9 @@ impl Engine {
     /// (pause_emulation_page).
     fn pause_emulation(&self) -> (Vec<usize>, Vec<usize>) {
         let game = self.game.as_ref();
+        // Multiplayer: Show Stats alone (its input delay and ping); the
+        // pacing and Run-Ahead rows would change the linked game's cadence.
+        if game.is_some_and(GameSession::linked) { return (vec![51], vec![10]); }
         pause_emulation_page(game.map(GameSession::core_kind), self.current_cart_platform(),
             game.is_some_and(GameSession::solar), game.is_some_and(GameSession::motion))
     }
@@ -8282,8 +8288,9 @@ impl Engine {
     }
     fn pause_settings_rows(&self) -> &'static [usize] {
         if self.game.as_ref().is_some_and(GameSession::linked) {
-            // Display-only settings cannot alter GBA Link/RFU state.
-            &[32]
+            // Display-only settings cannot alter GBA Link/RFU state: the
+            // Screen, and Emulation with Show Stats alone.
+            &[32, 49]
         } else {
             &[32,33,49,125,57]
         }
@@ -8492,6 +8499,18 @@ impl Engine {
     }
 
     fn change_game_emulation(&mut self, key: usize, right: bool) {
+        if key == 10 && self.game.as_ref().is_some_and(GameSession::linked) {
+            // Show Stats only draws: it changes nothing of the linked game.
+            let Some(uri) = self.selected_rom_uri() else { return; };
+            let core = self.selected_emulation_core();
+            let mut profile = self.game_emulation
+                .unwrap_or_else(|| EmulationProfile::from_settings(&self.settings));
+            profile.show_fps = profile.show_fps_override.unwrap_or(self.settings.show_fps);
+            if !profile.change(key, right) { return; }
+            if !save_profile_later(profile, &uri, core) { return; }
+            self.game_emulation = Some(profile);
+            return;
+        }
         if self.game.as_ref().is_some_and(|game|game.linked() || game.requires_relaunch()) {
             // In a linked session, do not alter the effective frame cadence
             // or speculative time travel. Keep the current session in sync.
