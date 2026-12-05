@@ -1085,6 +1085,9 @@ fn narrow_label(label: &str) -> &str {
 static SLOT_FOLDER: AtomicU8 = AtomicU8::new(0);
 /// The slot. folder's first copy under way: its percent, -1 none.
 static SLOT_FOLDER_COPY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+/// The slot. folder's copy brought Overlays/ and Shaders/ in: the menus look
+/// at the player's own again on the next frame.
+static LOOKS_ARRIVED: AtomicBool = AtomicBool::new(false);
 /// The task pill (beta39): Android's long tasks, most important first, a
 /// line each, "kind<TAB>progress<TAB>words" (progress -1 for none); its
 /// revision changes with it.
@@ -3816,7 +3819,11 @@ impl Engine {
                 // One of the player's own: its name.
                 if let Some(name) = self.game_custom_shader_name() {
                     let label = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem);
-                    set_message(format!("Shader: {label}"));
+                    let face = slot_ui::shader_toast_face(label);
+                    if let Some(tex) = self.hud.toast_texture(Toast::ShaderCustom) {
+                        self.gpu.update_face(tex, &face);
+                        self.hud.toast(Toast::ShaderCustom, time);
+                    } else { set_message(format!("Shader: {label}")); }
                     return;
                 }
                 self.hud.toast(match shader {
@@ -11485,6 +11492,7 @@ impl Engine {
         self.tick_label_fetch();
         self.tick_label_scene();
         self.tick_cart_share();
+        if LOOKS_ARRIVED.swap(false, Ordering::AcqRel) { self.refresh_custom_overlays(); }
         self.watch_custom_shader();
         self.tick_share_link();
         // Shelves' edit mode on or off: hidden systems' carts come or go.

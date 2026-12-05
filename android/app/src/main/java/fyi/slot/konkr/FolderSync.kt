@@ -45,13 +45,16 @@ internal object FolderSync {
     /** One side: the private files or the folder. Paths are relative,
      *  with '/' (`Saves/mGBA/Pokemon.srm`). */
     enum class Scope {
-        ALL, ARTWORK, SAVES, LAUNCH, REST;
+        ALL, ARTWORK, SAVES, LAUNCH, REST,
+        /** The player's overlays and shaders (Refresh Library). */
+        LOOKS;
         fun includes(path: String): Boolean = travels(path) && when (this) {
             ALL -> true
             ARTWORK -> path.startsWith("Labels/") || path.startsWith("ArtNames/") || PortableArtwork.travels(path)
             SAVES -> path.startsWith("Saves/") || path.startsWith("States/")
             LAUNCH -> forLaunch(path)
             REST -> !forLaunch(path)
+            LOOKS -> path.substringBefore('/') in LOOK_DIRS
         }
         fun descends(path: String): Boolean = when (this) {
             ALL -> path.substringBefore('/') in WALKED_DIRS
@@ -59,6 +62,7 @@ internal object FolderSync {
             SAVES -> path.substringBefore('/') in SAVE_DIRS
             LAUNCH -> path.substringBefore('/') in LAUNCH_DIRS
             REST -> path.substringBefore('/') in WALKED_DIRS && path.substringBefore('/') !in LAUNCH_DIRS
+            LOOKS -> path.substringBefore('/') in LOOK_DIRS
         }
     }
 
@@ -571,6 +575,7 @@ internal object FolderSync {
         "Cheats", "CustomCheats", "Wallpapers", "ArtNames", "Overlays", "Shaders")
     private val ARTWORK_DIRS = setOf("Labels", "ArtNames", "ArtworkHistory", "home-real-labels")
     private val SAVE_DIRS = setOf("Saves", "States")
+    private val LOOK_DIRS = setOf("Overlays", "Shaders")
     private val LAUNCH_DIRS = LAUNCH_ONLY.map { it.trimEnd('/') }.toSet()
     private val WALKED_DIRS = TRAVELLING_DIRS.toSet() + ARTWORK_DIRS + setOf("Config")
     /** Single files that travel. */

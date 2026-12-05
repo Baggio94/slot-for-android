@@ -644,4 +644,15 @@ class FolderSyncTest {
         assertFalse(FolderSync.travels("Config/shader-trying.txt"))
         assertFalse(FolderSync.travels("Config/shaders-broken.txt"))
     }
+
+    @Test fun refreshLibraryBringsOnlyTheOverlaysAndShaders() {
+        val looks = FolderSync.Scope.LOOKS
+        assertTrue(looks.includes("Overlays/GB/Frame.png"))
+        assertTrue(looks.includes("Shaders/CRT/crt/shaders/crt-pi.glsl"))
+        assertTrue(looks.descends("Shaders/CRT/crt"))
+        assertFalse(looks.includes("Saves/Gambatte/Tetris.srm"))
+        assertFalse(looks.includes("Labels/x.png"))
+        assertFalse(looks.includes("Config/shader-trying.txt"))
+        assertFalse(looks.descends("States"))
+    }
 }

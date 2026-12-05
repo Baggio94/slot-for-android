@@ -1574,6 +1574,15 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetSlotFolderCopy(
     SLOT_FOLDER_COPY.store(percent.clamp(-1, 101), Ordering::Release);
 }
 
+/// The slot. folder's copy brought the player's overlays and shaders in
+/// (after a launch's copy, or Refresh Library's): the menus list them now.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeLooksArrived(
+    _env: *mut c_void, _this: *mut c_void,
+) {
+    LOOKS_ARRIVED.store(true, Ordering::Release);
+}
+
 /// Whether the handheld has a touchscreen (beta41).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetHasTouchscreen(

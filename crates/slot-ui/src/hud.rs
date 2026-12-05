@@ -154,6 +154,11 @@ impl Hud {
         self.toasts = toasts;
     }
 
+    /// A toast's texture (to draw one whose words change: ShaderCustom).
+    pub fn toast_texture(&self, toast: Toast) -> Option<TexId> {
+        self.toasts.get(toast.index()).copied()
+    }
+
     pub fn toast(&mut self, toast: Toast, now: Millis) {
         self.said = Some((toast, now));
     }
