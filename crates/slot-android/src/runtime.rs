@@ -8451,15 +8451,15 @@ impl Engine {
     /// to do (true). The same ROMs with other titles or shells are taken
     /// in place as well, each changed cart drawn again (beta19).
     pub(super) fn update_library(&mut self, version: u64, library: Option<&[RomEntry]>) -> bool {
-        let seen = self.shelf_seen();
-        let done = self.update_library_in_place(version, library);
-        if done { self.play_shelf_changes(seen); }
-        done
+        self.update_library_prepared(version, Self::prepare_library(library))
     }
 
     /// The shelf update the same, `library` taken already by the
     /// worker of prepare_library.
     pub(super) fn update_library_prepared(&mut self, version: u64, prepared: PreparedLibrary) -> bool {
+        // Before the shelf is looked at: a cart received takes its real
+        // address, so the update sees no game leave and none arrive.
+        self.adopt_received_carts(&prepared);
         let seen = self.shelf_seen();
         let done = self.apply_library(version, prepared);
         if done { self.play_shelf_changes(seen); }
@@ -8480,8 +8480,21 @@ impl Engine {
             has_games: library.is_some_and(|entries| !entries.is_empty()) }
     }
 
-    fn update_library_in_place(&mut self, version: u64, library: Option<&[RomEntry]>) -> bool {
-        self.apply_library(version, Self::prepare_library(library))
+    /// A cart received (cart share) waits on its shelf as a provisional
+    /// cart: it takes the real one's address once the library has it, so
+    /// the update sees the same game, nothing fades out and nothing slides
+    /// in, however late the read comes (Siham 2026-12-05).
+    fn adopt_received_carts(&mut self, prepared: &PreparedLibrary) {
+        let racks = (0..Platform::ALL.len()).chain(std::iter::once(VIDEO_RACK));
+        for (rack, carts) in racks.zip(prepared.systems.iter().chain(std::iter::once(&prepared.video))) {
+            let Some(shelf) = self.shelves.get_mut(rack) else { continue };
+            for cart in shelf.carts.iter_mut().filter(|c| c.rom.to_string_lossy().starts_with("share://")) {
+                let file = cart.rom.to_string_lossy().trim_start_matches("share://").to_lowercase();
+                if let Some(real) = carts.iter().find(|c| crate::library::file_name_of(&c.rom.to_string_lossy()).to_lowercase() == file) {
+                    *cart = real.clone();
+                }
+            }
+        }
     }
 
     fn apply_library(&mut self, version: u64, prepared: PreparedLibrary) -> bool {
@@ -8520,15 +8533,6 @@ impl Engine {
         }
         let racks = (0..Platform::ALL.len()).chain(std::iter::once(VIDEO_RACK));
         for (rack, carts) in racks.zip(systems.into_iter().chain(std::iter::once(video))) {
-            // A cart received (cart share) waits as a provisional cart: it
-            // takes the real one's address, so the update sees the same game
-            // and nothing leaves or arrives, however late the read comes.
-            for cart in self.shelves[rack].carts.iter_mut().filter(|c| c.rom.to_string_lossy().starts_with("share://")) {
-                let file = cart.rom.to_string_lossy().trim_start_matches("share://").to_lowercase();
-                if let Some(real) = carts.iter().find(|c| crate::library::file_name_of(&c.rom.to_string_lossy()).to_lowercase() == file) {
-                    cart.rom = real.rom.clone();
-                }
-            }
             // A shelf the download left alone keeps its faces being drawn.
             if self.shelves[rack].carts == carts { continue; }
             self.cart_render.invalidate_shelf(rack);
