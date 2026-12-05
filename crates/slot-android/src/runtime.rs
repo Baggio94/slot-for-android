@@ -7174,6 +7174,8 @@ impl Engine {
         if let Some(profile) = self.game_emulation {
             profile.apply_visual_and_gameplay(&mut effective, self.current_cart_platform());
         }
+        // An overlay deleted from the system's list.txt gives way to its first.
+        crate::custom_overlay::fix_hidden(&mut effective, self.current_cart_platform());
         effective
     }
     /// Frame Blending, LCD Effect and Dither Blending of the game played:
@@ -7401,8 +7403,7 @@ impl Engine {
     /// (the game's, else its system's), still in the folder, of this
     /// screen's shape, and offered here (custom_overlay.rs).
     fn game_custom_overlay(&self) -> Option<crate::custom_overlay::Entry> {
-        let profile_own=self.game_emulation.and_then(|p| p.screen_overlay).is_some_and(|id| id!=0);
-        if self.settings.custom_overlays.is_empty() && !profile_own {return None;}
+        if !crate::custom_overlay::has_any(self.current_cart_platform()) {return None;}
         if self.game.as_ref().is_some_and(|session| session.core_kind()==Core::PokeDaisy) {return None;}
         let platform=self.current_cart_platform();
         if !video_mode::custom_offered(platform,panel_size()) {return None;}
@@ -7417,6 +7418,11 @@ impl Engine {
         let Some(root)=root else {return};
         crate::custom_overlay::refresh(&root,panel_size());
         self.custom_failed=None;
+        let before=self.settings.clone();
+        for platform in Platform::ALL {
+            crate::custom_overlay::fix_hidden(&mut self.settings,platform);
+        }
+        if self.settings!=before {self.persist_settings();}
         for platform in Platform::ALL {
             for entry in crate::custom_overlay::entries(platform) {
                 let key=entry.name.to_lowercase();
@@ -13916,6 +13922,12 @@ mod settings_value_tests {
         }
         // slot.'s own: each its own name, AUTO for the two that follow the game.
         assert_eq!(SETTING_VALUE_NAMES[bezel_value(Bezel::NgpAuto)], "AUTO");
+        // list.txt names slot.'s overlays as the menus do.
+        for platform in Platform::ALL {
+            for &bezel in Bezel::list(platform) {
+                assert_eq!(bezel.list_name(), SETTING_VALUE_NAMES[bezel_value(bezel)], "{bezel:?}");
+            }
+        }
         assert_eq!(SETTING_VALUE_NAMES[bezel_value(Bezel::WsColor)], "WONDERSWAN COLOR");
         assert_eq!(SETTING_VALUE_NAMES[bezel_value(Bezel::PokemonMini)], "POKEMON MINI");
         assert_eq!(SETTING_VALUE_NAMES[ROTATE_VALUES], "INSERTED CART");

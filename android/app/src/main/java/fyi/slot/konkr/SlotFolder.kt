@@ -88,7 +88,11 @@ internal class SlotFolder(private val activity: MainActivity) {
             "Without a viewport, slot. puts the game in the .png's transparent window, at the top of it " +
             "when the window touches the top of the picture.\n\n" +
             "Then choose it in Settings > Screen > the system > Overlay, or in game in Screen, after " +
-            "slot.'s own.\n")
+            "slot.'s own.\n\n" +
+            "Each system's folder also gets a list.txt with slot.'s overlays and yours, in the order " +
+            "the menus show them (OFF always first): move a line to move it, move it under HIDDEN: " +
+            "to hide that overlay, back up to show it again. New overlays are added at the end of " +
+            "the shown ones.\n")
         private const val FORMAT = 1
         private const val EXTERNAL = "com.android.externalstorage.documents"
         private const val WRITE_RETRY_MS = 30_000L

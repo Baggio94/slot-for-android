@@ -52,15 +52,20 @@ pub fn id(name: &str) -> u32 {
 struct Registry {
     panel: Option<(u32, u32)>,
     lists: Vec<(Platform, Vec<Entry>)>,
+    /// Each system's list.txt: the names in the player's order.
+    orders: Vec<(Platform, Vec<String>)>,
 }
 
 impl Registry {
     fn list(&self, platform: Platform) -> Option<&Vec<Entry>> {
         self.lists.iter().find(|(p, _)| *p == platform).map(|(_, l)| l)
     }
+    fn order(&self, platform: Platform) -> Option<&Vec<String>> {
+        self.orders.iter().find(|(p, _)| *p == platform).map(|(_, l)| l)
+    }
 }
 
-static REGISTRY: Mutex<Registry> = Mutex::new(Registry { panel: None, lists: Vec::new() });
+static REGISTRY: Mutex<Registry> = Mutex::new(Registry { panel: None, lists: Vec::new(), orders: Vec::new() });
 type Key = (PathBuf, u64, Option<SystemTime>);
 /// Each PNG's hole, worked out once per file version (decoding is slow).
 static HOLES: Mutex<Option<HashMap<Key, Option<[f32; 4]>>>> = Mutex::new(None);
@@ -72,9 +77,128 @@ pub fn refresh(root: &Path, panel: (u32, u32)) {
         .map(|p| (p, scan(&root.join(DIR).join(p.dir_name()), panel)))
         .filter(|(_, list)| !list.is_empty())
         .collect();
+    // The lists only once the slot. folder brought Overlays/ in.
+    let orders = if root.join(DIR).is_dir() {
+        Platform::ALL.into_iter().filter_map(|p| {
+            let dir = root.join(DIR).join(p.dir_name());
+            let theirs: Vec<String> = candidates(&dir).into_iter().map(|(name, _, _)| name).collect();
+            Some((p, sync_list(&dir, ours_names(p), &theirs)?))
+        }).collect()
+    } else { Vec::new() };
     let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
     registry.panel = Some(panel);
     registry.lists = lists;
+    registry.orders = orders;
+}
+
+/// One choice of a system's Overlay row.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Choice { Ours(crate::settings::Bezel), Theirs(Entry) }
+
+/// The list's name of slot.'s overlays for `platform`, OFF left out (it
+/// is always first).
+fn ours_names(platform: Platform) -> Vec<&'static str> {
+    crate::settings::Bezel::list(platform).iter()
+        .filter(|b| **b != crate::settings::Bezel::None)
+        .map(|b| b.list_name()).collect()
+}
+
+pub const LIST: &str = "list.txt";
+/// The line over the hidden ones (Siham 2026-12-05).
+const HIDDEN: &str = "HIDDEN:";
+const LIST_HELP: &str = "# slot.: this system's overlays, in the order the menus show them (OFF always first).\n\
+# Move a line to move it. Move it under HIDDEN: to hide it, back up to show it again.\n\
+# New overlays are added at the end of the shown ones.\n\n";
+
+fn hidden_mark(line: &str) -> bool {
+    let line = line.trim().trim_matches(|c| c == '[' || c == ']').trim_end_matches(':');
+    line.eq_ignore_ascii_case("hidden")
+}
+
+/// A system's list.txt, made or brought up to date (new overlays at the
+/// end of the shown ones): the shown names in their order, or None when it
+/// can't be written.
+pub fn sync_list(dir: &Path, ours: Vec<&str>, theirs: &[String]) -> Option<Vec<String>> {
+    let path = dir.join(LIST);
+    let all: Vec<String> = ours.iter().map(|n| n.to_string()).chain(theirs.iter().cloned()).collect();
+    let text = fs::read_to_string(&path).ok();
+    let (mut shown, mut hidden) = (Vec::<String>::new(), Vec::<String>::new());
+    let mut under = false;
+    for line in text.as_deref().unwrap_or("").lines().map(str::trim) {
+        if hidden_mark(line) { under = true; continue; }
+        if line.is_empty() || line.starts_with('#') { continue; }
+        if under { hidden.push(line.to_owned()) } else { shown.push(line.to_owned()) }
+    }
+    let is_in = |list: &[String], name: &str| list.iter().any(|n| n.eq_ignore_ascii_case(name));
+    let new: Vec<String> = all.iter()
+        .filter(|n| !is_in(&shown, n) && !is_in(&hidden, n)).cloned().collect();
+    if text.is_some() && new.is_empty() { return Some(shown); }
+    shown.extend(new);
+    let mut out = String::from(LIST_HELP);
+    for name in &shown { out.push_str(name); out.push('\n'); }
+    out.push('\n');
+    out.push_str(HIDDEN);
+    out.push('\n');
+    for name in &hidden { out.push_str(name); out.push('\n'); }
+    fs::create_dir_all(dir).ok()?;
+    slot_store::atomic_write(&path, out.as_bytes()).ok()?;
+    Some(shown)
+}
+
+/// The Overlay row's choices after OFF: slot.'s (where they can show on
+/// this screen) and the player's (of this screen's shape), in the order of
+/// the system's list.txt; without one, slot.'s then the player's by name.
+pub fn ordered(platform: Platform) -> Vec<Choice> {
+    use crate::settings::Bezel;
+    let registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let ours_shown = registry.panel
+        .is_none_or(|panel| crate::video_mode::builtin_bezel_offered(platform, panel));
+    let ours: Vec<Bezel> = if ours_shown {
+        Bezel::list(platform).iter().copied().filter(|b| *b != Bezel::None).collect()
+    } else { Vec::new() };
+    let theirs = registry.list(platform).cloned().unwrap_or_default();
+    let Some(order) = registry.order(platform) else {
+        return ours.into_iter().map(Choice::Ours)
+            .chain(theirs.into_iter().map(Choice::Theirs)).collect();
+    };
+    let mut out: Vec<Choice> = Vec::new();
+    for line in order {
+        let found = ours.iter().find(|b| b.list_name().eq_ignore_ascii_case(line)).map(|b| Choice::Ours(*b))
+            .or_else(|| theirs.iter().find(|e| e.name.eq_ignore_ascii_case(line)).map(|e| Choice::Theirs(e.clone())));
+        if let Some(choice) = found {
+            if !out.contains(&choice) { out.push(choice); }
+        }
+    }
+    out
+}
+
+/// A system's choice hidden from its list.txt gives way to the list's first
+/// (OFF when the list is empty). A player's overlay merely absent here (gone,
+/// or another screen's shape) is left: slot.'s choice shows meanwhile.
+pub fn fix_hidden(settings: &mut crate::settings::Settings, platform: Platform) {
+    use crate::settings::Bezel;
+    let (listed, ours_shown) = {
+        let registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        (registry.order(platform).is_some(), registry.panel
+            .is_none_or(|panel| crate::video_mode::builtin_bezel_offered(platform, panel)))
+    };
+    if !listed { return; }
+    let choices = ordered(platform);
+    if let Some(name) = settings.custom_overlay_for(platform).map(str::to_owned) {
+        let present = find(platform, &name).is_some();
+        let kept = choices.iter().any(|c| matches!(c, Choice::Theirs(e) if e.name.eq_ignore_ascii_case(&name)));
+        if !present || kept { return; }
+        settings.set_custom_overlay_for(platform, None);
+    } else {
+        let bezel = settings.bezel_for(platform);
+        // slot.'s own can't show on this screen anyway: nothing to hide.
+        if bezel == Bezel::None || !ours_shown || choices.contains(&Choice::Ours(bezel)) { return; }
+    }
+    match choices.first() {
+        Some(Choice::Ours(bezel)) => settings.set_bezel_for(platform, *bezel),
+        Some(Choice::Theirs(entry)) => settings.set_custom_overlay_for(platform, Some(entry.name.clone())),
+        None => settings.set_bezel_for(platform, Bezel::None),
+    }
 }
 
 /// The overlays offered for `platform` on this screen, by name.
@@ -175,6 +299,20 @@ pub fn same_shape(size: (u32, u32), panel: (u32, u32)) -> bool {
 
 /// The overlays in one system's folder that fit `panel`, sorted by name.
 pub fn scan(dir: &Path, panel: (u32, u32)) -> Vec<Entry> {
+    let mut entries: Vec<Entry> = candidates(dir).into_iter().filter_map(|(name, png, viewport)| {
+        let size = png_size(&png)?;
+        if !same_shape(size, panel) { return None; }
+        let hole = viewport.and_then(|vp| viewport_share(vp, size)).or_else(|| hole_of(&png))?;
+        let label = Path::new(&name).file_stem().map_or(name.clone(), |s| s.to_string_lossy().into_owned());
+        Some(Entry { name, label, png, hole })
+    }).collect();
+    entries.sort_by_key(|e| e.label.to_lowercase());
+    entries
+}
+
+/// Every overlay in a system's folder, whatever its shape: name, picture
+/// and viewport, by name.
+fn candidates(dir: &Path) -> Vec<(String, PathBuf, Option<[f32; 4]>)> {
     let Ok(read) = fs::read_dir(dir) else { return Vec::new() };
     let mut files: Vec<PathBuf> = read.flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
@@ -200,15 +338,8 @@ pub fn scan(dir: &Path, panel: (u32, u32)) -> Vec<Entry> {
         if used.contains(png) { continue; }
         found.push((file_name(png), png.clone(), None));
     }
-    let mut entries: Vec<Entry> = found.into_iter().filter_map(|(name, png, viewport)| {
-        let size = png_size(&png)?;
-        if !same_shape(size, panel) { return None; }
-        let hole = viewport.and_then(|vp| viewport_share(vp, size)).or_else(|| hole_of(&png))?;
-        let label = Path::new(&name).file_stem().map_or(name.clone(), |s| s.to_string_lossy().into_owned());
-        Some(Entry { name, label, png, hole })
-    }).collect();
-    entries.sort_by_key(|e| e.label.to_lowercase());
-    entries
+    found.sort_by_key(|(name, _, _)| name.to_lowercase());
+    found
 }
 
 fn file_name(path: &Path) -> String {
@@ -503,5 +634,58 @@ mod tests {
         let mut view = s.clone();
         profile.apply_visual_and_gameplay(&mut view, Platform::Nes);
         assert_eq!(view.custom_overlay_for(Platform::Nes), Some("B.cfg"), "the system's choice stays");
+    }
+
+    #[test]
+    fn list_txt_orders_hides_and_grows() {
+        let dir = std::env::temp_dir().join(format!("slot-overlay-list-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let theirs = vec!["Frame.cfg".to_string()];
+        // Made whole the first time: slot.'s, then the player's.
+        let order = sync_list(&dir, vec!["NES", "NES SILVER"], &theirs).unwrap();
+        assert_eq!(order, ["NES", "NES SILVER", "Frame.cfg"]);
+        let text = fs::read_to_string(dir.join(LIST)).unwrap();
+        assert!(text.starts_with("# slot.:") && text.ends_with("NES\nNES SILVER\nFrame.cfg\n\nHIDDEN:\n"), "{text}");
+        // The player moves one up and hides another.
+        fs::write(dir.join(LIST), "Frame.cfg\nNES\n\n[Hidden]\nNES SILVER\n").unwrap();
+        assert_eq!(sync_list(&dir, vec!["NES", "NES SILVER"], &theirs).unwrap(), ["Frame.cfg", "NES"]);
+        // A new file comes at the end of the shown ones; the hidden one stays hidden.
+        let theirs = vec!["Frame.cfg".to_string(), "Zoom.png".to_string()];
+        assert_eq!(sync_list(&dir, vec!["NES", "NES SILVER"], &theirs).unwrap(), ["Frame.cfg", "NES", "Zoom.png"]);
+        assert!(fs::read_to_string(dir.join(LIST)).unwrap().ends_with("Zoom.png\n\nHIDDEN:\nNES SILVER\n"));
+        // A line deleted altogether comes back at the end.
+        fs::write(dir.join(LIST), "NES\nHIDDEN:\nNES SILVER\n").unwrap();
+        assert_eq!(sync_list(&dir, vec!["NES", "NES SILVER"], &theirs).unwrap(), ["NES", "Frame.cfg", "Zoom.png"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_hidden_choice_gives_way_to_the_lists_first() {
+        use crate::settings::{Bezel, Settings};
+        let entry = Entry { name: "Frame.cfg".into(), label: "Frame".into(),
+            png: PathBuf::from("Frame.png"), hole: [0.1, 0.0, 0.8, 1.0] };
+        {
+            let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+            registry.panel = Some((1920, 1080));
+            registry.lists.retain(|(p, _)| *p != Platform::Snes);
+            registry.lists.push((Platform::Snes, vec![entry]));
+            registry.orders.retain(|(p, _)| *p != Platform::Snes);
+            registry.orders.push((Platform::Snes, vec!["Frame.cfg".into(), "SNES ALT".into()]));
+        }
+        let names: Vec<String> = ordered(Platform::Snes).iter().map(|c| match c {
+            Choice::Ours(b) => b.list_name().to_owned(), Choice::Theirs(e) => e.name.clone() }).collect();
+        assert_eq!(names, ["Frame.cfg", "SNES ALT"]);
+        let mut s = Settings::default();
+        s.bezel_snes = Bezel::Snes;
+        fix_hidden(&mut s, Platform::Snes);
+        assert_eq!(s.custom_overlay_for(Platform::Snes), Some("Frame.cfg"));
+        // Stepping goes OFF, Frame, SNES ALT, round.
+        s.change(45, true);
+        assert_eq!((s.custom_overlay_for(Platform::Snes), s.bezel_snes), (None, Bezel::SnesAlt));
+        s.change(45, true);
+        assert_eq!(s.bezel_snes, Bezel::None);
+        let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        registry.lists.retain(|(p, _)| *p != Platform::Snes);
+        registry.orders.retain(|(p, _)| *p != Platform::Snes);
     }
 }

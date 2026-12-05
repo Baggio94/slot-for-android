@@ -376,6 +376,26 @@ impl Bezel {
             Platform::Pce => &Self::PCE,
         }
     }
+    /// Its name in the menus, and in an Overlays/<system>/list.txt.
+    pub fn list_name(self)->&'static str {
+        use Bezel::*;
+        match self {
+            None=>"OFF", Default=>"SLOT.", Gb=>"GAME BOY", Pocket=>"POCKET", Color=>"COLOR",
+            GbaClassic=>"GBA CLASSIC", Gba=>"GBA", GbaSp=>"GBA SP", GbaAlt=>"GBA ALT",
+            Nes=>"NES", NesGrayLogo=>"NES SILVER",
+            Snes=>"SNES", SnesAlt=>"SNES ALT", SnesGrayLogo=>"SNES SILVER",
+            SnesGrayLogoAlt=>"SNES SILVER ALT",
+            GenesisClassic=>"GENESIS CLASSIC", Genesis=>"GENESIS", MegaDrive=>"MEGA DRIVE",
+            NgpAuto|WsAuto|PceAuto=>"AUTO",
+            MasterSystem=>"SLOT.", GameGear=>"GAME GEAR",
+            Ngp=>"NEO GEO POCKET", NgpColor=>"NGP COLOR",
+            Ws=>"WONDERSWAN", WsColor=>"WONDERSWAN COLOR",
+            Lynx=>"LYNX", LynxGold=>"LYNX GOLD", PokemonMini=>"POKEMON MINI",
+            WatomskMasterSystem=>"MASTER SYSTEM",
+            NeoGeo=>"NEO GEO", PcEngine=>"PC ENGINE", TurboGrafx=>"TURBOGRAFX-16",
+            Pico8Pocket=>"POCKET", Pico8Colour=>"COLOR", Pico8Palette=>"PALETTE",
+        }
+    }
     pub fn step_in(self,list:&[Bezel],right:bool)->Self {
         let n=list.len();
         let at=list.iter().position(|b| *b==self).unwrap_or(0);
@@ -1796,27 +1816,24 @@ impl Settings {
             None=>{self.custom_overlays.remove(platform.dir_name());}
         }
     }
-    /// Through slot.'s overlays then the player's own (those that fit this
-    /// screen), round. Where slot.'s can't show on this screen, only OFF and
-    /// the player's (3.2.3, Siham 2026-12-05).
+    /// Through OFF, then slot.'s overlays and the player's own in the
+    /// order of the system's list.txt (custom_overlay::ordered), round.
     fn step_bezel(&mut self,platform:slot_store::Platform,right:bool) {
-        use crate::custom_overlay;
-        let own=custom_overlay::entries(platform);
-        let ours_shown=custom_overlay::panel()
-            .is_none_or(|panel| crate::video_mode::builtin_bezel_offered(platform,panel));
-        let ours: &[Bezel]=if ours_shown {Bezel::list(platform)} else {&[Bezel::None]};
-        let count=ours.len()+own.len();
-        let at=match self.custom_overlay_for(platform)
-            .and_then(|name| own.iter().position(|e| e.name.eq_ignore_ascii_case(name))) {
-            Some(i)=>ours.len()+i,
-            None=>ours.iter().position(|b| *b==self.bezel_for(platform)).unwrap_or(0),
-        };
+        use crate::custom_overlay::{self, Choice};
+        let mut choices=vec![Choice::Ours(Bezel::None)];
+        choices.extend(custom_overlay::ordered(platform));
+        let count=choices.len();
+        let at=match self.custom_overlay_for(platform) {
+            Some(name)=>choices.iter().position(|c| matches!(c, Choice::Theirs(e) if e.name.eq_ignore_ascii_case(name))),
+            None=>None,
+        }.or_else(|| choices.iter().position(|c| *c==Choice::Ours(self.bezel_for(platform)))).unwrap_or(0);
         let next=if right {(at+1)%count} else {(at+count-1)%count};
-        if next<ours.len() {
-            self.set_custom_overlay_for(platform,None);
-            self.set_bezel_for(platform,ours[next]);
-        } else {
-            self.set_custom_overlay_for(platform,Some(own[next-ours.len()].name.clone()));
+        match &choices[next] {
+            Choice::Ours(bezel)=>{
+                self.set_custom_overlay_for(platform,None);
+                self.set_bezel_for(platform,*bezel);
+            }
+            Choice::Theirs(entry)=>self.set_custom_overlay_for(platform,Some(entry.name.clone())),
         }
     }
     // Screen: 0 GBA shader, 1 GB shader, 2 legacy GBA correction, 3 palettes.
