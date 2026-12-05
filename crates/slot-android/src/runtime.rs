@@ -1971,8 +1971,6 @@ struct Engine {
     /// fade played while the other console is late.
     link_audio_tail: Vec<i16>,
     link_waits: u32,
-    /// The input delay last shown to the player, and when.
-    link_shown: Option<(u64, Instant)>,
     home_pcm_active: bool,
     ra_adjust: f64,
     /// RETROARCH mode's automatic Frame Delay; `frame_delay_used_ns` is the
@@ -2995,7 +2993,6 @@ impl Engine {
             home_pcm_resampler: crate::ra_sync::Resampler::default(),
             link_audio_tail: Vec::new(),
             link_waits: 0,
-            link_shown: None,
             home_pcm_active: false,
             ra_adjust: 1.0,
             frame_delay: crate::ra_sync::FrameDelay::default(),
@@ -11639,8 +11636,17 @@ impl Engine {
                         self.frame_delay.delay_ns() as f64 / 1e6,
                         if RA_SWAP_LOOP.load(Ordering::Acquire) { "swap" } else { "vsync" }));
                 if show_fps {
+                    // Multiplayer: the input delay and, online, the round
+                    // trip join the stats bar (no message over the game).
+                    let link = self.game.as_ref().and_then(|g| g.link_net_status()).map(|(delay, rtt)| {
+                        let delay_ms = (1000.0 * delay as f64 / 60.0).round();
+                        match rtt {
+                            Some(rtt) => format!(" | PING {} ms | DELAY {delay} ({delay_ms} ms)", rtt.round()),
+                            None => format!(" | DELAY {delay} ({delay_ms} ms)"),
+                        }
+                    }).unwrap_or_default();
                     *PERF_STATUS.lock().unwrap_or_else(|e|e.into_inner()) =
-                        Some(format!("EMU {emu:.1}/{target:.1} | DISPLAY {render:.1} | CATCHUP {catchup:.0}%"));
+                        Some(format!("EMU {emu:.1}/{target:.1} | DISPLAY {render:.1} | CATCHUP {catchup:.0}%{link}"));
                 }
                 self.perf_last = now;
                 self.perf_rendered = 0;
@@ -12304,22 +12310,6 @@ impl Engine {
                         }
                         break;
                     }
-                    if let Some((delay, rtt)) = session.link_net_status() {
-                        // A change of input delay is shown (at most every
-                        // ten seconds), with the round trip over the Internet.
-                        let changed = self.link_shown.is_none_or(|(shown, at)|
-                            shown != delay && at.elapsed() >= Duration::from_secs(10));
-                        if changed {
-                            if self.link_shown.is_some() || delay != crate::cable::DELAY {
-                                let ms = (1000.0 * delay as f64 / 60.0).round();
-                                set_message(match rtt {
-                                    Some(rtt) => format!("Multiplayer: ping {} ms, input delay {delay} frames ({ms} ms)", rtt.round()),
-                                    None => format!("Multiplayer: input delay {delay} frames ({ms} ms)"),
-                                });
-                            }
-                            self.link_shown = Some((delay, Instant::now()));
-                        }
-                    } else { self.link_shown = None; }
                     if self.link_waits > 0 {
                         crate::game::log_launch_timing(&format!(
                             "Link wait: {} frames, sound faded over {}", self.link_waits,
