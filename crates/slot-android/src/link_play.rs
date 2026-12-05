@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::cable::{self, Cable};
 use crate::link_kind::LinkKind;
+use crate::link_balance::{self, Balance};
 use crate::link_lane::{self, Lane};
 use crate::link_state;
 use crate::link_sync::{self, Sync};
@@ -37,6 +38,7 @@ fn valid_cable_packet_shape(packet: &[u8]) -> bool {
         Some(1 | 2) => (2..=MAX_STATE_CHUNK_PACKET).contains(&packet.len()),
         Some(3) => packet.len() == 1,
         Some(&link_lane::KIND_LANE) => packet.len() == link_lane::LANE_PACKET_LEN,
+        Some(&link_balance::KIND_BALANCE) => packet.len() == link_balance::BALANCE_PACKET_LEN,
         _ => false,
     }
 }
@@ -180,6 +182,10 @@ pub struct LinkPlay {
     /// Home consoles: inputs also over UDP, repeated (link_lane.rs).
     lane: Option<Lane>,
     lane_inputs: Vec<(u64, u16)>,
+    /// Home consoles: the console ahead waits a frame (link_balance.rs).
+    balance: Option<Balance>,
+    /// A frame just waited by `balance`: the runtime drops its time.
+    balance_waited: bool,
 }
 
 impl LinkPlay {
@@ -197,6 +203,20 @@ impl LinkPlay {
     }
 
     pub fn rollback_on(&self) -> bool { self.rollback.is_some() }
+
+    /// Home consoles: both kept at the same frame at the same moment.
+    pub fn with_balance(mut self) -> Self {
+        if !self.pair {
+            if let Some(cable) = self.cable.as_ref() { self.balance = Some(Balance::new(cable.frame())); }
+        }
+        self
+    }
+
+    /// True once after a frame waited to fall back in step with the other
+    /// console: that frame's time is given up, not caught up.
+    pub fn take_balance_wait(&mut self) -> bool {
+        std::mem::take(&mut self.balance_waited)
+    }
 
     /// Home consoles: open the fast lane (UDP) next to the TCP link and tell
     /// the other console its port. Without a socket address, or when the
@@ -328,6 +348,8 @@ impl LinkPlay {
             pair,
             lane: None,
             lane_inputs: Vec::new(),
+            balance: None,
+            balance_waited: false,
         })
     }
 
@@ -443,6 +465,14 @@ impl LinkPlay {
                 }
                 None => report,
             };
+            let report = match self.balance.as_mut() {
+                Some(balance) => {
+                    let line = format!("{report} balance_waits={}", balance.waits);
+                    balance.waits = 0;
+                    line
+                }
+                None => report,
+            };
             let report = match self.rollback.as_mut().map(Rollback::take_counts) {
                 Some((rollbacks, replayed, ahead_max)) => format!(
                     "{report} rollbacks={rollbacks} replayed={replayed} ahead_max={ahead_max}"),
@@ -491,6 +521,10 @@ impl LinkPlay {
                 }
                 if let Some((port, token)) = link_lane::read_lane_packet(&packet) {
                     if let Some(lane) = self.lane.as_mut() { lane.peer_said(port, token); }
+                    continue;
+                }
+                if let Some(theirs) = link_balance::read_balance_packet(&packet) {
+                    if let Some(balance) = self.balance.as_mut() { balance.heard(theirs); }
                     continue;
                 }
                 if link_sync::is_sync_packet(&packet) && self.sync_off {
@@ -630,6 +664,19 @@ impl LinkPlay {
                 self.next_ping_frame = cable.frame() + PING_EVERY_FRAMES;
                 let stamp = self.started.elapsed().as_micros().min(u64::MAX as u128) as u64;
                 self.wire.send(NETPACKET_RELIABLE, &cable::ping_packet(stamp));
+            }
+            if let Some(balance) = self.balance.as_mut() {
+                let frame = cable.frame();
+                balance.observe(frame, cable.newest_remote());
+                if let Some(packet) = balance.report(frame) {
+                    self.wire.send(NETPACKET_RELIABLE, &packet);
+                }
+                if let Some(ahead_q) = balance.should_wait(frame) {
+                    self.balance_waited = true;
+                    report(&format!("Link balance: one frame waited, {:.2} frames ahead of the other console",
+                        f64::from(ahead_q) / 4.0));
+                    return Frame::Waiting;
+                }
             }
             if self.rollback.is_some() {
                 return self.rollback_frame(core);
@@ -1308,6 +1355,40 @@ mod tests {
         same_history(&host, &guest, confirmed(&h).min(confirmed(&g)));
         assert_eq!(h.sync.as_ref().unwrap().resyncs(), 0, "no desync found");
         assert_eq!(g.sync.as_ref().unwrap().resyncs(), 0);
+    }
+
+    /// Join runs `head` frames while Host does not (it started later), then
+    /// both play on; Join's rollbacks over the last 600 turns.
+    fn join_ahead_rollbacks(balance: bool, head: u64) -> (u64, u64) {
+        let (host_wire, guest_wire, clock, _) = late_pair(1);
+        let (mut host, mut guest) = (InputCore::new(), InputCore::new());
+        let mut h = LinkPlay::begin(&mut host, Role::Host, LinkKind::Cable, host_wire).unwrap().with_rollback(true);
+        let mut g = LinkPlay::begin(&mut guest, Role::Join, LinkKind::Cable, guest_wire).unwrap().with_rollback(true);
+        if balance { h = h.with_balance(); g = g.with_balance(); }
+        play(&mut h, &mut host, &mut g, &mut guest, &clock, 0..200);
+        for turn in 200..200 + head {
+            clock.fetch_add(1, Ordering::Relaxed);
+            assert!(!matches!(g.frame(&mut guest, guest_press(turn)), Frame::Failed(_)));
+        }
+        play(&mut h, &mut host, &mut g, &mut guest, &clock, 200 + head..800);
+        g.rollback.as_mut().unwrap().take_counts();
+        play(&mut h, &mut host, &mut g, &mut guest, &clock, 800..1400);
+        same_history(&host, &guest, confirmed(&h).min(confirmed(&g)));
+        assert_eq!(h.sync.as_ref().unwrap().resyncs(), 0, "no desync found");
+        let (rollbacks, _, _) = g.rollback.as_mut().unwrap().take_counts();
+        let waits = g.balance.as_ref().map_or(0, |b| b.waits) + h.balance.as_ref().map_or(0, |b| b.waits);
+        (rollbacks, waits)
+    }
+
+    #[test]
+    fn the_console_that_started_first_falls_back_in_step() {
+        let (without, _) = join_ahead_rollbacks(false, 3);
+        let (with, waits) = join_ahead_rollbacks(true, 3);
+        assert!(without > 50, "Join ahead corrects Host's input all along ({without})");
+        assert!(waits >= 1, "a frame was waited");
+        assert!(with * 4 < without, "in step, far fewer rollbacks ({with} vs {without})");
+        let (_, waits) = join_ahead_rollbacks(true, 0);
+        assert!(waits <= 1, "consoles in step hardly ever wait ({waits})");
     }
 
     #[test]

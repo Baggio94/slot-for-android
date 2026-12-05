@@ -1897,7 +1897,8 @@ impl GameSession {
             .without_bios_check()
             .with_home_lan_policy()
             .with_rollback(crate::link_play::rollback_wanted())
-            .with_fast_lane();
+            .with_fast_lane()
+            .with_balance();
         self.link = Some(link);
         self.home_netplay = Some(HomeNetplay { own });
         if !self.cheats.is_empty() { self.apply_cheats(); }
@@ -1941,6 +1942,12 @@ impl GameSession {
     }
 
     pub fn linked(&self) -> bool { self.link.is_some() || self.game_link.is_some() }
+
+    /// Multiplayer: true once after a frame waited to fall back in step
+    /// with the other console (its time is given up, not caught up).
+    pub fn take_link_balance_wait(&mut self) -> bool {
+        self.link.as_mut().is_some_and(|link| link.take_balance_wait())
+    }
 
     /// Multiplayer: the input delay (frames) and last round trip (ms).
     pub fn link_net_status(&self) -> Option<(u64, Option<f64>)> {

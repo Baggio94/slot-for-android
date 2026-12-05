@@ -12275,7 +12275,11 @@ impl Engine {
                         // multiplayer retains bounded native-rate debt; mGBA
                         // Cable retains its existing recovery policy.
                         self.game_accum = if home_netplay_pacing && session.link_fault().is_none() {
-                            self.game_accum.min(period * 3.0)
+                            // A frame waited to fall back in step with the
+                            // other console: its time is given up.
+                            if session.take_link_balance_wait() {
+                                (self.game_accum - period).clamp(0.0, period * 3.0)
+                            } else { self.game_accum.min(period * 3.0) }
                         } else if mgba_cable_pacing && session.link_fault().is_none() {
                             self.game_accum.min(period * 2.0)
                         } else { 0.0 };

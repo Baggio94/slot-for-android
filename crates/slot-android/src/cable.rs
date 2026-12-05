@@ -246,6 +246,8 @@ pub struct Cable {
     /// other player's input is not known yet), not only from `frame`.
     rollback: bool,
     kept_from: u64,
+    /// The newest frame of the other player's input that arrived.
+    newest_remote: Option<u64>,
 }
 
 impl Cable {
@@ -267,6 +269,7 @@ impl Cable {
             peer_ready: player != 0,
             rollback: false,
             kept_from: 0,
+            newest_remote: None,
         }
     }
 
@@ -361,6 +364,7 @@ impl Cable {
     /// (link_lane.rs): the first copy is kept, both are the same input.
     /// True when it was not here yet.
     pub fn accept_remote(&mut self, frame: u64, mask: ButtonMask) -> bool {
+        self.newest_remote = Some(self.newest_remote.map_or(frame, |newest| newest.max(frame)));
         let floor = if self.rollback { self.kept_from } else { self.frame };
         if frame < floor || self.remote.contains_key(&frame) {
             return false;
@@ -407,6 +411,9 @@ impl Cable {
         self.kept_from = self.frame;
         self.adaptive.use_rollback();
     }
+
+    /// The newest frame of the other player's input that arrived (link_balance.rs).
+    pub fn newest_remote(&self) -> Option<u64> { self.newest_remote }
 
     pub fn rollback(&self) -> bool {
         self.rollback
