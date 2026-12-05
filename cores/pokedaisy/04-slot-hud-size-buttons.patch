@@ -4,12 +4,11 @@ slot. for Android: PokeDaisy's HUD SIZE and menu buttons.
 - The quick menu on Y, the companion on X and the HUD cursor on L3 once, as
   slot. has them; a later pick in SETTINGS is kept (slot-buttons beside
   settings.ini).
-
 diff --git a/libretro/pd_libretro.c b/libretro/pd_libretro.c
-index c08c1a9..0d16455 100644
+index 6a321ef..78c0ff2 100644
 --- a/libretro/pd_libretro.c
 +++ b/libretro/pd_libretro.c
-@@ -1019,9 +1019,9 @@ static void draw_hud(void) {
+@@ -1271,9 +1271,9 @@ static void draw_hud(void) {
      hudOx = hudOy = 0;
      hudTW = CW;
      hudTH = CH;
@@ -22,7 +21,7 @@ index c08c1a9..0d16455 100644
      (void)small;
      hudScale = 1;
      // A frontend that draws it takes the picture at its own size instead: the same quarters, each drawn once to the
-@@ -1569,9 +1569,28 @@ RETRO_API bool retro_load_game(const struct retro_game_info *g) {
+@@ -1851,9 +1851,28 @@ RETRO_API bool retro_load_game(const struct retro_game_info *g) {
    // slot.: a menu button its frontend keeps for itself (L2 rewinds, R2 fast-forwards) never opens anything: the defaults.
    if (settings.quickBtn == PD_BTN_L2 || settings.quickBtn == PD_BTN_R2 || settings.companionBtn == PD_BTN_L2 ||
        settings.companionBtn == PD_BTN_R2 || settings.hudBtn == PD_BTN_L2 || settings.hudBtn == PD_BTN_R2) {

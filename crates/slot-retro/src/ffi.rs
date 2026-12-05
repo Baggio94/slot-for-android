@@ -63,6 +63,9 @@ pub struct ThrottleState {
 /// PokeDaisy's own commands (its linux/pd_env.h): its field HUD at its own
 /// pixels, for a frontend that draws it over the picture.
 pub const PD_ENV_SET_HUD: c_uint = 0x20003;
+/// PokeDaisy 1.7.0 asks once at load whether the frontend draws the HUD:
+/// a PdHudMessage with this as `active`, which a host that does sets to 1.
+pub const PD_ENV_PROBE: c_int = -1;
 #[repr(C)]
 pub struct PdHudMessage {
     pub pixels: *const u32,

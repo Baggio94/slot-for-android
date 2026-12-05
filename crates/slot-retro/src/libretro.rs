@@ -110,6 +110,11 @@ struct PdHost {
 unsafe fn pd_set_hud(h: &mut Host, data: *const c_void) -> bool {
     if !h.pd.enabled { return false; }
     if data.is_null() { return true; }
+    if (*(data as *const PdHudMessage)).active == PD_ENV_PROBE {
+        // PokeDaisy 1.7.0 hands its HUD over only to a host that answers 1.
+        (*(data as *mut PdHudMessage)).active = 1;
+        return true;
+    }
     let m = &*(data as *const PdHudMessage);
     let active = m.active != 0 && !m.pixels.is_null() && (1..=1024).contains(&m.src_w)
         && (1..=1024).contains(&m.src_h) && m.w > 0 && m.h > 0;
@@ -2168,6 +2173,28 @@ mod tests {
         }
         assert!(!host.pd.hud_changed, "the same HUD again is no change");
         assert_eq!(host.pd.hud_meta, (true, (2, 2), [0, 0, 240, 160], 50));
+    }
+
+    #[test]
+    fn pokedaisy_asks_whether_slot_draws_its_hud() {
+        let blank = || PdHudMessage { pixels: ptr::null(), src_w: 0, src_h: 0, x: 0, y: 0, w: 0, h: 0, pct: 0,
+            active: PD_ENV_PROBE };
+        let mut other = host_with(HashMap::new(), false);
+        let mut probe = blank();
+        {
+            let _active = Active::bind(&mut other);
+            assert!(!unsafe { environment(PD_ENV_SET_HUD, &mut probe as *mut _ as *mut c_void) });
+        }
+        assert_eq!(probe.active, PD_ENV_PROBE, "another core gets no answer");
+        let mut host = host_with(HashMap::new(), false);
+        host.pd.enabled = true;
+        let mut probe = blank();
+        {
+            let _active = Active::bind(&mut host);
+            assert!(unsafe { environment(PD_ENV_SET_HUD, &mut probe as *mut _ as *mut c_void) });
+        }
+        assert_eq!(probe.active, 1, "slot. says it draws PokeDaisy's HUD");
+        assert!(!host.pd.hud_changed, "the question is not a HUD");
     }
 
     #[test]

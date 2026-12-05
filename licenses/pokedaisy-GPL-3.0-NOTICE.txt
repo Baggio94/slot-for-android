@@ -1,6 +1,6 @@
 PokeDaisy
 Copyright (C) 2026 Lidor Itzhari
-https://github.com/lidor30/pokedaisy
+https://pokedaisy.com - source: https://gitlab.com/pokedaisy/pokedaisy
 
 This program is free software: you can redistribute it and/or modify it under
 the terms of the GNU General Public License as published by the Free Software
@@ -15,7 +15,7 @@ ADDITIONAL TERM (GNU GPL version 3, section 7(b))
 Anyone who conveys this program, or any work based on it, in source or
 compiled form, must preserve the following attribution:
 
-    Based on PokeDaisy by Lidor Itzhari - https://github.com/lidor30/pokedaisy
+    Based on PokeDaisy by Lidor Itzhari - https://pokedaisy.com
 
 It must appear (1) in this NOTICE file, kept with the source; (2) in the
 work's README or equivalent documentation; and (3) where the work shows
@@ -29,17 +29,17 @@ The app shows every license below in full under Settings > LICENSES.
   contributors, Mozilla Public License 2.0 - https://github.com/mgba-emu/mgba
   (source: https://github.com/mgba-emu/mgba/tree/0.10.5). Built with two of
   its bundled libraries: blip_buf (GNU LGPL 2.1) and inih (BSD).
-  app/src/main/cpp/pk_rewind.c is adapted from mGBA's src/core/rewind.c and
+  shared/src/commonMain/cpp/pk_rewind.c is adapted from mGBA's src/core/rewind.c and
   stays under the MPL 2.0 (its header says so).
 - 3DS build only: armGBA (third_party/armgba), Copyright (c) 2026 Magnominus and the armGBA 3DS
   port contributors, Mozilla Public License 2.0 for the parts the 3DS build
   uses (src/, libretro/ and platform/3ds/source/; its Gambatte side, GPL-2.0, is
   left out) - https://github.com/MagnominusGit/armGBA (source of the build:
-  https://github.com/ratherDashing/armGBA/tree/3ds-v0.0.3-alpha). Parts of it
+  https://github.com/ratherDashing/armGBA/tree/3ds-v1.0.1). Parts of it
   follow mGBA's code and carry mGBA's copyright too. The 3DS port's armGBA glue
   (3ds/emu/pd_armgba*.c, 3ds/ctr/host.c) is based on ratherDashing's
   pokedaisy-3ds fork; third_party/patches/armgba-pokedaisy.patch (a BKPT hook in
-  its interpreter, an H-blank interrupt hook) is our change to it, under the MPL 2.0. Its libretro layer links RetroArch's libretro-common (MIT)
+  its interpreters, an H-blank interrupt hook) is our change to it, under the MPL 2.0. Its libretro layer links RetroArch's libretro-common (MIT)
   and the 7-Zip LZMA SDK (public domain), and the 3DS build zlib (zlib License).
 - 3DS build only: gpSP 3D (third_party/gpsp, bheppe's gpSP 3D at v0.1.7), gpSP by
   Exophase with later work by notaz, davidgfnet, the libretro team and bheppe, GNU
@@ -56,7 +56,7 @@ The app shows every license below in full under Settings > LICENSES.
   carries Jeffrey Pfau's and mGBA contributors' notices where it follows mGBA's
   code (its renderer, save chips, cheats and sound channels, MPL 2.0) -
   https://github.com/MagnominusGit/armGBA (source: the submodule's pinned
-  commit, v1.5). Built with libretro.h (MIT) and RetroArch's libretro-common and
+  commit, v2.0). Built with libretro.h (MIT) and RetroArch's libretro-common and
   the LZMA SDK as armGBA carries them in libretro/deps (MIT and public domain).
   armGBA's Game Boy side (Gambatte, GNU GPL 2.0 only) is NOT built: it cannot be
   linked into this GPL 3.0 work, and Game Boy games stay on the mGBA core.
@@ -64,8 +64,9 @@ The app shows every license below in full under Settings > LICENSES.
   armGBA's files.
 - zlib (third_party/zlib, v1.3.1), Copyright (C) 1995-2024 Jean-loup Gailly and
   Mark Adler, the zlib License - https://zlib.net (the armGBA libretro core,
-  whose glue calls it, the cross toolchain having none, and its contrib/puff
-  inflate in the Linux host's game list for cover art; never the APK).
+  whose glue calls it, the cross toolchain having none, and its inflate
+  in the Linux and Windows host: contrib/puff for the game list's cover art,
+  the library's own for zipped ROMs; never the APK).
 - DSperate (third_party/dsperate), Copyright (C) 2026 DSperate contributors,
   GNU GPL 3.0 or later - https://github.com/beebono/DSperate (source: the
   submodule's pinned commit). The app's second DS core (its core library only,
@@ -110,7 +111,7 @@ The app shows every license below in full under Settings > LICENSES.
   Collet, BSD 2-Clause; third_party/licenses/xxHash-BSD-2-Clause.txt),
   tiny-AES-c (The Unlicense), SHA-1 by Steve Reid (public domain), blip_buf
   (GNU LGPL 2.1) and Dolphin's ARM64 emitter (GNU GPL 2.0 or later).
-- Shaders (app/src/main/kotlin/com/pokedaisy/app/ScreenShaders.kt): LCD and
+- Shaders (shared-ui/src/commonMain/kotlin/com/pokedaisy/app/ScreenShaders.kt): LCD and
   scanlines adapted from mGBA's, Copyright (C) 2017 Dominus Iniquitatis, MIT
   License (the full notice is in third_party/mgba/res/shaders/lcd.shader/lcd.fs);
   GBA colours from mGBA's gba-color shader by Pokefan531 and hunterk. LCD PAPER
@@ -121,12 +122,19 @@ The app shows every license below in full under Settings > LICENSES.
   xBR level 2 and xBRZ freescale's xBR code, Copyright (C) 2011-2016 Hyllian, MIT
   License; xBRZ, Copyright (C) Zenju, GNU GPL 3.0 (from HqMAME); ScaleFX,
   Copyright (c) 2016 Sp00kyFox, MIT License
-  (third_party/licenses/libretro-shaders.txt).
+  (third_party/licenses/libretro-shaders.txt). iOS bundles the same original
+  assets; its Metal adapter translates shader transport and vector syntax at runtime.
+- iOS build only: ANGLE (libEGL.xcframework, libGLESv2.xcframework, built via
+  kivy/angle-builder), Copyright 2018 The ANGLE Project Authors, BSD 3-Clause
+  License (third_party/licenses/ANGLE-BSD-3-Clause.txt) - https://chromium.googlesource.com/angle/angle.
 - Pixel Operator font (app/src/main/assets/fonts), by Jayvee Enaguas,
   CC0 1.0 (public domain dedication).
 - Atkinson Hyperlegible (app/src/main/assets/fonts, website/public/fonts: the manual's
   reading text), Copyright 2020 Braille Institute of America, Inc., SIL Open Font
   License 1.1 (app/src/main/assets/fonts/LICENSE-AtkinsonHyperlegible.txt).
+- Nunito (app/src/main/assets/fonts/Nunito-SemiBold.ttf, Nunito-ExtraBold.ttf: the MODERN view's text),
+  Copyright 2014 The Nunito Project Authors (https://github.com/googlefonts/nunito), SIL Open Font License 1.1
+  (app/src/main/assets/fonts/LICENSE-Nunito.txt); the variable font's 600 and 800 weights, cut to Latin.
 - PixelMplus10 (app/src/main/assets/fonts/PixelMplusJP.ttf; website/public/fonts/PixelMplusJP-site.ttf:
   the website's Japanese), by itouhiro, M+ FONT LICENSE (app/src/main/assets/fonts/LICENSE-PixelMplus.txt);
   cut to Japanese and rescaled by scripts/gen_jp_font.py, cut again to the site's characters by
@@ -160,6 +168,11 @@ The app shows every license below in full under Settings > LICENSES.
   Google Play services' play-services-basement and play-services-tasks, under
   the Android Software Development Kit License
   (https://developer.android.com/studio/terms).
+- AndroidX Credential Manager (credentials, credentials-play-services-auth) and
+  Google Identity's googleid library, Apache License 2.0 - CLOUD SYNC's SIGN IN
+  WITH GOOGLE (Android's account picker). They pull in Google Play services'
+  play-services-auth, under the Android Software Development Kit License
+  (https://developer.android.com/studio/terms).
 - Bouncy Castle (its X25519 and X25519Field, copied into
   companion/coop/x25519/), Copyright (c) 2000-2024 The Legion of the Bouncy Castle
   Inc., MIT License (third_party/licenses/BouncyCastle-MIT.txt) -
@@ -167,6 +180,18 @@ The app shows every license below in full under Settings > LICENSES.
 - OkHttp and Okio, Copyright (c) Square, Inc., Apache License 2.0
   (third_party/licenses/Apache-2.0.txt) - https://square.github.io/okhttp/ - the
   co-op link's WebSocket to the relay.
+- Azahar (third_party/azahar, 3DS games in the Android app since 1.7.0, the n3ds module, libpk_n3ds.so),
+  Copyright Citra Emulator Project and Azahar Emulator Project, GNU GPL 2.0 or later (used here under the
+  GPL 3.0) - https://github.com/azahar-emu/azahar, with third_party/patches/azahar-pokedaisy.patch; its
+  built-in console key blob is forced off (n3ds/src/main/cpp/CMakeLists.txt). Its externals that the build
+  links keep their own licenses, each on the LICENSES page.
+- Builds made with a flag only, in no release so far: Dolphin (third_party/dolphin, Wii
+  games, the wii module), Copyright Dolphin Emulator Project, GNU GPL 2.0 or later (used here under the GPL 3.0;
+  its Externals under their own licenses, listed in its LICENSES folder) - https://github.com/dolphin-emu/dolphin,
+  with third_party/patches/dolphin-pokedaisy.patch. mkxp-z's libretro core (PC fan games; fetched and built
+  apart, never in this repository or the APK), GNU GPL 2.0 or later - https://github.com/mkxp-z/mkxp-z (white-axe's libretro branch), with
+  third_party/patches/mkxp-z-libretro-pokedaisy.patch. A build that ships any of them adds its license texts
+  to the LICENSES page first.
 - Some decoders and layouts follow the community decompilations of the games
   (pret's pokered / pokeyellow / pokegold / pokecrystal / pokefirered /
   pokeemerald / pokeruby / pokeplatinum / pokeheartgold, pokeemerald-expansion,
@@ -181,7 +206,7 @@ The app shows every license below in full under Settings > LICENSES.
 GAMES AND TRADEMARKS
 
 Pokemon and all related names are trademarks of Nintendo, Game Freak,
-Creatures and The Pokemon Company. Game Boy, Game Boy Color, Game Boy
+Creatures Inc. and The Pokemon Company. Game Boy, Game Boy Color, Game Boy
 Advance and Nintendo DS are trademarks of Nintendo. AYN, Retroid, Anbernic and other device
 names belong to their makers. ScreenScraper, RetroAchievements and
 SteamGridDB are separate services. PokeDaisy is not affiliated with or
@@ -194,6 +219,6 @@ it reads, the app carries reference data about the supported games: names of
 Pokemon, moves, items, types and places, numeric tables (stats, type matchups,
 map layouts, memory addresses) and checksums of ROM data, extracted from the
 games, the ROM hacks and the decompilation projects for interoperability.
-The unit tests' fixtures (app/src/test/resources/fixtures) are snapshots of
+The unit tests' fixtures (test-fixtures/resources/fixtures) are snapshots of
 the emulated console's RAM while a game ran; like any RAM dump they hold a
 few kilobytes the game copied there from its ROM. They aren't in the app.

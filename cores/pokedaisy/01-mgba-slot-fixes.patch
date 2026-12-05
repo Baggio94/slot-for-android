@@ -2,7 +2,6 @@ slot.'s own mGBA fixes that apply to PokeDaisy's mGBA 0.10.5 as they are:
 the TWB64 028 Game.com palette (scripts/patch-mgba-twb64.py), a DMG palette
 change shown at once (gb-dmg-palette-follows-option.patch), a stopped GB
 channel kept silent and the blank frame after LCD on (cores/mgba).
-
 diff --git a/third_party/mgba/src/gb/audio.c b/third_party/mgba/src/gb/audio.c
 index 64edb90..8493e6a 100644
 --- a/third_party/mgba/src/gb/audio.c

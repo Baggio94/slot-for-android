@@ -5,7 +5,7 @@
 //! (the game's own picture, at slot.'s screen size). Kept per game, as the
 //! screen size is; the companion's own pick is kept the same way.
 //!
-//! Based on PokeDaisy by Lidor Itzhari - https://github.com/lidor30/pokedaisy
+//! Based on PokeDaisy by Lidor Itzhari - https://pokedaisy.com
 use std::path::Path;
 
 use slot_store::Platform;

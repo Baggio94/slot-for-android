@@ -6,25 +6,80 @@ then expand the finished HUD 2x and restore the original art where those
 cells have not been overwritten by other widgets. The hit boxes remain in
 the original logical coordinates. The original composited HUD is kept for
 Screen Effects ON and other hosts. See issue #155.
-
-diff --git a/linux/hud.h b/linux/hud.h
---- a/linux/hud.h
-+++ b/linux/hud.h
-@@ -56,6 +56,10 @@
- /* Draws the HUD's shown parts in the settings' layout and look over QUICK_CLEAR; false if nothing shows. [out]
-  * (nullable): where each target landed. */
- bool hud_draw(struct pd_canvas *c, const struct pd_game *g, const struct pd_snapshot *s, const struct hud_state *h,
-               const struct pd_settings *st, struct hud_hits *out);
-+/* Optional host-only 2x HUD. Call before hud_draw, then expand the finished
-+ * ARGB picture. All drawing and hit testing keep their logical geometry. */
-+void hud_native_icons_begin(bool enabled);
-+void hud_native_icons_expand(const uint32_t *pixels, int w, int h, uint32_t *out);
- /* DS uses the same HUD widgets with cartridge art and the companion's controller shortcuts. */
- typedef void (*hud_mon_draw_fn)(struct pd_canvas *, void *, const struct pd_mon *, int x, int y, bool faded);
+diff --git a/libretro/pd_libretro.c b/libretro/pd_libretro.c
+index 6ec311d..caef7ec 100644
+--- a/libretro/pd_libretro.c
++++ b/libretro/pd_libretro.c
+@@ -1062,6 +1062,10 @@ static bool quickShown; // slot.: this frame's quick menu goes to the frontend a
+ static int quickShownW, quickShownH;
+ static int hudNativePct; // SIZE the picture goes over the box for: 100 the whole box, 50 its four corners
+ static uint32_t *hudPixels;
++/* The host can keep the mini HUD's native party icon pixels at 2x without
++ * changing its layout. Its old HUD still drives hit boxes and effects. */
++static uint32_t *hudSharpPixels;
++static bool hudSharpOn;
+ static uint32_t hudDrawnKey;
+ static int hudW, hudH;
+ static int fieldFlags, hudFieldFrames;
+@@ -1273,9 +1277,17 @@ static void draw_hud(void) {
+     hudPixels = malloc((size_t)CANVAS_MAX_W * CANVAS_MAX_H * sizeof *hudPixels);
+   if (!hudPixels)
+     return;
++  /* PD_ENV_SET_HUD currently accepts a maximum of 1024 pixels per axis.
++   * Keep the legacy HUD if a larger canvas or an allocation cannot fit. */
++  bool sharp=scale==1 && hudHost && !settings.hudEffects && hudState.mini &&
++             w>0 && hh>0 && w<=512 && hh<=480;
++  if (sharp && !hudSharpPixels)
++    hudSharpPixels=malloc((size_t)4*512*480*sizeof *hudSharpPixels);
++  sharp=sharp && hudSharpPixels!=NULL;
+   uint32_t key = hud_key(&game, &snap, &hudState, &settings) ^ (uint32_t)(w * 65599 + hh) ^
+                  (uint32_t)settings.mapOpacity << 28;
+-  if (key != hudDrawnKey || w != hudW || hh != hudH) {
++  if (key != hudDrawnKey || w != hudW || hh != hudH || sharp!=hudSharpOn) {
++    hud_native_icons_begin(sharp);
+     struct pd_canvas hc;
+     pd_canvas_init(&hc, w, hh, hudPixels);
+     hudShown = hud_draw(&hc, &game, &snap, &hudState, &settings, &hudHits);
+@@ -1296,6 +1308,11 @@ static void draw_hud(void) {
+     hudDrawnKey = key;
+     hudW = w;
+     hudH = hh;
++    hudSharpOn=sharp;
++    if (sharp)
++      hud_native_icons_expand(hudPixels,w,hh,hudSharpPixels);
++    else
++      hud_native_icons_begin(false);
+   }
+   // A host that draws the HUD itself (PD_ENV_SET_HUD: the Linux / Windows host) gets it at the window's corners whatever
+   // the step, half size for SMALL and NORMAL. Any other frontend (RetroArch) keeps the HUD in the game's picture, as
+@@ -2196,6 +2213,9 @@ RETRO_API void retro_unload_game(void) {
+   webWasDown = false;
+   free(out565);
+   free(hudPixels);
++  free(hudSharpPixels);
++  hudSharpPixels=NULL;
++  hudSharpOn=false;
+   free(ovPixels);
+   free(ovScratch);
+   ovPixels = ovScratch = NULL;
+@@ -3599,9 +3619,9 @@ RETRO_API void retro_run(void) {
+     struct pd_hud hud;
+     memset(&hud, 0, sizeof hud);
+     if (hudNativeOn) {
+-      hud.pixels = hudPixels;
+-      hud.src_w = hudW;
+-      hud.src_h = hudH;
++      hud.pixels = hudSharpOn ? hudSharpPixels : hudPixels;
++      hud.src_w = hudSharpOn ? 2*hudW : hudW;
++      hud.src_h = hudSharpOn ? 2*hudH : hudH;
+       hud.w = CW;
+       hud.h = CH;
+       hud.pct = hudNativePct;
 diff --git a/linux/hud.c b/linux/hud.c
+index ec404ca..226ac21 100644
 --- a/linux/hud.c
 +++ b/linux/hud.c
-@@ -516,6 +516,78 @@
+@@ -514,6 +514,78 @@ static const char *mon_status(const struct pd_mon *m) {
  // A party icon at half size (the mini HUD): Scale2x, then each 4x4 block of that is one pixel - its solid pixels'
  // average, where at least half the block is solid.
  #define MINI_ICON (PD_ICON / 2)
@@ -103,8 +158,7 @@ diff --git a/linux/hud.c b/linux/hud.c
  static void icon_half_draw(struct pd_canvas *c, int x, int y) {
    const int n = 2 * PD_ICON;
    icon_scale2x();
-@@ -540,8 +611,11 @@
-     if (u->monDraw)
+@@ -541,7 +613,10 @@ static void mon_icon(struct hud *u, const struct pd_mon *m, int x, int y) {
        u->monDraw(&shrunk, u->monCtx, m, 0, 0, fainted);
      else
        pd_draw_mon_icon_shiny(&shrunk, u->g, m->species, m->shiny, 0, 0, 1, fainted);
@@ -116,74 +170,18 @@ diff --git a/linux/hud.c b/linux/hud.c
    } else if (u->monDraw) {
      u->monDraw(u->c, u->monCtx, m, ix, y - 5, fainted);
    } else if (small) {
-diff --git a/libretro/pd_libretro.c b/libretro/pd_libretro.c
---- a/libretro/pd_libretro.c
-+++ b/libretro/pd_libretro.c
-@@ -820,5 +820,9 @@
- static int hudNativePct; // SIZE the picture goes over the box for: 100 the whole box, 50 its four corners
- static uint32_t *hudPixels;
-+/* The host can keep the mini HUD's native party icon pixels at 2x without
-+ * changing its layout. Its old HUD still drives hit boxes and effects. */
-+static uint32_t *hudSharpPixels;
-+static bool hudSharpOn;
- static uint32_t hudDrawnKey;
- static int hudW, hudH;
- static int fieldFlags, hudFieldFrames;
-@@ -1004,9 +1008,17 @@
-     hudPixels = malloc((size_t)CANVAS_MAX_W * CANVAS_MAX_H * sizeof *hudPixels);
-   if (!hudPixels)
-     return;
--  uint32_t key = hud_key(&game, &snap, &hudState, &settings) ^ (uint32_t)(w * 65599 + hh) ^
--                 (uint32_t)settings.mapOpacity << 28;
--  if (key != hudDrawnKey || w != hudW || hh != hudH) {
-+  /* PD_ENV_SET_HUD currently accepts a maximum of 1024 pixels per axis.
-+   * Keep the legacy HUD if a larger canvas or an allocation cannot fit. */
-+  bool sharp=scale==1 && hudHost && !settings.hudEffects && hudState.mini &&
-+             w>0 && hh>0 && w<=512 && hh<=480;
-+  if (sharp && !hudSharpPixels)
-+    hudSharpPixels=malloc((size_t)4*512*480*sizeof *hudSharpPixels);
-+  sharp=sharp && hudSharpPixels!=NULL;
-+  uint32_t key = hud_key(&game, &snap, &hudState, &settings) ^ (uint32_t)(w * 65599 + hh) ^
-+                 (uint32_t)settings.mapOpacity << 28;
-+  if (key != hudDrawnKey || w != hudW || hh != hudH || sharp!=hudSharpOn) {
-+    hud_native_icons_begin(sharp);
-     struct pd_canvas hc;
-     pd_canvas_init(&hc, w, hh, hudPixels);
-     hudShown = hud_draw(&hc, &game, &snap, &hudState, &settings, &hudHits);
-@@ -1030,8 +1042,13 @@
-         }
-     }
-     hudDrawnKey = key;
-     hudW = w;
-     hudH = hh;
-+    hudSharpOn=sharp;
-+    if (sharp)
-+      hud_native_icons_expand(hudPixels,w,hh,hudSharpPixels);
-+    else
-+      hud_native_icons_begin(false);
-   }
-   // A host that draws the HUD itself (PD_ENV_SET_HUD: the Linux / Windows host) gets it at the window's corners whatever
-   // the step, half size for SMALL and NORMAL. Any other frontend (RetroArch) keeps the HUD in the game's picture, as
-@@ -1800,6 +1817,9 @@
-   free(cvs);
-   free(out565);
-   free(hudPixels);
-+  free(hudSharpPixels);
-+  hudSharpPixels=NULL;
-+  hudSharpOn=false;
-   free(ovPixels);
-   free(ovScratch);
-   ovPixels = ovScratch = NULL;
-@@ -2940,9 +2960,9 @@
-     struct pd_hud hud;
-     memset(&hud, 0, sizeof hud);
-     if (hudNativeOn) {
--      hud.pixels = hudPixels;
--      hud.src_w = hudW;
--      hud.src_h = hudH;
-+      hud.pixels = hudSharpOn ? hudSharpPixels : hudPixels;
-+      hud.src_w = hudSharpOn ? 2*hudW : hudW;
-+      hud.src_h = hudSharpOn ? 2*hudH : hudH;
-       hud.w = CW;
-       hud.h = CH;
-       hud.pct = hudNativePct;
+diff --git a/linux/hud.h b/linux/hud.h
+index 6c81ee0..4e77fb3 100644
+--- a/linux/hud.h
++++ b/linux/hud.h
+@@ -57,6 +57,10 @@ void hud_focus_draw(struct pd_canvas *, const struct hud_hits *, int focus);
+  * (nullable): where each target landed. */
+ bool hud_draw(struct pd_canvas *c, const struct pd_game *g, const struct pd_snapshot *s, const struct hud_state *h,
+               const struct pd_settings *st, struct hud_hits *out);
++/* Optional host-only 2x HUD. Call before hud_draw, then expand the finished
++ * ARGB picture. All drawing and hit testing keep their logical geometry. */
++void hud_native_icons_begin(bool enabled);
++void hud_native_icons_expand(const uint32_t *pixels, int w, int h, uint32_t *out);
+ /* DS uses the same HUD widgets with cartridge art and the companion's controller shortcuts. */
+ typedef void (*hud_mon_draw_fn)(struct pd_canvas *, void *, const struct pd_mon *, int x, int y, bool faded);
+ typedef bool (*hud_item_draw_fn)(struct pd_canvas *, int item, int x, int y);

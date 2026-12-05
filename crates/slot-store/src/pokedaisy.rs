@@ -4,7 +4,7 @@
 //! version PokeDaisy doesn't know still plays, with its own "not
 //! supported" notice instead of the companion.
 //!
-//! Based on PokeDaisy by Lidor Itzhari - https://github.com/lidor30/pokedaisy
+//! Based on PokeDaisy by Lidor Itzhari - https://pokedaisy.com
 
 use crate::Platform;
 

@@ -5,7 +5,7 @@
 //! comes the same way (3.2.1): at the companion's size on the panel, sharp
 //! over the paused game, which keeps its shader.
 //!
-//! Based on PokeDaisy by Lidor Itzhari - https://github.com/lidor30/pokedaisy
+//! Based on PokeDaisy by Lidor Itzhari - https://pokedaisy.com
 use super::*;
 use slot_gfx::TexId;
 
