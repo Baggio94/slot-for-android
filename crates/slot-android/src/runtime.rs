@@ -1806,6 +1806,9 @@ struct Engine {
     share_in: Option<cart_share::ShareIn>,
     share_tex: Option<slot_gfx::TexId>,
     share: cart_share::ShareLink,
+    /// L2 / R2 between the systems and the collections: the rack left, since
+    /// when, and the side the new row comes from (-1 left, 1 right).
+    group_slide: Option<(usize, Instant, f32)>,
     /// The game a two-finger swipe just hid: a swipe up shows it again.
     last_swipe_hidden: Option<(String, Instant)>,
     /// Two fingers down on the middle cart: since when (it rises as with one).
@@ -2855,6 +2858,7 @@ impl Engine {
             share_in: None,
             share_tex: None,
             share: Default::default(),
+            group_slide: None,
             last_swipe_hidden: None,
             two_finger_lift: None,
             edit_touch: None,
@@ -12266,6 +12270,18 @@ impl Engine {
         let menu_feedback=self.footer_feedback_menu();
         crate::frame_watch::span(crate::frame_watch::SPAN_STATE, state_at.elapsed());
         let shelf_at = Instant::now();
+        // L2 / R2 between the groups: the row left behind, drawn going.
+        if self.group_slide.is_some_and(|(_, at, _)| at.elapsed().as_secs_f32() >= GROUP_SLIDE_S) { self.group_slide = None; }
+        let mut slide_in: Option<(f32, f32)> = None;
+        let mut leaving_row: Vec<Draw> = Vec::new();
+        if let Some((from, at, side)) = self.group_slide {
+            let e = slot_ui::ease((at.elapsed().as_secs_f32() / GROUP_SLIDE_S).clamp(0.0, 1.0));
+            if let Some(old) = self.shelves.get(from) {
+                old.draw_row(None, 0.0, 0.0, 1.0, &mut leaving_row);
+                shift_draws(&mut leaving_row, -side * GROUP_SLIDE_PX * e, 1.0 - e);
+            }
+            slide_in = Some((side * GROUP_SLIDE_PX * (1.0 - e), e));
+        }
         let shelf = &mut self.shelves[self.active];
 
         // Original Slot: 450ms seating + 280ms hold. Start the original
@@ -12329,6 +12345,7 @@ impl Engine {
                 // Match upstream Refusal: only the shelf carts shake.
                 // The physical slot stays fixed; no input delay or layout changes.
                 let shake = self.refusal.map_or(0.0, |r| r.offset(ms));
+                commands.append(&mut leaving_row);
                 let row_from = commands.len();
                 let hidden = ejecting_stem.as_deref().or_else(|| {
                     (press_lift > 0.0 || flight_hides)
@@ -12362,6 +12379,7 @@ impl Engine {
                     }
                     commands.push(Draw::Ink(None));
                 }
+                if let Some((dx, alpha)) = slide_in { shift_draws(&mut commands[row_from..], dx, alpha); }
                 lid_row = row_from..commands.len();
                 slot_ui::draw_empty_slot_closed(
                     pick_slot_faces(self.slot_faces, self.home_slot_faces, shelf.carts.get(shelf.index)),
@@ -12642,6 +12660,7 @@ impl Engine {
             && self.label_scene.is_none() && self.label_fetch.is_none()
             // A cart shared, going or coming: its scenes play smoothly.
             && self.share_in.is_none() && self.share_out.is_none() && self.two_finger_lift.is_none()
+            && self.group_slide.is_none()
             // The delete hold and the eject animate with no key held down
             // anew: dozing there made them stutter (Siham 2026-11-10).
             && self.triggers.hold.is_none() && self.triggers.ejecting.is_none()
@@ -13791,4 +13810,21 @@ fn shelf_feedback_glyph(words: &str, long: bool) -> slot_ui::FeedbackGlyph {
 }
 
 /// The original's hold times (slot-input gesture.rs): Y 485 ms, SELECT 600 ms.
+/// L2 / R2 between the systems and the collections on the carousel: as
+/// Shelves' groups, the new row slides in from the side as it appears.
+const GROUP_SLIDE_S: f32 = 0.3;
+const GROUP_SLIDE_PX: f32 = 80.0;
+
+/// Draws moved sideways by `dx` and faded to `alpha` (a row going or coming).
+fn shift_draws(draws: &mut [Draw], dx: f32, alpha: f32) {
+    for draw in draws {
+        match draw {
+            Draw::Rect { x, colour, .. } => { *x += dx; colour[3] *= alpha; }
+            Draw::Tex { x, alpha: a, .. } | Draw::Turned { x, alpha: a, .. } => { *x += dx; *a *= alpha; }
+            Draw::Quad { corners, alpha: a, .. } => { for c in corners.iter_mut() { c[0] += dx; } *a *= alpha; }
+            _ => {}
+        }
+    }
+}
+
 fn organizer_hold_ms(code: i32) -> u64 { if matches!(code, 99 | 100) { 485 } else { 600 } }

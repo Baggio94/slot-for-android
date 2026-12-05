@@ -126,6 +126,10 @@ impl Engine {
         };
         if target==self.active{return;}
         self.shelves[self.active].release_hold();
+        // The row leaves to one side and the other group's comes in from
+        // the other, as Shelves' groups do (Siham 2026-12-05): L2 from the
+        // left, R2 from the right.
+        self.group_slide = Some((self.active, Instant::now(), if _side == 0 { -1.0 } else { 1.0 }));
         self.active=target;
         self.remember_shelf_group();
         self.progress=0.0;
