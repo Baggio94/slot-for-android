@@ -100,7 +100,9 @@ internal class SlotFolder(private val activity: MainActivity) {
             "don't.\n\n" +
             "CRT holds the home consoles' (NES, Super Nintendo, Mega Drive, Master System, PC Engine, " +
             "Neo Geo), LCD the handhelds' (Game Boy, Game Boy Color, GBA, Game Gear, Neo Geo Pocket, " +
-            "WonderSwan, Lynx, PICO-8). Put the .glsl or .glslp right in CRT or LCD.\n\n" +
+            "WonderSwan, Lynx, PICO-8). Put the .glsl or .glslp right in CRT or LCD, or copy a folder " +
+            "of RetroArch's presets there (crt/, handheld/...): its .glslp are listed with the " +
+            "folder's name, and the folders they read (blurs/...) go beside it.\n\n" +
             "Then choose it in Settings > Screen > the system > Shader, or in game in Screen, after " +
             "slot.'s own. It replaces slot.'s shader and its LCD Effect, Vignette and Curvature " +
             "(those rows hide while it is on); Frame Blending, Color Correction and Screen Size " +

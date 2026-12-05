@@ -112,19 +112,34 @@ fn ext_of(path: &Path) -> String {
     path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
 }
 
-/// The shaders at a family folder's top: .glsl and .glslp files (their
-/// passes and textures may sit in folders below).
+/// The shaders in a family folder: the .glsl and .glslp files at its top,
+/// and the .glslp presets one folder down (a folder copied from
+/// RetroArch's shaders, such as crt/), named with their folder. Passes
+/// and textures may sit anywhere below.
 pub fn scan(dir: &Path) -> Vec<Entry> {
     let Ok(read) = fs::read_dir(dir) else { return Vec::new() };
-    let mut out: Vec<Entry> = read.flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file() && matches!(ext_of(p).as_str(), "glsl" | "glslp"))
-        .filter_map(|path| {
-            let name = path.file_name()?.to_str()?.to_owned();
-            let label = path.file_stem()?.to_str()?.to_owned();
-            Some(Entry { name, label, path })
-        })
-        .collect();
+    let mut out = Vec::new();
+    let entry = |path: PathBuf, folder: Option<&str>| -> Option<Entry> {
+        let file = path.file_name()?.to_str()?.to_owned();
+        let label = path.file_stem()?.to_str()?.to_owned();
+        let name = match folder { Some(f) => format!("{f}/{file}"), None => file };
+        Some(Entry { name, label, path })
+    };
+    for path in read.flatten().map(|e| e.path()) {
+        let hidden = path.file_name().and_then(|n| n.to_str()).is_none_or(|n| n.starts_with('.'));
+        if hidden { continue; }
+        if path.is_file() && matches!(ext_of(&path).as_str(), "glsl" | "glslp") {
+            out.extend(entry(path, None));
+        } else if path.is_dir() {
+            let Some(folder) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else { continue };
+            let Ok(inner) = fs::read_dir(&path) else { continue };
+            for file in inner.flatten().map(|e| e.path()) {
+                if file.is_file() && ext_of(&file) == "glslp" {
+                    out.extend(entry(file, Some(&folder)));
+                }
+            }
+        }
+    }
     out.sort_by_key(|e| e.name.to_lowercase());
     out
 }
@@ -290,7 +305,9 @@ pub fn load(root: &Path, entry: &Entry) -> Result<Arc<UserShader>, String> {
         .filter(|(at, len, _)| (*at, *len) == version).map(|(_, _, s)| s.clone())) {
         return Ok(shader);
     }
-    let folder = entry.path.parent().ok_or("no folder")?;
+    // The family folder: a preset one folder down may read beside it.
+    let parent = entry.path.parent().ok_or("no folder")?;
+    let folder = if entry.name.contains('/') { parent.parent().unwrap_or(parent) } else { parent };
     let shader = Arc::new(build(folder, &entry.path)?);
     with(|r| r.built.insert(entry.path.clone(), (version.0, version.1, shader.clone())));
     Ok(shader)
@@ -542,16 +559,24 @@ mod tests {
         write(&lcd.join("my-lcd.glslp"), "shaders = 1\nshader0 = p/x.glsl\n");
         write(&lcd.join("p/x.glsl"), "void main(){}\n");
         write(&lcd.join("readme.txt"), "not a shader");
+        // A folder from RetroArch's: its presets, reading a sibling folder.
+        write(&lcd.join("handheld/dot.glslp"), "shaders = 1\nshader0 = ../p/x.glsl\n");
+        write(&lcd.join("handheld/shaders/pass.glsl"), "void main(){}\n");
         fs::create_dir_all(root.join("Shaders/CRT")).unwrap();
         assert_eq!(refresh(root), None);
         let list = fs::read_to_string(lcd.join("list.txt")).unwrap();
         assert!(list.contains("\nLCD3x\n") && list.contains("\nmy-lcd.glslp\n") && list.contains("HIDDEN:"));
         assert!(fs::read_to_string(root.join("Shaders/CRT/list.txt")).unwrap().contains("\ncrt-royale\n"));
-        assert_eq!(entries(LCD).len(), 1);
+        assert_eq!(entries(LCD).iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            ["handheld/dot.glslp", "my-lcd.glslp"]);
+        let dot = find(Platform::Gb, "handheld/dot.glslp").unwrap();
+        assert_eq!(dot.label, "dot");
+        assert!(load(root, &dot).is_ok());
         // The Game Boy shows its own and the player's; not the GBA's own.
         let gb = ordered(Platform::Gb, Shader::list_for(Platform::Gb));
         assert!(gb.contains(&Choice::Ours(Shader::Lcd3x)) && !gb.contains(&Choice::Ours(Shader::Agb001)));
         assert!(matches!(gb.last(), Some(Choice::Theirs(e)) if e.name == "my-lcd.glslp"));
+        assert!(matches!(&gb[gb.len() - 2], Choice::Theirs(e) if e.name == "handheld/dot.glslp"));
         // Hidden: gone from the menus; the choice gives way.
         fs::write(lcd.join("list.txt"), "my-lcd.glslp\nLCD3x\nHIDDEN:\nSharp Bilinear\n").unwrap();
         refresh(root);
