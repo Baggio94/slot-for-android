@@ -1849,6 +1849,10 @@ impl GameSession {
         }
         let mut link = LinkPlay::begin(self.core.as_mut(), role, mode, transport)?;
         if self.link_peer_bios { link = link.without_bios_check(); }
+        // mGBA's Cable lockstep: the console ahead waits a frame once, rather
+        // than the other one waiting at every frame (Mario Kart: 202 waits
+        // in two minutes on one side).
+        if self.core_kind == Core::Mgba { link = link.with_balance(); }
         self.link = Some(link);
         self.link_touched = true;
         self.runahead_video.clear();

@@ -204,11 +204,10 @@ impl LinkPlay {
 
     pub fn rollback_on(&self) -> bool { self.rollback.is_some() }
 
-    /// Home consoles: both kept at the same frame at the same moment.
+    /// Home consoles and an mGBA pair: both kept at the same frame at the
+    /// same moment (link_balance.rs).
     pub fn with_balance(mut self) -> Self {
-        if !self.pair {
-            if let Some(cable) = self.cable.as_ref() { self.balance = Some(Balance::new(cable.frame())); }
-        }
+        if let Some(cable) = self.cable.as_ref() { self.balance = Some(Balance::new(cable.frame())); }
         self
     }
 
@@ -523,8 +522,8 @@ impl LinkPlay {
                     if let Some(lane) = self.lane.as_mut() { lane.peer_said(port, token); }
                     continue;
                 }
-                if let Some(theirs) = link_balance::read_balance_packet(&packet) {
-                    if let Some(balance) = self.balance.as_mut() { balance.heard(theirs); }
+                if let Some((theirs, their_delay)) = link_balance::read_balance_packet(&packet) {
+                    if let Some(balance) = self.balance.as_mut() { balance.heard(theirs, their_delay); }
                     continue;
                 }
                 if link_sync::is_sync_packet(&packet) && self.sync_off {
@@ -667,7 +666,7 @@ impl LinkPlay {
             }
             if let Some(balance) = self.balance.as_mut() {
                 let frame = cable.frame();
-                balance.observe(frame, cable.newest_remote());
+                balance.observe(frame, cable.newest_remote(), cable.delay());
                 if let Some(packet) = balance.report(frame) {
                     self.wire.send(NETPACKET_RELIABLE, &packet);
                 }

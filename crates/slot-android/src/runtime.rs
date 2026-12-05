@@ -12287,7 +12287,9 @@ impl Engine {
                                 (self.game_accum - period).clamp(0.0, period * 3.0)
                             } else { self.game_accum.min(period * 3.0) }
                         } else if mgba_cable_pacing && session.link_fault().is_none() {
-                            self.game_accum.min(period * 2.0)
+                            if session.take_link_balance_wait() {
+                                (self.game_accum - period).clamp(0.0, period * 2.0)
+                            } else { self.game_accum.min(period * 2.0) }
                         } else { 0.0 };
                         if let Some(fault) = session.link_fault() {
                             // Release the session borrow after its last frame, then recover.
