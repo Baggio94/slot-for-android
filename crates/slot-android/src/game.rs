@@ -2433,12 +2433,20 @@ impl GameSession {
             // silence a sound the new buttons just started (a GB jump sound
             // heard frames late). After the replay the core's audio already
             // belongs to the new timeline, as in RetroArch.
+            // gpSP zeroes its mixer ring on every load: the sound already
+            // mixed for the coming frames was lost at each button change (a
+            // cut while playing). The ring kept with the window's first
+            // state goes back right after that state, before the replay.
             let pressed = ButtonMask(buttons);
             let first = self.frame_count.wrapping_sub(n as u32);
-            let mut replayed = self.core.restore_speculative_state(self.preempt.state(0));
+            let mut replayed = self.core.restore_speculative_state(self.preempt.state(0))
+                .and_then(|_| self.core.restore_audio_sidecar(self.preempt.audio(0)));
             for k in 0..n {
                 if replayed.is_err() { break; }
-                if k > 0 { replayed = self.core.serialize_into(self.preempt.state_mut(k)); }
+                if k > 0 {
+                    replayed = self.core.serialize_into(self.preempt.state_mut(k))
+                        .and_then(|_| self.core.capture_audio_sidecar(self.preempt.audio_mut(k)).map(|_| ()));
+                }
                 if replayed.is_err() { break; }
                 let frame = first.wrapping_add(k as u32);
                 let port2 = self.port2_at(turbo, frame);
@@ -2465,7 +2473,9 @@ impl GameSession {
             }
         }
         let started = Instant::now();
-        if let Err(error) = self.core.serialize_into(self.preempt.push(input)) {
+        let kept = self.core.serialize_into(self.preempt.push(input))
+            .and_then(|_| self.core.capture_audio_sidecar(self.preempt.last_audio_mut()).map(|_| ()));
+        if let Err(error) = kept {
             self.runahead_probe.failures += 1;
             self.runahead_unavailable = true;
             self.preempt.set_frames(0);

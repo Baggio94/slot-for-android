@@ -15,6 +15,8 @@ pub struct Preempt {
     frames: usize,
     /// Oldest first starting at `head`; buffers are reused.
     states: [Vec<u8>; MAX_FRAMES],
+    /// The core's audio sidecar beside each state (empty when it has none).
+    audio: [Vec<u8>; MAX_FRAMES],
     head: usize,
     len: usize,
     /// Buttons and turbo every frame in the window ran with.
@@ -54,6 +56,21 @@ impl Preempt {
 
     pub fn state_mut(&mut self, k: usize) -> &mut Vec<u8> {
         &mut self.states[(self.head + k) % self.frames]
+    }
+
+    /// The audio sidecar kept with `state(k)`.
+    pub fn audio(&self, k: usize) -> &[u8] {
+        &self.audio[(self.head + k) % self.frames]
+    }
+
+    pub fn audio_mut(&mut self, k: usize) -> &mut Vec<u8> {
+        &mut self.audio[(self.head + k) % self.frames]
+    }
+
+    /// The audio sidecar of the state `push` just handed out.
+    pub fn last_audio_mut(&mut self) -> &mut Vec<u8> {
+        let k = self.len.saturating_sub(1);
+        self.audio_mut(k)
     }
 
     /// Buffer for the state at the start of the frame about to run with

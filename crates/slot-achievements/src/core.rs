@@ -189,6 +189,12 @@ impl RetroCore for Tracked {
     fn restore_speculative_audio(&mut self) -> Result<(), CoreError> {
         self.core.restore_speculative_audio()
     }
+    fn capture_audio_sidecar(&mut self, out: &mut Vec<u8>) -> Result<bool, CoreError> {
+        self.core.capture_audio_sidecar(out)
+    }
+    fn restore_audio_sidecar(&mut self, from: &[u8]) -> Result<(), CoreError> {
+        self.core.restore_audio_sidecar(from)
+    }
     fn save_ram(&self) -> Option<Vec<u8>> {
         self.core.save_ram()
     }

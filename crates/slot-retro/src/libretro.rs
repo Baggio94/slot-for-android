@@ -1718,6 +1718,32 @@ impl RetroCore for LibretroCore {
         if ok { Ok(()) } else { Err(CoreError::State("core audio restore failed".into())) }
     }
 
+    fn capture_audio_sidecar(&mut self, out: &mut Vec<u8>) -> Result<bool, CoreError> {
+        out.clear();
+        // gpSP only: its ring is zeroed by every load. mGBA's sidecar is
+        // left to its own Run-Ahead use (its states keep its sound).
+        let Some(state) = self.gpsp_audio.as_ref().filter(|_| self.is_gpsp) else { return Ok(false) };
+        out.resize(state.snapshot.len(), 0);
+        let ok = unsafe { (state.transfer)(out.as_mut_ptr().cast(), out.len(), false) };
+        if ok { Ok(true) } else {
+            out.clear();
+            Err(CoreError::State("core audio capture failed".into()))
+        }
+    }
+
+    fn restore_audio_sidecar(&mut self, from: &[u8]) -> Result<(), CoreError> {
+        if from.is_empty() { return Ok(()); }
+        let Some(state) = self.gpsp_audio.as_ref().filter(|_| self.is_gpsp) else {
+            return Err(CoreError::Unsupported("core has no audio sidecar".into()));
+        };
+        if from.len() != state.snapshot.len() {
+            return Err(CoreError::State("audio sidecar of another size".into()));
+        }
+        // restore=true only reads the buffer.
+        let ok = unsafe { (state.transfer)(from.as_ptr() as *mut c_void, from.len(), true) };
+        if ok { Ok(()) } else { Err(CoreError::State("core audio restore failed".into())) }
+    }
+
     fn save_ram(&self) -> Option<Vec<u8>> {
         let data = unsafe { (self.api.get_memory_data)(MEMORY_SAVE_RAM) };
         let len = unsafe { (self.api.get_memory_size)(MEMORY_SAVE_RAM) };
