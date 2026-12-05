@@ -118,7 +118,10 @@ impl Engine {
         let Some(target)=self.group_target(self.active<COLLECTION_BASE) else{
             // No collection to play yet: Shelves' collections, on "+" or an
             // empty one (beta17).
-            if self.active<COLLECTION_BASE {self.open_shelves(true);}
+            if self.active<COLLECTION_BASE {
+                self.open_shelves(true);
+                self.shelves_grid.from_carousel = matches!(self.overlay, ShelfOverlay::Shelves { .. });
+            }
             return;
         };
         if target==self.active{return;}

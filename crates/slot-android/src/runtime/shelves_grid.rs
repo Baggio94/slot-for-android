@@ -85,6 +85,10 @@ pub(super) struct GridState {
     legend: Vec<(slot_gfx::TexId, u32)>,
     /// The edit mode (beta17): since when; tiles sway, hidden ones show.
     pub(super) edit: Option<Instant>,
+    /// Opened by L2 / R2 from a system's carousel with no collection to go
+    /// to: L2 / R2 again goes back to that carousel, not to the systems'
+    /// page (Siham 2026-12-05).
+    pub(super) from_carousel: bool,
     /// A collection or a system being moved live: the order now, the order
     /// before, its id or key, whether it is a system.
     moving: Option<(Vec<String>, Vec<String>, String, bool)>,
@@ -591,6 +595,10 @@ impl Engine {
 
     pub(super) fn switch_shelves_group(&mut self) {
         let ShelfOverlay::Shelves{rack}=self.overlay else{return;};
+        if self.shelves_grid.from_carousel && rack >= COLLECTION_BASE && self.shelves_grid.edit.is_none() {
+            self.close_shelves(self.active, false);
+            return;
+        }
         let Some(next)=self.shelves_group_target(rack<COLLECTION_BASE) else{return;};
         self.shelves_grid.reset();
         self.overlay=ShelfOverlay::Shelves{rack:next};
@@ -619,6 +627,7 @@ impl Engine {
     }
 
     pub(super) fn open_shelves(&mut self,other:bool) {
+        self.shelves_grid.from_carousel = false;
         self.remember_shelf_group();
         let collections=(self.active>=COLLECTION_BASE)^other;
         let order=self.shelves_group_order(collections);
@@ -662,6 +671,7 @@ impl Engine {
     }
 
     fn close_shelves(&mut self, rack: usize, select: bool) {
+        self.shelves_grid.from_carousel = false;
         // Editing, a tap chooses the tile; leaving ends the edit mode.
         if select && rack != NEW_TILE && self.shelves_grid.edit.is_some() {
             if self.shelf_grid_order().contains(&rack) { self.overlay = ShelfOverlay::Shelves { rack }; }
