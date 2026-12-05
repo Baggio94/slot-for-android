@@ -142,6 +142,7 @@ class MainActivity : Activity() {
     external fun nativeSetSlotFolder(place: Int)
     /** Library's slot. folder row while the first copy runs: 0-100, -1 done. */
     external fun nativeSetSlotFolderCopy(percent: Int)
+    external fun nativeLooksArrived()
     external fun nativeSetTaskPill(spec: String)
     external fun nativeSetHasTouchscreen(has: Boolean)
     /** Wi-Fi and Bluetooth's width on the status line, in canvas pixels. */
@@ -4579,6 +4580,9 @@ class MainActivity : Activity() {
         }
         scanFolder(uri, refreshArtwork = true)
         syncPico8Favourites()
+        // The player's overlays and shaders dropped in the slot. folder:
+        // brought in and listed now, not at the next return to slot.
+        slotFolder.syncLooks { nativeLooksArrived() }
     }
 
     private fun openSharedFolderPicker(requestCode: Int) {

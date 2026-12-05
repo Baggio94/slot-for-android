@@ -44,6 +44,9 @@ pub enum Toast {
     ShaderXbrLv2,
     ShaderDotMatrixColor,
     ShaderCrtRoyale,
+    /// One of the player's own shaders: its face is drawn with its name
+    /// (shader_toast_face) into this toast's cell.
+    ShaderCustom,
     ScreenInteger,
     ScreenRatio,
     ScreenStretch,
@@ -88,7 +91,7 @@ const MOTION_TEXT: [&str; 10] = [
 ];
 
 impl Toast {
-    const FIXED: [Toast; 46] = [
+    const FIXED: [Toast; 47] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -125,6 +128,7 @@ impl Toast {
         Toast::ShaderXbrLv2,
         Toast::ShaderDotMatrixColor,
         Toast::ShaderCrtRoyale,
+        Toast::ShaderCustom,
         Toast::ScreenInteger,
         Toast::ScreenRatio,
         Toast::ScreenStretch,
@@ -201,6 +205,7 @@ impl Toast {
             Toast::ShaderXbrLv2 => "Shader: xBR-lv2",
             Toast::ShaderDotMatrixColor => "Shader: Dot Matrix Color",
             Toast::ShaderCrtRoyale => "Shader: crt-royale",
+            Toast::ShaderCustom => "Shader: Custom",
             Toast::ScreenInteger => "Screen: Integer",
             Toast::ScreenRatio => "Screen: Original Ratio",
             Toast::ScreenStretch => "Screen: Stretch",
@@ -275,7 +280,16 @@ pub fn toast_face(toast: Toast) -> CartFace {
     let words = if matches!(toast, Toast::Palette(_)) {
         format!("Palette: {}", toast.text())
     } else { toast.text().to_owned() };
-    let pill = feedback_pill_face(&words, TOAST_W, TOAST_H, FeedbackTone::Game, glyph(toast));
+    face_of(&words, glyph(toast))
+}
+
+/// The pill of one of the player's own shaders, as ours: "Shader: name".
+pub fn shader_toast_face(name: &str) -> CartFace {
+    face_of(&format!("Shader: {name}"), FeedbackGlyph::Grid)
+}
+
+fn face_of(words: &str, glyph: FeedbackGlyph) -> CartFace {
+    let pill = feedback_pill_face(words, TOAST_W, TOAST_H, FeedbackTone::Game, glyph);
     let mut face = Canvas::new(TOAST_W, TOAST_H);
     face.blit_face(&pill, (TOAST_W - pill.w) / 2, 0);
     face.into_cart()
@@ -306,5 +320,17 @@ mod tests {
         }
         let visible = |t| toast_face(t).rgba.chunks_exact(4).filter(|p| p[3] != 0).count();
         assert!(visible(Toast::ShaderCrtGeomDeluxe) > visible(Toast::StateSaved));
+    }
+
+    #[test]
+    fn a_players_shader_has_the_same_pill_as_ours() {
+        let theirs = shader_toast_face("crt/crt-pi");
+        assert_eq!((theirs.w, theirs.h), toast_box());
+        let ours = toast_face(Toast::ShaderCrtPi);
+        let visible = |f: &CartFace| f.rgba.chunks_exact(4).filter(|p| p[3] != 0).count();
+        // Same glyph and ground; the name is a few letters longer.
+        assert!(visible(&theirs) >= visible(&ours));
+        let long = shader_toast_face("handheld/a-very-long-preset-name-that-goes-on-and-on");
+        assert_eq!((long.w, long.h), toast_box());
     }
 }

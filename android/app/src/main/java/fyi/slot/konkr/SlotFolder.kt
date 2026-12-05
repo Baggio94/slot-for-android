@@ -702,7 +702,9 @@ internal class SlotFolder(private val activity: MainActivity) {
                 val ok = try { runSync(asPull, scope = FolderSync.Scope.LAUNCH) }
                 finally { syncRunning = false; pullRunning = false; settle() }
                 // Labels come in with the rest: then the Internet's turn.
-                if (ok) queueSecondary(FolderSync.Scope.REST, asPull, announce) { if (asPull) artworkArrived() }
+                if (ok) queueSecondary(FolderSync.Scope.REST, asPull, announce) {
+                    if (asPull) { artworkArrived(); activity.nativeLooksArrived() }
+                }
                 else {
                     if (announce) confirmAfterSync.set(true)
                     if (asPull) artworkArrived()
@@ -755,6 +757,13 @@ internal class SlotFolder(private val activity: MainActivity) {
             } catch (error: Exception) { finished(false) }
         }
         enqueue()
+    }
+
+    /** The player's overlays and shaders only (Refresh Library): [finished]
+     *  once they are in, to list them. */
+    fun syncLooks(finished: (Boolean) -> Unit = {}) {
+        if (tree() == null) { finished(true); return }
+        queueSecondary(FolderSync.Scope.LOOKS, true, false, false, finished)
     }
 
     /** A normal in-game save never needs to walk the artwork folders. */
