@@ -8516,6 +8516,15 @@ impl Engine {
         }
         let racks = (0..Platform::ALL.len()).chain(std::iter::once(VIDEO_RACK));
         for (rack, carts) in racks.zip(systems.into_iter().chain(std::iter::once(video))) {
+            // A cart received (cart share) waits as a provisional cart: it
+            // takes the real one's address, so the update sees the same game
+            // and nothing leaves or arrives, however late the read comes.
+            for cart in self.shelves[rack].carts.iter_mut().filter(|c| c.rom.to_string_lossy().starts_with("share://")) {
+                let file = cart.rom.to_string_lossy().trim_start_matches("share://").to_lowercase();
+                if let Some(real) = carts.iter().find(|c| crate::library::file_name_of(&c.rom.to_string_lossy()).to_lowercase() == file) {
+                    cart.rom = real.rom.clone();
+                }
+            }
             // A shelf the download left alone keeps its faces being drawn.
             if self.shelves[rack].carts == carts { continue; }
             self.cart_render.invalidate_shelf(rack);

@@ -34,8 +34,8 @@ const WAIT_S: f32 = 20.0;
 /// Away from its place a shared cart is a ghost, smaller: it goes and comes
 /// at this size and opacity (a little more than a hidden game's, to read
 /// over the carousel).
-const AWAY_SIZE: f32 = 0.8;
-const GHOST: f32 = 0.7;
+const AWAY_SIZE: f32 = 0.75;
+const GHOST: f32 = 0.75;
 /// Under a cart waiting for A or B the carousel makes way, as for a cart
 /// going into the slot: the side carts part and fade, the middle one fades,
 /// and the cart offered floats alone, as on a page of its own (Siham's
@@ -62,6 +62,8 @@ pub(super) struct ShareOut {
     pub(super) progress: f32,
     /// How far it was already lifted (X or two fingers held).
     pub(super) from_lift: f32,
+    /// When the other said yes (A): until then the bar waits.
+    pub(super) accepted: Option<Instant>,
 }
 
 /// A cart coming in.
@@ -98,7 +100,7 @@ impl Engine {
         let shelf = &self.shelves[self.active];
         let Some(cart) = shelf.carts.get(shelf.index) else { return };
         self.share_out = Some(ShareOut { rack: self.active, rom: cart.rom.clone(), to,
-            started: Instant::now(), done: None, progress: 0.0, from_lift });
+            started: Instant::now(), done: None, progress: 0.0, from_lift, accepted: None });
     }
 
     /// The send's end: the cart comes back down.
@@ -220,7 +222,7 @@ impl Engine {
             // just read draws its outline first otherwise).
             InPhase::Accepted { .. } => s.full.is_some_and(|at| since(at) >= MERGE_S
                 && ((self.share.keep_selected.is_none() && !self.share.importing
-                    && self.shelves[self.active].face(self.shelves[self.active].index).is_some()) || since(at) > 4.0)),
+                    && self.shelves[self.active].face(self.shelves[self.active].index).is_some()) || since(at) > 8.0)),
             InPhase::Invite => false,
         });
         if over { self.end_share_in(); }
@@ -279,10 +281,10 @@ impl Engine {
     fn share_waiting_rect(&self, share: &ShareIn) -> [f32; 4] {
         // The size this kind of cart has on a shelf, whichever shelf shows.
         let (x, y, w, h) = self.shelves[self.active].resting_rect_for(&share.cart);
-        // Smaller, centred where a held cart would be.
-        let [x, y, lw, lh] = touch::lifted_fully([x, y, w, h]);
-        let (sw, sh) = (lw * AWAY_SIZE, lh * AWAY_SIZE);
-        [x + (lw - sw) / 2.0, y + (lh - sh) / 2.0, sw, sh]
+        // AWAY_SIZE of its real size, centred where a held cart would be.
+        let [lx, ly, lw, lh] = touch::lifted_fully([x, y, w, h]);
+        let (sw, sh) = (w * AWAY_SIZE, h * AWAY_SIZE);
+        [lx + (lw - sw) / 2.0, ly + (lh - sh) / 2.0, sw, sh]
     }
 
     /// How far the carousel steps back and how bright it stays (0 and 1
@@ -298,7 +300,6 @@ impl Engine {
             if self.share.pill.is_none() {
                 self.share.pill = Some(self.gpu.create_texture(PILL_W, PILL_H, &pill_rgba()));
             }
-            self.share_hint("B", "CANCEL");
         }
         let Some(from) = self.share_in.as_ref().filter(|s| s.phase == InPhase::Invite).map(|s| s.from.clone())
             else { return };
@@ -352,21 +353,37 @@ impl Engine {
         }
         let shown = match send.done { Some(at) => 1.0 - smooth(since(at) / (BACK_S * 0.6)), None => smooth(t) };
         if shown <= 0.0 { return; }
-        // A fine rounded bar under it, its fill glowing a little (Siham's
-        // pick of four).
-        if let Some(pill) = self.share.pill {
-            let (bw, bh) = ((w * 0.7).max(60.0), 6.0);
-            let (bx, by) = (x + w / 2.0 - bw / 2.0, y + h + 14.0);
-            out.push(Draw::Tex { x: bx, y: by, w: bw, h: bh, tex: pill, alpha: 0.18 * shown });
-            let fw = (bw * send.progress.clamp(0.0, 1.0)).max(if send.progress > 0.0 { bh } else { 0.0 });
-            if fw > 0.0 {
-                out.push(Draw::Tex { x: bx - 3.0, y: by - 3.0, w: fw + 6.0, h: bh + 6.0, tex: pill, alpha: 0.16 * shown });
-                out.push(Draw::Tex { x: bx, y: by, w: fw, h: bh, tex: pill, alpha: 0.95 * shown });
+        // A fine rounded bar on the carousel's line for buttons, whatever
+        // the cart (B calls it back, as B does everywhere: no button for
+        // it). Waiting for the other's A, it shows it waits; then it fills.
+        let message = self.shelf_toast.as_ref().map_or(1.0, |(_, long, at)| {
+            slot_ui::shelf_feedback_mix(at.elapsed().as_millis() as u64, if *long { 3500 } else { 2000 }).0
+        });
+        let shown = shown * message;
+        if let (Some(pill), true) = (self.share.pill, shown > 0.0) {
+            let (bw, bh) = (BAR_W, 6.0);
+            let (bx, by) = ((out_w() as f32 - bw) / 2.0, 386.0 + (slot_ui::HINT_H as f32 - bh) / 2.0);
+            out.push(Draw::Tex { x: bx, y: by, w: bw, h: bh, tex: pill, alpha: 0.2 * shown });
+            let mut piece = |x0: f32, x1: f32, alpha: f32| {
+                let (x0, x1) = (x0.clamp(0.0, bw), x1.clamp(0.0, bw));
+                let fw = (x1 - x0).max(bh);
+                if x1 - x0 <= 0.5 || alpha <= 0.0 { return; }
+                let x = bx + x0.min(bw - fw);
+                out.push(Draw::Tex { x: x - 3.0, y: by - 3.0, w: fw + 6.0, h: bh + 6.0, tex: pill, alpha: 0.16 * alpha });
+                out.push(Draw::Tex { x, y: by, w: fw, h: bh, tex: pill, alpha: 0.95 * alpha });
+            };
+            // The wait fades as the fill starts.
+            let waiting = 1.0 - send.accepted.map_or(0.0, |at| smooth(since(at) / 0.25));
+            if waiting > 0.0 && send.done.is_none() {
+                let phase = since(send.started);
+                // A light going to and fro (Siham's pick of two).
+                let seg = bw * 0.3;
+                let p = (1.0 - (phase * std::f32::consts::TAU / 1.6).cos()) / 2.0;
+                let x0 = (bw - seg) * p;
+                piece(x0, x0 + seg, shown * waiting);
             }
-        }
-        // B to call it back; it fades with the bar once it has gone.
-        if let Some(hint) = self.share_hint_face("B", "CANCEL") {
-            self.draw_share_hints(&[hint], shown, out);
+            let fill = if send.done.is_some() { 1.0 } else { send.progress.clamp(0.0, 1.0) };
+            if send.accepted.is_some() || send.done.is_some() { piece(0.0, bw * fill, shown * (1.0 - waiting)); }
         }
     }
 
@@ -481,6 +498,9 @@ impl Engine {
 }
 
 const PILL_W: u32 = 96;
+/// The send's bar, centred on the buttons' line.
+const BAR_W: f32 = 180.0;
+
 const PILL_H: u32 = 12;
 
 /// A white pill: rounded ends, soft edges (premultiplied).
@@ -599,17 +619,30 @@ mod preview {
         settle(&mut engine);
         let size = panel_size();
         // Sending Golden Sun: lifted, a ghost leaves, the other says
-        // nothing for a second, then it goes, then back down.
+        // nothing for a while, then it goes, then back down; in each wait.
         {
             engine.start_share_out("Rotate".into());
-            let frames = film(&mut engine, 3900, |e, at| {
-                if let Some(out) = e.share_out.as_mut() { out.progress = ((at as f32 - 1500.0) / 1600.0).clamp(0.0, 1.0); }
-                if at >= 3200 && e.share_out.as_ref().is_some_and(|o| o.done.is_none()) { e.share_out_done(); }
+            let frames = film(&mut engine, 4600, |e, at| {
+                if at >= 2200 { if let Some(out) = e.share_out.as_mut() { out.accepted.get_or_insert_with(Instant::now); } }
+                if let Some(out) = e.share_out.as_mut() { out.progress = ((at as f32 - 2300.0) / 1500.0).clamp(0.0, 1.0); }
+                if at >= 3900 && e.share_out.as_ref().is_some_and(|o| o.done.is_none()) { e.share_out_done(); }
                 e.tick_cart_share();
             });
             save_film(&dir, "1_send", &frames, size);
             settle(&mut engine);
         }
+        // The New collection tile, chosen, in Light then Dark.
+        for (appearance, name) in [(crate::settings::Appearance::Light, "6_new_collection_light"),
+                                   (crate::settings::Appearance::Dark, "6_new_collection_dark")] {
+            engine.settings.appearance = appearance;
+            engine.overlay = ShelfOverlay::Shelves { rack: NEW_TILE };
+            settle(&mut engine);
+            let frames = film(&mut engine, 300, |_, _| {});
+            save_film(&dir, name, &frames, size);
+        }
+        engine.overlay = ShelfOverlay::None;
+        engine.settings.appearance = crate::settings::Appearance::Dark;
+        settle(&mut engine);
         // A new game offered on the Super Nintendo's shelf: it waits, A, the
         // carousel goes to the GBA, it is put in, the bar ends.
         engine.active = Platform::Snes as usize;
@@ -975,7 +1008,8 @@ impl Engine {
         let mut end: Option<Option<String>> = None;
         while let Ok(event) = sending.events.try_recv() {
             match event {
-                OutEvent::Offered | OutEvent::Accepted => {}
+                OutEvent::Offered => {}
+                OutEvent::Accepted => if let Some(out) = self.share_out.as_mut() { out.accepted.get_or_insert_with(Instant::now); },
                 OutEvent::Progress(p) => if let Some(out) = self.share_out.as_mut() { out.progress = p },
                 OutEvent::Done => end = Some(None),
                 OutEvent::Declined => end = Some(Some("Not accepted.".into())),
