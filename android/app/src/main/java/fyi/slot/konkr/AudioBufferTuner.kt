@@ -27,9 +27,14 @@ internal class AudioBufferTuner(rate: Int, private val minimumFrames: Int, priva
         const val START_MS = 32
         const val STEP_MS = 8
 
+        /** 32 ms, but never closer than one step to Android's minimum: at
+         *  the minimum itself (43 ms on the KONKR) the first seconds of each
+         *  game had about ten underruns before the track grew by one step. */
         fun startFrames(rate: Int, minimumFrames: Int, capacityFrames: Int): Int {
-            val wanted = (rate.coerceAtLeast(8000).toLong() * START_MS / 1000).toInt()
-            return wanted.coerceAtLeast(minimumFrames.coerceAtLeast(1)).coerceAtMost(capacityFrames.coerceAtLeast(1))
+            val hz = rate.coerceAtLeast(8000).toLong()
+            val wanted = (hz * START_MS / 1000).toInt()
+            val floor = minimumFrames.coerceAtLeast(1) + (hz * STEP_MS / 1000).toInt()
+            return wanted.coerceAtLeast(floor).coerceAtMost(capacityFrames.coerceAtLeast(1))
         }
     }
 }

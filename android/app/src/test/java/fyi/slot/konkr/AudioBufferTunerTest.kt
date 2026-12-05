@@ -9,8 +9,10 @@ class AudioBufferTunerTest {
         assertEquals(1536, AudioBufferTuner(48000, 480, 4104).frames)
     }
 
-    @Test fun neverBelowAndroidsMinimumNorAboveTheTrack() {
-        assertEquals(2000, AudioBufferTuner(48000, 2000, 4104).frames)
+    @Test fun oneStepAboveAndroidsMinimumNeverAboveTheTrack() {
+        // The KONKR: minimum 2052 frames (43 ms), so 2436 (51 ms).
+        assertEquals(2436, AudioBufferTuner(48000, 2052, 4104).frames)
+        assertEquals(2384, AudioBufferTuner(48000, 2000, 4104).frames)
         assertEquals(1000, AudioBufferTuner(48000, 480, 1000).frames)
     }
 
