@@ -202,6 +202,45 @@ pub fn fit_window(fit: Fit, tex: (u32, u32), out: (f32, f32)) -> [f32; 4] {
     [(1.0 - w) / 2.0, (1.0 - h) / 2.0, w, h]
 }
 
+/// Where a picture sits up and down in a player's overlay hole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align { Top, Middle, Bottom }
+
+/// The texture window that shows a `tex`-sized frame at `fit` inside
+/// `bounds` (a share of the `out`-sized screen: x, y, w, h), placed by
+/// `align` and centred across. A whole multiple too big for the hole
+/// falls back to the largest picture at its shape.
+pub fn fit_window_in(fit: Fit, tex: (u32, u32), out: (f32, f32), bounds: [f32; 4], align: Align)
+    -> [f32; 4]
+{
+    let [bx, by, bw, bh] = bounds;
+    if bw <= 0.0 || bh <= 0.0 { return fit_window(fit, tex, out); }
+    let inner_out = (out.0 * bw, out.1 * bh);
+    let mut inner = fit_window(fit, tex, inner_out);
+    // Integer-type fits may cut the frame: inside a hole, never.
+    if inner[2] < 1.0 - 1e-4 || inner[3] < 1.0 - 1e-4 {
+        if !matches!(fit, Fit::Stretch | Fit::Canvas | Fit::Aspect(_)) {
+            let (tw, th) = (tex.0.max(1) as f32, tex.1.max(1) as f32);
+            let aspect = match fit {
+                Fit::Integer(a) | Fit::Overscale(a) | Fit::SmartInteger(a, _, _) | Fit::Aspect(a) => a,
+                _ => tw / th,
+            };
+            inner = fit_window(Fit::Aspect(aspect), tex, inner_out);
+        }
+    }
+    // The picture's share of the hole.
+    let (pw, ph) = (1.0 / inner[2], 1.0 / inner[3]);
+    let px = (1.0 - pw) / 2.0;
+    let py = match align {
+        Align::Top => 0.0,
+        Align::Middle => (1.0 - ph) / 2.0,
+        Align::Bottom => 1.0 - ph,
+    };
+    // Its share of the screen, then the window that shows it there.
+    let (sx, sy, sw, sh) = (bx + px * bw, by + py * bh, pw * bw, ph * bh);
+    [-sx / sw, -sy / sh, 1.0 / sw, 1.0 / sh]
+}
+
 /// What crt-royale ran on: the frame's serial, its size, the picture size.
 type RoyaleKey = (u64, (u32, u32), (u32, u32));
 
@@ -261,6 +300,9 @@ pub struct GamePass {
     /// A home console picture at the top of the screen, not centred (a
     /// Watomsk logo sits in the band under it).
     top: bool,
+    /// A player's own overlay (3.2.3): the hole the picture goes in, as a
+    /// share of the canvas (x, y, w, h), and where it sits in it.
+    bounds: Option<([f32; 4], Align)>,
     /// Vignette and Curvature over the picture, 0 (off) to 1.
     crt: [f32; 2],
 }
@@ -356,6 +398,7 @@ impl GamePass {
             royale_failed: Cell::new(false),
             fit: Fit::Canvas,
             top: false,
+            bounds: None,
             crt: [0.0, 0.0],
         })
     }
@@ -596,6 +639,12 @@ impl GamePass {
         self.top = top;
     }
 
+    /// The picture inside a player's overlay hole (see Bounds), or the
+    /// whole canvas again with None.
+    pub fn set_bounds(&mut self, bounds: Option<([f32; 4], Align)>) {
+        self.bounds = bounds;
+    }
+
     /// Reallocate the game texture when a frame arrives at another size
     /// (a home console, SNES hi-res, a Mega Drive mode switch).
     fn resize(&mut self, w: u32, h: u32) {
@@ -699,8 +748,14 @@ impl GamePass {
             // A home console frame fills the whole canvas through its fit window.
             let canvas = [0.0, 0.0, out_w() as f32, OUT_H as f32];
             let out = (canvas[2] * self.fbo_scale[0], canvas[3] * self.fbo_scale[1]);
-            let mut window = fit_window(self.fit, self.size, out);
-            if self.top && window[3] >= 1.0 { window[1] = 0.0; }
+            let window = match self.bounds {
+                Some((bounds, align)) => fit_window_in(self.fit, self.size, out, bounds, align),
+                None => {
+                    let mut window = fit_window(self.fit, self.size, out);
+                    if self.top && window[3] >= 1.0 { window[1] = 0.0; }
+                    window
+                }
+            };
             return (window, self.size, WHOLE_TEXTURE, canvas);
         }
         let src = match self.effect {
@@ -978,5 +1033,35 @@ mod tests {
     fn stretch_and_canvas_show_the_whole_texture() {
         assert_eq!(fit_window(Fit::Stretch, (320, 224), (960.0, 640.0)), WHOLE_TEXTURE);
         assert_eq!(fit_window(Fit::Canvas, (240, 160), (960.0, 640.0)), WHOLE_TEXTURE);
+    }
+
+    /// The picture's screen rect (share of the screen) a window shows.
+    fn shown(window: [f32; 4]) -> [f32; 4] {
+        let [x, y, w, h] = window;
+        [-x / w, -y / h, 1.0 / w, 1.0 / h]
+    }
+
+    #[test]
+    fn a_picture_goes_in_its_overlay_hole() {
+        let close = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4);
+        // A 4:3 hole in the top three quarters of a 3:2 screen.
+        let hole = [1.0 / 6.0, 0.0, 2.0 / 3.0, 0.75];
+        let out = (960.0, 640.0);
+        let got = shown(fit_window_in(Fit::Aspect(4.0 / 3.0), (256, 224), out, hole, Align::Top));
+        assert!(close(got, hole), "{got:?}");
+        // Stretch fills the hole whatever its shape.
+        let got = shown(fit_window_in(Fit::Stretch, (256, 224), out, [0.1, 0.2, 0.5, 0.3], Align::Middle));
+        assert!(close(got, [0.1, 0.2, 0.5, 0.3]), "{got:?}");
+        // A narrower picture is centred across; at the bottom when asked.
+        let got = shown(fit_window_in(Fit::Aspect(1.0), (256, 224), out, [0.0, 0.0, 1.0, 1.0], Align::Bottom));
+        assert!(close(got, [1.0 / 6.0, 0.0, 2.0 / 3.0, 1.0]), "{got:?}");
+        let got = shown(fit_window_in(Fit::Aspect(2.0), (256, 224), out, [0.0, 0.0, 1.0, 1.0], Align::Bottom));
+        assert!(close(got, [0.0, 0.25, 1.0, 0.75]), "{got:?}");
+        // Integer: whole multiples of 224 lines in a 480-pixel hole -> 2x.
+        let got = shown(fit_window_in(Fit::Integer(8.0 / 7.0), (256, 224), out, [0.0, 0.0, 1.0, 0.75], Align::Top));
+        assert!((got[3] * 640.0 - 448.0).abs() < 0.01, "{got:?}");
+        // Never cut inside a hole: an overscale too big falls back to the shape.
+        let got = shown(fit_window_in(Fit::Overscale(8.0 / 7.0), (256, 224), out, [0.0, 0.0, 1.0, 0.5], Align::Middle));
+        assert!(got[3] <= 0.5 + 1e-4 && got[1] >= -1e-4, "{got:?}");
     }
 }

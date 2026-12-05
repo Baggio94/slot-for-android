@@ -79,6 +79,16 @@ internal class SlotFolder(private val activity: MainActivity) {
         private val CHEAT_HELP = ("Your own cheats, in RetroArch's .cht format: put each file in its " +
             "system's folder, named exactly like the game's ROM with .cht at the end, for example " +
             "GBA/Golden Sun (USA).cht. slot. shows them first in the game's Cheats, as My Cheats.\n")
+        private const val OVERLAY_README = "Overlays/README.txt"
+        private val OVERLAY_HELP = ("Your own overlays, as RetroArch's: put them in their system's folder, " +
+            "a .png alone or with its .cfg (overlay0_overlay = \"name.png\", and the game's place with " +
+            "custom_viewport_x/y/width/height if you have it), the .png beside its .cfg.\n\n" +
+            "The .png must have your screen's shape (any size): 3:2 on a KONKR, 16:9 on a 1920x1080 " +
+            "screen... Others are not shown. Put one of each shape for handhelds with other screens.\n\n" +
+            "Without a viewport, slot. puts the game in the .png's transparent window, at the top of it " +
+            "when the window touches the top of the picture.\n\n" +
+            "Then choose it in Settings > Screen > the system > Overlay, or in game in Screen, after " +
+            "slot.'s own.\n")
         private const val FORMAT = 1
         private const val EXTERNAL = "com.android.externalstorage.documents"
         private const val WRITE_RETRY_MS = 30_000L
@@ -1204,10 +1214,21 @@ internal class SlotFolder(private val activity: MainActivity) {
                 if (children(readme).none { it.name == "README.txt" }) {
                     write(CHEAT_README, CHEAT_HELP.toByteArray(Charsets.UTF_8))
                 }
-                return null
             } catch (error: Exception) {
                 SlotLog.w(TAG, "CustomCheats folders not made", error)
                 return "CustomCheats: ${SlotStorageProblem.describe(error)}"
+            }
+            // The player's own overlays (3.2.3): a folder per system too.
+            try {
+                for (system in CHEAT_SYSTEMS) dirOf("Overlays/$system/x")
+                val readme = dirOf(OVERLAY_README)
+                if (children(readme).none { it.name == "README.txt" }) {
+                    write(OVERLAY_README, OVERLAY_HELP.toByteArray(Charsets.UTF_8))
+                }
+                return null
+            } catch (error: Exception) {
+                SlotLog.w(TAG, "Overlays folders not made", error)
+                return "Overlays: ${SlotStorageProblem.describe(error)}"
             }
         }
 

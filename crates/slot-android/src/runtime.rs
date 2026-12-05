@@ -2069,10 +2069,17 @@ struct Engine {
     gbc_bezel_tex: slot_gfx::TexId,
     /// The bezel fitted to the panel, and what it was fitted for (the
     /// picture rect it frames, rounded).
-    fitted_bezel: Option<(slot_gfx::TexId, (crate::settings::Bezel, Platform, (u32, u32), [i32; 4]))>,
+    fitted_bezel: Option<(slot_gfx::TexId, (crate::settings::Bezel, Platform, (u32, u32), [i32; 4], u32))>,
     /// The game picture sits at the top of the screen: a Watomsk logo is
     /// in the band under it.
     picture_top: bool,
+    /// The player's own overlay the picture was placed for (its number and
+    /// hole), so a change places it again (custom_overlay.rs).
+    custom_shown: Option<(u32, [f32; 4])>,
+    /// One that could not be read: not tried again each frame.
+    custom_failed: Option<u32>,
+    /// The player's overlays' names, by their file name in lower case.
+    custom_overlay_faces: std::collections::HashMap<String, (slot_gfx::TexId, u32, u32)>,
     custom_wallpaper_present: bool,
     /// user.png's modified time, to tell a fresh import from any other reload.
     user_wallpaper_stamp: Option<std::time::SystemTime>,
@@ -3039,6 +3046,9 @@ impl Engine {
             gbc_bezel_tex,
             fitted_bezel: None,
             picture_top: false,
+            custom_shown: None,
+            custom_failed: None,
+            custom_overlay_faces: std::collections::HashMap::new(),
             custom_wallpaper_present,
             user_wallpaper_stamp,
             screenshot_requested: false,
@@ -5980,6 +5990,7 @@ impl Engine {
                                     if let Some(&platform)=systems.get(row.min(systems.len().saturating_sub(1))) {
                                         self.load_default_cores();
                                         self.system_settings_return=None;
+                                        self.refresh_custom_overlays();
                                         self.overlay=ShelfOverlay::ScreenSystemSettings {platform,row:0};
                                     }
                                 },
@@ -7035,6 +7046,13 @@ impl Engine {
 
     fn apply_video_geometry(&mut self) {
         let platform = self.current_cart_platform();
+        self.gpu.set_game_bounds(None);
+        let custom = self.game_custom_overlay();
+        self.custom_shown = custom.as_ref().map(|e| (e.id(), e.hole));
+        if let Some(entry) = custom {
+            self.place_in_custom_overlay(platform, entry.hole);
+            return;
+        }
         if let Some(frame) = self.game.as_ref()
             .filter(|session| session.core_kind() == Core::PokeDaisy)
             .map(GameSession::frame_size) {
@@ -7079,6 +7097,50 @@ impl Engine {
             self.gpu.set_game_area(slot_gfx::default_area());
             self.gpu.set_game_source_rect(video_mode::source_rect(platform, self.video_mode));
         }
+        self.apply_game_look();
+    }
+
+    /// The picture in a player's overlay hole (a share of the screen), at
+    /// its Screen Size there, against the top or bottom the hole touches.
+    fn place_in_custom_overlay(&mut self, platform: Platform, hole: [f32; 4]) {
+        let align = crate::custom_overlay::align(hole);
+        self.picture_top = false;
+        if !platform.handheld() {
+            let aspect = self.game.as_ref().map_or(4.0 / 3.0, GameSession::display_aspect);
+            self.gpu.set_picture(slot_gfx::WHOLE_TEXTURE);
+            self.gpu.set_game_source_rect(slot_gfx::WHOLE_TEXTURE);
+            let frame = self.game.as_ref().map_or((256, 224), GameSession::frame_size);
+            self.gpu.set_game_fit(video_mode::home_fit(platform, self.video_mode, aspect,
+                frame, self.game_square()));
+            self.gpu.set_game_top(false);
+            self.gpu.set_game_bounds(Some((hole, align)));
+            self.apply_game_look();
+            return;
+        }
+        self.gpu.set_game_fit(slot_gfx::Fit::Canvas);
+        let (w, h) = platform.picture();
+        let x = (slot_gfx::SRC_W - w) as f32 / (2 * slot_gfx::SRC_W) as f32;
+        let y = (slot_gfx::SRC_H - h) as f32 / (2 * slot_gfx::SRC_H) as f32;
+        self.gpu.set_picture([x, y, 1.0 - x, 1.0 - y]);
+        let panel = panel_size();
+        let (pw, ph) = (panel.0 as f32, panel.1 as f32);
+        let [hx, hy, hw, hh] = [hole[0] * pw, hole[1] * ph, hole[2] * pw, hole[3] * ph];
+        let room = (hw.round().max(1.0) as u32, hh.round().max(1.0) as u32);
+        let [_, _, mut dw, mut dh] = video_mode::picture_rect(platform, self.video_mode, room);
+        // Never cut inside a hole: too big a whole multiple takes its shape.
+        if dw > hw + 0.5 || dh > hh + 0.5 {
+            let [_, _, aw, ah] = video_mode::picture_rect(platform, VideoMode::Aspect, room);
+            (dw, dh) = (aw, ah);
+        }
+        let px = (hx + (hw - dw) / 2.0).floor();
+        let py = match align {
+            slot_gfx::Align::Top => hy,
+            slot_gfx::Align::Middle => (hy + (hh - dh) / 2.0).floor(),
+            slot_gfx::Align::Bottom => hy + hh - dh,
+        };
+        let (sx, sy) = (slot_gfx::out_w() as f32 / pw, OUT_H as f32 / ph);
+        self.gpu.set_game_area([px * sx, py * sy, dw * sx, dh * sy]);
+        self.gpu.set_game_source_rect(video_mode::picture_source(platform));
         self.apply_game_look();
     }
 
@@ -7307,6 +7369,8 @@ impl Engine {
     fn tell_hidden_bezel(&self) {
         if self.current_cart_platform() == Platform::Gba {return;}
         if !video_mode::bezel_offered(self.current_cart_platform(),panel_size()) {return;}
+        // The player's own overlays take every size, in their hole.
+        if self.game_custom_overlay().is_some() {return;}
         let bezel=self.game_settings().bezel_for(self.current_cart_platform());
         if let Some(message)=video_mode::bezel_hidden_message(bezel,self.video_mode) {
             set_message(message.into());
@@ -7320,6 +7384,60 @@ impl Engine {
             video_mode::home_aspect(platform, session.display_aspect(), session.frame_size(),
                 self.game_square()),
             video_mode::logical_frame(platform, session.frame_size())))
+    }
+
+    /// Once at launch: the game's or system's own overlay is gone from the
+    /// folder, or isn't this screen's shape: slot.'s choice shows instead.
+    fn tell_missing_custom_overlay(&self) {
+        let platform=self.current_cart_platform();
+        let settings=self.game_settings();
+        let Some(name)=settings.custom_overlay_for(platform) else {return};
+        if crate::custom_overlay::find(platform,name).is_none() {
+            set_message(format!("Overlay {name} not found or not this screen's shape."));
+        }
+    }
+
+    /// The player's own overlay for the game played, when one is chosen
+    /// (the game's, else its system's), still in the folder, of this
+    /// screen's shape, and offered here (custom_overlay.rs).
+    fn game_custom_overlay(&self) -> Option<crate::custom_overlay::Entry> {
+        let profile_own=self.game_emulation.and_then(|p| p.screen_overlay).is_some_and(|id| id!=0);
+        if self.settings.custom_overlays.is_empty() && !profile_own {return None;}
+        if self.game.as_ref().is_some_and(|session| session.core_kind()==Core::PokeDaisy) {return None;}
+        let platform=self.current_cart_platform();
+        if !video_mode::custom_offered(platform,panel_size()) {return None;}
+        let settings=self.game_settings();
+        crate::custom_overlay::find(platform,settings.custom_overlay_for(platform)?)
+    }
+
+    /// Look at the player's overlays again (slot.'s files, kept by the
+    /// slot. folder's sync), and make their names' faces.
+    fn refresh_custom_overlays(&mut self) {
+        let root=PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(root,_)| root.clone());
+        let Some(root)=root else {return};
+        crate::custom_overlay::refresh(&root,panel_size());
+        self.custom_failed=None;
+        for platform in Platform::ALL {
+            for entry in crate::custom_overlay::entries(platform) {
+                let key=entry.name.to_lowercase();
+                if self.custom_overlay_faces.contains_key(&key) {continue;}
+                let label: String=entry.label.to_uppercase().chars().take(24).collect();
+                let face=quick_value_face(&label,true);
+                let tex=self.gpu.create_face(&face);
+                self.custom_overlay_faces.insert(key,(tex,face.w,face.h));
+            }
+        }
+    }
+
+    /// A Bezel row's value when it is one of the player's overlays.
+    fn custom_overlay_face(&self, key: usize) -> Option<(slot_gfx::TexId, u32, u32)> {
+        let key_platform=Settings::bezel_platform(key)?;
+        let paused=matches!(self.overlay,ShelfOverlay::PauseScreenSettings{..});
+        let platform=if paused {self.current_cart_platform()} else {key_platform};
+        if !video_mode::custom_offered(platform,panel_size()) {return None;}
+        let settings=if paused {self.game_settings()} else {self.settings.clone()};
+        let entry=crate::custom_overlay::find(platform,settings.custom_overlay_for(platform)?)?;
+        self.custom_overlay_faces.get(&entry.name.to_lowercase()).copied()
     }
 
     /// Native 3:2 KONKR: GBA fills the panel and has no overlay. GB/GBC
@@ -7336,6 +7454,29 @@ impl Engine {
             return None;
         }
         let platform=self.current_cart_platform();
+        // The player's own overlay, over the whole screen; the picture in
+        // its hole (apply_video_geometry).
+        let custom=self.game_custom_overlay();
+        if custom.as_ref().map(|e| (e.id(),e.hole))!=self.custom_shown {
+            self.apply_video_geometry();
+        }
+        if let Some(entry)=custom {
+            let panel=panel_size();
+            let whole=[0.0,0.0,slot_gfx::out_w() as f32,OUT_H as f32];
+            let key=(Bezel::None,platform,panel,[0;4],entry.id());
+            if let Some((tex,fitted))=self.fitted_bezel {
+                if fitted==key {return Some((tex,whole));}
+            }
+            if self.custom_failed==Some(entry.id()) {return None;}
+            let Some(rgba)=crate::custom_overlay::load_scaled(&entry,panel) else {
+                crate::log_warn(&format!("Overlay {} could not be read", entry.name));
+                self.custom_failed=Some(entry.id());
+                return None;
+            };
+            let tex=self.bezel_texture(panel,&rgba);
+            self.fitted_bezel=Some((tex,key));
+            return Some((tex,whole));
+        }
         // AUTO: the Neo Geo Pocket Color or WonderSwan Color logo for a
         // Color game, the plain one otherwise.
         let colour=self.game.as_ref().is_some_and(GameSession::colour);
@@ -7365,7 +7506,7 @@ impl Engine {
             }
             if !video_mode::bezel_has_room(bezel,platform,panel) {return None;}
             let window=video_mode::bezel_window(bezel,platform,panel);
-            let key=(bezel,platform,panel,rect(window));
+            let key=(bezel,platform,panel,rect(window),0);
             if let Some((tex,fitted))=self.fitted_bezel {
                 if fitted==key {return Some((tex,whole));}
             }
@@ -7376,7 +7517,7 @@ impl Engine {
             let fit=fit?;
             let key=(bezel,platform,panel,rect(match fit {
                 WatomskFit::Side(_,r)|WatomskFit::Band(r)|WatomskFit::Own(_,r)=>r,
-            }));
+            }),0);
             // On the KONKR the 3:2 game frame is the whole panel.
             let area=if fitted_canvas() {whole} else {slot_gfx::default_area()};
             if let Some((tex,fitted))=self.fitted_bezel {
@@ -8783,6 +8924,7 @@ impl Engine {
         self.shelves_grid.reset();
         self.load_default_cores();
         self.system_settings_return = Some(from);
+        self.refresh_custom_overlays();
         self.overlay = ShelfOverlay::ScreenSystemSettings { platform, row: 0 };
     }
 
@@ -10031,6 +10173,8 @@ impl Engine {
                     crate::settings::WallpaperPick::File(_)) {
                     self.wallpaper_name_face.unwrap_or(self.setting_values[26])
                 } else if let Some(face) = (key == 3).then(|| self.palette_value()).flatten() {
+                    face
+                } else if let Some(face) = self.custom_overlay_face(key) {
                     face
                 } else if let Some(face) = self.setting_value(key)
                     .and_then(|value| self.setting_values.get(value)) {
@@ -11640,6 +11784,8 @@ impl Engine {
                     self.pokedaisy_menu = false;
                     self.pokedaisy_hud.clear();
                     let settings_ms = look_at.elapsed().as_millis();
+                    self.refresh_custom_overlays();
+                    self.tell_missing_custom_overlay();
                     self.apply_video_geometry();
                     crate::game::log_launch_timing(&format!(
                         "Screen on work: screen settings {settings_ms}ms, shader and look {}ms",

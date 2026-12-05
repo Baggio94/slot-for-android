@@ -767,6 +767,20 @@ pub fn american_name(stem: &str) -> bool {
 
 /// Whether a system's Bezel row means anything on this panel.
 pub fn bezel_offered(platform: Platform, panel: (u32, u32)) -> bool {
+    builtin_bezel_offered(platform, panel) || custom_offered(platform, panel)
+}
+
+/// The player's own overlays (3.2.3, Siham 2026-12-05): wherever a Screen
+/// Size leaves bars (not GBA on the KONKR, where Integer is the whole
+/// screen), when some of theirs fit this screen's shape.
+pub fn custom_offered(platform: Platform, panel: (u32, u32)) -> bool {
+    sizes_offered(platform, panel)
+        && crate::custom_overlay::panel() == Some(panel)
+        && crate::custom_overlay::has_any(platform)
+}
+
+/// Where slot.'s own overlays can show on this screen.
+pub fn builtin_bezel_offered(platform: Platform, panel: (u32, u32)) -> bool {
     let a = panel_aspect(panel);
     match platform {
         Platform::Gb | Platform::Gbc => {

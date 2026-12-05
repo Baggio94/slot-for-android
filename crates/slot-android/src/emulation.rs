@@ -18,6 +18,10 @@ pub struct EmulationProfile {
     // global preference until this specific ROM+core is edited.
     pub screen_shader: Option<Shader>,
     pub screen_bezel: Option<Bezel>,
+    /// The player's own overlay chosen in game (custom_overlay::id of its
+    /// name), 0 for one of slot.'s (then screen_bezel): 3.2.3.
+    #[serde(default)]
+    pub screen_overlay: Option<u32>,
     pub colour_correction_override: Option<bool>,
     pub gb_palettes_override: Option<bool>,
     pub ff_speed_override: Option<u8>,
@@ -144,7 +148,7 @@ impl EmulationProfile {
             show_fps_override: None,
             responsive_loop: settings.responsive_loop,
             run_ahead_frames: settings.run_ahead_frames,
-            screen_shader: None, screen_bezel: None,
+            screen_shader: None, screen_bezel: None, screen_overlay: None,
             colour_correction_override: None,
             gb_palettes_override: None, ff_speed_override: None,
             ff_sound_override: None, rewind_override: None,
@@ -173,6 +177,16 @@ impl EmulationProfile {
             settings.set_colour_for(platform,value);
         }
         if let Some(value)=self.screen_bezel {settings.set_bezel_for(platform,value);}
+        // The game's own overlay; one gone from the folder or of another
+        // shape than this screen leaves the system's choice (Siham
+        // 2026-12-05).
+        match self.screen_overlay {
+            Some(0)=>settings.set_custom_overlay_for(platform,None),
+            Some(id)=>if let Some(entry)=crate::custom_overlay::find_id(platform,id) {
+                settings.set_custom_overlay_for(platform,Some(entry.name));
+            },
+            None=>{}
+        }
         if let Some(value)=self.gb_palettes_override { settings.gb_palettes=value; }
         if let Some(value)=self.ff_speed_override { settings.ff_speed=value; }
         if let Some(value)=self.ff_sound_override { settings.ff_sound=value; }
@@ -254,7 +268,11 @@ impl EmulationProfile {
             2|22|23|24 => self.colour_correction_override=Some(view.colour_for(platform)),
             25..=27|44..=46|settings::BEZEL_SMS_KEY..=settings::BEZEL_POKEMINI_KEY
             |settings::BEZEL_NEOGEO_KEY|settings::BEZEL_PCE_KEY|settings::BEZEL_PICO8_KEY =>
-                self.screen_bezel=Some(view.bezel_for(platform)),
+            {
+                self.screen_bezel=Some(view.bezel_for(platform));
+                self.screen_overlay=Some(view.custom_overlay_for(platform)
+                    .map_or(0,crate::custom_overlay::id));
+            }
             3 if platform==Platform::Gb =>
                 self.gb_palettes_override=Some(view.gb_palettes),
             4 => self.ff_speed_override=Some(view.ff_speed),

@@ -630,6 +630,7 @@ struct DeviceSettings {
     #[serde(default)] own_bezels_room: bool,
     #[serde(default)] bezels_3_2: bool,
     #[serde(default)] bezels_3_2_2: bool,
+    #[serde(default)] custom_overlays: std::collections::BTreeMap<String, String>,
     home_bezel_three_two: bool,
     responsive_loop: bool, run_ahead_frames: u8,
     rotate_game_cover: u8, rotate_shelf_cover: u8, rotate_dim: u8, rotate_sleep: u8,
@@ -646,6 +647,7 @@ impl DeviceSettings {
             bezel_ws: s.bezel_ws, bezel_lynx: s.bezel_lynx, bezel_pokemini: s.bezel_pokemini,
             bezel_neogeo: s.bezel_neogeo, bezel_pce: s.bezel_pce, bezel_pico8: s.bezel_pico8,
             own_bezels_room: s.own_bezels_room, bezels_3_2: s.bezels_3_2, bezels_3_2_2: s.bezels_3_2_2,
+            custom_overlays: s.custom_overlays.clone(),
             home_bezel_three_two: s.home_bezel_three_two,
             responsive_loop: s.responsive_loop, run_ahead_frames: s.run_ahead_frames,
             rotate_game_cover: s.rotate_game_cover, rotate_shelf_cover: s.rotate_shelf_cover,
@@ -959,6 +961,11 @@ pub struct Settings {
     /// on this screen (the NGP on the RG Rotate) got it back ON (3.2.2).
     #[serde(default)]
     pub bezels_3_2_2: bool,
+    /// The player's own overlay chosen for a system (its folder's name ->
+    /// the file's name), over the Bezel above (kept for when it goes):
+    /// custom_overlay.rs. This handheld's, as the bezels (3.2.3).
+    #[serde(default)]
+    pub custom_overlays: std::collections::BTreeMap<String, String>,
     /// Set once 3.2.1's defaults were given (Siham 2026-11-29): the Game
     /// Boy Pocket overlay in place of the Game Boy one, Vignette +5 on NES,
     /// SNES, Mega Drive, Master System and PC Engine where it was off.
@@ -1090,7 +1097,7 @@ impl Default for Settings {
             nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false,
             gb_palette_twb64: false, gb_overlays_watomsk: false,
             simpletex_gba_colour: false, lcd_3_0: false, lcd3x_3_0: false, side_bars_3_0: false,
-            own_bezels_room: false, bezels_3_2: false, bezels_3_2_2: false, defaults_3_2_1: false,
+            own_bezels_room: false, bezels_3_2: false, bezels_3_2_2: false, custom_overlays: Default::default(), defaults_3_2_1: false,
             blending_gba: Blending::Off, blending_gbc: Blending::Off, blending_gb: Blending::Off,
             blending_nes: Blending::Off, blending_snes: Blending::Off, blending_md: Blending::Off,
             blending_sms: Blending::Off, blending_gg: Blending::Off,
@@ -1778,9 +1785,39 @@ impl Settings {
     pub fn bezel_platform(key:usize)->Option<slot_store::Platform> {
         slot_store::Platform::ALL.into_iter().find(|p| Self::bezel_key(*p)==key)
     }
+    /// The player's own overlay chosen for `platform`, by file name (it may
+    /// be gone: custom_overlay::find says).
+    pub fn custom_overlay_for(&self,platform:slot_store::Platform)->Option<&str> {
+        self.custom_overlays.get(platform.dir_name()).map(String::as_str)
+    }
+    pub fn set_custom_overlay_for(&mut self,platform:slot_store::Platform,name:Option<String>) {
+        match name {
+            Some(name)=>{self.custom_overlays.insert(platform.dir_name().to_owned(),name);}
+            None=>{self.custom_overlays.remove(platform.dir_name());}
+        }
+    }
+    /// Through slot.'s overlays then the player's own (those that fit this
+    /// screen), round. Where slot.'s can't show on this screen, only OFF and
+    /// the player's (3.2.3, Siham 2026-12-05).
     fn step_bezel(&mut self,platform:slot_store::Platform,right:bool) {
-        let next=self.bezel_for(platform).step_in(Bezel::list(platform),right);
-        self.set_bezel_for(platform,next);
+        use crate::custom_overlay;
+        let own=custom_overlay::entries(platform);
+        let ours_shown=custom_overlay::panel()
+            .is_none_or(|panel| crate::video_mode::builtin_bezel_offered(platform,panel));
+        let ours: &[Bezel]=if ours_shown {Bezel::list(platform)} else {&[Bezel::None]};
+        let count=ours.len()+own.len();
+        let at=match self.custom_overlay_for(platform)
+            .and_then(|name| own.iter().position(|e| e.name.eq_ignore_ascii_case(name))) {
+            Some(i)=>ours.len()+i,
+            None=>ours.iter().position(|b| *b==self.bezel_for(platform)).unwrap_or(0),
+        };
+        let next=if right {(at+1)%count} else {(at+count-1)%count};
+        if next<ours.len() {
+            self.set_custom_overlay_for(platform,None);
+            self.set_bezel_for(platform,ours[next]);
+        } else {
+            self.set_custom_overlay_for(platform,Some(own[next-ours.len()].name.clone()));
+        }
     }
     // Screen: 0 GBA shader, 1 GB shader, 2 legacy GBA correction, 3 palettes.
     // 21 GBC shader, 22/23/24 independent corrections, 25/26/27 bezels.

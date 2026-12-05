@@ -215,6 +215,12 @@ impl Compositor {
         self.game.set_top(top);
     }
 
+    /// A home console picture inside a player's overlay hole (a share of
+    /// the canvas), or the whole canvas with None.
+    pub fn set_game_bounds(&mut self, bounds: Option<([f32; 4], crate::Align)>) {
+        self.game.set_bounds(bounds);
+    }
+
     pub fn draw_game(&mut self) {
         self.game.draw(&self.quad);
     }

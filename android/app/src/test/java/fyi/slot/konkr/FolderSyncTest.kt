@@ -629,4 +629,11 @@ class FolderSyncTest {
         }
         assertEquals("a9993e364706816aba3e25717850c26c9cd0d89d", FolderSync.sha1("abc".toByteArray()))
     }
+
+    @Test fun thePlayersOverlaysTravel() {
+        assertTrue(FolderSync.travels("Overlays/GB/Frame.png"))
+        assertTrue(FolderSync.travels("Overlays/NES/Super Game.cfg"))
+        assertFalse(FolderSync.forLaunch("Overlays/NES/Super Game.cfg"))
+        assertTrue(FolderSync.Scope.REST.includes("Overlays/NES/Frame.png"))
+    }
 }
