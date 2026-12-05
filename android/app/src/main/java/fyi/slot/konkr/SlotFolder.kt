@@ -87,13 +87,14 @@ internal class SlotFolder(private val activity: MainActivity) {
             "screen... Others are not shown. Put one of each shape for handhelds with other screens.\n\n" +
             "Without a viewport, slot. puts the game in the .png's transparent window, at the top of it " +
             "when the window touches the top of the picture.\n\n" +
-            "Then choose it in Settings > Screen > the system > Overlay, or in game in Screen, after " +
+            "Then choose it in Settings > Systems > the system > Overlay, or in game in Screen, after " +
             "slot.'s own.\n\n" +
             "Each system's folder also gets a list.txt with slot.'s overlays and yours, in the order " +
             "the menus show them (OFF always first): move a line to move it, move it under HIDDEN: " +
             "to hide that overlay, back up to show it again. New overlays are added at the end of " +
             "the shown ones.\n")
         private const val SHADER_README = "Shaders/README.txt"
+        private const val OLD_MENU_PATH = "Settings > Screen > the system"
         private val SHADER_HELP = ("Your own shaders, in RetroArch's GLSL format: a .glsl file, or a " +
             ".glslp preset with its passes and textures (in folders beside it, never above). " +
             "Shaders made for RetroArch's \"glsl\" driver work as they are; .slang, .slangp and .cg " +
@@ -103,7 +104,7 @@ internal class SlotFolder(private val activity: MainActivity) {
             "WonderSwan, Lynx, PICO-8). Put the .glsl or .glslp right in CRT or LCD, or copy a folder " +
             "of RetroArch's presets there (crt/, handheld/...): its .glslp are listed with the " +
             "folder's name, and the folders they read (blurs/...) go beside it.\n\n" +
-            "Then choose it in Settings > Screen > the system > Shader, or in game in Screen, after " +
+            "Then choose it in Settings > Systems > the system > Shader, or in game in Screen, after " +
             "slot.'s own. It replaces slot.'s shader and its LCD Effect, Vignette and Curvature " +
             "(those rows hide while it is on); Frame Blending, Color Correction and Screen Size " +
             "still apply. A preset's parameters take its values, else each shader's defaults.\n\n" +
@@ -1255,7 +1256,9 @@ internal class SlotFolder(private val activity: MainActivity) {
             try {
                 for (system in CHEAT_SYSTEMS) dirOf("Overlays/$system/x")
                 val readme = dirOf(OVERLAY_README)
-                if (children(readme).none { it.name == "README.txt" }) {
+                val old = children(readme).firstOrNull { !it.dir && it.name == "README.txt" }
+                // 3.2.3-perso10: the first betas' help named the wrong menu.
+                if (old == null || String(readDoc(old.id), Charsets.UTF_8).contains(OLD_MENU_PATH)) {
                     write(OVERLAY_README, OVERLAY_HELP.toByteArray(Charsets.UTF_8))
                 }
             } catch (error: Exception) {
@@ -1266,7 +1269,9 @@ internal class SlotFolder(private val activity: MainActivity) {
             try {
                 for (family in listOf("CRT", "LCD")) dirOf("Shaders/$family/x")
                 val readme = dirOf(SHADER_README)
-                if (children(readme).none { it.name == "README.txt" }) {
+                val old = children(readme).firstOrNull { !it.dir && it.name == "README.txt" }
+                // 3.2.3-perso10: the first betas' help named the wrong menu.
+                if (old == null || String(readDoc(old.id), Charsets.UTF_8).contains(OLD_MENU_PATH)) {
                     write(SHADER_README, SHADER_HELP.toByteArray(Charsets.UTF_8))
                 }
                 return null
