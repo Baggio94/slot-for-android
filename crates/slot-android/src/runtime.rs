@@ -1805,6 +1805,9 @@ struct Engine {
     share_out: Option<cart_share::ShareOut>,
     share_in: Option<cart_share::ShareIn>,
     share_tex: Option<slot_gfx::TexId>,
+    /// The crossed-eye mark on hidden games while editing, made on first
+    /// use, for the light or dark shelf it was made for.
+    hidden_badge: Option<(slot_gfx::TexId, f32, f32, bool)>,
     share: cart_share::ShareLink,
     /// L2 / R2 between the systems and the collections: the rack left, since
     /// when, and the side the new row comes from (-1 left, 1 right).
@@ -2857,6 +2860,7 @@ impl Engine {
             share_out: None,
             share_in: None,
             share_tex: None,
+            hidden_badge: None,
             share: Default::default(),
             group_slide: None,
             last_swipe_hidden: None,
@@ -3311,6 +3315,23 @@ impl Engine {
         if self.wallpaper_none() { return menu_style::shelf_takes_dark_ink(); }
         let Some((_, tint, luma)) = self.active_wallpaper() else { return false };
         luma.unwrap_or(0.0) * (1.0 - tint) > slot_ui::LIGHT_WALLPAPER
+    }
+
+    /// The crossed-eye badge for the shelf's ink: light disc on a dark
+    /// shelf, dark disc on a light one.
+    fn hidden_badge(&mut self) -> Option<(slot_gfx::TexId, f32, f32)> {
+        let light = self.shelf_ink().is_some();
+        match self.hidden_badge {
+            Some((tex, w, h, made)) if made == light => return Some((tex, w, h)),
+            _ => {}
+        }
+        let face = slot_ui::hidden_badge_face(light);
+        let tex = match self.hidden_badge {
+            Some((tex, ..)) => { self.gpu.update_face(tex, &face); tex }
+            None => self.gpu.create_face(&face),
+        };
+        self.hidden_badge = Some((tex, face.w as f32, face.h as f32, light));
+        Some((tex, face.w as f32, face.h as f32))
     }
 
     /// The shelf's name, letter and game title in dark ink over the light
@@ -12261,6 +12282,7 @@ impl Engine {
         let edit_turns=self.collection_edit_turns();
         let (edit_raised,edit_ghosts)=(self.collection_edit_raised(),self.collection_edit_ghosts());
         let edit_fan=self.collection_edit_fan_count();
+        let hidden_badge = if self.collection_edit.is_some() { self.hidden_badge() } else { None };
         let edit_dx=self.edit_move_offset();
         let editing=self.collection_edit.is_some();
         let lifted = self.shelves[self.active].selected_rect().map(|(x, y, w, h)| self.lifted([x, y, w, h]));
@@ -12360,7 +12382,7 @@ impl Engine {
                 let grey = missing_mix;
                 if grey < 1.0 {
                     if editing && hidden.is_none() {
-                        shelf.draw_row_edit(&edit_turns,&edit_raised,&edit_ghosts,edit_fan,edit_dx,1.0,&mut commands);
+                        shelf.draw_row_edit(&edit_turns,&edit_raised,&edit_ghosts,hidden_badge,edit_fan,edit_dx,1.0,&mut commands);
                     } else if let Some((turn,dim)) = edit_motion.filter(|_|hidden.is_none()) {
                         shelf.draw_row_editing(turn,dim,1.0,&mut commands);
                     } else { shelf.draw_row(hidden, shake, share_recede, share_dim, &mut commands); }
@@ -12373,7 +12395,7 @@ impl Engine {
                 if grey > 0.0 {
                     commands.push(Draw::Ink(Some(missing_ink)));
                     if editing && hidden.is_none() {
-                        shelf.draw_row_edit(&edit_turns,&edit_raised,&edit_ghosts,edit_fan,edit_dx,grey,&mut commands);
+                        shelf.draw_row_edit(&edit_turns,&edit_raised,&edit_ghosts,hidden_badge,edit_fan,edit_dx,grey,&mut commands);
                     } else if let Some((turn,dim)) = edit_motion.filter(|_|hidden.is_none()) {
                         shelf.draw_row_editing(turn,dim,grey,&mut commands);
                     } else { shelf.draw_row(hidden, shake, share_recede, grey * share_dim, &mut commands); }

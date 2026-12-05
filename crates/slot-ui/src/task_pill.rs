@@ -199,6 +199,24 @@ fn draw_glyph(c: &mut Canvas, glyph: FeedbackGlyph, cx: f32, colour: [u8; 3]) {
     }
 }
 
+/// The mark on a hidden game's ghost while editing: a round badge with a
+/// crossed eye, opaque so it reads over the see-through cart. Light disc on
+/// dark shelves, dark disc on light ones.
+pub fn hidden_badge_face(light: bool) -> UndoFace {
+    const SIZE: u32 = 20;
+    let mut c = Canvas::new(SIZE, SIZE);
+    let (disc, ink) = if light { ([36, 37, 41], [245, 242, 239]) } else { ([242, 240, 236], [28, 28, 32]) };
+    let r = c.tw as f32 / 2.0;
+    for y in 0..c.th {
+        for x in 0..c.tw {
+            let d = (x as f32 + 0.5 - r).hypot(y as f32 + 0.5 - r);
+            over(&mut c.rgba, c.tw, x, y, disc, (r - d + 0.5).clamp(0.0, 1.0));
+        }
+    }
+    draw_glyph(&mut c, FeedbackGlyph::Hidden, SIZE as f32 / 2.0, ink);
+    c.into_undo()
+}
+
 /// A compact, content-sized pill for game and shelf feedback. Its only
 /// transparent pixels are outside the rounded silhouette. No full-width
 /// band, launcher artwork, outline or halo.
