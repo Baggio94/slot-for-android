@@ -1067,10 +1067,16 @@ impl GameSession {
                 }
             }
             Core::Snes9x => {}
-            // States made before 3.2.3 ran the DSP chips at low level (the
-            // core's own fallback): keep it, so they still load. RetroArch's
-            // default (HLE) is lighter but not state-compatible.
-            Core::Bsnes => core.set_option("bsnes_coprocessor_prefer_hle", "OFF"),
+            Core::Bsnes => {
+                // States made before 3.2.3 ran the DSP chips at low level (the
+                // core's own fallback): keep it, so they still load. RetroArch's
+                // default (HLE) is lighter but not state-compatible.
+                core.set_option("bsnes_coprocessor_prefer_hle", "OFF");
+                // RetroArch's defaults: the core's own fallback blurs the
+                // picture (hi-res blending) and applies its hotfixes.
+                core.set_option("bsnes_blur_emulation", "OFF");
+                core.set_option("bsnes_hotfixes", "OFF");
+            }
             Core::GenesisPlusGx => {
                 // Sega CD and the lock-on adapters are not carts slot. shows.
                 core.set_option("genesis_plus_gx_lock_on", "disabled");
@@ -1090,7 +1096,10 @@ impl GameSession {
                 core.set_option("gearsystem_bios_gg", "Disabled");
                 core.set_option("gearsystem_bios_sms", "Disabled");
             }
-            Core::Neopop | Core::Race => {}
+            Core::Neopop => {}
+            // RetroArch's "auto" gives 48 kHz on this output; slot. answers no
+            // target rate, so the core fell back to 44.1 kHz.
+            Core::Race => core.set_option("race_audio_samplerate", "48000"),
             // A game held upright is turned on screen, its buttons with it
             // (Beetle Cygne's own Auto mapping); never SELECT to rotate.
             Core::BeetleCygne => {
@@ -1152,12 +1161,14 @@ impl GameSession {
             Core::BeetlePce => {
                 core.set_option("pce_initial_scanline", "11");
                 core.set_option("pce_last_scanline", "234");
-                // Its picture as before declared defaults were answered:
-                // no side overscan (the core's own fallback; "auto" would
+                // No side overscan (the core's own fallback; "auto" would
                 // change the frame's width under the PC Engine overlays).
                 core.set_option("pce_h_overscan", "disabled");
+                // RetroArch's defaults for its sound: the CoreGrafx PSG and
+                // the lightest resampler (the core's fallbacks: auto and 3).
+                core.set_option("pce_psgrevision", "HuC6280A");
+                core.set_option("pce_resamp_quality", "0");
             }
-
             Core::PokeMini => {
                 let scale = crate::video_mode::pokemini_scale(crate::runtime::panel_size());
                 core.set_option("pokemini_video_scale", &format!("{scale}x"));
