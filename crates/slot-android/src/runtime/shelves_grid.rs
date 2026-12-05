@@ -1517,7 +1517,15 @@ impl Engine {
                 (false, false) => [1.0, 1.0, 1.0, 0.065], (false, true) => [1.0, 1.0, 1.0, 0.15],
                 (true, false) => [1.0, 1.0, 1.0, 0.38], (true, true) => [1.0, 1.0, 1.0, 0.92],
             };
-            if light && chosen {
+            // "+" and an empty collection have no carts to show: their card
+            // stays see-through whatever the theme, its cart's place filled
+            // instead (Siham 2026-12-05).
+            let empty_tile = id == NEW_TILE || self.empty_collection_tile(id);
+            if light && chosen && empty_tile {
+                // See-through, a little lighter than when not chosen (as
+                // in Dark); its name's dark pill says it is the one.
+                panel(out, corners, [x, y, w, h], 16.0, [1.0, 1.0, 1.0, 0.35 * alpha], ink);
+            } else if light && chosen {
                 // On a light ground the chosen tile is outlined in the words'
                 // colour: white on white alone hardly shows.
                 let [r, g, b] = SHOWCASE_DARK_INK;
@@ -1566,6 +1574,11 @@ impl Engine {
                     // A cart's dashed outline, its sign inside (beta20).
                     let ch = (room_h * 0.72).min(inner * 0.72 / 0.86);
                     let line = [ink_rgb[0], ink_rgb[1], ink_rgb[2], a * 0.65];
+                    // Its place filled, lighter than the card around it.
+                    let cw = (ch * 0.86).round();
+                    let place = [(cx - cw / 2.0).round(), (base - ch).round(), cw, ch.round()];
+                    let filled = if light { [1.0, 1.0, 1.0, 0.55 * a] } else { [1.0, 1.0, 1.0, 0.16 * a] };
+                    panel(out, corners, place, 6.0, filled, ink);
                     dashed_cart(out, cx, base, ch, line);
                     out.push(Draw::Ink(ink));
                     let sign = if id == NEW_TILE { extra[0] } else { extra[2] };
