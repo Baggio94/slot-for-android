@@ -109,10 +109,7 @@ pub struct UserShader {
 pub fn pragma_parameters(source: &str) -> Vec<(String, f32)> {
     let mut out = Vec::new();
     for line in source.lines() {
-        let line = line.trim();
-        let Some(rest) = line.strip_prefix("#pragma") else { continue };
-        let Some(rest) = rest.trim_start().strip_prefix("parameter") else { continue };
-        let rest = rest.trim_start();
+        let Some(rest) = parameter_rest(line.trim()) else { continue };
         let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
         if name.is_empty() { continue; }
         let after = &rest[name.len()..];
@@ -145,6 +142,12 @@ fn version_and_body(source: &str, es: bool) -> (String, String) {
             body.push('\n');
             continue;
         }
+        // RetroArch blanks its parameter lines before compiling: their
+        // quoted labels are refused by strict compilers (Mali).
+        if is_parameter_line(t) {
+            body.push('\n');
+            continue;
+        }
         if version.is_none() {
             if let Some(rest) = t.strip_prefix("#version") {
                 let n: String = rest.trim_start().chars().take_while(char::is_ascii_digit).collect();
@@ -169,6 +172,16 @@ fn version_and_body(source: &str, es: bool) -> (String, String) {
     };
     (format!("{line}{extensions}"), body)
 }
+
+/// What follows `parameter` on a `#pragma parameter` line (spaces allowed
+/// after the `#`), or None for any other line.
+fn parameter_rest(trimmed: &str) -> Option<&str> {
+    let rest = trimmed.strip_prefix('#')?.trim_start().strip_prefix("pragma")?;
+    if !rest.starts_with(char::is_whitespace) { return None; }
+    Some(rest.trim_start().strip_prefix("parameter")?.trim_start())
+}
+
+fn is_parameter_line(trimmed: &str) -> bool { parameter_rest(trimmed).is_some() }
 
 /// A source's leading #extension lines, and the rest.
 fn split_extensions(src: &str) -> (&str, &str) {
@@ -863,6 +876,17 @@ mod tests {
         let (vert, frag) = stage_sources("#version 120\nx\n", true, &["LINEARIZE".into()]);
         assert!(vert.starts_with("#version 100\n#define VERTEX\n#define PARAMETER_UNIFORM\n"));
         assert!(frag.contains("#define FRAGMENT\n") && frag.contains("#define LINEARIZE_ALIAS\n"));
+    }
+
+    #[test]
+    fn parameter_lines_never_reach_the_compiler() {
+        // Mali refuses their quotes ("Unknown character"); RetroArch blanks them.
+        let src = "#version 130\n#pragma parameter BLUE \"Blue\" 0.0 0.0 1.0 0.1\n  #  pragma   parameter X \"x\" 1 0 2 1\n#pragma optimize(on)\nvoid main(){}\n";
+        let (_, body) = version_and_body(src, true);
+        assert!(!body.contains('"') && !body.contains("parameter"), "{body}");
+        assert!(body.contains("#pragma optimize(on)"));
+        assert_eq!(body.lines().count(), src.lines().count(), "line numbers kept");
+        assert_eq!(pragma_parameters(src).len(), 2);
     }
 
     #[test]
