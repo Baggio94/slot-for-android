@@ -258,7 +258,9 @@ impl Engine {
             if pressed && crate::controls::menu_action(code, self.controls.menu_swap_ab) == 97 {
                 self.cancel_share_out();
             }
-            return code != crate::controls::MODE;
+            // Presses only: a key let go reaches the rest of slot., which
+            // otherwise kept it held (Y's next tap then counted as long).
+            return pressed && code != crate::controls::MODE;
         }
         if !self.share_in.as_ref().is_some_and(|s| s.phase == InPhase::Invite) { return false; }
         if pressed {
@@ -268,7 +270,7 @@ impl Engine {
                 _ => {}
             }
         }
-        true
+        pressed
     }
 
     /// The middle cart's place on the carousel.
