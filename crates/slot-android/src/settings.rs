@@ -610,6 +610,33 @@ impl Shader {
             Self::CrtRoyale => ScreenEffect::CrtRoyale,
         }
     }
+    /// A system's Shader row: its choices, OFF first.
+    pub fn list_for(platform: slot_store::Platform) -> &'static [Self] {
+        use slot_store::Platform::*;
+        match platform {
+            Gba => &Self::GBA,
+            Gb => &Self::DMG,
+            Gbc => &Self::GBC,
+            _ => Self::list_3_0(platform),
+        }
+    }
+    /// Its name in the menus and in the Shaders folders' list.txt.
+    pub fn list_name(self) -> &'static str {
+        match self {
+            Self::Off => "OFF", Self::Lcd3x => "LCD3x", Self::Grid => "Grid", Self::Dot => "Dot",
+            Self::Simpletex | Self::SimpletexGba => "Simpletex",
+            Self::LcdGridV2 => "LCD Grid V2", Self::LcdGridV2Gba => "Grid V2 + GBA",
+            Self::ZfastLcd => "zfast LCD", Self::Lcd1x => "LCD1x",
+            Self::Agb001 => "AGB-001", Self::Ags001 => "AGS-001", Self::SharpBilinear => "Sharp Bilinear",
+            Self::ZfastCrt => "zfast-crt", Self::CrtGdvTrinitron => "GDV Trinitron",
+            Self::CrtGeomDeluxe => "CRT Geom Deluxe", Self::CrtPi => "crt-pi",
+            Self::Fakelottes => "fakelottes", Self::CrtAperture => "crt-aperture",
+            Self::DotMatrix => "Dot Matrix", Self::CrtEasymode => "crt-easymode",
+            Self::CrtHyllian => "crt-hyllian", Self::Sabr => "SABR", Self::SuperEagle => "Super Eagle",
+            Self::XbrLv2 => "xBR-lv2", Self::DotMatrixColor => "Dot Matrix Color",
+            Self::CrtRoyale => "crt-royale",
+        }
+    }
     pub fn includes_gba_color(self) -> bool {
         // Simpletex on the GBA lost its own GBA Color in 2.2.1: Color
         // Correction is an option there too (Siham 2026-11-10).
@@ -619,11 +646,6 @@ impl Shader {
         // GBA Color is already in the shader; avoid applying it twice
         // through mGBA/gpSP core options when user enables correction.
         requested && !self.includes_gba_color()
-    }
-    fn step(self, values: &[Self], right: bool) -> Self {
-        let at = values.iter().position(|v| *v == self).unwrap_or(0);
-        values[if right { (at + 1) % values.len() }
-               else { (at + values.len() - 1) % values.len() }]
     }
 }
 
@@ -986,6 +1008,11 @@ pub struct Settings {
     /// custom_overlay.rs. This handheld's, as the bezels (3.2.3).
     #[serde(default)]
     pub custom_overlays: std::collections::BTreeMap<String, String>,
+    /// The player's own shader per system (system folder name -> file name
+    /// in Shaders/CRT or Shaders/LCD), see custom_shader.rs. It travels
+    /// with the settings, as the Shader rows (3.2.3).
+    #[serde(default)]
+    pub custom_shaders: std::collections::BTreeMap<String, String>,
     /// Set once 3.2.1's defaults were given (Siham 2026-11-29): the Game
     /// Boy Pocket overlay in place of the Game Boy one, Vignette +5 on NES,
     /// SNES, Mega Drive, Master System and PC Engine where it was off.
@@ -1117,7 +1144,7 @@ impl Default for Settings {
             nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false,
             gb_palette_twb64: false, gb_overlays_watomsk: false,
             simpletex_gba_colour: false, lcd_3_0: false, lcd3x_3_0: false, side_bars_3_0: false,
-            own_bezels_room: false, bezels_3_2: false, bezels_3_2_2: false, custom_overlays: Default::default(), defaults_3_2_1: false,
+            own_bezels_room: false, bezels_3_2: false, bezels_3_2_2: false, custom_overlays: Default::default(), custom_shaders: Default::default(), defaults_3_2_1: false,
             blending_gba: Blending::Off, blending_gbc: Blending::Off, blending_gb: Blending::Off,
             blending_nes: Blending::Off, blending_snes: Blending::Off, blending_md: Blending::Off,
             blending_sms: Blending::Off, blending_gg: Blending::Off,
@@ -1683,6 +1710,8 @@ impl Settings {
     pub fn as_gba_video(&self) -> Settings {
         let mut video = self.clone();
         video.shader_gba = self.shader_gbav;
+        // A GBA Video cart keeps slot.'s own shaders (its Upscaler).
+        video.set_custom_shader_for(slot_store::Platform::Gba, None);
         video.set_colour_for(slot_store::Platform::Gba, self.colour_correction_gbav);
         video.lcd_effect_gba = LcdEffect::Off;
         video.blending_gba = Blending::Off;
@@ -1816,6 +1845,54 @@ impl Settings {
             None=>{self.custom_overlays.remove(platform.dir_name());}
         }
     }
+    /// The player's own shader chosen for `platform`, by file name (it may
+    /// be gone: custom_shader::find says).
+    pub fn custom_shader_for(&self,platform:slot_store::Platform)->Option<&str> {
+        self.custom_shaders.get(platform.dir_name()).map(String::as_str)
+    }
+    pub fn set_custom_shader_for(&mut self,platform:slot_store::Platform,name:Option<String>) {
+        match name {
+            Some(name)=>{self.custom_shaders.insert(platform.dir_name().to_owned(),name);}
+            None=>{self.custom_shaders.remove(platform.dir_name());}
+        }
+    }
+    /// The shader of slot.'s the picture goes through: OFF under one of
+    /// the player's own (which draws instead), else the row's.
+    pub fn look_shader(&self,platform:slot_store::Platform)->Shader {
+        if crate::custom_shader::family(platform).is_some() && self.custom_shader_for(platform).is_some() {
+            Shader::Off
+        } else { self.shader_for(platform) }
+    }
+    /// A Shader row's system (0 GBA, 1 Game Boy, 21 Game Boy Color, the
+    /// home consoles' and 3.0 systems' own keys).
+    pub fn shader_platform(key:usize)->Option<slot_store::Platform> {
+        match key {
+            0=>Some(slot_store::Platform::Gba),
+            1=>Some(slot_store::Platform::Gb),
+            21=>Some(slot_store::Platform::Gbc),
+            _=>slot_store::Platform::ALL.into_iter().find(|p| Self::home_shader_key(*p)==Some(key)),
+        }
+    }
+    /// Through OFF, slot.'s shaders and the player's own in the order of
+    /// the family's list.txt (custom_shader::ordered), round.
+    fn step_shader(&mut self,platform:slot_store::Platform,right:bool) {
+        use crate::custom_shader::{self, Choice};
+        let mut choices=vec![Choice::Ours(Shader::Off)];
+        choices.extend(custom_shader::ordered(platform,Shader::list_for(platform)));
+        let count=choices.len();
+        let at=match self.custom_shader_for(platform) {
+            Some(name)=>choices.iter().position(|c| matches!(c, Choice::Theirs(e) if e.name.eq_ignore_ascii_case(name))),
+            None=>None,
+        }.or_else(|| choices.iter().position(|c| *c==Choice::Ours(self.shader_for(platform)))).unwrap_or(0);
+        let next=if right {(at+1)%count} else {(at+count-1)%count};
+        match &choices[next] {
+            Choice::Ours(shader)=>{
+                self.set_custom_shader_for(platform,None);
+                self.set_shader_for(platform,*shader);
+            }
+            Choice::Theirs(entry)=>self.set_custom_shader_for(platform,Some(entry.name.clone())),
+        }
+    }
     /// Through OFF, then slot.'s overlays and the player's own in the
     /// order of the system's list.txt (custom_overlay::ordered), round.
     fn step_bezel(&mut self,platform:slot_store::Platform,right:bool) {
@@ -1843,15 +1920,15 @@ impl Settings {
     pub fn change(&mut self, key: usize, right: bool) -> bool {
         let before = self.clone();
         match key {
-            0 => self.shader_gba = self.shader_gba.step(&Shader::GBA, right),
-            1 => self.shader_gb = self.shader_gb.step(&Shader::DMG, right),
+            0 => self.step_shader(slot_store::Platform::Gba, right),
+            1 => self.step_shader(slot_store::Platform::Gb, right),
             2 | 22 => self.set_colour_for(slot_store::Platform::Gba,
                 !self.colour_correction_gba),
             23 => self.set_colour_for(slot_store::Platform::Gbc,
                 !self.colour_correction_gbc),
             24 => self.set_colour_for(slot_store::Platform::Gb,
                 !self.colour_correction_gb),
-            21 => self.shader_gbc=self.shader_gbc.step(&Shader::GBC,right),
+            21 => self.step_shader(slot_store::Platform::Gbc,right),
             60..=65 | BLENDING_SMS_KEY | BLENDING_GG_KEY | BLENDING_NGP_KEY | BLENDING_WS_KEY
             | BLENDING_LYNX_KEY | BLENDING_POKEMINI_KEY | BLENDING_PICO8_KEY
             | BLENDING_NEOGEO_KEY | BLENDING_PCE_KEY => {
@@ -1900,18 +1977,12 @@ impl Settings {
                 let Some(platform) = Self::bezel_platform(key) else { return false };
                 self.step_bezel(platform,right);
             }
-            47 => self.shader_nes=self.shader_nes.step(&Shader::HOME,right),
-            48 => self.shader_snes=self.shader_snes.step(&Shader::HOME,right),
-            49 => self.shader_md=self.shader_md.step(&Shader::HOME,right),
-            SHADER_SMS_KEY => self.shader_sms=self.shader_sms.step(&Shader::HOME,right),
-            SHADER_GG_KEY => self.shader_gg=self.shader_gg.step(&Shader::LCD,right),
-            SHADER_NGP_KEY => self.shader_ngp=self.shader_ngp.step(&Shader::LCD,right),
-            SHADER_WS_KEY => self.shader_ws=self.shader_ws.step(&Shader::LCD,right),
-            SHADER_LYNX_KEY => self.shader_lynx=self.shader_lynx.step(&Shader::LCD,right),
-            SHADER_POKEMINI_KEY => self.shader_pokemini=self.shader_pokemini.step(&Shader::POKEMINI,right),
-            SHADER_PICO8_KEY => self.shader_pico8=self.shader_pico8.step(&Shader::LCD,right),
-            SHADER_NEOGEO_KEY => self.shader_neogeo=self.shader_neogeo.step(&Shader::HOME,right),
-            SHADER_PCE_KEY => self.shader_pce=self.shader_pce.step(&Shader::HOME,right),
+            47 | 48 | 49 | SHADER_SMS_KEY | SHADER_GG_KEY | SHADER_NGP_KEY | SHADER_WS_KEY
+            | SHADER_LYNX_KEY | SHADER_POKEMINI_KEY | SHADER_PICO8_KEY | SHADER_NEOGEO_KEY
+            | SHADER_PCE_KEY => {
+                let Some(platform) = Self::shader_platform(key) else { return false };
+                self.step_shader(platform, right);
+            }
             NEOGEO_BIOS_KEY => self.neogeo_bios = step_index(self.neogeo_bios, 4, right),
             NEOGEO_REGION_KEY => self.neogeo_region = step_index(self.neogeo_region, 3, right),
             PCE_PAD_KEY => self.pce_six_buttons = !self.pce_six_buttons,

@@ -340,6 +340,22 @@ impl Compositor {
         self.game.crt_royale_running()
     }
 
+    /// A player's own shader over the game (3.2.3), or none: Err says why
+    /// it can't run (the game keeps its own shader then).
+    pub fn set_user_shader(&mut self, shader: Option<std::sync::Arc<crate::UserShader>>) -> Result<(), String> {
+        self.game.set_user_shader(shader)
+    }
+
+    /// Why the player's shader stopped, if it did.
+    pub fn user_shader_error(&self) -> Option<String> {
+        self.game.user_shader_error()
+    }
+
+    /// Whether a player's shader made this frame's picture.
+    pub fn user_shader_running(&self) -> bool {
+        self.game.user_shader_running()
+    }
+
     pub fn set_light(&mut self, x: f32, y: f32) {
         self.game.set_light(x, y);
     }

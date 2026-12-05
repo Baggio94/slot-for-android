@@ -199,9 +199,9 @@ impl Engine {
     }
 
     /// Where B leaves a system's (or the game's) Controls for.
-    fn layout_exit(platform: Platform, game: bool) -> ShelfOverlay {
+    fn layout_exit(&self, platform: Platform, game: bool) -> ShelfOverlay {
         if game { ShelfOverlay::PauseSettings { row: 3 } }
-        else { ShelfOverlay::ScreenSystemSettings { platform, row: Self::system_page_rows(platform).len() - 1 } }
+        else { ShelfOverlay::ScreenSystemSettings { platform, row: self.page_rows(platform).len() - 1 } }
     }
 
     fn slot_bit(&mut self, mask: u16, pressed: bool) {
@@ -637,7 +637,7 @@ impl Engine {
                         self.persist_controls();
                         set_message("Controls reset to default.".into());
                     }
-                    97 => self.overlay = Self::layout_exit(platform, game),
+                    97 => self.overlay = self.layout_exit(platform, game),
                     108 if !game => self.overlay = ShelfOverlay::None,
                     _ => {}
                 }
@@ -681,7 +681,7 @@ impl Engine {
                         set_message(format!("Port {} reset to default.", port + 1));
                     }
                     (97, _) if !controls::takes_port2(scope.system()) =>
-                        self.overlay = Self::layout_exit(platform, game),
+                        self.overlay = self.layout_exit(platform, game),
                     (97, _) => self.overlay = ShelfOverlay::LayoutPorts { platform, game, row: port },
                     (108, _) if !game => self.overlay = ShelfOverlay::None,
                     _ => {}

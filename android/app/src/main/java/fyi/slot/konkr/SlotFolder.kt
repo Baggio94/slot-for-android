@@ -93,6 +93,24 @@ internal class SlotFolder(private val activity: MainActivity) {
             "the menus show them (OFF always first): move a line to move it, move it under HIDDEN: " +
             "to hide that overlay, back up to show it again. New overlays are added at the end of " +
             "the shown ones.\n")
+        private const val SHADER_README = "Shaders/README.txt"
+        private val SHADER_HELP = ("Your own shaders, in RetroArch's GLSL format: a .glsl file, or a " +
+            ".glslp preset with its passes and textures (in folders beside it, never above). " +
+            "Shaders made for RetroArch's \"glsl\" driver work as they are; .slang, .slangp and .cg " +
+            "don't.\n\n" +
+            "CRT holds the home consoles' (NES, Super Nintendo, Mega Drive, Master System, PC Engine, " +
+            "Neo Geo), LCD the handhelds' (Game Boy, Game Boy Color, GBA, Game Gear, Neo Geo Pocket, " +
+            "WonderSwan, Lynx, PICO-8). Put the .glsl or .glslp right in CRT or LCD.\n\n" +
+            "Then choose it in Settings > Screen > the system > Shader, or in game in Screen, after " +
+            "slot.'s own. It replaces slot.'s shader and its LCD Effect, Vignette and Curvature " +
+            "(those rows hide while it is on); Frame Blending, Color Correction and Screen Size " +
+            "still apply. A preset's parameters take its values, else each shader's defaults.\n\n" +
+            "A shader that can't run on this handheld says why, and the game shows without it. One " +
+            "that stopped slot. stays off until you change its file.\n\n" +
+            "CRT and LCD each get a list.txt with slot.'s shaders and yours, in the order the menus " +
+            "show them (OFF always first; each system shows the ones it can use): move a line to " +
+            "move it, move it under HIDDEN: to hide that shader, back up to show it again. New " +
+            "shaders are added at the end of the shown ones.\n")
         private const val FORMAT = 1
         private const val EXTERNAL = "com.android.externalstorage.documents"
         private const val WRITE_RETRY_MS = 30_000L
@@ -1229,10 +1247,21 @@ internal class SlotFolder(private val activity: MainActivity) {
                 if (children(readme).none { it.name == "README.txt" }) {
                     write(OVERLAY_README, OVERLAY_HELP.toByteArray(Charsets.UTF_8))
                 }
-                return null
             } catch (error: Exception) {
                 SlotLog.w(TAG, "Overlays folders not made", error)
                 return "Overlays: ${SlotStorageProblem.describe(error)}"
+            }
+            // And their own shaders: CRT for the home consoles, LCD for the handhelds.
+            try {
+                for (family in listOf("CRT", "LCD")) dirOf("Shaders/$family/x")
+                val readme = dirOf(SHADER_README)
+                if (children(readme).none { it.name == "README.txt" }) {
+                    write(SHADER_README, SHADER_HELP.toByteArray(Charsets.UTF_8))
+                }
+                return null
+            } catch (error: Exception) {
+                SlotLog.w(TAG, "Shaders folders not made", error)
+                return "Shaders: ${SlotStorageProblem.describe(error)}"
             }
         }
 

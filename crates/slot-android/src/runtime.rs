@@ -1245,7 +1245,7 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
     Some(match key {
         0 => shader(scoped.shader_gba),
         1 => shader(scoped.shader_gb),
-        2 => if scoped.shader_for(cart).includes_gba_color() {42}
+        2 => if scoped.look_shader(cart).includes_gba_color() {42}
              else if scoped.colour_for(cart) {4}else{5},
         3 => if scoped.gb_palettes { 4 } else { 5 },
         4 => match scoped.ff_speed { 0 => 5, 2 => 0, 3 => 1, 4 => 2,
@@ -1322,7 +1322,7 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
             1 if !neogeo_aes_present(scoped.neogeo_region == 2) => NEOGEO_BIOS_VALUES + 3,
             n => NEOGEO_BIOS_VALUES + usize::from(n) - 1,
         },
-        22 => if scoped.shader_gba.includes_gba_color() { 42 }
+        22 => if scoped.look_shader(Platform::Gba).includes_gba_color() { 42 }
             else if scoped.colour_correction_gba {4}else{5},
         23 => if scoped.colour_correction_gbc {4}else{5},
         24 => if scoped.colour_correction_gb {4}else{5},
@@ -2080,6 +2080,14 @@ struct Engine {
     custom_failed: Option<u32>,
     /// The player's overlays' names, by their file name in lower case.
     custom_overlay_faces: std::collections::HashMap<String, (slot_gfx::TexId, u32, u32)>,
+    /// The player's shaders' names, likewise (custom_shader.rs).
+    custom_shader_faces: std::collections::HashMap<String, (slot_gfx::TexId, u32, u32)>,
+    /// The player's shader given to the screen (its name in lower case,
+    /// whether it runs or not), so it is built once.
+    custom_shader_on: Option<String>,
+    /// Built and waiting for its first picture: until then, a stop of
+    /// slot. puts it aside (custom_shader::trying).
+    custom_shader_trying: bool,
     custom_wallpaper_present: bool,
     /// user.png's modified time, to tell a fresh import from any other reload.
     user_wallpaper_stamp: Option<std::time::SystemTime>,
@@ -3049,6 +3057,9 @@ impl Engine {
             custom_shown: None,
             custom_failed: None,
             custom_overlay_faces: std::collections::HashMap::new(),
+            custom_shader_faces: std::collections::HashMap::new(),
+            custom_shader_on: None,
+            custom_shader_trying: false,
             custom_wallpaper_present,
             user_wallpaper_stamp,
             screenshot_requested: false,
@@ -3805,6 +3816,12 @@ impl Engine {
                 } else { self.change_setting(key,code == 96); }
                 let shader = self.game_shader();
                 self.apply_game_look();
+                // One of the player's own: its name.
+                if let Some(name) = self.game_custom_shader_name() {
+                    let label = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem);
+                    set_message(format!("Shader: {label}"));
+                    return;
+                }
                 self.hud.toast(match shader {
                     crate::settings::Shader::Off => Toast::ShaderOff,
                     crate::settings::Shader::Lcd3x => Toast::ShaderLcd3x,
@@ -3839,7 +3856,7 @@ impl Engine {
                 let platform=self.current_cart_platform();
                 // Game Boy colours are the palette's: nothing to correct.
                 if platform==Platform::Gb {return;}
-                if self.game_settings().shader_for(platform).includes_gba_color() {
+                if self.game_settings().look_shader(platform).includes_gba_color() {
                     set_message("This shader already corrects color.".into());
                     return;
                 }
@@ -4562,7 +4579,7 @@ impl Engine {
         }
         let settings = self.game_settings();
         (settings.gb_palettes.then(|| settings.palette_name().to_owned()),
-         settings.shader_for(platform).core_colour(settings.colour_for(platform)))
+         settings.look_shader(platform).core_colour(settings.colour_for(platform)))
     }
 
     fn restore_gpsp_solo_after_link_failure(&mut self, rom: &Path,
@@ -6000,11 +6017,11 @@ impl Engine {
                             },
                             ShelfOverlay::ScreenSystemSettings { platform,row } => match code {
                                 19 | 20 | 102 | 103 => self.overlay=ShelfOverlay::ScreenSystemSettings {
-                                    platform,row:move_menu_row(row,code,Self::system_page_rows(platform).len(), self.menu_repeat_dispatch),
+                                    platform,row:move_menu_row(row,code,self.page_rows(platform).len(), self.menu_repeat_dispatch),
                                 },
-                                96 if row+1==Self::system_page_rows(platform).len() =>
+                                96 if row+1==self.page_rows(platform).len() =>
                                     self.overlay=Self::layout_entry(platform, false),
-                                21 | 22 | 96 => if let Some(key)=Self::system_page_keys(platform).get(row).copied()
+                                21 | 22 | 96 => if let Some(key)=self.page_keys(platform).get(row).copied()
                                     .filter(|key| *key!=usize::MAX) {
                                     self.change_setting(key,code!=21);
                                 },
@@ -6847,7 +6864,7 @@ impl Engine {
             match GameSession::open(Path::new(local), &core_file, &storage,
                 core, platform, wants_state,
                 rom_stem, effective_settings.gb_palettes.then(|| effective_settings.palette_name()),
-                effective_settings.shader_for(platform)
+                effective_settings.look_shader(platform)
                     .core_colour(effective_settings.colour_for(platform)),
                 self.ra_service.as_ref()) {
                 Ok(session) => {
@@ -7203,7 +7220,81 @@ impl Engine {
         LiveGameOptions::from_profile(&self.settings, self.game_emulation)
     }
     fn game_shader(&self) -> crate::settings::Shader {
-        self.game_settings().shader_for(self.current_cart_platform())
+        let (settings, platform) = (self.game_settings(), self.current_cart_platform());
+        if self.pokedaisy_running() { settings.shader_for(platform) } else { settings.look_shader(platform) }
+    }
+    /// The player's shader the game is played with, by file name: none on
+    /// PokeDaisy, a GBA Video cart or the Pokemon mini.
+    fn game_custom_shader_name(&self) -> Option<String> {
+        if self.pokedaisy_running() || self.playing_video() { return None; }
+        let platform = self.current_cart_platform();
+        crate::custom_shader::family(platform)?;
+        self.game_settings().custom_shader_for(platform).map(str::to_owned)
+    }
+    /// Gives the screen the player's shader the game plays with (built once
+    /// per choice), or takes it away. One that can't run says why and the
+    /// game shows without it (OFF); the choice stays.
+    fn apply_custom_shader(&mut self) {
+        let Some(name) = self.game_custom_shader_name() else {
+            if self.custom_shader_on.take().is_some() {
+                let _ = self.gpu.set_user_shader(None);
+                self.finish_custom_shader_try();
+            }
+            return;
+        };
+        let key = name.to_lowercase();
+        if self.custom_shader_on.as_deref() == Some(key.as_str()) { return; }
+        self.finish_custom_shader_try();
+        self.custom_shader_on = Some(key);
+        let platform = self.current_cart_platform();
+        let root = PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(root, _)| root.clone());
+        let result = match (crate::custom_shader::find(platform, &name), root) {
+            (Some(entry), Some(root)) => crate::custom_shader::load(&root, &entry).and_then(|shader| {
+                crate::custom_shader::trying(&root, &entry);
+                let built = self.gpu.set_user_shader(Some(shader));
+                if built.is_ok() { self.custom_shader_trying = true } else { crate::custom_shader::tried(&root) }
+                built
+            }),
+            _ => Err("its file isn't in the Shaders folder".to_owned()),
+        };
+        if let Err(why) = result {
+            let _ = self.gpu.set_user_shader(None);
+            let label = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem);
+            crate::log_info(&format!("Shader {name} can't run: {why}"));
+            set_message(format!("Shader {label} can't run: {why}. Shown without it."));
+        }
+    }
+    /// The player's shader drew (or was let go): no longer a suspect.
+    fn finish_custom_shader_try(&mut self) {
+        if !self.custom_shader_trying { return; }
+        self.custom_shader_trying = false;
+        if let Some((root, _)) = PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            crate::custom_shader::tried(root);
+        }
+    }
+    /// After a frame: the player's shader's first picture clears it; one
+    /// that stopped on this screen says so once.
+    fn watch_custom_shader(&mut self) {
+        if self.custom_shader_on.is_none() { return; }
+        if self.custom_shader_trying && self.gpu.user_shader_running() {
+            self.finish_custom_shader_try();
+        }
+        if self.custom_shader_trying {
+            if let Some(why) = self.gpu.user_shader_error() {
+                self.finish_custom_shader_try();
+                set_message(format!("Shader can't run: {why}. Shown without it."));
+            }
+        }
+    }
+    /// What a system's page and the in-game Screen page leave out under
+    /// one of the player's shaders: LCD Effect, Vignette and Curvature
+    /// (kept, back with slot.'s shaders).
+    fn hidden_look_keys(settings: &Settings, platform: Platform) -> Vec<usize> {
+        if crate::custom_shader::family(platform).is_none() || settings.custom_shader_for(platform).is_none() {
+            return Vec::new();
+        }
+        [Settings::lcd_effect_key(platform), Settings::crt_key(platform, false), Settings::crt_key(platform, true)]
+            .into_iter().flatten().collect()
     }
     /// The game's shader and what it needs: Simpletex's paper, Dot
     /// Matrix's grain and the game's palette, the system's LCD Effect
@@ -7227,12 +7318,14 @@ impl Engine {
         } else { slot_gfx::Upscaler::Off };
         self.gpu.set_upscaler(upscaler);
         self.gpu.set_screen_effect(effect);
-        let lcd = if self.pokedaisy_menu && self.pokedaisy_running() {
+        self.apply_custom_shader();
+        let custom = self.game_custom_shader_name().is_some();
+        let lcd = if (self.pokedaisy_menu && self.pokedaisy_running()) || custom {
             crate::settings::LcdEffect::Off
         } else { self.game_lcd_effect(self.current_cart_platform()) };
         self.gpu.set_lcd_effect(lcd.gpu());
         // A home console's Vignette and Curvature, over every shader.
-        let crt = if self.playing_video() || self.pokedaisy_running() { (0, 0) } else {
+        let crt = if self.playing_video() || self.pokedaisy_running() || custom { (0, 0) } else {
             let (view, platform) = (self.game_settings(), self.current_cart_platform());
             (view.crt_look(platform, false), view.crt_look(platform, true))
         };
@@ -7423,6 +7516,7 @@ impl Engine {
             crate::custom_overlay::fix_hidden(&mut self.settings,platform);
         }
         if self.settings!=before {self.persist_settings();}
+        self.refresh_custom_shaders(&root);
         for platform in Platform::ALL {
             for entry in crate::custom_overlay::entries(platform) {
                 let key=entry.name.to_lowercase();
@@ -7433,6 +7527,44 @@ impl Engine {
                 self.custom_overlay_faces.insert(key,(tex,face.w,face.h));
             }
         }
+    }
+
+    /// Look at the player's shaders again, put aside one that stopped
+    /// slot. last time (said once), and make their names' faces.
+    fn refresh_custom_shaders(&mut self, root: &Path) {
+        if let Some(name) = crate::custom_shader::refresh(root) {
+            let label = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem).to_owned();
+            crate::log_info(&format!("Shader {name} stopped slot. last time: put aside"));
+            set_message(format!("Shader {label} stopped slot. last time: it stays off until its file changes."));
+            // A choice of it shows OFF: built again only if the file changed.
+            self.custom_shader_on = None;
+        }
+        let before = self.settings.clone();
+        for platform in Platform::ALL {
+            crate::custom_shader::fix_hidden(&mut self.settings, platform);
+        }
+        if self.settings != before { self.persist_settings(); }
+        for family in [crate::custom_shader::CRT, crate::custom_shader::LCD] {
+            for entry in crate::custom_shader::entries(family) {
+                let key = entry.name.to_lowercase();
+                if self.custom_shader_faces.contains_key(&key) { continue; }
+                let label: String = entry.label.to_uppercase().chars().take(24).collect();
+                let face = quick_value_face(&label, true);
+                let tex = self.gpu.create_face(&face);
+                self.custom_shader_faces.insert(key, (tex, face.w, face.h));
+            }
+        }
+    }
+
+    /// A Shader row's value when it is one of the player's shaders.
+    fn custom_shader_face(&self, key: usize) -> Option<(slot_gfx::TexId, u32, u32)> {
+        let key_platform = Settings::shader_platform(key)?;
+        let paused = matches!(self.overlay, ShelfOverlay::PauseScreenSettings { .. });
+        let platform = if paused { self.current_cart_platform() } else { key_platform };
+        crate::custom_shader::family(platform)?;
+        let settings = if paused { self.game_settings() } else { self.settings.clone() };
+        let name = settings.custom_shader_for(platform)?.to_lowercase();
+        self.custom_shader_faces.get(&name).copied()
     }
 
     /// A Bezel row's value when it is one of the player's overlays.
@@ -7738,6 +7870,22 @@ impl Engine {
     fn system_page_keys(platform: Platform) -> Vec<usize> {
         Self::system_page(platform).1
     }
+    /// A system's page as this player has it: under one of their own
+    /// shaders, without the looks it replaces (hidden_look_keys).
+    fn page_rows(&self, platform: Platform) -> Vec<usize> {
+        self.page(platform).0
+    }
+    fn page_keys(&self, platform: Platform) -> Vec<usize> {
+        self.page(platform).1
+    }
+    fn page(&self, platform: Platform) -> (Vec<usize>, Vec<usize>) {
+        let (mut rows, mut keys) = Self::system_page(platform);
+        let hidden = Self::hidden_look_keys(&self.settings, platform);
+        while let Some(at) = keys.iter().position(|k| hidden.contains(k)) {
+            rows.remove(at); keys.remove(at);
+        }
+        (rows, keys)
+    }
     fn system_page(platform: Platform) -> (Vec<usize>, Vec<usize>) {
         let mut rows = Self::system_rows(platform).to_vec();
         let mut keys = Self::system_keys(platform).to_vec();
@@ -7792,6 +7940,13 @@ impl Engine {
                 while let Some(at) = keys.iter().position(|&k| Settings::bezel_platform(k).is_some()) {
                     rows.remove(at); keys.remove(at);
                 }
+            }
+        }
+        // Under the player's own shader, no looks it replaces.
+        let hidden = Self::hidden_look_keys(&self.game_settings(), self.current_cart_platform());
+        if self.game_custom_shader_name().is_some() {
+            while let Some(at) = keys.iter().position(|k| hidden.contains(k)) {
+                rows.remove(at); keys.remove(at);
             }
         }
         Self::order_game_screen(&mut rows, &mut keys, self.screen_page_sizes());
@@ -8256,7 +8411,7 @@ impl Engine {
         let Some(uri)=self.selected_rom_uri() else { return };
         let core=self.selected_emulation_core();
         let platform=self.current_cart_platform();
-        if key == 2 && self.game_settings().shader_for(platform).includes_gba_color() {
+        if key == 2 && self.game_settings().look_shader(platform).includes_gba_color() {
             // These two RetroArch presets bake GBA Color into the shader.
             // Never silently toggle an option that cannot affect the picture.
             set_message("This shader already corrects color.".into());
@@ -8322,7 +8477,7 @@ impl Engine {
         // Recompute core colour here as well as when the correction toggle moves.
         if matches!(key,0|1|21|2|22|23|24) {
             if let Some(session)=self.game.as_mut() {
-                session.set_colour_correction(view.shader_for(platform)
+                session.set_colour_correction(view.look_shader(platform)
                     .core_colour(view.colour_for(platform)));
             }
         }
@@ -8474,7 +8629,7 @@ impl Engine {
         let extras=crate::settings::CoreExtras::of(&globals);
         if let Some(session)=self.game.as_mut() { session.apply_core_extras(extras,platform); }
         if let Some(session)=self.game.as_mut() {
-            session.set_colour_correction(globals.shader_for(platform)
+            session.set_colour_correction(globals.look_shader(platform)
                 .core_colour(globals.colour_for(platform)));
             session.set_gb_palette_mode(globals.gb_palettes,globals.palette_name());
         }
@@ -9952,7 +10107,7 @@ impl Engine {
             self.cycle_default_core(platform);
             return;
         }
-        if matches!(key,2|22) && self.settings.shader_gba.includes_gba_color() {
+        if matches!(key,2|22) && self.settings.look_shader(Platform::Gba).includes_gba_color() {
             set_message("This shader already corrects color.".into());
             return;
         }
@@ -9968,7 +10123,7 @@ impl Engine {
         if matches!(key,0|1|21|2|22|23|24) {
             let platform=self.current_cart_platform();
             let view=self.game_settings();
-            let colour=view.shader_for(platform).core_colour(view.colour_for(platform));
+            let colour=view.look_shader(platform).core_colour(view.colour_for(platform));
             if let Some(game) = self.game.as_mut() {
                 game.set_colour_correction(colour);
             }
@@ -10181,6 +10336,8 @@ impl Engine {
                 } else if let Some(face) = (key == 3).then(|| self.palette_value()).flatten() {
                     face
                 } else if let Some(face) = self.custom_overlay_face(key) {
+                    face
+                } else if let Some(face) = self.custom_shader_face(key) {
                     face
                 } else if let Some(face) = self.setting_value(key)
                     .and_then(|value| self.setting_values.get(value)) {
@@ -10894,8 +11051,8 @@ impl Engine {
                 self.draw_original_style_menu(117,&rows,row.min(rows.len().saturating_sub(1)),out);
             }
             ShelfOverlay::ScreenSystemSettings {platform,row} => {
-                let rows=Self::system_page_rows(platform);
-                let keys=Self::system_page_keys(platform);
+                let rows=self.page_rows(platform);
+                let keys=self.page_keys(platform);
                 self.draw_settings_menu(Self::screen_title(platform),&rows,row,&keys,out);
             }
             ShelfOverlay::GameplaySettings { row } => {
@@ -11312,6 +11469,7 @@ impl Engine {
         self.tick_label_fetch();
         self.tick_label_scene();
         self.tick_cart_share();
+        self.watch_custom_shader();
         self.tick_share_link();
         // Shelves' edit mode on or off: hidden systems' carts come or go.
         let want = self.shelves_grid.edit.is_some();
@@ -11631,7 +11789,7 @@ impl Engine {
                 (5u8,row.min(count.saturating_sub(1)),count)
             },
             ShelfOverlay::ScreenSystemSettings { platform,row } =>
-                (16u8,row,Self::system_page_rows(platform).len()),
+                (16u8,row,self.page_rows(platform).len()),
             ShelfOverlay::GameplaySettings { row } => (6u8, row, GAMEPLAY_KEYS.len()),
             ShelfOverlay::CartStudio => (30u8, 0, 0),
             ShelfOverlay::CartLibrary => (31u8, 0, 0),
@@ -11792,6 +11950,9 @@ impl Engine {
                     let settings_ms = look_at.elapsed().as_millis();
                     self.refresh_custom_overlays();
                     self.tell_missing_custom_overlay();
+                    // The player's shader looked at again for this game (its
+                    // file may have changed): rebuilt only if it did.
+                    if self.custom_shader_on.is_some() { self.custom_shader_on = Some(String::new()); }
                     self.apply_video_geometry();
                     crate::game::log_launch_timing(&format!(
                         "Screen on work: screen settings {settings_ms}ms, shader and look {}ms",

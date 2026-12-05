@@ -8,6 +8,8 @@ use crate::power::{screen_brightness, screen_rect_in};
 use crate::quad::Quad;
 use crate::shaders::{GAME_FRAG, RECT_VERT};
 use crate::royale::Royale;
+use crate::user_shader::{UserChain, UserShader};
+use std::sync::Arc;
 use crate::upscale::{Chain, Support, Upscaler};
 use std::cell::Cell;
 use crate::surface::{GfxError, OUT_H, out_w};
@@ -296,6 +298,14 @@ pub struct GamePass {
     royale_pic: Cell<(gl::types::GLuint, (u32, u32))>,
     royale_key: Cell<Option<RoyaleKey>>,
     royale_failed: Cell<bool>,
+    /// A player's own shader (3.2.3): what was asked, its passes once
+    /// built, the picture they made for this frame (texture, size, drawn
+    /// at its own size), what they last ran on, and why it can't run.
+    user_shader: Option<Arc<UserShader>>,
+    user: RefCell<Option<UserChain>>,
+    user_pic: Cell<(gl::types::GLuint, (u32, u32), bool)>,
+    user_key: Cell<Option<RoyaleKey>>,
+    user_error: RefCell<Option<String>>,
     fit: Fit,
     /// A home console picture at the top of the screen, not centred (a
     /// Watomsk logo sits in the band under it).
@@ -312,6 +322,7 @@ impl GamePass {
         self.context_lost = true;
         self.caches.get_mut().abandon_context();
         self.drop_royale();
+        self.drop_user();
     }
 
     #[cfg(feature = "test-support")]
@@ -346,6 +357,7 @@ impl GamePass {
             target.set_paper(*size, rgba);
         }
         target.set_upscaler(self.upscaler);
+        let _ = target.set_user_shader(self.user_shader.clone());
     }
 
     pub fn new() -> Result<Self, GfxError> {
@@ -396,6 +408,11 @@ impl GamePass {
             royale_pic: Cell::new((0, (1, 1))),
             royale_key: Cell::new(None),
             royale_failed: Cell::new(false),
+            user_shader: None,
+            user: RefCell::new(None),
+            user_pic: Cell::new((0, (1, 1), false)),
+            user_key: Cell::new(None),
+            user_error: RefCell::new(None),
             fit: Fit::Canvas,
             top: false,
             bounds: None,
@@ -445,10 +462,109 @@ impl GamePass {
         self.royale_failed.set(false);
     }
 
+    /// A player's own shader over the game, or none. Built at once: an
+    /// error (a pass that doesn't compile, no OpenGL ES 3) leaves the game
+    /// with its own shader, and says why.
+    pub fn set_user_shader(&mut self, shader: Option<Arc<UserShader>>) -> Result<(), String> {
+        let same = match (&shader, &self.user_shader) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+            (None, None) => true,
+            _ => false,
+        };
+        if same && (self.user.get_mut().is_some() || self.user_error.get_mut().is_some() || shader.is_none()) {
+            return match self.user_error.get_mut() { Some(e) => Err(e.clone()), None => Ok(()) };
+        }
+        self.drop_user();
+        self.user_shader = shader;
+        let Some(shader) = self.user_shader.clone() else { return Ok(()) };
+        if self.context_lost { return Ok(()); }
+        let support = *self.support.get_or_insert_with(crate::upscale::probe);
+        let made = if !support.passes {
+            Err("this screen needs OpenGL ES 3 for it".to_owned())
+        } else if !self.build(ScreenEffect::None, self.lcd, false) {
+            Err("no picture program".to_owned())
+        } else {
+            UserChain::new(&shader)
+        };
+        match made {
+            Ok(chain) => { *self.user.get_mut() = Some(chain); Ok(()) }
+            Err(e) => { *self.user_error.get_mut() = Some(e.clone()); Err(e) }
+        }
+    }
+
+    /// Why the player's shader isn't running, if it isn't.
+    pub fn user_shader_error(&self) -> Option<String> {
+        self.user_error.borrow().clone()
+    }
+
+    /// Whether a player's shader made this frame's picture.
+    pub fn user_shader_running(&self) -> bool {
+        self.user_pic.get().0 != 0
+    }
+
+    fn drop_user(&mut self) {
+        if let Some(mut chain) = self.user.get_mut().take() {
+            if self.context_lost { chain.forget() } else { chain.release() }
+        }
+        self.user_pic.set((0, (1, 1), false));
+        self.user_key.set(None);
+        *self.user_error.get_mut() = None;
+    }
+
+    /// The picture's share of the game texture (`pic` holds its corners).
+    fn picture_crop(pic: [f32; 4]) -> [f32; 4] {
+        [pic[0], pic[1], (pic[2] - pic[0]).max(1e-6), (pic[3] - pic[1]).max(1e-6)]
+    }
+
+    /// The texture window `src` over the picture alone.
+    fn window_on_picture(src: [f32; 4], crop: [f32; 4]) -> [f32; 4] {
+        [(src[0] - crop[0]) / crop[2], (src[1] - crop[1]) / crop[3], src[2] / crop[2], src[3] / crop[3]]
+    }
+
+    /// Runs the player's shader on the frame when it changed, at the size
+    /// the picture takes on screen, before the frame's target is bound.
+    fn run_user(&self, quad: &Quad, src: [f32; 4], size: (u32, u32), pic: [f32; 4], area: [f32; 4]) {
+        if self.context_lost || self.user_error.borrow().is_some() {
+            self.user_pic.set((0, (1, 1), false));
+            return;
+        }
+        let mut chain = self.user.borrow_mut();
+        let Some(user) = chain.as_mut() else {
+            self.user_pic.set((0, (1, 1), false));
+            return;
+        };
+        let crop = Self::picture_crop(pic);
+        let picture = (((crop[2] * size.0 as f32).round() as u32).max(1),
+                       ((crop[3] * size.1 as f32).round() as u32).max(1));
+        let (_, _, w, h) = screen_rect_in(area, 1.0);
+        let window = Self::window_on_picture(src, crop);
+        let view = crate::royale::view_size(window, (w * self.fbo_scale[0], h * self.fbo_scale[1]));
+        if !user.size_for(picture, view) {
+            if let Some(mut broken) = chain.take() { broken.release(); }
+            *self.user_error.borrow_mut() = Some("its picture is too big for this screen".into());
+            self.user_pic.set((0, (1, 1), false));
+            return;
+        }
+        let key = (self.serial, picture, view);
+        if self.user_key.get() != Some(key) || self.user_pic.get().0 == 0 {
+            let aspect = if self.fit == Fit::Canvas { picture.0 as f32 / picture.1 as f32 } else {
+                let [_, _, ww, wh] = window;
+                (w * self.fbo_scale[0] / ww) / (h * self.fbo_scale[1] / wh).max(1.0)
+            };
+            let tex = user.run(self.game, crop, self.serial, aspect, quad);
+            let drawn = user.output_size();
+            self.user_pic.set((tex, drawn, drawn != view));
+            self.user_key.set(Some(key));
+        }
+    }
+
     /// The shader the game pass draws: crt-royale's finished picture shown
     /// as it is (None), or zfast-crt where crt-royale can't run (and for a
     /// still).
     fn shown(&self, still: bool) -> ScreenEffect {
+        if !still && self.user_pic.get().0 != 0 {
+            return ScreenEffect::None;
+        }
         match self.effect {
             ScreenEffect::CrtRoyale if !still && self.royale_pic.get().0 != 0 => ScreenEffect::None,
             ScreenEffect::CrtRoyale => ScreenEffect::ZfastCrt,
@@ -771,6 +887,7 @@ impl GamePass {
     pub fn prepare(&self, quad: &Quad) {
         let (src, size, pic, area) = self.live();
         self.run_royale(quad, src, size, area);
+        self.run_user(quad, src, size, pic, area);
         self.update_caches(quad, self.shown(false), self.game, src, size, pic, area, false);
     }
 
@@ -796,6 +913,18 @@ impl GamePass {
     pub fn draw(&self, quad: &Quad) {
         let (src, size, pic, area) = self.live();
         let effect = self.shown(false);
+        let (user, drawn, own_size) = self.user_pic.get();
+        if user != 0 {
+            let readout = self.update_caches(quad, effect, self.game, src, size, pic, area, false);
+            let (_, _, w, h) = screen_rect_in(area, self.power);
+            let shown = (w * self.fbo_scale[0], h * self.fbo_scale[1]);
+            let window = Self::window_on_picture(src, Self::picture_crop(pic));
+            // At the size it takes on screen: one texel per pixel. At its
+            // own size: stretched, as the preset says.
+            let window = if own_size { window } else { crate::royale::pixel_window(window, shown, drawn) };
+            self.draw_program(effect, false, user, quad, window, drawn, WHOLE_TEXTURE, area, readout);
+            return;
+        }
         let (royale, view) = self.royale_pic.get();
         if self.effect == ScreenEffect::CrtRoyale && royale != 0 {
             let readout = self.update_caches(quad, effect, self.game, src, size, pic, area, false);
@@ -883,9 +1012,11 @@ impl GamePass {
             gl::Uniform4f(p.u_rect, x, y, w, h);
             gl::Uniform4f(p.u_uv, src[0], src[1], src[2], src[3]);
             gl::Uniform1f(p.u_bright, screen_brightness(self.power));
+            // A player's shader drew the picture: its colours stay.
+            let user = tex != 0 && tex == self.user_pic.get().0;
             gl::Uniform1f(
                 p.u_colour_correct,
-                if self.colour_correct { 1.0 } else { 0.0 },
+                if self.colour_correct && !user { 1.0 } else { 0.0 },
             );
             gl::Uniform1f(p.u_paper_size, self.paper_size);
             gl::Uniform2f(p.u_fbo, self.fbo_scale[0], self.fbo_scale[1]);
@@ -896,8 +1027,10 @@ impl GamePass {
             gl::Uniform3f(p.u_dm_bgc, bg[0], bg[1], bg[2]);
             gl::Uniform2f(p.u_dm_lum, luma(light), luma(dark));
             gl::Uniform1f(p.u_cached, if cache.cached { 1.0 } else { 0.0 });
-            gl::Uniform1f(p.u_vignette, self.crt[0]);
-            gl::Uniform1f(p.u_curve, self.crt[1]);
+            // Vignette and Curvature stay out of a player's shader.
+            let crt = if user { [0.0, 0.0] } else { self.crt };
+            gl::Uniform1f(p.u_vignette, crt[0]);
+            gl::Uniform1f(p.u_curve, crt[1]);
             self.caches.borrow().bind(effect);
             gl::ActiveTexture(gl::TEXTURE2);
             gl::BindTexture(gl::TEXTURE_2D, self.dot_bg);
@@ -941,10 +1074,12 @@ impl Drop for GamePass {
         if self.context_lost {
             if let Some(chain) = self.chain.as_mut() { chain.forget(); }
             if let Some(royale) = self.royale.get_mut() { royale.forget(); }
+            if let Some(user) = self.user.get_mut() { user.forget(); }
             return;
         }
         if let Some(chain) = self.chain.as_mut() { chain.release(); }
         if let Some(royale) = self.royale.get_mut() { royale.release(); }
+        if let Some(user) = self.user.get_mut() { user.release(); }
         unsafe {
             gl::DeleteTextures(1, &self.game);
             gl::DeleteTextures(1, &self.paper);

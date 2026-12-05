@@ -636,4 +636,12 @@ class FolderSyncTest {
         assertFalse(FolderSync.forLaunch("Overlays/NES/Super Game.cfg"))
         assertTrue(FolderSync.Scope.REST.includes("Overlays/NES/Frame.png"))
     }
+
+    @Test fun thePlayersShadersTravelNotTheirCrashMarks() {
+        assertTrue(FolderSync.travels("Shaders/CRT/crt-guest.glslp"))
+        assertTrue(FolderSync.travels("Shaders/LCD/shaders/lcd-grid.glsl"))
+        assertTrue(FolderSync.travels("Shaders/CRT/list.txt"))
+        assertFalse(FolderSync.travels("Config/shader-trying.txt"))
+        assertFalse(FolderSync.travels("Config/shaders-broken.txt"))
+    }
 }

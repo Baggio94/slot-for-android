@@ -22,6 +22,10 @@ pub struct EmulationProfile {
     /// name), 0 for one of slot.'s (then screen_bezel): 3.2.3.
     #[serde(default)]
     pub screen_overlay: Option<u32>,
+    /// The player's own shader chosen in game (custom_shader's id of its
+    /// name), 0 for one of slot.'s (then screen_shader): 3.2.3.
+    #[serde(default)]
+    pub screen_custom_shader: Option<u32>,
     pub colour_correction_override: Option<bool>,
     pub gb_palettes_override: Option<bool>,
     pub ff_speed_override: Option<u8>,
@@ -148,7 +152,7 @@ impl EmulationProfile {
             show_fps_override: None,
             responsive_loop: settings.responsive_loop,
             run_ahead_frames: settings.run_ahead_frames,
-            screen_shader: None, screen_bezel: None, screen_overlay: None,
+            screen_shader: None, screen_bezel: None, screen_overlay: None, screen_custom_shader: None,
             colour_correction_override: None,
             gb_palettes_override: None, ff_speed_override: None,
             ff_sound_override: None, rewind_override: None,
@@ -184,6 +188,14 @@ impl EmulationProfile {
             Some(0)=>settings.set_custom_overlay_for(platform,None),
             Some(id)=>if let Some(entry)=crate::custom_overlay::find_id(platform,id) {
                 settings.set_custom_overlay_for(platform,Some(entry.name));
+            },
+            None=>{}
+        }
+        // Likewise the game's own shader.
+        match self.screen_custom_shader {
+            Some(0)=>settings.set_custom_shader_for(platform,None),
+            Some(id)=>if let Some(entry)=crate::custom_shader::find_id(platform,id) {
+                settings.set_custom_shader_for(platform,Some(entry.name));
             },
             None=>{}
         }
@@ -255,16 +267,22 @@ impl EmulationProfile {
         }
         if !view.change(actual_key,right) { return false; }
         match key {
-            0 if platform==Platform::Gba =>
-                self.screen_shader=Some(view.shader_gba),
+            0 if platform==Platform::Gba => {
+                self.screen_shader=Some(view.shader_gba);
+                self.screen_custom_shader=Some(view.custom_shader_for(platform)
+                    .map_or(0,crate::custom_overlay::id));
+            }
             // The paused game's rows send each system's own key (21 GBC
             // shader, 22/23/24 corrections); 1 and 2 are the old shared ones.
             1|21|47..=49|settings::SHADER_SMS_KEY|settings::SHADER_GG_KEY
             |settings::SHADER_NGP_KEY|settings::SHADER_WS_KEY
             |settings::SHADER_LYNX_KEY|settings::SHADER_POKEMINI_KEY
             |settings::SHADER_PICO8_KEY|settings::SHADER_NEOGEO_KEY|settings::SHADER_PCE_KEY
-                if platform!=Platform::Gba =>
-                self.screen_shader=Some(view.shader_for(platform)),
+                if platform!=Platform::Gba => {
+                self.screen_shader=Some(view.shader_for(platform));
+                self.screen_custom_shader=Some(view.custom_shader_for(platform)
+                    .map_or(0,crate::custom_overlay::id));
+            }
             2|22|23|24 => self.colour_correction_override=Some(view.colour_for(platform)),
             25..=27|44..=46|settings::BEZEL_SMS_KEY..=settings::BEZEL_POKEMINI_KEY
             |settings::BEZEL_NEOGEO_KEY|settings::BEZEL_PCE_KEY|settings::BEZEL_PICO8_KEY =>

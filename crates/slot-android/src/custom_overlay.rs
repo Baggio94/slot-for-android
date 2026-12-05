@@ -119,6 +119,11 @@ fn hidden_mark(line: &str) -> bool {
 /// end of the shown ones): the shown names in their order, or None when it
 /// can't be written.
 pub fn sync_list(dir: &Path, ours: Vec<&str>, theirs: &[String]) -> Option<Vec<String>> {
+    sync_list_with(dir, LIST_HELP, ours, theirs)
+}
+
+/// The same for any list.txt, with its own help lines (the shaders').
+pub fn sync_list_with(dir: &Path, help: &str, ours: Vec<&str>, theirs: &[String]) -> Option<Vec<String>> {
     let path = dir.join(LIST);
     let all: Vec<String> = ours.iter().map(|n| n.to_string()).chain(theirs.iter().cloned()).collect();
     let text = fs::read_to_string(&path).ok();
@@ -134,7 +139,7 @@ pub fn sync_list(dir: &Path, ours: Vec<&str>, theirs: &[String]) -> Option<Vec<S
         .filter(|n| !is_in(&shown, n) && !is_in(&hidden, n)).cloned().collect();
     if text.is_some() && new.is_empty() { return Some(shown); }
     shown.extend(new);
-    let mut out = String::from(LIST_HELP);
+    let mut out = String::from(help);
     for name in &shown { out.push_str(name); out.push('\n'); }
     out.push('\n');
     out.push_str(HIDDEN);

@@ -568,7 +568,7 @@ internal object FolderSync {
 
     /** Folders that travel whole. */
     private val TRAVELLING_DIRS = listOf("Saves", "States", "Labels", "Studio", "GameEmulation",
-        "Cheats", "CustomCheats", "Wallpapers", "ArtNames", "Overlays")
+        "Cheats", "CustomCheats", "Wallpapers", "ArtNames", "Overlays", "Shaders")
     private val ARTWORK_DIRS = setOf("Labels", "ArtNames", "ArtworkHistory", "home-real-labels")
     private val SAVE_DIRS = setOf("Saves", "States")
     private val LAUNCH_DIRS = LAUNCH_ONLY.map { it.trimEnd('/') }.toSet()
