@@ -13825,14 +13825,53 @@ mod audio_and_refresh_parity_tests {
 fn shelf_feedback_glyph(words: &str, long: bool) -> slot_ui::FeedbackGlyph {
     use slot_ui::FeedbackGlyph as G;
     let lower = words.to_ascii_lowercase();
-    if long { G::Warning }
-    else if lower.contains("favorite") { G::Star }
-    else if lower.contains("hidden") || lower.starts_with("hide") { G::Hidden }
+    let has = |any: &[&str]| any.iter().any(|w| lower.contains(w));
+    // Something failed or is missing: a warning, whatever it is about.
+    if long || has(&["couldn't", "can't", "cannot", "failed", "isn't", "not available", "unavailable",
+        "needs ", "need ", " first", "lost", "no access", "disconnected", "incompatible", " must"])
+        || lower.starts_with("insert ") { G::Warning }
+    // What it is about, when one picture says it.
+    else if has(&["favorite"]) { G::Star }
+    else if has(&["hidden"]) || lower.starts_with("hide") { G::Hidden }
     else if lower.starts_with("removed from") { G::Remove }
     else if lower.starts_with("added to") { G::Add }
-    else if lower.contains("order saved") { G::Move }
-    else if lower.contains("achievement") { G::Trophy }
+    else if has(&["order saved"]) { G::Move }
+    else if has(&["achievement"]) { G::Trophy }
+    else if has(&["run-ahead"]) { G::Speed }
+    else if has(&["shader"]) { G::Palette }
+    else if has(&["sets the sun"]) { G::Sun }
+    else if has(&["save protected", "save kept"]) { G::Save }
+    else if has(&["multiplayer", "link", "play solo", "controller 2"]) { G::Link }
+    // Done.
+    else if has(&["shared", "saved", "reset to default", "updated", "removed", "deleted", "copied",
+        " ready", "shown", "kept"]) { G::Check }
+    // A hint or a plain fact.
     else { G::Info }
+}
+
+#[cfg(test)]
+mod feedback_glyph_tests {
+    use super::shelf_feedback_glyph as glyph;
+    use slot_ui::FeedbackGlyph as G;
+
+    #[test]
+    fn each_message_shows_what_it_is() {
+        for (words, want) in [
+            ("Cart shared.", G::Check), ("Controls reset to default.", G::Check), ("Game shown", G::Check),
+            ("Cartridge saved.", G::Check), ("Label updated.", G::Check), ("Code copied. Send it to your friend.", G::Check),
+            ("Couldn't share this cart.", G::Warning), ("Insert the SD card", G::Warning),
+            ("Choose your ROM folder first.", G::Warning), ("Controller 2 disconnected.", G::Warning),
+            ("Multiplayer needs the Snes9x core.", G::Warning), ("Not available during Multiplayer.", G::Warning),
+            ("Reinsert the cartridge to link again.", G::Link), ("Press A, then reinsert to play solo.", G::Link), ("Controller 2 is off during Multiplayer.", G::Link),
+            ("Run-Ahead off to protect saves.", G::Speed), ("Save protected. Eject again to quit.", G::Save),
+            ("This shader already corrects color.", G::Palette), ("System order saved", G::Move),
+            ("Added to Favorites", G::Star), ("No states yet. SELECT + R1 saves one.", G::Info),
+            ("Cancelled.", G::Info), ("Already on your shelf.", G::Info), ("BIOS ready. Used from your next game.", G::Check),
+        ] {
+            assert_eq!(glyph(words, false), want, "{words}");
+        }
+        assert_eq!(glyph("Anything", true), G::Warning);
+    }
 }
 
 /// The original's hold times (slot-input gesture.rs): Y 485 ms, SELECT 600 ms.
