@@ -3656,7 +3656,8 @@ class MainActivity : Activity() {
                         // track, more if Android reports underruns. Home
                         // netplay keeps its whole track (its own preload).
                         bufferTuner = null
-                        if (lowLatency && !homeNetplay && capacityFrames > 0 && !legacyAudioBuffer()) {
+                        if (lowLatency && !homeNetplay && capacityFrames > 0 && !legacyAudioBuffer() &&
+                            !nativeLinkActive()) {
                             val tuner = AudioBufferTuner(wanted, minBytes / 4, capacityFrames)
                             val got = player.setBufferSizeInFrames(tuner.frames)
                             if (got > 0) {
@@ -3746,6 +3747,17 @@ class MainActivity : Activity() {
                     // Immutable reference for the inlined PCM writer. Avoid
                     // capturing a mutable nullable AudioTrack in hot-path lambdas.
                     val track = player ?: continue
+                    // A link (mGBA's Cable) began on a solo track: the whole
+                    // track again, as before 3.2.3. A frame waited for the
+                    // other console must not empty a 43 ms buffer.
+                    if (bufferTuner != null && nativeLinkActive()) {
+                        bufferTuner = null
+                        val got = track.setBufferSizeInFrames(track.bufferCapacityInFrames)
+                        if (got > 0) {
+                            audioBufferBytes = got * 4
+                            SlotLog.i(TAG, "Audio buffer: linked, the whole track ($got frames)")
+                        }
+                    }
                     // Observe output depth BEFORE writing: post-write depth
                     // alone hides a playback starvation just before a fresh
                     // libretro chunk arrives. This is a read-only sample.
