@@ -1,0 +1,123 @@
+slot. for Android: party icons sharp over the HUD with SCREEN EFFECTS ON.
+
+With SCREEN EFFECTS ON the HUD goes into the game's picture, so the
+frontend's shader and LCD effect cover it, and the mini HUD's party icons
+are the averaged half-size ones (blurry). Now, for a host that draws the
+HUD (PD_ENV_SET_HUD), the icons come out of that picture: their cells get
+back what was under them, and the host gets a 2x picture with only each
+icon's own 32x32 art (the same art as patch 15), laid sharp over the game
+like the HUD with SCREEN EFFECTS OFF. The rest of the HUD keeps the
+effect. LARGE (full HUD) is unchanged.
+diff --git a/libretro/pd_libretro.c b/libretro/pd_libretro.c
+index 08ac334..37a1b65 100644
+--- a/libretro/pd_libretro.c
++++ b/libretro/pd_libretro.c
+@@ -1073,6 +1073,7 @@ static uint32_t *hudPixels;
+  * changing its layout. Its old HUD still drives hit boxes and effects. */
+ static uint32_t *hudSharpPixels;
+ static bool hudSharpOn;
++static bool hudSharpLift; // slot.: SCREEN EFFECTS ON: hudSharpPixels is the party icons alone, lifted out of the HUD
+ static uint32_t hudDrawnKey;
+ static int hudW, hudH;
+ static int fieldFlags, hudFieldFrames;
+@@ -1286,14 +1287,17 @@ static void draw_hud(void) {
+     return;
+   /* PD_ENV_SET_HUD currently accepts a maximum of 1024 pixels per axis.
+    * Keep the legacy HUD if a larger canvas or an allocation cannot fit. */
+-  bool sharp=scale==1 && hudHost && !settings.hudEffects && hudState.mini &&
++  // slot.: with SCREEN EFFECTS too: the HUD goes into the picture, its party icons sharp over it.
++  bool sharp=scale==1 && hudHost && hudState.mini &&
+              w>0 && hh>0 && w<=512 && hh<=480;
++  const bool lift = settings.hudEffects;
+   if (sharp && !hudSharpPixels)
+     hudSharpPixels=malloc((size_t)4*512*480*sizeof *hudSharpPixels);
+   sharp=sharp && hudSharpPixels!=NULL;
+   uint32_t key = hud_key(&game, &snap, &hudState, &settings) ^ (uint32_t)(w * 65599 + hh) ^
+                  (uint32_t)settings.mapOpacity << 28;
+-  if (key != hudDrawnKey || w != hudW || hh != hudH || sharp!=hudSharpOn) {
++  if (key != hudDrawnKey || w != hudW || hh != hudH || sharp!=hudSharpOn ||
++      (sharp && lift!=hudSharpLift)) {
+     hud_native_icons_begin(sharp);
+     struct pd_canvas hc;
+     pd_canvas_init(&hc, w, hh, hudPixels);
+@@ -1316,7 +1320,10 @@ static void draw_hud(void) {
+     hudW = w;
+     hudH = hh;
+     hudSharpOn=sharp;
+-    if (sharp)
++    hudSharpLift=lift;
++    if (sharp && lift)
++      hud_native_icons_lift(hudPixels,w,hh,hudSharpPixels);
++    else if (sharp)
+       hud_native_icons_expand(hudPixels,w,hh,hudSharpPixels);
+     else
+       hud_native_icons_begin(false);
+@@ -1335,6 +1342,9 @@ static void draw_hud(void) {
+     hudNativeOn = false;
+     if (!hudShown)
+       return;
++    // slot.: the party icons, lifted out of the HUD, go to the frontend at their own 32x32 art.
++    hudNativeOn = hudSharpOn && hudSharpLift;
++    hudNativePct = hudPct;
+     static uint32_t *hudSpread, *hudBig;
+     if (!hudSpread)
+       hudSpread = malloc((size_t)CANVAS_MAX_W * CANVAS_MAX_H * sizeof *hudSpread);
+@@ -2223,6 +2233,7 @@ RETRO_API void retro_unload_game(void) {
+   free(hudSharpPixels);
+   hudSharpPixels=NULL;
+   hudSharpOn=false;
++  hudSharpLift=false;
+   free(ovPixels);
+   free(ovScratch);
+   ovPixels = ovScratch = NULL;
+diff --git a/linux/hud.c b/linux/hud.c
+index 226ac21..741485c 100644
+--- a/linux/hud.c
++++ b/linux/hud.c
+@@ -586,6 +586,33 @@ void hud_native_icons_expand(const uint32_t *pixels, int w, int h, uint32_t *out
+   native_icons_enabled=false;
+   native_icons_count=0;
+ }
++
++/* slot.: SCREEN EFFECTS ON. The HUD goes into the game's picture (the frontend's shader and LCD effect over it), but
++ * its party icons come out of it: their cells get back what was under them, and `out`, a picture twice the HUD's size,
++ * transparent everywhere else, has each icon's own 32x32 art for the host to lay sharp over the picture. */
++void hud_native_icons_lift(uint32_t *pixels, int w, int h, uint32_t *out) {
++  const int stride = 2*w;
++  memset(out, 0, (size_t)4*w*h*sizeof *out);
++  for (int i=0; i<native_icons_count; i++) {
++    const struct native_icon *n = &native_icons[i];
++    for (int y=n->y0; y<n->y1; y++)
++      for (int x=n->x0; x<n->x1; x++) {
++        const int ox=x-n->x, oy=y-n->y, at=oy*MINI_ICON+ox;
++        if (x<0 || y<0 || x>=w || y>=h ||
++            pixels[y*w+x] != native_argb(n->after[at]))
++          continue; // a later widget covered this cell
++        pixels[y*w+x] = native_argb(n->before[at]);
++        for (int dy=0; dy<2; dy++)
++          for (int dx=0; dx<2; dx++) {
++            const uint32_t p=n->art[(2*oy+dy)*PD_ICON+2*ox+dx];
++            if (!(p==SHRUNK_CLEAR || p>>24))
++              out[(2*y+dy)*stride+2*x+dx] = p|0xFF000000u;
++          }
++      }
++  }
++  native_icons_enabled=false;
++  native_icons_count=0;
++}
+ static void icon_half_draw(struct pd_canvas *c, int x, int y) {
+   const int n = 2 * PD_ICON;
+   icon_scale2x();
+diff --git a/linux/hud.h b/linux/hud.h
+index 4e77fb3..61950c5 100644
+--- a/linux/hud.h
++++ b/linux/hud.h
+@@ -61,6 +61,8 @@ bool hud_draw(struct pd_canvas *c, const struct pd_game *g, const struct pd_snap
+  * ARGB picture. All drawing and hit testing keep their logical geometry. */
+ void hud_native_icons_begin(bool enabled);
+ void hud_native_icons_expand(const uint32_t *pixels, int w, int h, uint32_t *out);
++/* slot.: the icons taken out of the HUD (their cells as they were under them) into a 2x picture of their own. */
++void hud_native_icons_lift(uint32_t *pixels, int w, int h, uint32_t *out);
+ /* DS uses the same HUD widgets with cartridge art and the companion's controller shortcuts. */
+ typedef void (*hud_mon_draw_fn)(struct pd_canvas *, void *, const struct pd_mon *, int x, int y, bool faded);
+ typedef bool (*hud_item_draw_fn)(struct pd_canvas *, int item, int x, int y);
