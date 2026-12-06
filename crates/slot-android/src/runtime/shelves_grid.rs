@@ -69,6 +69,16 @@ struct Glider {
     finger: Option<Finger>,
 }
 
+/// The Shelves page's ground as it was when a tile chose another system:
+/// closing fades it out over the new shelf, instead of the new system's
+/// colour and wallpaper showing at once on the first frame (3.3.0-rc2).
+#[derive(Clone, Copy)]
+pub(super) struct Backdrop {
+    ground: [f32; 4],
+    wallpaper: Option<(slot_gfx::TexId, f32, Option<f32>)>,
+    light: bool,
+}
+
 #[derive(Default)]
 pub(super) struct GridState {
     /// White quarter discs (top-left, top-right, bottom-left, bottom-right)
@@ -112,6 +122,7 @@ pub(super) struct GridState {
     logged_morph: std::cell::Cell<bool>,
     closing_highlight: Option<usize>,
     closing_scroll: Option<f32>,
+    closing_backdrop: Option<Backdrop>,
     pending_close: Option<(usize,bool)>,
     /// The page's scroll when the choice last moved, and when: it glides
     /// from there to the new choice's.
@@ -177,6 +188,7 @@ impl GridState {
         self.logged_morph.set(false);
         self.closing_highlight = None;
         self.closing_scroll = None;
+        self.closing_backdrop = None;
         self.pending_close = None;
         self.glide = None;
         self.touch = None;
@@ -654,6 +666,7 @@ impl Engine {
             self.shelves_grid.closing=None;
             self.shelves_grid.closing_highlight=None;
             self.shelves_grid.closing_scroll=None;
+            self.shelves_grid.closing_backdrop=None;
             if let Some(x)=scroll {
                 let layout=self.shelves_layout(&order);
                 if layout.scroll==Scroll::Across {
@@ -712,6 +725,9 @@ impl Engine {
         self.shelves_grid.pending_close=None;
         self.shelves_grid.touch = None;
         self.shelves_grid.closing = Some((target, Instant::now()));
+        // The page keeps the ground it opened on while it fades: the
+        // system chosen shows through it, never at once.
+        self.shelves_grid.closing_backdrop = (target != self.active).then(|| self.page_backdrop());
         self.shelves_grid.first_frame = true;
         self.shelves_grid.logged_morph.set(false);
         self.last_cart_navigation = Instant::now();
@@ -1199,10 +1215,11 @@ impl Engine {
         // The current wallpaper remains underneath, with the theme's veil.
         // Redraw the ground over the carousel so no slot or old carts show.
         let screen = [0.0,0.0,width as f32,OUT_H as f32];
-        let mut ground = menu_style::shelf_ground();
+        let backdrop = self.shown_backdrop();
+        let mut ground = backdrop.ground;
         ground[3] = alpha;
         rect(out,screen,ground);
-        if let Some((tex,tint,_)) = self.active_wallpaper() {
+        if let Some((tex,tint,_)) = backdrop.wallpaper {
             out.push(Draw::Tex { x:0.0,y:0.0,w:width as f32,h:OUT_H as f32,tex,alpha });
             if tint > 0.0 { rect(out,screen,[0.0,0.0,0.0,tint*alpha]); }
             let mut veil = menu_style::scrim(0.62);
@@ -1233,6 +1250,20 @@ const SHOWCASE_DARK_INK: [f32; 3] = [28.0 / 255.0, 28.0 / 255.0, 32.0 / 255.0];
 const RING: f32 = 2.5;
 
 impl Engine {
+    /// The Shelves page's ground: the shelf on screen's, or while the page
+    /// closes onto another system, the one it was showing.
+    fn shown_backdrop(&self) -> Backdrop {
+        let closing = self.shelves_grid.closing.is_some_and(|(_, at)| self.shelves_grid.blend(0.0, at) > 0.0);
+        if closing && matches!(self.overlay, ShelfOverlay::None) {
+            if let Some(backdrop) = self.shelves_grid.closing_backdrop { return backdrop; }
+        }
+        self.page_backdrop()
+    }
+
+    fn page_backdrop(&self) -> Backdrop {
+        Backdrop { ground: menu_style::shelf_ground(), wallpaper: self.active_wallpaper(), light: self.showcase_on_light() }
+    }
+
     /// Whether the Shelves page's ground is light: the shelf's colour, or
     /// the wallpaper (its top's brightness, darkened by its tint) under the
     /// theme's veil, as draw_shelves_overlay lays them.
@@ -1449,8 +1480,7 @@ impl Engine {
         // Original's shelves are light even under a dark bar (the GBA's
         // lavender under its indigo), and the veil over a wallpaper is
         // black or the light ground.
-        let light = self.showcase_on_light();
-        let ground = menu_style::shelf_ground();
+        let Backdrop { light, ground, .. } = self.shown_backdrop();
         let ink = light.then_some(slot_gfx::InkMap {
             paper: [ground[0], ground[1], ground[2]],
             ink: SHOWCASE_DARK_INK,
@@ -1827,6 +1857,44 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn closing_onto_another_system_fades_instead_of_flashing() {
+        // RPC, 3.3.0-rc1: B in Shelves, then a system with other colours:
+        // the page's ground turned into the new system's on one frame.
+        let json = |system: &str, ext: &str| format!(
+            r#"{{"title":"{system} game","filename":"{system} game.{ext}","platform":"{system}","uri":"content://roms/{system}.{ext}"}}"#);
+        let entries: Vec<RomEntry> = serde_json::from_str(&format!("[{},{}]", json("GB", "gb"), json("MD", "md"))).unwrap();
+        let _surface = slot_gfx::TestEgl::new();
+        menu_style::set_palette(None);
+        menu_style::set_oled(false);
+        let mut engine = Engine::new(1, Some(&entries)).unwrap();
+        engine.settings.appearance = crate::settings::Appearance::Original;
+        engine.settings.wallpaper = crate::settings::WallpaperPick::None;
+        engine.settings.show_recents = false;
+        let (gb, md) = (Platform::Gb as usize, Platform::Md as usize);
+        engine.active = gb;
+        engine.overlay = ShelfOverlay::Shelves { rack: md };
+        engine.shelves_grid.opened = None;
+        let luma = |engine: &mut Engine| {
+            let rgba = engine.gpu.read_frame();
+            let sum: f64 = rgba.chunks(4).map(|p| 0.299 * p[0] as f64 + 0.587 * p[1] as f64 + 0.114 * p[2] as f64).sum();
+            sum / (rgba.len() / 4) as f64
+        };
+        for _ in 0..20 { engine.draw(0, || {}); }
+        let mut seen = vec![luma(&mut engine)];
+        engine.close_shelves(md, true);
+        assert_eq!(engine.active, md);
+        for _ in 0..40 {
+            engine.draw(0, || {});
+            seen.push(luma(&mut engine));
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        let (first, last) = (seen[0], *seen.last().unwrap());
+        assert!((first - last).abs() > 30.0, "GB's and MD's shelves differ: {first:.0} / {last:.0}");
+        let jump = seen.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max);
+        assert!(jump < (first - last).abs() * 0.5, "one frame jumped {jump:.0} of {:.0}: {seen:.0?}", (first - last).abs());
     }
 
     #[test]
