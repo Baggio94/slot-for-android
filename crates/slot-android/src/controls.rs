@@ -1051,9 +1051,10 @@ pub fn spare_key(key: i32) -> bool { matches!(key, 104..=107) }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Combo { pub modifier: bool, pub key: i32 }
 
-/// The Hotkey Button presets Left / Right step through: SELECT, then L3 and
-/// R3 where the handheld has them. Map (A) takes any other allowed button.
-pub const HOTKEY_BUTTONS: [i32; 3] = [109, 106, 107];
+/// The buttons Left / Right step through as the Hotkey Button: every one
+/// it can be, so none is hidden behind Map (Siham, 3.3.0-rc2). L3 and R3
+/// only where the handheld has them; Map (A) still takes C or Z.
+pub const HOTKEY_BUTTONS: [i32; 9] = [109, 108, 106, 107, 102, 103, 99, 100, 97];
 
 /// The buttons that can be the Hotkey Button (#158): not the D-pad, A
 /// (they go with it, and menus need them), L2 / R2 (Rewind and Fast
@@ -1201,7 +1202,8 @@ impl Hotkeys {
     }
 
     pub fn cycle_button(&mut self, right: bool) {
-        let all: &[i32] = if self.sticks { &HOTKEY_BUTTONS } else { &HOTKEY_BUTTONS[..1] };
+        let all: Vec<i32> = HOTKEY_BUTTONS.into_iter()
+            .filter(|b| self.sticks || !matches!(b, 106 | 107)).collect();
         let at = all.iter().position(|b| *b == self.hotkey_button()).unwrap_or(0);
         self.button = all[if right { (at + 1) % all.len() } else { (at + all.len() - 1) % all.len() }];
     }
@@ -1870,10 +1872,14 @@ mod tests {
     }
 
     #[test]
-    fn without_l3_r3_select_is_the_only_hotkey_button_and_the_sun_moves() {
+    fn without_l3_r3_left_right_skip_them_and_the_sun_moves() {
         let mut hk = Hotkeys { sticks: false, ..Hotkeys::default() };
+        let mut seen = Vec::new();
+        for _ in 0..7 { hk.cycle_button(true); seen.push(hk.hotkey_button()); }
+        assert_eq!(seen, [108, 102, 103, 99, 100, 97, 109], "no L3 or R3 here");
+        hk.cycle_button(false);
+        assert_eq!(hk.hotkey_button(), 97, "Left goes back");
         hk.cycle_button(true);
-        assert_eq!(hk.hotkey_button(), 109);
         assert_eq!(hk.label(Action::SunDown), "SELECT + L2");
         assert_eq!(hk.action_for(false, 106, true), None, "no L3 here");
         // A file made where L3 existed falls back to SELECT.
@@ -1885,13 +1891,21 @@ mod tests {
     fn the_hotkey_button_changes_every_combo_and_never_is_a_hotkey_itself() {
         let mut hk = Hotkeys::default();
         hk.cycle_button(true);
+        assert_eq!(hk.hotkey_button(), 108, "START comes after SELECT");
+        hk.cycle_button(true);
         assert_eq!(hk.hotkey_button(), 106);
         assert_eq!(hk.label(Action::SaveState), "L3 + R1");
         assert_eq!(hk.label(Action::SunDown), "L3 + L2", "L3 is the Hotkey Button now");
         assert_eq!(hk.action_for(true, 103, false), Some(Action::SaveState));
-        hk.cycle_button(true);
-        hk.cycle_button(true);
-        assert!(hk.is_default(), "SELECT, L3, R3, then SELECT again");
+        // Every button it can be, in turn, then SELECT again.
+        let mut seen = vec![109, 108, 106];
+        for _ in 0..7 {
+            hk.cycle_button(true);
+            assert!(hotkey_button_allowed(hk.hotkey_button()));
+            seen.push(hk.hotkey_button());
+        }
+        assert_eq!(seen, [109, 108, 106, 107, 102, 103, 99, 100, 97, 109]);
+        assert!(hk.is_default(), "back to SELECT");
     }
 
     #[test]
@@ -1916,9 +1930,13 @@ mod tests {
             assert!(!hk.set_button(key), "{key} can't be the Hotkey Button");
             assert_eq!(hk.hotkey_button(), 102);
         }
-        // Left / Right go back to the presets from a mapped button.
+        // Left / Right go on from the mapped button (L1, then R1).
         hk.cycle_button(true);
-        assert_eq!(hk.hotkey_button(), 106);
+        assert_eq!(hk.hotkey_button(), 103);
+        // From C, mapped only, they start again at SELECT's neighbour.
+        assert!(hk.set_button(98));
+        hk.cycle_button(true);
+        assert_eq!(hk.hotkey_button(), 108);
     }
 
     #[test]

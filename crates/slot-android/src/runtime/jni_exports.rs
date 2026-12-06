@@ -482,6 +482,18 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeKey(
         .push_back(Input::Key(key, pressed != 0));
 }
 
+/// A Retroid's centre key pressed twice (Android's Home) during a game.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeRetroidHome(
+    _env: *mut c_void,
+    _activity: *mut c_void,
+) {
+    INPUT
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .push_back(Input::RetroidHome);
+}
+
 /// Kotlin reports a compact, predefined library status. The renderer alone
 /// owns the typography and START keycap; no Android TextView is overlaid.
 #[unsafe(no_mangle)]

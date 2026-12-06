@@ -46,6 +46,10 @@ internal object SlotUi {
         private set
     @Volatile var menuSurface: Int = surface
         private set
+    /** A text box's ground: Dark's own grey, or on a light theme a lighter
+     * shade of its ground under the dark text (Siham 2026-12-06). */
+    @Volatile var menuField: Int = surface
+        private set
     /** Set while the text is dark: Slot's white-rastered faces redrawn from
      * the ground (dark) to the ink (light), as the native Draw::Ink does. */
     @Volatile var menuInkFilter: android.graphics.ColorFilter? = null
@@ -81,6 +85,7 @@ internal object SlotUi {
             // Dark and OLED keep their tiles; Original's dark plastics tint theirs.
             menuSurface = if (ground == Color.rgb(32, 32, 36) || ground == Color.BLACK) surface
                 else blend(ground, pill, .45f)
+            menuField = menuSurface
             menuInkFilter = null
         } else {
             val dark = 0xff000000.toInt() or darkInk
@@ -88,6 +93,7 @@ internal object SlotUi {
             menuMuted = blend(dark, ground, .38f)
             menuRule = blend(dark, ground, .7f)
             menuSurface = blend(ground, Color.BLACK, .06f)
+            menuField = blend(ground, Color.WHITE, .55f)
             val k = floatArrayOf(Color.red(dark) - Color.red(ground).toFloat(),
                 Color.green(dark) - Color.green(ground).toFloat(),
                 Color.blue(dark) - Color.blue(ground).toFloat())
@@ -383,9 +389,17 @@ internal object SlotUi {
             setPadding(dp(context, 13), dp(context, 10),
                 dp(context, 13), dp(context, 10))
             minHeight = dp(context, 48)
-            background = plate(context)
+            background = fieldPlate(context, false)
             setOnFocusChangeListener { view, focused ->
-                view.background = plate(context, surface, focused)
+                view.background = fieldPlate(context, focused)
             }
+        }
+
+    /** A text box in the theme's colours: on Dark exactly `plate`. */
+    private fun fieldPlate(context: Context, focused: Boolean): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(menuField)
+            cornerRadius = dp(context, 4).toFloat()
+            setStroke(dp(context, if (focused) 2 else 1), if (focused) menuInk else menuRule)
         }
 }

@@ -107,6 +107,9 @@ enum Input {
     /// The update's download, 0 to 100 %.
     UpdateProgress(u8),
     Reset,
+    /// A Retroid's centre key pressed twice: its firmware sends Android's
+    /// Home, which comes back to slot. (the home app) as this.
+    RetroidHome,
     GameReady { uri: String, path: String },
     GameError { uri: String, message: String },
     Exit,
@@ -1146,7 +1149,8 @@ fn rg_rotate() -> bool {
 
 /// A near-square panel (the RG Rotate, the Retroid Pocket Classic): no room
 /// on the console bar for the clock, battery or icons, so they stay on top
-/// and Status Bar doesn't offer the bar (Siham 2026-11-14). 4:3 still does.
+/// and Status Bar doesn't offer the bar (Siham 2026-11-14), only TOP or OFF
+/// (3.3.0-rc2). 4:3 still does.
 fn near_square_panel() -> bool {
     let packed = PANEL_SIZE.load(Ordering::Acquire);
     let (w, h) = ((packed >> 32) as u32, packed as u32);
@@ -1196,8 +1200,7 @@ fn lid_place(draw: Draw, cx: f32, cy: f32, k: f32, dy: f32, fade: f32) -> Draw {
 }
 
 fn interface_rows() -> (&'static [usize], &'static [usize]) {
-    if near_square_panel() { (&INTERFACE_ROWS[2..], &INTERFACE_KEYS[2..]) }
-    else { (&INTERFACE_ROWS, &INTERFACE_KEYS) }
+    (&INTERFACE_ROWS, &INTERFACE_KEYS)
 }
 
 /// Whether the Neo Geo BIOS `name` (aes.zip, neogeo.zip) is among the BIOS
@@ -1275,9 +1278,9 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
             (false, _) => 5, (true, false) => 103, (true, true) => 104,
         },
         32 if settings.clock_hidden => OFF_VALUE,
-        32 => if settings.clock_on_top { 99 } else { 98 },
+        32 => if settings.clock_on_top || near_square_panel() { 99 } else { 98 },
         33 if settings.icons_hidden => OFF_VALUE,
-        33 => if settings.icons_on_bottom { 98 } else { 99 },
+        33 => if settings.icons_on_bottom && !near_square_panel() { 98 } else { 99 },
         16 => match &settings.wallpaper {
             crate::settings::WallpaperPick::None => 17,
             crate::settings::WallpaperPick::Random => 18,
@@ -4943,6 +4946,7 @@ impl Engine {
                     // collection's Games page left flashed the page blank).
                 }
             }
+            Input::RetroidHome => self.retroid_home(),
             Input::Reset => {
                 self.collection_picker = None;
                 self.collection_edit = None;
@@ -5835,6 +5839,14 @@ impl Engine {
                                             else { ShelfOverlay::Menu { row } },
                                         // RetroAchievements: slot.'s own page (beta15);
                                         // its sign-in and dashboard stay Android's.
+                                        // Signed out, straight to the sign-in window,
+                                        // as before that page (Siham 2026-12-06).
+                                        2 if organizer_ui::RA_PAGE.lock().unwrap_or_else(|e| e.into_inner())
+                                            .as_ref().is_some_and(|ra| ra.user.is_empty()) => {
+                                            UI_ACTION.lock().unwrap_or_else(|e| e.into_inner()).push_back(3);
+                                            self.external_pending = true;
+                                            ShelfOverlay::Menu { row }
+                                        },
                                         2 => {
                                             UI_ACTION.lock().unwrap_or_else(|e| e.into_inner()).push_back(92);
                                             self.org_stack.clear();
@@ -10151,7 +10163,14 @@ impl Engine {
             set_message("This shader already corrects color.".into());
             return;
         }
-        if !self.settings.change(key, right) { return; }
+        // A near-square panel has no bar below: Clock & Battery and Icons
+        // are TOP or OFF there, the choice under it kept for other panels.
+        let changed = match key {
+            32 if near_square_panel() => { self.settings.clock_hidden = !self.settings.clock_hidden; true }
+            33 if near_square_panel() => { self.settings.icons_hidden = !self.settings.icons_hidden; true }
+            _ => self.settings.change(key, right),
+        };
+        if !changed { return; }
         // Clock formatting can change independently of Android's next
         // status event. Force one re-render of the existing clock value.
         if key == 28 { self.last_system_status_rev = 0; }
@@ -11438,6 +11457,28 @@ impl Engine {
             }
         };
         p.set_title_face(Some(tex));
+    }
+
+    /// A Retroid's centre key pressed twice in a game: Save States, as the
+    /// slot. button's double press. Home has paused slot. on its way in
+    /// (Reset closed any menu), so this never waits on the game being
+    /// unpaused, and with no states yet the game goes on with the message:
+    /// no menu is left open for the next double press (RPC, 3.3.0-rc1).
+    fn retroid_home(&mut self) {
+        let Some(game) = self.game.as_ref() else { return };
+        if game.requires_relaunch() || self.exiting_screen || self.lid_covered { return; }
+        self.mode_down_at = None;
+        self.mode_last_tap = None;
+        self.mode_double_press = false;
+        self.menu_reveal_at = None;
+        self.states_from_menu = false;
+        self.buttons = 0;
+        self.game_accum = 0.0;
+        AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.reset_time_controls();
+        clear_rumble();
+        self.overlay = ShelfOverlay::None;
+        self.open_polaroids();
     }
 
     fn open_polaroids(&mut self) {

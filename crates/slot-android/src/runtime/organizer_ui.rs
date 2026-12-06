@@ -322,9 +322,6 @@ impl Engine {
                 }
                 Some(ra) if ra.user.is_empty() => {
                     out.push(row("Sign In", "", Act::RaWindow));
-                    let mut note = row("Earn achievements in Casual mode.", "", Act::Nothing);
-                    note.lit = false;
-                    out.push(note);
                 }
                 Some(ra) => {
                     let mut player = row("Player", ra.user.clone(), Act::Nothing);

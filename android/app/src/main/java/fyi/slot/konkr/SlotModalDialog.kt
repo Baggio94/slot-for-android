@@ -224,8 +224,7 @@ internal class SlotModalDialog(
             val text = SlotUi.label(activity, message, 15f, SlotUi.menuMuted,
                 upper = false).apply {
                 setPadding(0, 0, 0, dp(14))
-                // Two lines: "Sign in to earn achievements (Casual mode)."
-                // was cut on narrow screens (Siham 2026-11-15).
+                // Two lines at most in the RA sign-in (Siham 2026-11-15).
                 maxLines = if (isRaLogin) 2 else 5
             }
             messageText = text

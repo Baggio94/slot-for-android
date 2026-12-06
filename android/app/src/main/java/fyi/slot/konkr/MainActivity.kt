@@ -277,6 +277,7 @@ class MainActivity : Activity() {
     external fun nativeMenuDarkInk(): Int
     external fun nativeIsPlaying(): Boolean
     external fun nativeGameUnpaused(): Boolean
+    external fun nativeRetroidHome()
     external fun nativeSlotButtonReleased(held: Boolean)
     external fun nativeLidCover(closed: Boolean)
     /** The lid, with no cover animation (opened straight out of sleep). */
@@ -2499,16 +2500,15 @@ class MainActivity : Activity() {
             uiHandler.removeCallbacks(rotateMiddleHold)
             if (!rotateMiddleHeld) nativeSlotButtonReleased(true)
             rotateMiddleHeld = false
-        } else if (home && !RgRotate.device && retroidController() && nativeGameUnpaused()) {
+        } else if (home && !RgRotate.device && retroidController() && nativeIsPlaying()) {
             // Retroid: the firmware turns a double press of the round centre
             // key into Android's Home (one press is BACK, the slot. button).
             // With slot. as the home app that Home comes back here while a
             // game plays: it is the slot. button's double press, Save States
-            // (measured on the Retroid Pocket Classic, 2026-12-06).
+            // (measured on the Retroid Pocket Classic, 2026-12-06). Home has
+            // paused slot. on its way, so only a game being loaded counts.
             SlotLog.i(TAG, "Retroid: centre key double press (Home), Save States")
-            for (pressed in booleanArrayOf(true, false, true, false)) {
-                nativeKey(KeyEvent.KEYCODE_BUTTON_MODE, pressed)
-            }
+            nativeRetroidHome()
             wakeCarouselRender()
         }
     }
@@ -4474,7 +4474,7 @@ class MainActivity : Activity() {
         val login = SlotModalDialog(
             this,
             "RETROACHIEVEMENTS",
-            "Sign in to earn achievements (Casual mode).",
+            "",
             onDismiss = { if (!openingDashboard) nativeExternalReturn() }
         )
         val username = login.addInput("USERNAME", "RetroAchievements username")
