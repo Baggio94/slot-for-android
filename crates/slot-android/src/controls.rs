@@ -405,20 +405,23 @@ pub enum Listen {
     Console { port: usize, button: usize, until: u64 },
     /// A hotkey: the Hotkey Button (optional) then a key.
     Hotkey { action: Action, until: u64 },
+    /// The Hotkey Button itself (#158): whichever button is pressed next.
+    HotkeyButton { until: u64 },
 }
 
 impl Listen {
     pub fn until(self) -> u64 {
         match self {
             Listen::Key { until, .. } | Listen::Controller { until, .. }
-            | Listen::Console { until, .. } | Listen::Hotkey { until, .. } => until,
+            | Listen::Console { until, .. } | Listen::Hotkey { until, .. }
+            | Listen::HotkeyButton { until } => until,
         }
     }
     pub fn port(self) -> usize {
         match self {
             Listen::Key { port, .. } | Listen::Controller { port, .. }
             | Listen::Console { port, .. } => port,
-            Listen::Hotkey { .. } => 0,
+            Listen::Hotkey { .. } | Listen::HotkeyButton { .. } => 0,
         }
     }
     /// Whole seconds left, for the countdown: 5 .. 1.
@@ -1045,8 +1048,17 @@ pub fn spare_key(key: i32) -> bool { matches!(key, 104..=107) }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Combo { pub modifier: bool, pub key: i32 }
 
-/// The Hotkey Button choices: SELECT, then L3 and R3 where the handheld has them.
+/// The Hotkey Button presets Left / Right step through: SELECT, then L3 and
+/// R3 where the handheld has them. Map (A) takes any other allowed button.
 pub const HOTKEY_BUTTONS: [i32; 3] = [109, 106, 107];
+
+/// The buttons that can be the Hotkey Button (#158): not the D-pad, A
+/// (they go with it, and menus need them), L2 / R2 (Rewind and Fast
+/// Forward are theirs alone) or the slot. button. In a game, a tap of the
+/// Hotkey Button that makes no hotkey still reaches the game.
+pub fn hotkey_button_allowed(key: i32) -> bool {
+    matches!(key, 97..=103 | 106..=109)
+}
 
 fn yes() -> bool { true }
 
@@ -1079,9 +1091,19 @@ impl Hotkeys {
     /// Nothing changed: slot.'s shortcuts run exactly as they always have.
     pub fn is_default(&self) -> bool { self.hotkey_button() == 109 && self.binds.is_empty() }
 
-    /// The Hotkey Button in use: SELECT unless L3 or R3 was chosen and exists.
+    /// The Hotkey Button in use: SELECT unless another allowed button was
+    /// chosen (L3 and R3 only where the handheld has them).
     pub fn hotkey_button(&self) -> i32 {
-        if self.sticks && HOTKEY_BUTTONS.contains(&self.button) { self.button } else { 109 }
+        let present = self.sticks || !matches!(self.button, 106 | 107);
+        if present && hotkey_button_allowed(self.button) { self.button } else { 109 }
+    }
+
+    /// The Hotkey Button <- `key`, pressed while mapping it. False: that
+    /// button can't be the Hotkey Button.
+    pub fn set_button(&mut self, key: i32) -> bool {
+        if !hotkey_button_allowed(key) { return false; }
+        self.button = key;
+        true
     }
 
     /// L3 and R3 set the sun alone (unless one is the Hotkey Button).
@@ -1108,7 +1130,7 @@ impl Hotkeys {
     /// The hotkey of an action that can be changed, if it has one now.
     pub fn combo(&self, action: Action) -> Option<Combo> {
         if action.fixed() { return self.fixed_combos(action).first().copied(); }
-        let combo = self.binds.get(&action).copied().unwrap_or(action.default_combo())?;
+        let combo = self.binds.get(&action).copied().unwrap_or(self.default_combo(action))?;
         let usable = combo.key != self.hotkey_button()
             && (combo.modifier || (spare_key(combo.key) && self.fixed_alone(combo.key).is_none()));
         usable.then_some(combo)
@@ -1158,8 +1180,20 @@ impl Hotkeys {
         if !action.fixed() { self.put(action, None); }
     }
 
+    /// An action's default with this Hotkey Button (#158): the one whose
+    /// key the Hotkey Button took gets SELECT, free now, in its place
+    /// (START as the Hotkey Button: Save and Eject is START + SELECT).
+    fn default_combo(&self, action: Action) -> Option<Combo> {
+        let button = self.hotkey_button();
+        action.default_combo().map(|c| match c {
+            Combo { modifier: true, key } if button != 109 && key == button =>
+                Combo { modifier: true, key: 109 },
+            c => c,
+        })
+    }
+
     fn put(&mut self, action: Action, combo: Option<Combo>) {
-        if combo == action.default_combo() { self.binds.remove(&action); }
+        if combo == self.default_combo(action) { self.binds.remove(&action); }
         else { self.binds.insert(action, combo); }
     }
 
@@ -1855,6 +1889,60 @@ mod tests {
         hk.cycle_button(true);
         hk.cycle_button(true);
         assert!(hk.is_default(), "SELECT, L3, R3, then SELECT again");
+    }
+
+    #[test]
+    fn any_allowed_button_can_be_the_hotkey_button() {
+        // #158: the Hotkey Button is mapped from the button pressed.
+        let mut hk = Hotkeys::default();
+        assert!(hk.set_button(108), "START");
+        assert_eq!(hk.hotkey_button(), 108);
+        assert!(!hk.is_default());
+        assert_eq!(hk.label(Action::GameMenu), "START + X");
+        assert_eq!(hk.action_for(true, 99, false), Some(Action::GameMenu));
+        // START's own hotkey takes SELECT, free now.
+        assert_eq!(hk.label(Action::SaveEject), "START + SELECT");
+        assert_eq!(hk.action_for(true, 109, false), Some(Action::SaveEject));
+        assert!(hk.set_button(100), "Y");
+        assert_eq!(hk.label(Action::SaveEject), "Y + START");
+        assert_eq!(hk.label(Action::Screen), "Y + SELECT");
+        assert!(hk.set_button(102), "L1");
+        assert_eq!(hk.label(Action::SaveState), "L1 + R1");
+        assert_eq!(hk.label(Action::LoadState), "L1 + SELECT");
+        for key in [19, 20, 21, 22, 96, 104, 105, MODE, 0, 42] {
+            assert!(!hk.set_button(key), "{key} can't be the Hotkey Button");
+            assert_eq!(hk.hotkey_button(), 102);
+        }
+        // Left / Right go back to the presets from a mapped button.
+        hk.cycle_button(true);
+        assert_eq!(hk.hotkey_button(), 106);
+    }
+
+    #[test]
+    fn a_hotkey_mapped_to_select_with_another_hotkey_button_is_kept() {
+        let mut hk = Hotkeys::default();
+        assert!(hk.set_button(108));
+        hk.clear(Action::SaveEject);
+        assert_eq!(hk.label(Action::SaveEject), "None");
+        // Recorded again as START + SELECT: the default, so no bind is kept.
+        assert_eq!(hk.set(Action::SaveEject, Combo { modifier: true, key: 109 }), Ok(None));
+        assert_eq!(hk.label(Action::SaveEject), "START + SELECT");
+        assert!(!hk.binds.contains_key(&Action::SaveEject));
+        // Back to SELECT: Save and Eject is SELECT + START again.
+        assert!(hk.set_button(109));
+        assert_eq!(hk.label(Action::SaveEject), "SELECT + START");
+        assert!(hk.is_default());
+    }
+
+    #[test]
+    fn a_saved_hotkey_button_that_is_not_allowed_falls_back_to_select() {
+        for button in [96, 105, MODE, 19, -1] {
+            let hk = Hotkeys { button, ..Hotkeys::default() };
+            assert_eq!(hk.hotkey_button(), 109, "{button}");
+        }
+        let json = r#"{"button":108,"binds":{}}"#;
+        let hk: Hotkeys = serde_json::from_str(json).unwrap();
+        assert_eq!(hk.hotkey_button(), 108, "a mapped Hotkey Button is kept");
     }
 
     #[test]
