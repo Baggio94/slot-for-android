@@ -9,10 +9,11 @@ package fyi.slot.konkr
  * A bounded attempt count prevents pathological drivers from looping forever.
  */
 internal object AudioWritePolicy {
-    /** Home console netplay: up to 30ms, never more than half the
-     * actual writable track. The core and input clocks are untouched. */
+    /** Home console netplay: up to 45ms (the reserve ra_sync.rs keeps,
+     * HOME_NETPLAY_RESERVE_MS), never more than half the actual writable
+     * track. The core and input clocks are untouched. */
     fun homePreloadFrames(rate: Int, bufferFrames: Int): Int =
-        minOf((rate.coerceAtLeast(0).toLong() * 30 / 1000).toInt(),
+        minOf((rate.coerceAtLeast(0).toLong() * 45 / 1000).toInt(),
             bufferFrames.coerceAtLeast(0) / 2)
 
     fun homePreloadShorts(count: Int, submittedFrames: Long, targetFrames: Int): Int =

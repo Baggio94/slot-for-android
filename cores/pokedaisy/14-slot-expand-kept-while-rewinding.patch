@@ -2,11 +2,11 @@ slot. for Android: EXPAND kept while rewinding.
 - Each rewind step loads a state, and a state load put EXPAND back to its first-sight wait (ORIGINAL until the map
   is seen on a following frame): the whole rewind showed ORIGINAL. While the frontend says it rewinds, the load keeps
   EXPAND; any other state load or reset waits as before.
-
 diff --git a/libretro/pd_libretro.c b/libretro/pd_libretro.c
+index c2f7f9f..6ec311d 100644
 --- a/libretro/pd_libretro.c
 +++ b/libretro/pd_libretro.c
-@@ -1790,7 +1790,12 @@
+@@ -2117,7 +2117,12 @@ static void layer_jump(void) {
    else
      pk_wide_reset();
    haveGameFrame = repeatedFrame = false;
@@ -19,4 +19,4 @@ diff --git a/libretro/pd_libretro.c b/libretro/pd_libretro.c
 +  wideSeen = wideSeen && rewindStep;
    snap.valid = false;
    job = JOB_NONE;
-   flyAsk = flyStage = 0;
+   boxAsk = 0; // a PC move picked before the jump is not the loaded game's

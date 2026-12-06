@@ -46,6 +46,10 @@ internal object SlotUi {
         private set
     @Volatile var menuSurface: Int = surface
         private set
+    /** A text box's ground: Dark's own grey, or on a light theme a lighter
+     * shade of its ground under the dark text (Siham 2026-12-06). */
+    @Volatile var menuField: Int = surface
+        private set
     /** Set while the text is dark: Slot's white-rastered faces redrawn from
      * the ground (dark) to the ink (light), as the native Draw::Ink does. */
     @Volatile var menuInkFilter: android.graphics.ColorFilter? = null
@@ -81,6 +85,7 @@ internal object SlotUi {
             // Dark and OLED keep their tiles; Original's dark plastics tint theirs.
             menuSurface = if (ground == Color.rgb(32, 32, 36) || ground == Color.BLACK) surface
                 else blend(ground, pill, .45f)
+            menuField = menuSurface
             menuInkFilter = null
         } else {
             val dark = 0xff000000.toInt() or darkInk
@@ -88,6 +93,7 @@ internal object SlotUi {
             menuMuted = blend(dark, ground, .38f)
             menuRule = blend(dark, ground, .7f)
             menuSurface = blend(ground, Color.BLACK, .06f)
+            menuField = blend(ground, Color.WHITE, .55f)
             val k = floatArrayOf(Color.red(dark) - Color.red(ground).toFloat(),
                 Color.green(dark) - Color.green(ground).toFloat(),
                 Color.blue(dark) - Color.blue(ground).toFloat())
@@ -151,7 +157,7 @@ internal object SlotUi {
                 "APPS", "RETROACHIEVEMENTS" -> "MENU"
                 "ROMM", "SLOT. FOLDER", "OLD SLOT FOLDER", "BIOS FOLDER" -> "MENU › LIBRARY"
                 "FILTER" -> "LIBRARY › ROMM"
-                "SIGN OUT" -> "MENU › RETROACHIEVEMENTS"
+                "SIGN OUT", "ACHIEVEMENTS & ACCOUNT" -> "MENU › RETROACHIEVEMENTS"
                 "SAVES ALREADY IN THIS FOLDER", "STATES ALREADY IN THIS FOLDER" ->
                     "LIBRARY › SAVES & STATES"
                 "SLEEP WHEN CLOSED" -> "SETTINGS › HANDHELD"
@@ -317,6 +323,14 @@ internal object SlotUi {
             "A" to "SELECT" -> "select.png"
             "B" to "BACK" -> "back.png"
             "START" to "REFRESH" -> "refresh.png"
+            "START" to "CLOSE" -> "start-close.png"
+            "B" to "SELECT" -> "b-select.png"
+            "A" to "BACK" -> "a-back.png"
+            "START" to "ACTIONS" -> "start-actions.png"
+            "SELECT" to "MODE" -> "select-mode.png"
+            "SWAP" to "MOVE" -> "arrows-move.png"
+            "SWAP" to "SWAP" -> "arrows-swap.png"
+            "SWAP" to "CHANGE" -> "change.png"
             "X" to "SIGN OUT" -> "sign-out.png"
             "L1" to "PAIRING CODE" -> "l1-pairing-code.png"
             "R1" to "ACCOUNT" -> "r1-account.png"
@@ -343,6 +357,17 @@ internal object SlotUi {
         }
     }
 
+
+    /** The keyboard's own confirm key (Done, Go, Next, Enter) does what the
+     *  page's button does: a name typed and confirmed is saved (beta20.1). */
+    fun onKeyboardDone(field: EditText, action: () -> Unit) {
+        field.imeOptions = EditorInfo.IME_ACTION_DONE
+        field.setOnEditorActionListener { _, actionId, event ->
+            val enter = event?.keyCode == android.view.KeyEvent.KEYCODE_ENTER && event.action == android.view.KeyEvent.ACTION_DOWN
+            if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_GO
+                || actionId == EditorInfo.IME_ACTION_NEXT || enter) { action(); true } else false
+        }
+    }
     fun field(context: Context, hint: String, password: Boolean = false): EditText =
         EditText(context).apply {
             this.hint = hint
@@ -364,9 +389,17 @@ internal object SlotUi {
             setPadding(dp(context, 13), dp(context, 10),
                 dp(context, 13), dp(context, 10))
             minHeight = dp(context, 48)
-            background = plate(context)
+            background = fieldPlate(context, false)
             setOnFocusChangeListener { view, focused ->
-                view.background = plate(context, surface, focused)
+                view.background = fieldPlate(context, focused)
             }
+        }
+
+    /** A text box in the theme's colours: on Dark exactly `plate`. */
+    private fun fieldPlate(context: Context, focused: Boolean): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(menuField)
+            cornerRadius = dp(context, 4).toFloat()
+            setStroke(dp(context, if (focused) 2 else 1), if (focused) menuInk else menuRule)
         }
 }

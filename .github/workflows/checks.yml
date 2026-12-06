@@ -62,6 +62,8 @@ jobs:
         run: cargo test --locked --manifest-path tools/slot-relay/Cargo.toml
       - name: Test libretro and RetroAchievements contracts
         run: cargo test --locked -p slot-retro -p slot-achievements --lib
+      - name: Test the shelf, carts and menus drawing (slot-ui)
+        run: cargo test --locked -p slot-ui --lib
       - name: Test capture tools and report parsers
         run: |
           bash -n tools/retroarch-parity/capture_pair.sh

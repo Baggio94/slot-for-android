@@ -207,8 +207,18 @@ impl Compositor {
         self.game.game_rect()
     }
 
+    pub fn hud_game_rect(&self) -> Option<[f32; 4]> {
+        self.game.hud_game_rect()
+    }
+
     pub fn set_game_top(&mut self, top: bool) {
         self.game.set_top(top);
+    }
+
+    /// A home console picture inside a player's overlay hole (a share of
+    /// the canvas), or the whole canvas with None.
+    pub fn set_game_bounds(&mut self, bounds: Option<([f32; 4], crate::Align)>) {
+        self.game.set_bounds(bounds);
     }
 
     pub fn draw_game(&mut self) {
@@ -242,12 +252,25 @@ impl Compositor {
         self.sprites.create_texture(w, h, rgba)
     }
 
+    /// A physical cast shadow, immune to sprite palette remapping.
+    pub fn create_shadow_texture(&mut self, w: u32, h: u32, rgba: &[u8]) -> TexId {
+        self.sprites.create_shadow_texture(w, h, rgba)
+    }
+
+    pub fn set_texture_continuous(&mut self, id: TexId, continuous: bool) {
+        self.sprites.set_texture_continuous(id, continuous);
+    }
+
     pub fn create_texture_nearest(&mut self, w: u32, h: u32, rgba: &[u8]) -> TexId {
         self.sprites.create_texture_nearest(w, h, rgba)
     }
 
     pub fn update_texture(&mut self, id: TexId, w: u32, h: u32, rgba: &[u8]) {
         self.sprites.update_texture(id, w, h, rgba);
+    }
+
+    pub fn update_texture_region(&mut self, id: TexId, x: u32, y: u32, w: u32, h: u32, rgba: &[u8]) {
+        self.sprites.update_texture_region(id, x, y, w, h, rgba);
     }
 
     /// Compress the CPU recovery copy of a static sprite asynchronously.
@@ -315,6 +338,22 @@ impl Compositor {
     /// Whether crt-royale drew the last frame (false: zfast-crt stood in).
     pub fn crt_royale_running(&self) -> bool {
         self.game.crt_royale_running()
+    }
+
+    /// A player's own shader over the game (3.2.3), or none: Err says why
+    /// it can't run (the game keeps its own shader then).
+    pub fn set_user_shader(&mut self, shader: Option<std::sync::Arc<crate::UserShader>>) -> Result<(), String> {
+        self.game.set_user_shader(shader)
+    }
+
+    /// Why the player's shader stopped, if it did.
+    pub fn user_shader_error(&self) -> Option<String> {
+        self.game.user_shader_error()
+    }
+
+    /// Whether a player's shader made this frame's picture.
+    pub fn user_shader_running(&self) -> bool {
+        self.game.user_shader_running()
     }
 
     pub fn set_light(&mut self, x: f32, y: f32) {

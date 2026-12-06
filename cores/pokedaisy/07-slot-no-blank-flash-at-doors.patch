@@ -7,41 +7,12 @@ frame before it (12 frames at most), the frame is painted that colour
 before anything draws it, at every canvas size (ZOOM's AUTO ZOOM IN
 changes it at the door). Screen off after a frame of several colours: that
 frame is repeated. One line in the log the first times it happens.
-
-diff --git a/app/src/main/cpp/pk_wide.h b/app/src/main/cpp/pk_wide.h
-index bae9abc..a08f951 100644
---- a/app/src/main/cpp/pk_wide.h
-+++ b/app/src/main/cpp/pk_wide.h
-@@ -353,6 +353,8 @@ int pk_wide_gb_view(struct mCore* core, const uint32_t* frame, uint32_t* out, st
- /** pk_wide_glow's twin for a Game Boy game: the frame over its menus' bars. */
- int pk_wide_gb_glow(struct mCore* core, const uint32_t* frame, uint32_t* out, struct PkWideView view);
- int pk_wide_gb_scene(void);
-+/** slot.: the Game Boy's screen is off (LCDC bit 7 clear) as the frame ends. 0 for anything else. */
-+int pk_wide_gb_lcd_off(struct mCore* core);
- int pk_wide_gb_wants_close(void);
- int pk_wide_gb_last_mode(void);
- int pk_wide_gb_last_score(void);
-diff --git a/app/src/main/cpp/pk_wide_gb.c b/app/src/main/cpp/pk_wide_gb.c
-index f34a1b7..4ee8baf 100644
---- a/app/src/main/cpp/pk_wide_gb.c
-+++ b/app/src/main/cpp/pk_wide_gb.c
-@@ -1440,6 +1440,10 @@ void pk_wide_gb_reset(void) {
- }
- 
- int pk_wide_gb_scene(void) { return gbLastScene; }
-+int pk_wide_gb_lcd_off(struct mCore* core) {
-+    if (!core || core->platform(core) != mPLATFORM_GB || !core->board) return 0;
-+    return !(((struct GB*) core->board)->memory.io[GB_REG_LCDC] & 0x80);
-+}
- int pk_wide_gb_wants_close(void) { return gbLastClose; }
- int pk_wide_gb_last_mode(void) { return gbLastMode; }
- int pk_wide_gb_last_score(void) { return gbLastScore; }
 diff --git a/libretro/pd_libretro.c b/libretro/pd_libretro.c
-index c7c8595..d12c11a 100644
+index 58b032e..33beb17 100644
 --- a/libretro/pd_libretro.c
 +++ b/libretro/pd_libretro.c
-@@ -1980,6 +1980,50 @@ static void hud_field_tick(void) {
-   hudFieldFrames = field ? hudFieldFrames + 1 : 0;
+@@ -2425,6 +2425,50 @@ static void playback_sync(void) {
+   }
  }
  
 +/* slot.: a Game Boy game's blank screen between two black ones not shown. Pokemon Red, Blue and Yellow fade to black
@@ -91,15 +62,15 @@ index c7c8595..d12c11a 100644
  RETRO_API void retro_run(void) {
    if (!haveGame) {
      mgba_retro_run();
-@@ -2483,6 +2527,7 @@ RETRO_API void retro_run(void) {
-     companion = false; // The native battle / Bag / party resumes with the selected action.
-   bool paused = companion || hudFocus || (quickOpen && !flyAsk);
+@@ -3033,6 +3077,7 @@ RETRO_API void retro_run(void) {
+     companionClosing = false;
+   bool paused = (companion && !companionRuns) || hudFocus || (quickOpen && !flyAsk) || companionClosing;
    const bool expanded = wideSupported && settings.aspect != PD_ASPECT_ORIGINAL;
 +  bool blankHeld = false; // gb_blank_hold, once the frame has run
    const bool repeat = late && canDupe && haveGameFrame && !paused && !quickOpen &&
                        (!ff || (expanded && !repeatedFrame));
-   maskGame = paused;
-@@ -2551,6 +2596,7 @@ RETRO_API void retro_run(void) {
+   maskGame = paused || companion;
+@@ -3101,6 +3146,7 @@ RETRO_API void retro_run(void) {
                   gb_field_release_wild(core, gbf, romData, romLen))
          gbWildHeld = false;
      }
@@ -107,7 +78,7 @@ index c7c8595..d12c11a 100644
      if (repeat && expanded)
        pk_wide_skip(core, wideSource); // Keep the RAM history current for the next drawn frame.
      else
-@@ -2723,7 +2769,7 @@ RETRO_API void retro_run(void) {
+@@ -3337,7 +3383,7 @@ RETRO_API void retro_run(void) {
    }
  
  
@@ -116,3 +87,31 @@ index c7c8595..d12c11a 100644
      repeatedFrame = true;
      realVideo(NULL, (unsigned)CW, (unsigned)CH, (size_t)CW * 2);
      PF_SKIPPED();
+diff --git a/shared/src/commonMain/cpp/pk_wide.h b/shared/src/commonMain/cpp/pk_wide.h
+index 849fe2e..1181886 100644
+--- a/shared/src/commonMain/cpp/pk_wide.h
++++ b/shared/src/commonMain/cpp/pk_wide.h
+@@ -367,6 +367,8 @@ int pk_wide_gb_view(struct mCore* core, const uint32_t* frame, uint32_t* out, st
+ /** pk_wide_glow's twin for a Game Boy game: the frame over its menus' bars. */
+ int pk_wide_gb_glow(struct mCore* core, const uint32_t* frame, uint32_t* out, struct PkWideView view);
+ int pk_wide_gb_scene(void);
++/** slot.: the Game Boy's screen is off (LCDC bit 7 clear) as the frame ends. 0 for anything else. */
++int pk_wide_gb_lcd_off(struct mCore* core);
+ int pk_wide_gb_wants_close(void);
+ int pk_wide_gb_last_mode(void);
+ int pk_wide_gb_last_score(void);
+diff --git a/shared/src/commonMain/cpp/pk_wide_gb.c b/shared/src/commonMain/cpp/pk_wide_gb.c
+index c7ffe53..e7d0aa6 100644
+--- a/shared/src/commonMain/cpp/pk_wide_gb.c
++++ b/shared/src/commonMain/cpp/pk_wide_gb.c
+@@ -1503,6 +1503,10 @@ void pk_wide_gb_reset(void) {
+ }
+ 
+ int pk_wide_gb_scene(void) { return gbLastScene; }
++int pk_wide_gb_lcd_off(struct mCore* core) {
++    if (!core || core->platform(core) != mPLATFORM_GB || !core->board) return 0;
++    return !(((struct GB*) core->board)->memory.io[GB_REG_LCDC] & 0x80);
++}
+ int pk_wide_gb_wants_close(void) { return gbLastClose; }
+ int pk_wide_gb_last_mode(void) { return gbLastMode; }
+ int pk_wide_gb_last_score(void) { return gbLastScore; }

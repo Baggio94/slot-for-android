@@ -37,38 +37,44 @@ internal object SlotToast {
         context: Context, message: CharSequence, duration: Int, raCompact: Boolean
     ): Toast {
         val friendly = userMessage(message.toString())
-        val density = context.resources.displayMetrics.density
-        fun dp(value: Int) = (value * density + 0.5f).toInt()
+        // slot.'s canvas pixels (480 high), like its own pills (beta14).
+        val unit = SlotUi.canvasScale(context)
+        fun dp(value: Int) = (value * unit + 0.5f).toInt()
 
         return try {
             // Mirror Slot's in-game SAVE STATE / STATE LOADED alerts:
             // flat charcoal plate, quiet hairline, wide-tracked Open Sans.
             val background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                setColor(SlotUi.background)
-                setStroke(dp(1), SlotUi.rule)
-                cornerRadius = dp(4).toFloat()
+                // The in-game pill's ground: fully rounded, no hairline.
+                setColor(android.graphics.Color.argb(224, 20, 22, 24))
+                cornerRadius = dp(40).toFloat()
             }
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                if (raCompact) setPadding(dp(11), dp(6), dp(13), dp(6))
-                else setPadding(dp(17), dp(9), dp(19), dp(9))
+                if (raCompact) setPadding(dp(8), dp(5), dp(14), dp(5))
+                else setPadding(dp(14), dp(5), dp(14), dp(5))
                 this.background = background
-                elevation = dp(3).toFloat()
+                elevation = 0f
             }
             val logo = ImageView(context).apply {
                 setImageResource(R.mipmap.ic_launcher)
                 contentDescription = "slot."
                 scaleType = ImageView.ScaleType.FIT_CENTER
             }
-            val logoSize = if (raCompact) 23 else 32
-            row.addView(logo, LinearLayout.LayoutParams(dp(logoSize), dp(logoSize)).apply {
-                rightMargin = dp(if (raCompact) 9 else 12)
+            val logoSize = if (raCompact) 18 else 24
+            // The compact carousel-style fallback needs no launcher logo.
+            if (raCompact) row.addView(logo, LinearLayout.LayoutParams(dp(logoSize), dp(logoSize)).apply {
+                rightMargin = dp(9)
             })
             val text = TextView(context).apply {
-                this.text = friendly.uppercase(java.util.Locale.ROOT)
-                textSize = 12.5f
+                // As written, like slot.'s pills, at their text size.
+                this.text = friendly
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 15f * unit)
+                includeFontPadding = false
+                gravity = Gravity.CENTER
+                maxWidth = (context.resources.displayMetrics.widthPixels - dp(48)).coerceAtLeast(dp(100))
                 typeface = SlotUi.font(context)
                 letterSpacing = .09f
                 setTextColor(SlotUi.ink)
@@ -80,12 +86,20 @@ internal object SlotToast {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ))
             @Suppress("DEPRECATION")
-            Toast(context.applicationContext).apply {
+            object : Toast(context.applicationContext) {
+                fun showAndroid() = super.show()
+                override fun show() {
+                    if (!raCompact && context is MainActivity &&
+                        context.tryShelfToast(friendly, duration == LENGTH_LONG) { showAndroid() }) return
+                    super.show()
+                }
+            }.apply {
                 this.duration = duration
                 if (raCompact) {
                     setGravity(Gravity.TOP or Gravity.START, dp(16), dp(16))
                 } else {
-                    setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, dp(60))
+                    setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0,
+                        (context.resources.displayMetrics.heightPixels * .085f).toInt().coerceAtLeast(dp(24)))
                 }
                 view = row
             }
@@ -99,12 +113,6 @@ internal object SlotToast {
         val msg = raw.trim()
         if (msg.isEmpty()) return "Done."
         return when {
-            msg.equals("RAOfflineProxy unavailable", true) ->
-                "RAOfflineProxy not found. Install or open it."
-            msg.equals("RAOfflineProxy stopped", true) ->
-                "RAOfflineProxy is stopped. Open it to check achievements."
-            msg.equals("RAOfflineProxy address invalid", true) ->
-                "RAOfflineProxy: check its connection."
             msg.startsWith("Multiplayer:", true) && msg.length > 90 ->
                 "Multiplayer failed. Check both consoles."
             msg.contains("java.lang.", true) || msg.contains("Exception:", true) ||

@@ -79,6 +79,41 @@ internal class SlotFolder(private val activity: MainActivity) {
         private val CHEAT_HELP = ("Your own cheats, in RetroArch's .cht format: put each file in its " +
             "system's folder, named exactly like the game's ROM with .cht at the end, for example " +
             "GBA/Golden Sun (USA).cht. slot. shows them first in the game's Cheats, as My Cheats.\n")
+        private const val OVERLAY_README = "Overlays/README.txt"
+        private val OVERLAY_HELP = ("Your own overlays, as RetroArch's: put them in their system's folder, " +
+            "a .png alone or with its .cfg (overlay0_overlay = \"name.png\", and the game's place with " +
+            "custom_viewport_x/y/width/height if you have it), the .png beside its .cfg.\n\n" +
+            "The .png must have your screen's shape (any size): 3:2 on a KONKR, 16:9 on a 1920x1080 " +
+            "screen... Others are not shown. Put one of each shape for handhelds with other screens.\n\n" +
+            "Without a viewport, slot. puts the game in the .png's transparent window, at the top of it " +
+            "when the window touches the top of the picture.\n\n" +
+            "Then choose it in Settings > Systems > the system > Overlay, or in game in Screen, after " +
+            "slot.'s own.\n\n" +
+            "Each system's folder also gets a list.txt with slot.'s overlays and yours, in the order " +
+            "the menus show them (OFF always first): move a line to move it, move it under HIDDEN: " +
+            "to hide that overlay, back up to show it again. New overlays are added at the end of " +
+            "the shown ones.\n")
+        private const val SHADER_README = "Shaders/README.txt"
+        private const val OLD_MENU_PATH = "Settings > Screen > the system"
+        private val SHADER_HELP = ("Your own shaders, in RetroArch's GLSL format: a .glsl file, or a " +
+            ".glslp preset with its passes and textures (in folders beside it, never above). " +
+            "Shaders made for RetroArch's \"glsl\" driver work as they are; .slang, .slangp and .cg " +
+            "don't.\n\n" +
+            "CRT holds the home consoles' (NES, Super Nintendo, Mega Drive, Master System, PC Engine, " +
+            "Neo Geo), LCD the handhelds' (Game Boy, Game Boy Color, GBA, Game Gear, Neo Geo Pocket, " +
+            "WonderSwan, Lynx, PICO-8). Put the .glsl or .glslp right in CRT or LCD, or copy a folder " +
+            "of RetroArch's presets there (crt/, handheld/...): its .glslp are listed with the " +
+            "folder's name, and the folders they read (blurs/...) go beside it.\n\n" +
+            "Then choose it in Settings > Systems > the system > Shader, or in game in Screen, after " +
+            "slot.'s own. It replaces slot.'s shader and its LCD Effect, Vignette and Curvature " +
+            "(those rows hide while it is on); Frame Blending, Color Correction and Screen Size " +
+            "still apply. A preset's parameters take its values, else each shader's defaults.\n\n" +
+            "A shader that can't run on this handheld says why, and the game shows without it. One " +
+            "that stopped slot. stays off until you change its file.\n\n" +
+            "CRT and LCD each get a list.txt with slot.'s shaders and yours, in the order the menus " +
+            "show them (OFF always first; each system shows the ones it can use): move a line to " +
+            "move it, move it under HIDDEN: to hide that shader, back up to show it again. New " +
+            "shaders are added at the end of the shown ones.\n")
         private const val FORMAT = 1
         private const val EXTERNAL = "com.android.externalstorage.documents"
         private const val WRITE_RETRY_MS = 30_000L
@@ -561,9 +596,10 @@ internal class SlotFolder(private val activity: MainActivity) {
             SlotLog.i(TAG, "Slot folder initial copy complete: ${SystemClock.elapsedRealtime() - copyStarted} ms")
             ui {
                 activity.nativeSetSlotFolder(place())
-                // Files came in (labels, favourites, settings): the shelf shows
-                // them. Nothing new: Library stays on its row (Siham 2026-11-16).
-                if (report.changedPrivate) activity.nativeExternalClose() else activity.nativeExternalReturn()
+                // slot. stays where the player is: the page, or the carousel
+                // if they left it; files that came in show once the library
+                // is built again behind (beta17, Siham 2026-12-03).
+                activity.nativeExternalReturn()
                 toast(if (report.changedPrivate) "slot. folder ready: your saves and settings are back."
                     else "slot. folder ready.")
                 // The rest never over a game (beta38): the player may have
@@ -667,7 +703,9 @@ internal class SlotFolder(private val activity: MainActivity) {
                 val ok = try { runSync(asPull, scope = FolderSync.Scope.LAUNCH) }
                 finally { syncRunning = false; pullRunning = false; settle() }
                 // Labels come in with the rest: then the Internet's turn.
-                if (ok) queueSecondary(FolderSync.Scope.REST, asPull, announce) { if (asPull) artworkArrived() }
+                if (ok) queueSecondary(FolderSync.Scope.REST, asPull, announce) {
+                    if (asPull) { artworkArrived(); activity.nativeLooksArrived() }
+                }
                 else {
                     if (announce) confirmAfterSync.set(true)
                     if (asPull) artworkArrived()
@@ -720,6 +758,13 @@ internal class SlotFolder(private val activity: MainActivity) {
             } catch (error: Exception) { finished(false) }
         }
         enqueue()
+    }
+
+    /** The player's overlays and shaders only (Refresh Library): [finished]
+     *  once they are in, to list them. */
+    fun syncLooks(finished: (Boolean) -> Unit = {}) {
+        if (tree() == null) { finished(true); return }
+        queueSecondary(FolderSync.Scope.LOOKS, true, false, false, finished)
     }
 
     /** A normal in-game save never needs to walk the artwork folders. */
@@ -829,7 +874,11 @@ internal class SlotFolder(private val activity: MainActivity) {
                 if (!pull && announce) confirmAfterSync.set(true)
                 if (pull && (scope == FolderSync.Scope.ALL || scope == FolderSync.Scope.REST)) confirmNextPull = false
             }
-            if (report.changedShelf) ui { whenFree { if (activity.nativeCanRefreshLibrary()) activity.nativeReloadAll() } }
+            if (report.changedShelf) ui { whenFree {
+                if (activity.nativeCanRefreshLibrary()) {
+                    if (report.shelfOnly) activity.nativeRefreshShelf(report.labelsChanged) else activity.nativeReloadAll()
+                }
+            } }
             SlotLog.i(TAG, "Slot folder (${scope.name}): ${report.toFolder} out, ${report.toPrivate} in, " +
                 "${report.conflicts} conflicts, ${report.removed} removed, " +
                 "${report.deletedHere.size} deleted here, ${report.gone.size} held back" +
@@ -1199,10 +1248,36 @@ internal class SlotFolder(private val activity: MainActivity) {
                 if (children(readme).none { it.name == "README.txt" }) {
                     write(CHEAT_README, CHEAT_HELP.toByteArray(Charsets.UTF_8))
                 }
-                return null
             } catch (error: Exception) {
                 SlotLog.w(TAG, "CustomCheats folders not made", error)
                 return "CustomCheats: ${SlotStorageProblem.describe(error)}"
+            }
+            // The player's own overlays (3.2.3): a folder per system too.
+            try {
+                for (system in CHEAT_SYSTEMS) dirOf("Overlays/$system/x")
+                val readme = dirOf(OVERLAY_README)
+                val old = children(readme).firstOrNull { !it.dir && it.name == "README.txt" }
+                // 3.2.3-perso10: the first betas' help named the wrong menu.
+                if (old == null || String(readDoc(old.id), Charsets.UTF_8).contains(OLD_MENU_PATH)) {
+                    write(OVERLAY_README, OVERLAY_HELP.toByteArray(Charsets.UTF_8))
+                }
+            } catch (error: Exception) {
+                SlotLog.w(TAG, "Overlays folders not made", error)
+                return "Overlays: ${SlotStorageProblem.describe(error)}"
+            }
+            // And their own shaders: CRT for the home consoles, LCD for the handhelds.
+            try {
+                for (family in listOf("CRT", "LCD")) dirOf("Shaders/$family/x")
+                val readme = dirOf(SHADER_README)
+                val old = children(readme).firstOrNull { !it.dir && it.name == "README.txt" }
+                // 3.2.3-perso10: the first betas' help named the wrong menu.
+                if (old == null || String(readDoc(old.id), Charsets.UTF_8).contains(OLD_MENU_PATH)) {
+                    write(SHADER_README, SHADER_HELP.toByteArray(Charsets.UTF_8))
+                }
+                return null
+            } catch (error: Exception) {
+                SlotLog.w(TAG, "Shaders folders not made", error)
+                return "Shaders: ${SlotStorageProblem.describe(error)}"
             }
         }
 

@@ -1,15 +1,46 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 92 58" width="92" height="58">
-  <rect x="6.97" y="0" width="6.72" height="9" fill="#b3b3b8"/>
-  <rect x="6.97" y="49.00" width="6.72" height="9" fill="#b3b3b8"/>
-  <rect x="21.64" y="0" width="6.72" height="9" fill="#b3b3b8"/>
-  <rect x="21.64" y="49.00" width="6.72" height="9" fill="#b3b3b8"/>
-  <rect x="36.31" y="0" width="6.72" height="9" fill="#b3b3b8"/>
-  <rect x="36.31" y="49.00" width="6.72" height="9" fill="#b3b3b8"/>
-  <rect x="50.97" y="0" width="6.72" height="9" fill="#b3b3b8"/>
-  <rect x="50.97" y="49.00" width="6.72" height="9" fill="#b3b3b8"/>
-  <rect x="65.64" y="0" width="6.72" height="9" fill="#b3b3b8"/>
-  <rect x="65.64" y="49.00" width="6.72" height="9" fill="#b3b3b8"/>
-  <rect x="80.31" y="0" width="6.72" height="9" fill="#b3b3b8"/>
-  <rect x="80.31" y="49.00" width="6.72" height="9" fill="#b3b3b8"/>
-  <rect x="0" y="7" width="92" height="44" rx="1.55" fill="#1a1a1a"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 89.8 62.3" width="89.8" height="62.3">
+  <!-- Pins over the board's own pads (21 + 21), measured from sms_jp_board.png (3.2.3-beta16). -->
+  <rect x="3.9" y="1.23" width="2" height="6.67" fill="#b3b3b8"/>
+  <rect x="7.57" y="1.23" width="2.33" height="6.67" fill="#b3b3b8"/>
+  <rect x="11.57" y="1.23" width="2.33" height="6.67" fill="#b3b3b8"/>
+  <rect x="15.57" y="1.23" width="2" height="6.67" fill="#b3b3b8"/>
+  <rect x="19.57" y="1.23" width="2" height="6.67" fill="#b3b3b8"/>
+  <rect x="23.23" y="1.23" width="2.33" height="6.67" fill="#b3b3b8"/>
+  <rect x="27.23" y="1.23" width="2" height="6.67" fill="#b3b3b8"/>
+  <rect x="31.23" y="1.23" width="2" height="6.67" fill="#b3b3b8"/>
+  <rect x="34.9" y="1.23" width="2.33" height="6.67" fill="#b3b3b8"/>
+  <rect x="38.9" y="1.23" width="2.33" height="6.67" fill="#b3b3b8"/>
+  <rect x="42.9" y="1.23" width="2" height="6.67" fill="#b3b3b8"/>
+  <rect x="46.57" y="1.23" width="2.33" height="6.67" fill="#b3b3b8"/>
+  <rect x="50.57" y="1.23" width="2.33" height="6.67" fill="#b3b3b8"/>
+  <rect x="54.57" y="1.23" width="2" height="6.67" fill="#b3b3b8"/>
+  <rect x="58.57" y="1.23" width="2" height="6.67" fill="#b3b3b8"/>
+  <rect x="62.23" y="1.23" width="2.33" height="6.67" fill="#b3b3b8"/>
+  <rect x="66.23" y="1.23" width="2" height="6.67" fill="#b3b3b8"/>
+  <rect x="70.23" y="1.23" width="2" height="6.67" fill="#b3b3b8"/>
+  <rect x="73.9" y="1.23" width="2.33" height="6.67" fill="#b3b3b8"/>
+  <rect x="77.9" y="1.23" width="2.33" height="6.67" fill="#b3b3b8"/>
+  <rect x="81.9" y="1.23" width="2" height="6.67" fill="#b3b3b8"/>
+  <rect x="3.9" y="54.23" width="2" height="7" fill="#b3b3b8"/>
+  <rect x="7.57" y="54.23" width="2.33" height="7" fill="#b3b3b8"/>
+  <rect x="11.57" y="54.23" width="2.33" height="7" fill="#b3b3b8"/>
+  <rect x="15.57" y="54.23" width="2" height="7" fill="#b3b3b8"/>
+  <rect x="19.23" y="54.23" width="2.33" height="7" fill="#b3b3b8"/>
+  <rect x="23.23" y="54.23" width="2.33" height="7" fill="#b3b3b8"/>
+  <rect x="27.23" y="54.23" width="2" height="7" fill="#b3b3b8"/>
+  <rect x="31.23" y="54.23" width="2" height="7" fill="#b3b3b8"/>
+  <rect x="34.9" y="54.23" width="2.33" height="7" fill="#b3b3b8"/>
+  <rect x="38.9" y="54.23" width="2.33" height="7" fill="#b3b3b8"/>
+  <rect x="42.9" y="54.23" width="2" height="7" fill="#b3b3b8"/>
+  <rect x="46.57" y="54.23" width="2.33" height="7" fill="#b3b3b8"/>
+  <rect x="50.57" y="54.23" width="2.33" height="7" fill="#b3b3b8"/>
+  <rect x="54.57" y="54.23" width="2" height="7" fill="#b3b3b8"/>
+  <rect x="58.57" y="54.23" width="2" height="7" fill="#b3b3b8"/>
+  <rect x="62.23" y="54.23" width="2.33" height="7" fill="#b3b3b8"/>
+  <rect x="66.23" y="54.23" width="2" height="7" fill="#b3b3b8"/>
+  <rect x="70.23" y="54.23" width="2" height="7" fill="#b3b3b8"/>
+  <rect x="73.9" y="54.23" width="2.33" height="7" fill="#b3b3b8"/>
+  <rect x="77.9" y="54.23" width="2.33" height="7" fill="#b3b3b8"/>
+  <rect x="81.9" y="54.23" width="2" height="7" fill="#b3b3b8"/>
+  <rect x="0" y="6.9" width="89.8" height="48.33" rx="1.55" fill="#1a1a1a"/>
 </svg>

@@ -1,10 +1,9 @@
 use slot_gfx::out_w;
 use slot_store::GbPalette;
 
-use crate::hud::{HUD_INK, PLATE_H};
-use crate::icon::{haloed, HALO_PX};
-use crate::text;
-use crate::density::{self, Canvas};
+use crate::hud::PLATE_H;
+use crate::task_pill::{feedback_pill_face, FeedbackGlyph, FeedbackTone};
+use crate::density::Canvas;
 use crate::CartFace;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -45,6 +44,9 @@ pub enum Toast {
     ShaderXbrLv2,
     ShaderDotMatrixColor,
     ShaderCrtRoyale,
+    /// One of the player's own shaders: its face is drawn with its name
+    /// (shader_toast_face) into this toast's cell.
+    ShaderCustom,
     ScreenInteger,
     ScreenRatio,
     ScreenStretch,
@@ -65,7 +67,17 @@ pub enum Toast {
     RunAheadOff,
     RunAhead1,
     RunAhead2,
+    /// slot.'s volume from Volume - / Volume + (#157), in 5 % steps: 0..=20.
+    Volume(u8),
 }
+
+const VOLUME_TEXT: [&str; 21] = [
+    "Volume: Muted", "Volume: 5%", "Volume: 10%", "Volume: 15%", "Volume: 20%",
+    "Volume: 25%", "Volume: 30%", "Volume: 35%", "Volume: 40%", "Volume: 45%",
+    "Volume: 50%", "Volume: 55%", "Volume: 60%", "Volume: 65%", "Volume: 70%",
+    "Volume: 75%", "Volume: 80%", "Volume: 85%", "Volume: 90%", "Volume: 95%",
+    "Volume: 100%",
+];
 
 const SUN_TEXT: [&str; 11] = [
     "Sun: 0", "Sun: 1", "Sun: 2", "Sun: 3", "Sun: 4", "Sun: 5",
@@ -89,7 +101,7 @@ const MOTION_TEXT: [&str; 10] = [
 ];
 
 impl Toast {
-    const FIXED: [Toast; 46] = [
+    const FIXED: [Toast; 47] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -126,6 +138,7 @@ impl Toast {
         Toast::ShaderXbrLv2,
         Toast::ShaderDotMatrixColor,
         Toast::ShaderCrtRoyale,
+        Toast::ShaderCustom,
         Toast::ScreenInteger,
         Toast::ScreenRatio,
         Toast::ScreenStretch,
@@ -146,6 +159,7 @@ impl Toast {
             .chain((1..=MOTION_TEXT.len() as u8).map(Toast::Motion))
             .chain((0..OWN_PALETTE_TEXT.len() as u8).map(Toast::OwnPalette))
             .chain((1..=ZOOM_TEXT.len() as u8).map(Toast::ScreenZoom))
+            .chain((0..VOLUME_TEXT.len() as u8).map(Toast::Volume))
             .collect()
     }
 
@@ -160,6 +174,9 @@ impl Toast {
                 + MOTION_TEXT.len() + usize::from(at).min(OWN_PALETTE_TEXT.len() - 1),
             Toast::ScreenZoom(step) => Self::FIXED.len() + GbPalette::COUNT + SUN_TEXT.len()
                 + MOTION_TEXT.len() + OWN_PALETTE_TEXT.len() + usize::from(step.clamp(1, 5) - 1),
+            Toast::Volume(step) => Self::FIXED.len() + GbPalette::COUNT + SUN_TEXT.len()
+                + MOTION_TEXT.len() + OWN_PALETTE_TEXT.len() + ZOOM_TEXT.len()
+                + usize::from(step.min(20)),
             fixed => Self::FIXED.iter().position(|t| *t == fixed).unwrap_or(0),
         }
     }
@@ -202,6 +219,7 @@ impl Toast {
             Toast::ShaderXbrLv2 => "Shader: xBR-lv2",
             Toast::ShaderDotMatrixColor => "Shader: Dot Matrix Color",
             Toast::ShaderCrtRoyale => "Shader: crt-royale",
+            Toast::ShaderCustom => "Shader: Custom",
             Toast::ScreenInteger => "Screen: Integer",
             Toast::ScreenRatio => "Screen: Original Ratio",
             Toast::ScreenStretch => "Screen: Stretch",
@@ -217,16 +235,17 @@ impl Toast {
             Toast::RunAheadOff => "Run-Ahead: Off",
             Toast::RunAhead1 => "Run-Ahead: 1 Frame",
             Toast::RunAhead2 => "Run-Ahead: 2 Frames",
+            Toast::Volume(step) => VOLUME_TEXT[usize::from(step.min(20))],
         }
     }
 }
 
-// Wide enough for every banner at full size ("Shader: Sharp Bilinear",
-// "Shader: CRT Geom Deluxe" shrank to 15 px in 240); centred.
+// Common atlas cell: the visible pill itself has a content-sized width.
+// Keeping a common cell avoids layout work and texture allocations in game.
+// 320 (was 400): the longest toast still fits at full size, and in a small
+// game picture the cell, so its text, shrinks less (beta14).
 const TOAST_W: u32 = 320;
-const TOAST_H: u32 = 22;
-const TOAST_PX: f32 = 16.0;
-const TOAST_MIN_PX: f32 = 12.0;
+const TOAST_H: u32 = crate::FEEDBACK_PILL_H;
 
 pub fn toast_rect() -> (f32, f32, f32, f32) {
     let (w, h) = toast_box();
@@ -234,131 +253,101 @@ pub fn toast_rect() -> (f32, f32, f32, f32) {
     ((out_w() as f32 - w) / 2.0, (PLATE_H - h) / 2.0, w, h)
 }
 
-pub fn toast_box() -> (u32, u32) {
-    (TOAST_W + 2 * HALO_PX, TOAST_H + 2 * HALO_PX)
+/// Put the atlas inside the visible game image, including a cropped or
+/// letterboxed image. The transparent cell may be wider than its pill.
+/// Never move or resize the emulator's picture to accommodate feedback.
+pub fn toast_rect_in(game: Option<[f32; 4]>) -> (f32, f32, f32, f32) {
+    let Some([x, y, w, h]) = game else { return toast_rect() };
+    let left = x.max(0.0);
+    let top = y.max(0.0);
+    let right = (x + w).min(out_w() as f32);
+    let bottom = (y + h).min(slot_gfx::OUT_H as f32);
+    let width = right - left;
+    let height = bottom - top;
+    if width <= 0.0 || height <= 0.0 { return toast_rect(); }
+    let margin = 12.0f32.min(width * 0.04).min(height * 0.04);
+    let scale = ((width - 2.0 * margin) / TOAST_W as f32)
+        .min((height - 2.0 * margin) / TOAST_H as f32).min(1.0);
+    let w = TOAST_W as f32 * scale;
+    let h = TOAST_H as f32 * scale;
+    (left + (width-w)/2.0, top + margin, w, h)
+}
+
+pub fn toast_box() -> (u32, u32) { (TOAST_W, TOAST_H) }
+
+fn glyph(toast: Toast) -> FeedbackGlyph {
+    let name = toast.text();
+    match toast {
+        Toast::StateSaved => FeedbackGlyph::Save,
+        Toast::StateLoaded => FeedbackGlyph::Load,
+        Toast::NeedsGpsp | Toast::NoLink | Toast::BiosMismatch => FeedbackGlyph::Warning,
+        Toast::LinkEnded | Toast::PeerEnded => FeedbackGlyph::Link,
+        Toast::Palette(_) | Toast::OwnPalette(_) | Toast::ColourOn | Toast::ColourOff => FeedbackGlyph::Palette,
+        Toast::Sun(_) | Toast::SunSensor | Toast::SunAuto => FeedbackGlyph::Sun,
+        Toast::Motion(_) | Toast::RunAheadOff | Toast::RunAhead1 | Toast::RunAhead2 => FeedbackGlyph::Speed,
+        Toast::Volume(0) => FeedbackGlyph::Muted,
+        Toast::Volume(_) => FeedbackGlyph::Volume,
+        _ if name.starts_with("Shader:") => FeedbackGlyph::Grid,
+        _ if name.starts_with("Screen:") => FeedbackGlyph::Screen,
+        _ => FeedbackGlyph::Info,
+    }
 }
 
 pub fn toast_face(toast: Toast) -> CartFace {
-    let Some(font) = text::label_font() else {
-        return CartFace {
-            rgba: Vec::new(),
-            w: 0,
-            h: 0,
-        };
-    };
-    let layout = text::fit(
-        font,
-        toast.text(),
-        TOAST_W as f32,
-        1,
-        TOAST_PX,
-        TOAST_MIN_PX,
-    );
-    if !density::is_dense() {
-        let cov = text::coverage(TOAST_W, TOAST_H, &layout);
-        return haloed(&cov, TOAST_W, TOAST_H, HUD_INK);
-    }
-    let (tw, th) = (density::px(TOAST_W), density::px(TOAST_H));
-    let halo = haloed(&text::coverage(tw, th, &density::scaled(&layout)), tw, th, HUD_INK);
-    let (w, h) = toast_box();
-    let mut face = Canvas::new(w, h);
-    let x = (face.tw as i32 - halo.w as i32) / 2;
-    let y = (face.th as i32 - halo.h as i32) / 2;
-    face.blit_texels(&halo.rgba, halo.w, halo.h, x, y);
+    let words = if matches!(toast, Toast::Palette(_)) {
+        format!("Palette: {}", toast.text())
+    } else { toast.text().to_owned() };
+    face_of(&words, glyph(toast))
+}
+
+/// The pill of one of the player's own shaders, as ours: "Shader: name".
+pub fn shader_toast_face(name: &str) -> CartFace {
+    face_of(&format!("Shader: {name}"), FeedbackGlyph::Grid)
+}
+
+fn face_of(words: &str, glyph: FeedbackGlyph) -> CartFace {
+    let pill = feedback_pill_face(words, TOAST_W, TOAST_H, FeedbackTone::Game, glyph);
+    let mut face = Canvas::new(TOAST_W, TOAST_H);
+    face.blit_face(&pill, (TOAST_W - pill.w) / 2, 0);
     face.into_cart()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn ink_width(toast: Toast) -> u32 {
-        let font = text::label_font().expect("label font");
-        let layout = text::fit(
-            font,
-            toast.text(),
-            TOAST_W as f32,
-            1,
-            TOAST_PX,
-            TOAST_MIN_PX,
-        );
-        let cov = text::coverage(TOAST_W, TOAST_H, &layout);
-        let cols: Vec<u32> = (0..TOAST_W)
-            .filter(|x| (0..TOAST_H).any(|y| cov[(y * TOAST_W + x) as usize] > 0))
-            .collect();
-        match (cols.first(), cols.last()) {
-            (Some(a), Some(b)) => b - a + 1,
-            _ => 0,
-        }
-    }
-
-    fn ink_rows(face: &CartFace) -> (u32, u32) {
-        let mut first = None;
-        let mut last = 0;
-        for y in 0..face.h {
-            let inked = (0..face.w).any(|x| face.rgba[((y * face.w + x) * 4 + 3) as usize] > 0);
-            if inked {
-                first.get_or_insert(y);
-                last = y;
-            }
-        }
-        (first.unwrap_or(0), last)
-    }
-
-    fn ink_height_at(toast: Toast, px: f32) -> u32 {
-        let font = text::label_font().expect("label font");
-        let layout = text::fit(font, toast.text(), TOAST_W as f32, 1, px, px);
-        let cov = text::coverage(TOAST_W, TOAST_H, &layout);
-        let rows: Vec<u32> = (0..TOAST_H)
-            .filter(|y| (0..TOAST_W).any(|x| cov[(y * TOAST_W + x) as usize] > 0))
-            .collect();
-        match (rows.first(), rows.last()) {
-            (Some(a), Some(b)) => b - a + 1,
-            _ => 0,
+    #[test]
+    fn toast_stays_inside_letterboxed_or_cropped_game() {
+        for [x,y,w,h] in [[100.0,40.0,240.0,300.0],[-100.0,-50.0,800.0,600.0],[40.0,80.0,300.0,200.0]] {
+            let (tx,ty,tw,th) = toast_rect_in(Some([x,y,w,h]));
+            assert!(tx >= x.max(0.0) && ty >= y.max(0.0));
+            assert!(tx+tw <= (x+w).min(out_w() as f32)+0.01);
+            assert!(ty+th <= (y+h).min(slot_gfx::OUT_H as f32)+0.01);
+            assert!(tw > 0.0 && th > 0.0);
         }
     }
 
     #[test]
-    fn the_ended_line_is_rastered_the_size_the_others_are() {
-        let ended = toast_face(Toast::LinkEnded);
-        let saved = toast_face(Toast::StateSaved);
-        assert_eq!(
-            (ended.w, ended.h),
-            (saved.w, saved.h),
-            "one box holds every banner"
-        );
-        let (top, bottom) = ink_rows(&ended);
-        assert!(bottom > top, "the line rastered to nothing at all");
-
-        let shipped = ink_height_at(Toast::LinkEnded, TOAST_PX);
-        let shrunk = ink_height_at(Toast::LinkEnded, TOAST_MIN_PX);
-        assert!(
-            shipped > shrunk,
-            "the shipped line is no taller than the {TOAST_MIN_PX} px fallback: {shipped} against {shrunk}"
-        );
-        let reference = ink_height_at(Toast::StateSaved, TOAST_PX);
-        assert!(
-            shipped.abs_diff(reference) <= 1,
-            "LINK ENDED is {shipped} px of ink where STATE SAVED is {reference}"
-        );
+    fn every_toast_keeps_its_atlas_cell_but_only_its_pill_is_visible() {
+        for (i, t) in Toast::all().into_iter().enumerate() {
+            assert_eq!(i, t.index());
+            let f = toast_face(t);
+            assert_eq!((f.w, f.h), toast_box());
+            assert!(f.rgba.chunks_exact(4).any(|p| p[3] > 200 && p[0] > 180));
+            assert_eq!(f.rgba[3], 0);
+        }
+        let visible = |t| toast_face(t).rgba.chunks_exact(4).filter(|p| p[3] != 0).count();
+        assert!(visible(Toast::ShaderCrtGeomDeluxe) > visible(Toast::StateSaved));
     }
 
     #[test]
-    fn every_toast_is_set_at_full_size() {
-        let font = text::label_font().expect("label font");
-        for t in Toast::all() {
-            let layout = text::fit(font, t.text(), TOAST_W as f32, 1, TOAST_PX, TOAST_MIN_PX);
-            assert_eq!(
-                layout.px,
-                TOAST_PX,
-                "{:?} ({:?}) was shrunk to {} px to fit {TOAST_W}",
-                t,
-                t.text(),
-                layout.px
-            );
-            assert_eq!(layout.lines.len(), 1, "{t:?} wrapped onto a second line");
-            let w = ink_width(t);
-            assert!(w <= TOAST_W, "{:?} is {w} px wide in a {TOAST_W} px box", t);
-        }
+    fn a_players_shader_has_the_same_pill_as_ours() {
+        let theirs = shader_toast_face("crt/crt-pi");
+        assert_eq!((theirs.w, theirs.h), toast_box());
+        let ours = toast_face(Toast::ShaderCrtPi);
+        let visible = |f: &CartFace| f.rgba.chunks_exact(4).filter(|p| p[3] != 0).count();
+        // Same glyph and ground; the name is a few letters longer.
+        assert!(visible(&theirs) >= visible(&ours));
+        let long = shader_toast_face("handheld/a-very-long-preset-name-that-goes-on-and-on");
+        assert_eq!((long.w, long.h), toast_box());
     }
 }

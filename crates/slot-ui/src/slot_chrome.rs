@@ -211,6 +211,15 @@ impl SlotChrome<'_> {
         behind: [Option<TexId>; 2], transparent_front: Option<TexId>,
         closer: Option<SlotCloser>, ejecting: bool,
     ) {
+        self.draw_with_cast_shadow(out, behind, transparent_front, closer, ejecting, None)
+    }
+
+    pub fn draw_with_cast_shadow(
+        &self, out: &mut Vec<Draw>,
+        behind: [Option<TexId>; 2], transparent_front: Option<TexId>,
+        closer: Option<SlotCloser>, ejecting: bool,
+        shadow: Option<crate::cartridge_shadow::CastShadow>,
+    ) {
         let seat = self.seat.clamp(0.0, 1.0);
         let dim = self.dim.clamp(0.0, 1.0);
         if dim > 0.0 {
@@ -255,6 +264,13 @@ impl SlotChrome<'_> {
             closer.draw(closer_opening(y + ch), slot_alpha, out);
         }
         let cart_alpha = if seat >= 1.0 && !held { chrome } else { 1.0 };
+        // It is the same padded shadow as on the shelf at seat=0.
+        // Fade continuously as the cart enters the recess (k reaches 1
+        // at the catch); ejection runs this same geometry backwards.
+        if let Some(shadow) = shadow {
+            let alpha = cart_alpha * (1.0 - ease(k));
+            if alpha > 0.0 { out.push(shadow.draw(x, y, cw, ch, alpha)); }
+        }
         for tex in behind.into_iter().flatten() {
             out.push(Draw::Tex { x, y, w: cw, h: ch, tex, alpha: cart_alpha });
         }
@@ -487,6 +503,31 @@ pub fn draw_slot_title_scrolled(title: Printed, alpha: f32, shift: f32, out: &mu
 
 /// Original Slot v1.7 title overlay: 32px high and eight pixels above
 /// the shelf platform text, with the same centred slot-mouth origin.
+pub fn shelf_feedback_y(height: f32) -> f32 {
+    SLOT_NAME_Y + (HINT_H as f32 - height) / 2.0
+}
+
+/// Fit the feedback to the actual gap between the cartridge foot and the
+/// physical slot. Returns (y, height), including a small margin on both sides.
+pub fn shelf_feedback_gap(foot: f32, height: f32) -> (f32,f32) {
+    let top=(foot+3.0).clamp(0.0,BAND_Y-3.0);
+    let bottom=BAND_Y-3.0;
+    let h=height.max(0.0).min((bottom-top).max(0.0));
+    (top+(bottom-top-h)*0.5,h)
+}
+
+#[cfg(test)]
+#[test]
+fn feedback_fits_variable_cartridge_feet() {
+    for foot in [340.0,365.0,385.0,400.0,415.0] {
+        let (y,h)=shelf_feedback_gap(foot,17.0);
+        assert!(y>=foot+3.0 && y+h<=BAND_Y-3.0);
+        assert!(h<=17.0 && h>=0.0);
+        assert!(((y+h*0.5)-(foot+BAND_Y)*0.5).abs()<0.01);
+    }
+    assert_eq!(shelf_feedback_gap(BAND_Y,17.0).1,0.0);
+}
+
 pub fn draw_slot_title(title: Printed, alpha: f32, out: &mut Vec<Draw>) {
     let (Some(tex), true) = (title.face, alpha > 0.0) else { return };
     let (w, h) = (title.w as f32, crate::plate::TITLE_LINE_H as f32);

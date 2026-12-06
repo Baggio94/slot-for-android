@@ -90,7 +90,13 @@ internal class SlotUpdater(private val context: Context, private val notify: (In
      *  2026-11-15: 45 MB with only "DOWNLOADING..." felt stuck). */
     var onProgress: (Int) -> Unit = {}
     private val running = AtomicBoolean(false)
-    private var latest: Release? = null
+    @Volatile private var latest: Release? = null
+    @Volatile private var verified: Release? = null
+
+    private fun updateFile() = File(context.cacheDir, "slot-updates").resolve("slot-update.apk")
+
+    private fun ready(release: Release?): Boolean =
+        release != null && verified == release && updateFile().isFile
 
     private fun version() = context.packageManager.getPackageInfo(
         context.packageName, 0).versionName.orEmpty()
@@ -113,6 +119,9 @@ internal class SlotUpdater(private val context: Context, private val notify: (In
     }.getOrDefault(false)
 
     fun onForeground() {
+        // A permission/installer round trip must not replace DOWNLOADING
+        // or READY with stale metadata while the worker is still running.
+        if (running.get()) return
         // Cached metadata must be tied to the installed version that fetched it.
         if (prefs.getString("installed", "") == version()) {
             val name = prefs.getString("latest", "").orEmpty()
@@ -125,12 +134,18 @@ internal class SlotUpdater(private val context: Context, private val notify: (In
                 latest = Release(name, page, apk, sha)
             }
         }
-        publish(if (latest == null) CURRENT else AVAILABLE, latest?.version ?: version())
+        refreshVisibleStatus()
         check(false)
     }
 
     fun refreshVisibleStatus() {
-        publish(if (latest == null) CURRENT else AVAILABLE, latest?.version ?: version())
+        if (running.get()) return
+        val release = latest
+        publish(when {
+            ready(release) -> READY
+            release != null -> AVAILABLE
+            else -> CURRENT
+        }, release?.version ?: version())
     }
 
     /**
@@ -177,7 +192,7 @@ internal class SlotUpdater(private val context: Context, private val notify: (In
                     prefs.edit().putString("installed", version())
                         .putString("latest", found.version).putString("page", found.page)
                         .putString("apk", found.apk).putString("sha", found.sha).apply()
-                    publish(AVAILABLE, found.version)
+                    publish(if (ready(found)) READY else AVAILABLE, found.version)
                 } else {
                     prefs.edit().remove("latest").remove("page").remove("apk")
                         .remove("sha").apply()
@@ -187,7 +202,11 @@ internal class SlotUpdater(private val context: Context, private val notify: (In
                 Log.w(TAG, "Update check failed after readiness/retry checks", error)
                 prefs.edit().putLong("failure", System.currentTimeMillis()).apply()
                 val cached = latest
-                publish(if (cached == null) FAILED else AVAILABLE, cached?.version.orEmpty())
+                publish(when {
+                    ready(cached) -> READY
+                    cached != null -> AVAILABLE
+                    else -> FAILED
+                }, cached?.version.orEmpty())
             } finally { running.set(false) }
         }
     }
@@ -248,67 +267,94 @@ internal class SlotUpdater(private val context: Context, private val notify: (In
         }
     }
 
-    /** Called ONLY after pressing A on Install in Slot's native UI. */
+    /** Called ONLY after pressing A on Install in Slot's native UI.
+     * A previous download can be reused offline, but only after its complete
+     * digest, installed-package identity, signer and version are rechecked
+     * on the existing worker. A partial file is never handed to Android. */
     fun downloadAndInstall(onVerified: (File) -> Unit) {
         val cached = latest ?: return
         if (!running.compareAndSet(false, true)) return
-        publish(DOWNLOADING, cached.version)
+        publish(if (ready(cached)) READY else DOWNLOADING, cached.version)
         worker.execute {
-            // What was found up to a day ago may be outdated: ask GitHub again
-            // and take the newest (a 2.4.0 found yesterday was installed
-            // while 2.4.2 was out, 2026-11-17). Unreachable: the one found.
-            val release = freshest(cached)
-            if (release !== cached) publish(DOWNLOADING, release.version)
-            val destination = File(context.cacheDir, "slot-updates").apply { mkdirs() }
-                .resolve("slot-update.apk")
+            val destination = updateFile()
+            // PackageManager archive parsing expects an .apk suffix on some Android versions.
+            val partial = File(destination.parentFile, "slot-update-staging.apk")
+            var release = cached
+            var installedReady = false
             try {
-                require(allowedAsset(release.apk))
-                val conn = (URL(release.apk).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 10_000
-                    readTimeout = 20_000
-                    instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "slot-update")
-                }
-                try {
-                    require(conn.responseCode == 200)
-                    require(conn.contentLengthLong < 0 || conn.contentLengthLong <= MAX_APK)
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    val total = conn.contentLengthLong
-                    var shown = -1
-                    var count = 0L
-                    conn.inputStream.use { input ->
-                        FileOutputStream(destination).use { output ->
-                            val buf = ByteArray(32 * 1024)
-                            while (true) {
-                                val n = input.read(buf)
-                                if (n < 0) break
-                                count += n
-                                require(count <= MAX_APK)
-                                digest.update(buf, 0, n)
-                                output.write(buf, 0, n)
-                                if (total > 0) {
-                                    val percent = (count * 100 / total).toInt().coerceIn(0, 100)
-                                    if (percent != shown) {
-                                        shown = percent
-                                        Handler(Looper.getMainLooper()).post { onProgress(percent) }
+                require(allowedAsset(cached.apk))
+                require(destination.parentFile?.let { it.isDirectory || it.mkdirs() } == true)
+                partial.delete()
+
+                // The exact release previously fetched and verified may be
+                // installed again after a deferred or cancelled installer.
+                val reusable = SlotUpdatePolicy.matchesApk(destination, cached.sha, MAX_APK) &&
+                    validPackage(destination)
+                if (reusable) {
+                    Log.i(TAG, "Reusing verified APK for ${cached.version}")
+                } else {
+                    verified = null
+                    // Preserve the existing fresh-release check for downloads.
+                    release = freshest(cached)
+                    if (release !== cached) publish(DOWNLOADING, release.version)
+                    require(allowedAsset(release.apk))
+                    val conn = (URL(release.apk).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 10_000
+                        readTimeout = 20_000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "slot-update")
+                    }
+                    try {
+                        require(conn.responseCode == 200)
+                        require(conn.contentLengthLong < 0 || conn.contentLengthLong <= MAX_APK)
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        val total = conn.contentLengthLong
+                        var shown = -1
+                        var count = 0L
+                        conn.inputStream.use { input ->
+                            FileOutputStream(partial).use { output ->
+                                val buf = ByteArray(32 * 1024)
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    count += n
+                                    require(count <= MAX_APK)
+                                    digest.update(buf, 0, n)
+                                    output.write(buf, 0, n)
+                                    if (total > 0) {
+                                        val percent = (count * 100 / total).toInt().coerceIn(0, 100)
+                                        if (percent != shown) {
+                                            shown = percent
+                                            Handler(Looper.getMainLooper()).post { onProgress(percent) }
+                                        }
                                     }
                                 }
+                                output.fd.sync()
                             }
-                            output.fd.sync()
                         }
-                    }
-                    val computed = digest.digest().joinToString("") {
-                        "%02x".format(it.toInt() and 255)
-                    }
-                    require(count > 1024 && computed == release.sha) { "SHA-256 mismatch" }
-                    require(validPackage(destination)) { "APK package/signature/version mismatch" }
-                } finally { conn.disconnect() }
+                        val computed = digest.digest().joinToString("") {
+                            "%02x".format(it.toInt() and 255)
+                        }
+                        require(count > 1024 && computed.equals(release.sha, true)) { "SHA-256 mismatch" }
+                        require(validPackage(partial)) { "APK package/signature/version mismatch" }
+                    } finally { conn.disconnect() }
+                    // FileProvider exposes only the final path. Rename on
+                    // the same filesystem after all validation has succeeded.
+                    android.system.Os.rename(partial.absolutePath, destination.absolutePath)
+                }
+                verified = release
+                installedReady = true
+            } catch (error: Exception) {
+                verified = null
+                Log.w(TAG, "Update download or verification failed", error)
+            } finally {
+                partial.delete()
+                running.set(false)
+            }
+            if (installedReady) {
                 publish(READY, release.version)
                 Handler(Looper.getMainLooper()).post { onVerified(destination) }
-            } catch (_: Exception) {
-                destination.delete()
-                publish(FAILED, release.version)
-            } finally { running.set(false) }
+            } else publish(FAILED, release.version)
         }
     }
 
@@ -342,6 +388,7 @@ internal class SlotUpdater(private val context: Context, private val notify: (In
     }
 
     fun startInstaller(file: File) {
+        require(file == updateFile() && file.isFile) { "Verified APK is no longer available" }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
         context.startActivity(Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")

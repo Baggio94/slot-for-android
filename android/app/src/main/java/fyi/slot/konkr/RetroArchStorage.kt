@@ -580,15 +580,22 @@ internal object RetroArchStorage {
                     ?.takeIf { it.isNotEmpty() }?.let { stage(local, it) }
             }
         }
-        // RetroArch's manual slots, whatever happens to its auto-state.
+        // RetroArch's manual slots, whatever happens to its auto-state: read
+        // beside the launch, not before it (beta17.1: four 33 MB PICO-8
+        // states held Splore back 4 s), then made Polaroids natively.
         val manualAt = SystemClock.elapsedRealtime()
-        try {
-            importManualStates(context, target)
-        } catch (error: Exception) {
-            SlotLog.w(TAG, "RetroArch manual states not brought into the Polaroids", error)
-        }
-        SlotLog.i(TAG, "RetroArch manual states: ${SystemClock.elapsedRealtime() - manualAt}ms " +
-            "(saves/RTC ${manualAt - started}ms)")
+        Thread({
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_LOWEST)
+            try {
+                synchronized(manualLock) { importManualStates(context, target) }
+                (context as? MainActivity)?.nativeAdoptManualStates()
+            } catch (error: Exception) {
+                SlotLog.w(TAG, "RetroArch manual states not brought into the Polaroids", error)
+            }
+            SlotLog.i(TAG, "RetroArch manual states (beside the launch): " +
+                "${SystemClock.elapsedRealtime() - manualAt}ms")
+        }, "slot-ra-manual").start()
+        SlotLog.i(TAG, "RetroArch saves/RTC: ${manualAt - started}ms")
         // When Share Saves chooses cartridge SRAM over an older same-core
         // Save State, preserve the original imported RetroArch state byte for
         // byte. Rust will resume/write only a fresh generation and the export
@@ -1438,6 +1445,9 @@ internal object RetroArchStorage {
 
     /** Bring every manual state RetroArch wrote since the last sync into the
      *  Polaroids. A state RetroArch deleted leaves its Polaroid alone. */
+    /** One manual-state import at a time (a quick relaunch). */
+    private val manualLock = Any()
+
     private fun importManualStates(context: Context, target: Target) {
         val dir = stateDir(context, target)
         val listed = dir.seen(ManualStateLinks.SUFFIXES.map { target.stem + it })

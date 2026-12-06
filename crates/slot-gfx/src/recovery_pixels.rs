@@ -37,6 +37,26 @@ impl RecoveryPixels {
         }
     }
 
+    /// Rows `w` x `h` of `rgba` written at `x`, `y` into the copy of an
+    /// image `full_w` wide, as a region upload changes the texture.
+    pub(crate) fn patch(&self, full_w: u32, x: u32, y: u32, w: u32, h: u32, rgba: &[u8]) {
+        let mut stored = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut raw: Vec<u8> = match &*stored {
+            Stored::Raw(bytes) => bytes.to_vec(),
+            Stored::Packed(bytes) => match lz4_flex::decompress_size_prepended(bytes) {
+                Ok(raw) => raw,
+                Err(_) => return,
+            },
+        };
+        let (full_w, x, y, w) = (full_w as usize, x as usize, y as usize, w as usize);
+        for row in 0..h as usize {
+            let (to, from) = (((y + row) * full_w + x) * 4, row * w * 4);
+            if to + w * 4 > raw.len() || from + w * 4 > rgba.len() { break; }
+            raw[to..to + w * 4].copy_from_slice(&rgba[from..from + w * 4]);
+        }
+        *stored = Stored::Raw(raw.into());
+    }
+
     pub(crate) fn schedule(this: &Arc<Self>) {
         if this.len() < MIN_BYTES { return; }
         static WORKER: OnceLock<Option<mpsc::SyncSender<Weak<RecoveryPixels>>>> = OnceLock::new();

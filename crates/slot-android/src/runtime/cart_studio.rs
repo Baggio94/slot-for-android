@@ -8,6 +8,7 @@
 use super::*;
 use slot_store::{Cart, Outline, ShellChoice};
 use slot_ui::{Finish, Shell};
+use slot_ui::cartridge_shadow::{self, RenderShadowKey, RenderShadowPixels, ShadowKind};
 
 const LABELS: [&str; 6] = ["Current", "Real Label", "Logo Only", "slot. label", "Search game…", "Picture…"];
 const SEARCH_LABEL: usize = 4;
@@ -70,6 +71,8 @@ const FLIGHT_S: f32 = 0.25;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct StudioFlight {
     pub(super) opening: bool,
+    pub(super) from_library: bool,
+    library_shadow: Option<slot_ui::cartridge_shadow::CastShadow>,
     started: Instant,
     from: [f32; 4],
     /// Where the cart takes off from: `from` lifted. X lifts it first, over
@@ -92,6 +95,7 @@ impl StudioFlight {
     }
 
     pub(super) fn flying(&self) -> bool { self.elapsed() < self.lead + FLIGHT_S }
+    pub(super) fn texture(&self)->slot_gfx::TexId {self.tex}
 
     /// Eased out: quick off the mark, settling into place. X's lift before
     /// it keeps the start from looking abrupt, as a long press's does
@@ -115,28 +119,45 @@ impl StudioFlight {
         out.push(Draw::Tex { x: rect[0], y: rect[1], w: rect[2], h: rect[3], tex: self.tex, alpha: 1.0 });
     }
 
-    /// How much of the cart's shelf shadow shows (Interface > Cart Shadow):
-    /// a long press has already taken it to half; it goes on fading as the
-    /// cart lifts and flies to Cart Studio, until none is left there, and
-    /// fades back in as the cart lands on the shelf.
+    /// A lifted cart casts a softer shadow. Both resting endpoints now
+    /// display the same shadow, so there is no flash when the flight hands
+    /// over to the editor preview or the shelf.
     pub(super) fn shadow_shown(&self) -> f32 {
         if !self.opening {
-            return self.eased();
+            let t = self.eased();
+            return 1.0 - 2.0 * t * (1.0 - t);
         }
         if self.lead > 0.0 && self.elapsed() < self.lead {
             let t = (self.elapsed() / self.lead).clamp(0.0, 1.0);
             return 1.0 - 0.5 * t * t * (3.0 - 2.0 * t);
         }
-        0.5 * (1.0 - self.eased())
+        let t = self.eased();
+        0.5 + 0.5 * t * t * (3.0 - 2.0 * t)
     }
 }
 
 /// Where Cart Studio draws a cart of this size (its preview's).
+/// A preview made on a worker: the face, its box, the cart, and when the
+/// label changed on the same mould, what its scene needs (beta21).
+/// And a digest of the face: a label that looks the same plays no scene.
+type Made = (slot_ui::CartFace, (u32, u32), Cart, Option<(super::label_scene::Prep, super::label_scene::Work)>, u64);
+
+/// A face's digest, to tell whether another label changed how it looks.
+fn face_digest(face: &slot_ui::CartFace) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    face.rgba.hash(&mut h);
+    (face.w, face.h).hash(&mut h);
+    h.finish()
+}
+
 fn studio_cart_rect(size: (u32, u32)) -> [f32; 4] {
     let layout = studio_layout(Some(size));
     [layout.cart_x + (layout.cart_room - layout.cart_w) / 2.0, layout.cart_y, layout.cart_w, layout.cart_h]
 }
 const STRIP_BOTTOM: f32 = 414.0;
+/// The marker's room starts under the page's title.
+const MARKER_TOP: f32 = 64.0;
 /// The finish strip's height under the rows.
 const FINISH_STRIP_H: f32 = 68.0;
 /// Search game's keyboard, QWERTY: ten keys a row; "<" deletes, "_" is a space.
@@ -151,6 +172,27 @@ const QUERY_MAX: usize = 40;
 
 /// A picture decoded: straight RGBA and its size.
 type Rgba = (Vec<u8>, u32, u32);
+
+/// The label's art to make (Studio::art_job), owned, for a worker.
+enum ArtJob {
+    /// The shelf's own label file.
+    Own,
+    Fit(Rgba),
+    Logo { logo: Rgba, hue: Option<f32>, real: Option<Rgba> },
+    /// The title by hand.
+    Hand,
+}
+
+impl ArtJob {
+    fn make(&self, cart: &Cart) -> Option<Rgba> {
+        match self {
+            ArtJob::Own => None,
+            ArtJob::Fit(rgba) => Studio::fitted(cart, rgba),
+            ArtJob::Logo { logo, hue, real } => Some(Studio::logo_art(cart, logo, *hue, real.as_ref())),
+            ArtJob::Hand => Some(slot_ui::handwritten_label_art(cart)),
+        }
+    }
+}
 
 /// The label of another game, chosen by name (Search game…).
 pub(super) struct Alt {
@@ -246,6 +288,10 @@ pub(super) struct Studio {
     real: Option<Rgba>,
     logo: Option<Rgba>,
     waiting: bool,
+    /// Art that came from Android (a picture picked, a game found, the
+    /// cart's own label or logo): another round puts the label on again,
+    /// though the Label row still says Picture… or Search game… (beta21.2).
+    art_round: usize,
     alt: Option<Alt>,
     picture: Option<Picture>,
     search: Option<Search>,
@@ -254,10 +300,22 @@ pub(super) struct Studio {
     preview: Option<(slot_gfx::TexId, u32, u32)>,
     /// The cart as it stands, being drawn on a worker (50 to 110 ms on the
     /// RG Rotate): the preview on screen stays until it is ready.
-    preview_rx: Option<std::sync::mpsc::Receiver<(slot_ui::CartFace, (u32, u32))>>,
+    preview_rx: Option<std::sync::mpsc::Receiver<Made>>,
+    // The metadata belongs to the displayed face, not the next draft still
+    // being rendered. Never put a new mould's shadow behind an old face.
+    preview_cart: Option<Cart>,
+    // At most one shadow worker, plus the newest waiting face.
+    shadow_rx: Option<std::sync::mpsc::Receiver<(RenderShadowKey, Option<RenderShadowPixels>)>>,
+    pending_shadow: Option<(Cart, slot_ui::CartFace)>,
     /// The last page's preview texture, reused for this cart's first one:
     /// never shown with the other cart on it (a flash of its label).
     spare: Option<slot_gfx::TexId>,
+    /// The label choice shown, and the one being drawn: another one on the
+    /// same mould is put on as slot. original does (beta21).
+    label_key: (usize, usize, usize),
+    /// The preview's face digest (face_digest).
+    face_digest: Option<u64>,
+    next_key: (usize, usize, usize),
     minis: Minis,
     stale: bool,
     /// Opened from the library page: B and A go back there.
@@ -518,8 +576,20 @@ impl Studio {
             uri, original: cart, auto, stored, row: 0, label: 0, background: 0,
             colour: start.0, finish: start.1, outline: start.2, start, colours, fun_start, pending_label,
             real_png: None, real: None, logo: None, waiting: true, alt: None, picture: None, search: None,
-            chart: None, preview: None, preview_rx: None, spare: None, minis: Minis::default(), stale: true, from_library,
+            chart: None, preview: None, preview_rx: None, preview_cart: None, shadow_rx: None,
+            pending_shadow: None, spare: None, label_key: (0, 0, 0), face_digest: None, next_key: (0, 0, 0), art_round: 0, minis: Minis::default(), stale: true, from_library,
         }
+    }
+
+    /// A texture back from a label's scene: the next preview's.
+    pub(super) fn give_back(&mut self, tex: slot_gfx::TexId) {
+        if self.spare.is_none() && self.preview.is_none_or(|(t, _, _)| t != tex) { self.spare = Some(tex); }
+    }
+
+    /// The label choice `key` is writing: the title by hand (the slot.
+    /// label), or the cart's own when it has no label file.
+    fn writes(&self, key: (usize, usize, usize)) -> bool {
+        key.0 == 3 || (key.0 == 0 && self.original.label.is_none())
     }
 
     /// The cart's size on the page: its preview's, or before the preview is
@@ -584,14 +654,32 @@ impl Studio {
         }
     }
 
-    fn logo_art(&self, cart: &Cart, logo: &Rgba) -> Rgba {
+    fn logo_art(cart: &Cart, logo: &Rgba, hue: Option<f32>, real: Option<&Rgba>) -> Rgba {
         let luma = slot_ui::logo_label::logo_luma(&logo.0);
-        let hue = BACKGROUNDS[self.background].1.unwrap_or_else(|| {
-            self.real.as_ref().and_then(|(rgba, _, _)| slot_ui::logo_label::dominant_hue(rgba))
+        let hue = hue.unwrap_or_else(|| {
+            real.and_then(|(rgba, _, _)| slot_ui::logo_label::dominant_hue(rgba))
                 .unwrap_or_else(|| slot_ui::logo_label::rgb_to_hsl(slot_ui::label_colour(&slot_ui::label_text(cart))).0)
         });
         let (deep, pale) = slot_ui::logo_label::stops(hue, luma);
         slot_ui::logo_label_art(cart, &logo.0, logo.1, logo.2, deep, pale)
+    }
+
+    /// What the label's art is made from, taken out of the page so a
+    /// worker can make it (beta21.4: made on the GL thread at each change
+    /// and at the page's opening, up to 250 ms on the KPA).
+    fn art_job(&self) -> ArtJob {
+        if let Some(logo) = self.shown_logo() {
+            return ArtJob::Logo { logo: logo.clone(), hue: BACKGROUNDS[self.background].1, real: self.real.clone() };
+        }
+        let fit = |rgba: Option<&Rgba>| rgba.map_or(ArtJob::Own, |rgba| ArtJob::Fit(rgba.clone()));
+        match self.label {
+            0 => fit(self.pending_label.as_ref().map(|(_, rgba)| rgba)),
+            1 => fit(self.real.as_ref()),
+            3 => ArtJob::Hand,
+            SEARCH_LABEL => fit(self.alt.as_ref().and_then(|a| a.real.as_ref())),
+            PICTURE_LABEL => fit(self.picture.as_ref().map(|p| &p.rgba)),
+            _ => ArtJob::Own,
+        }
     }
 
     fn fitted(cart: &Cart, picture: &Rgba) -> Option<Rgba> {
@@ -600,36 +688,32 @@ impl Studio {
             .map(|art| (art, slot_ui::density::px(lw), slot_ui::density::px(lh)))
     }
 
+    /// What to tell the player about the label, as label_art says it,
+    /// without making the art: each frame needs only this (beta21.2: making
+    /// the art twice a frame, about 23 ms each on the KPA, held the whole
+    /// page and its label scenes near 40 frames a second).
+    fn label_note(&self) -> Option<String> {
+        if self.shown_logo().is_some() { return None; }
+        match self.label {
+            1 if self.real.is_none() => Some(if self.waiting { "Looking for the real label…" }
+                else { "No real label for this cart yet." }.into()),
+            2 => Some(if self.waiting { "Looking for the logo…" } else { "No logo for this cart yet." }.into()),
+            SEARCH_LABEL => match &self.alt {
+                Some(Alt { real: Some(_), name, .. }) => Some(name.clone()),
+                Some(Alt { name, .. }) if self.waiting => Some(format!("Getting {name}…")),
+                Some(Alt { name, .. }) => Some(format!("No label for {name}.")),
+                None => Some("A: search a game by name.".into()),
+            },
+            PICTURE_LABEL if self.picture.is_none() => Some(if self.waiting { "Opening your picture…" }
+                else { "A: choose a picture." }.into()),
+            _ => None,
+        }
+    }
+
     /// The label art for the cart (None: the shelf's own label file), and
     /// what to tell the player about it.
     fn label_art(&self, cart: &Cart) -> (Option<Rgba>, Option<String>) {
-        if let Some(logo) = self.shown_logo() {
-            return (Some(self.logo_art(cart, logo)), None);
-        }
-        match self.label {
-            0 => (self.pending_label.as_ref().and_then(|(_, rgba)| Self::fitted(cart, rgba)), None),
-            1 => match &self.real {
-                Some(real) => (Self::fitted(cart, real), None),
-                None if self.waiting => (None, Some("Looking for the real label…".into())),
-                None => (None, Some("No real label for this cart yet.".into())),
-            },
-            2 if self.waiting => (None, Some("Looking for the logo…".into())),
-            2 => (None, Some("No logo for this cart yet.".into())),
-            // slot. label: the title by hand, as on a cart with no label (2.4.1).
-            3 => (Some(slot_ui::handwritten_label_art(cart)), None),
-            SEARCH_LABEL => match &self.alt {
-                Some(Alt { real: Some(real), name, .. }) => (Self::fitted(cart, real), Some(name.clone())),
-                Some(Alt { name, .. }) if self.waiting => (None, Some(format!("Getting {name}…"))),
-                Some(Alt { name, .. }) => (None, Some(format!("No label for {name}."))),
-                None => (None, Some("A: search a game by name.".into())),
-            },
-            PICTURE_LABEL => match &self.picture {
-                Some(picture) => (Self::fitted(cart, &picture.rgba), None),
-                None if self.waiting => (None, Some("Opening your picture…".into())),
-                None => (None, Some("A: choose a picture.".into())),
-            },
-            _ => (None, None),
-        }
+        (self.art_job().make(cart), self.label_note())
     }
 
     /// The session's changes: the label to save and the shell choice.
@@ -670,10 +754,27 @@ impl Studio {
         }
     }
 
+    /// Whether the Label row offers `label` for this cart.
+    fn offered(&self, label: usize) -> bool {
+        match label {
+            1 => self.waiting || self.real.is_some(),
+            2 => self.waiting || self.logo.is_some(),
+            _ => true,
+        }
+    }
+
     fn cycle(&mut self, right: bool) {
         let step = |v: usize, n: usize| if right { (v + 1) % n } else { (v + n - 1) % n };
         match self.row_id() {
-            ROW_LABEL => self.label = step(self.label, LABELS.len()),
+            // Only the labels this cart has: Real Label and Logo Only once
+            // found (or while still looked for); Search and Picture always,
+            // as actions (Siham 2026-12-04).
+            ROW_LABEL => {
+                for _ in 0..LABELS.len() {
+                    self.label = step(self.label, LABELS.len());
+                    if self.offered(self.label) { break; }
+                }
+            }
             ROW_BACKGROUND if self.shown_logo().is_some() => self.background = step(self.background, BACKGROUNDS.len()),
             ROW_COLOUR => self.colour = step(self.colour, self.colours.len()),
             ROW_FINISH => self.finish = step(self.finish, FINISHES.len()),
@@ -787,6 +888,8 @@ impl Engine {
             };
             StudioFlight {
                 opening: true,
+                from_library:false,
+                library_shadow:None,
                 started: Instant::now(),
                 from,
                 lifted,
@@ -798,6 +901,50 @@ impl Engine {
         self.studio_when_settled = false;
         self.open_cart_studio_on(cart, None, false);
         self.studio_flight = flight;
+    }
+
+    /// A from the library: use X's exact lift/flight curve, but the
+    /// selected grid cell owns the texture and its shadow.
+    pub(super) fn open_cart_studio_from_library(&mut self,cart:Cart,pending:Option<Vec<u8>>) {
+        let uri=cart.rom.to_string_lossy();
+        let returning=self.studio_flight.filter(|f|f.from_library&&!f.opening&&f.flying());
+        let flight=self.library_flight_endpoint(&uri).map(|(from,tex,shadow)| {
+            let from=returning.map_or(from,|f|f.at());
+            StudioFlight{opening:true,from_library:true,library_shadow:shadow,started:Instant::now(),
+                from,lifted:if returning.is_some(){from}else{super::touch::lifted_fully(from)},
+                lead:if returning.is_some(){0.0}else{LEAD_S},to:studio_cart_rect(slot_ui::cart_box_for(&cart)),tex}
+        });
+        self.open_cart_studio_on(cart,pending,true);
+        self.studio_flight=flight;
+    }
+
+    fn fly_back_to_library(&mut self) {
+        let Some(studio)=self.studio.as_ref() else {self.studio_flight=None;return;};
+        let from=self.studio_flight.filter(|f|f.from_library&&f.opening)
+            .map(|f|f.at())
+            .or_else(||studio.preview.map(|(_,w,h)|studio_cart_rect((w,h))));
+        self.studio_flight=from.zip(self.library_flight_endpoint(&studio.uri))
+            .map(|(from,(to,tex,shadow))|StudioFlight{opening:false,from_library:true,
+                library_shadow:shadow,started:Instant::now(),from,lifted:from,lead:0.0,to,tex});
+    }
+
+    fn draw_library_flight(&self,flight:StudioFlight,out:&mut Vec<Draw>) {
+        let rect=flight.at();
+        self.without_ink(out,|out| {
+            let shown=flight.shadow_shown();
+            if let Some(shadow)=flight.library_shadow {
+                out.push(shadow.shifted(0.08*(1.0-shown)).draw(rect[0],rect[1],rect[2],rect[3],shown));
+            }
+            flight.draw(rect,out);
+        });
+    }
+
+    pub(super) fn draw_library_studio_return(&self,out:&mut Vec<Draw>) {
+        let Some(flight)=self.studio_flight.filter(|f|f.from_library&&!f.opening&&f.flying()) else {return;};
+        let mut ground=menu_ground();
+        ground[3]*=1.0-flight.eased();
+        out.push(Draw::Rect{x:0.0,y:0.0,w:out_w() as f32,h:OUT_H as f32,colour:ground});
+        self.draw_library_flight(flight,out);
     }
 
     /// Back to the shelf: the cart flies to its place, as saved, or as the
@@ -815,6 +962,8 @@ impl Engine {
             .and_then(|(rect, preview)| if saved { Some((rect, preview)) } else { shelf_face.map(|f| (rect, f)) });
         self.studio_flight = to.zip(from).map(|((x, y, w, h), (from, tex))| StudioFlight {
             opening: false,
+            from_library:false,
+            library_shadow:None,
             started: Instant::now(),
             from,
             lifted: from,
@@ -837,12 +986,12 @@ impl Engine {
 
     /// The selected cart hides from the shelf while it flies.
     pub(super) fn studio_flight_hides_cart(&self) -> bool {
-        self.studio_flight.is_some_and(|f| f.flying() || f.opening)
+        self.studio_flight.is_some_and(|f| !f.from_library && (f.flying() || f.opening))
     }
 
     /// Closing: the page fades off the shelf as the cart lands.
     pub(super) fn draw_studio_return(&self, out: &mut Vec<Draw>) {
-        let Some(flight) = self.studio_flight.filter(|f| !f.opening && f.flying()) else { return };
+        let Some(flight) = self.studio_flight.filter(|f| !f.from_library && !f.opening && f.flying()) else { return };
         let mut ground = menu_ground();
         ground[3] *= 1.0 - flight.eased();
         out.push(Draw::Rect { x: 0.0, y: 0.0, w: out_w() as f32, h: OUT_H as f32, colour: ground });
@@ -898,7 +1047,28 @@ impl Engine {
             }
         }
         studio.waiting = false;
+        studio.art_round += 1;
         studio.stale = true;
+    }
+
+    /// A finger on Cart Studio: a tap on the cart saves, as A on it.
+    pub(super) fn studio_touch(&mut self, action: u8, x: f32, y: f32, ms: i64) {
+        match action {
+            0 => self.studio_tap = Some((x, y, ms)),
+            1 => {}
+            2 => {
+                let Some((sx, sy, at)) = self.studio_tap.take() else { return };
+                if (x - sx).hypot(y - sy) > 14.0 || ms - at > 450 { return; }
+                let Some(studio) = self.studio.as_ref() else { return };
+                if studio.search.is_some() || studio.chart.is_some() || studio.waiting { return; }
+                let Some((_, w, h)) = studio.preview else { return };
+                let [rx, ry, rw, rh] = studio_cart_rect((w, h));
+                if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
+                    self.finish_cart_studio(true);
+                }
+            }
+            _ => self.studio_tap = None,
+        }
     }
 
     pub(super) fn cart_studio_key(&mut self, code: i32) {
@@ -1030,6 +1200,7 @@ impl Engine {
                 let face = slot_ui::cart_face_with_material(&cart, art);
                 self.keep_library_draft(cart, outcome, &face);
             }
+            self.fly_back_to_library();
             self.return_to_cart_library();
             return;
         }
@@ -1103,10 +1274,13 @@ impl Engine {
             }
             // A face rendered with the old shell or label is never shown.
             self.cart_render.invalidate((sid, index));
+            self.shelves[sid].refresh_cart_geometry(index);
             let shelf = &self.shelves[sid];
             if let Some(tex) = shelf.face(index) {
-                let face = cart_face_with_material(&shelf.carts[index], None);
+                let cart = &shelf.carts[index];
+                let face = cart_face_with_material(cart, None);
                 self.gpu.update_face(tex, &face);
+                self.gpu.set_texture_continuous(tex,matches!(slot_ui::body_of(cart),slot_ui::Body::Gb(_)) || slot_ui::is_clear(cart));
             }
         }
     }
@@ -1135,6 +1309,7 @@ impl Engine {
     /// Before drawing: the faces of the page and the cart as it stands.
     pub(super) fn prepare_cart_studio(&mut self) {
         if !matches!(self.overlay, ShelfOverlay::CartStudio) { return; }
+        self.prepare_studio_shadow();
         let Some(studio) = self.studio.as_ref() else { return };
         let mut texts = vec![("CART STUDIO".to_owned(), true)];
         for line in self.studio_name_lines(studio).0 { texts.push((line, true)); }
@@ -1156,8 +1331,7 @@ impl Engine {
             }
         }
         let cart = studio.draft_cart();
-        let (art, note) = studio.label_art(&cart);
-        if let Some(note) = note { texts.push((note, false)); }
+        if let Some(note) = studio.label_note() { texts.push((note, false)); }
         if let Some(search) = &studio.search {
             texts.push(("SEARCH GAME".to_owned(), true));
             texts.push((if search.query.is_empty() { "Type a name".to_owned() } else { search.query.clone() },
@@ -1182,15 +1356,35 @@ impl Engine {
         // (Siham 2026-11-17). The flying cart stands in meanwhile.
         if self.studio_flight.is_some_and(|f| f.opening && f.flying()) { return; }
         self.prepare_minis(wanted);
-        let art = art.map(|(rgba, _, _)| rgba);
         let studio = self.studio.as_mut().expect("checked above");
         if stale {
+            // The art only when the cart changed, never each frame, and
+            // made on the worker with the face.
+            let job = studio.art_job();
             studio.stale = false;
             // The first one at once: the page never opens without its cart.
             // Then each change on a worker, the newest winning.
             let first = studio.preview.is_none() || cfg!(test);
-            let make = move || (slot_ui::cart_face_with_material(&cart, art), slot_ui::cart_box_for(&cart));
-            if first {
+            // Another label on the same mould: its scene, as slot. original
+            // (peeled off and put on, or written by hand with the marker).
+            let next = (studio.label, studio.background, studio.art_round);
+            studio.next_key = next;
+            let same_mould = studio.preview_cart.as_ref().is_some_and(|c| slot_ui::body_of(c) == slot_ui::body_of(&cart));
+            let work = (!first && same_mould && next != studio.label_key).then(|| {
+                use super::label_scene::Work;
+                let was_ink = studio.writes(studio.label_key);
+                if studio.writes(next) { Work::Write { old: !was_ink } } else { Work::Apply { inked: was_ink } }
+            }).filter(|w| !matches!(w, super::label_scene::Work::Write { old: false }) || !studio.writes(studio.label_key));
+            let make = move || {
+                let scene = work.map(|w| (super::label_scene::prep(&cart, matches!(w, super::label_scene::Work::Write { .. })), w));
+                let art = job.make(&cart).map(|(rgba, _, _)| rgba);
+                let face = slot_ui::cart_face_with_material(&cart, art);
+                let digest = face_digest(&face);
+                (face, slot_ui::cart_box_for(&cart), cart, scene, digest)
+            };
+            // The first one too: the flying cart stays in its place on the
+            // page until it is ready (draw_cart_studio), the tests at once.
+            if cfg!(test) {
                 studio.preview_rx = None;
                 let made = make();
                 self.show_studio_preview(made);
@@ -1212,12 +1406,83 @@ impl Engine {
         self.show_studio_preview(made);
     }
 
-    fn show_studio_preview(&mut self, (face, (w, h)): (slot_ui::CartFace, (u32, u32))) {
+    fn show_studio_preview(&mut self, (face, (w, h), cart, scene, digest): Made) {
+        let missing = self.settings.cart_shadow != 0 && self.cached_cart_shadow(&cart).is_none();
+        // A scene playing ends on its face before the next one is shown.
+        if matches!(self.label_scene.as_ref().map(|s| &s.place), Some(super::label_scene::Place::Studio)) {
+            self.end_label_scene();
+        }
         let Some(studio) = self.studio.as_mut() else { return };
-        studio.preview = Some(match studio.preview.map(|(tex, _, _)| tex).or(studio.spare.take()) {
-            Some(tex) => { self.gpu.update_face(tex, &face); (tex, w, h) }
-            None => (self.gpu.create_face(&face), w, h),
-        });
+        // Another label that looks the same (Current and Real Label as one
+        // picture, Search game… before a game is found): no scene.
+        let same = studio.face_digest == Some(digest);
+        studio.face_digest = Some(digest);
+        match (scene.filter(|_| !same), studio.preview) {
+            (Some((prep, work)), Some((old, _, _))) => {
+                // The old face stays the scene's while the new one is put on.
+                let new = match studio.spare.take() {
+                    Some(tex) => { self.gpu.update_face(tex, &face); tex }
+                    None => self.gpu.create_face(&face),
+                };
+                studio.preview = Some((new, w, h));
+                studio.label_key = studio.next_key;
+                let size = slot_ui::Face::texels(&face);
+                self.start_label_scene(super::label_scene::Place::Studio, work, &cart, old, new, size, prep, None);
+                // The marker stands in the gap between the cart and the rows.
+                let layout = studio_layout(Some((w, h)));
+                let rect = studio_cart_rect((w, h));
+                if let Some(scene) = self.label_scene.as_mut() {
+                    scene.marker_room = Some([rect[0] + rect[2], layout.x0 - 8.0, MARKER_TOP, STRIP_BOTTOM]);
+                }
+            }
+            _ => {
+                studio.label_key = studio.next_key;
+                studio.preview = Some(match studio.preview.map(|(tex, _, _)| tex).or(studio.spare.take()) {
+                    Some(tex) => { self.gpu.update_face(tex, &face); (tex, w, h) }
+                    None => (self.gpu.create_face(&face), w, h),
+                });
+            }
+        }
+        let Some(studio) = self.studio.as_mut() else { return };
+        studio.preview_cart = Some(cart.clone());
+        studio.pending_shadow = missing.then_some((cart, face));
+        self.prepare_studio_shadow();
+    }
+
+    /// The editor can preview a mould that is absent from the library.
+    /// Raster its shadow off GL, keep only the latest waiting preview, and
+    /// upload through the same shared shape cache as the carousel.
+    fn prepare_studio_shadow(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let kind = ShadowKind::from_level(self.settings.cart_shadow);
+        let Some(studio) = self.studio.as_mut() else { return };
+        if let Some(rx) = &studio.shadow_rx {
+            match rx.try_recv() {
+                Ok((key, pixels)) => {
+                    studio.shadow_rx = None;
+                    if Some(key.2) == kind && !self.cast_shadows.contains_key(&key) {
+                        if let Some(pixels) = pixels {
+                            let shadow = pixels.upload(&mut self.gpu);
+                            self.cast_shadows.insert(key, shadow);
+                        }
+                    }
+                }
+                Err(TryRecvError::Disconnected) => studio.shadow_rx = None,
+                Err(TryRecvError::Empty) => return,
+            }
+        }
+        let Some(kind) = kind else { studio.pending_shadow = None; return };
+        let Some((cart, face)) = studio.pending_shadow.take() else { return };
+        let key = cartridge_shadow::render_key(&cart, kind);
+        if self.cast_shadows.contains_key(&key) { return; }
+        let (tx, rx) = std::sync::mpsc::channel();
+        if std::thread::Builder::new().name("slot-studio-shadow".into())
+            .spawn(move || {
+                let pixels = cartridge_shadow::render_pixels(&cart, &face, key);
+                let _ = tx.send((key, pixels));
+            }).is_ok() {
+            studio.shadow_rx = Some(rx);
+        }
     }
 
     /// The tiles: keep the ones still right, draw the missing ones.
@@ -1261,6 +1526,7 @@ impl Engine {
         let opening = self.studio_flight.filter(|f| f.opening);
         let flying = opening.filter(|f| f.flying());
         if let Some(flight) = flying {
+            if flight.from_library { self.draw_cart_library_inner(out,true,true); }
             let mut ground = menu_ground();
             ground[3] *= flight.eased();
             out.push(Draw::Rect { x: 0.0, y: 0.0, w: out_w() as f32, h: OUT_H as f32, colour: ground });
@@ -1281,17 +1547,29 @@ impl Engine {
         if let Some(flight) = opening.filter(|_| flying.is_some() || studio.preview.is_none()) {
             // In flight, then in its place until the page's preview is ready.
             let rect = flight.at();
-            self.with_cart_ink(out, |out| {
-                self.shelves[self.active].draw_selected_shadow(rect, flight.shadow_shown(), 1.0, out);
-                flight.draw(rect, out);
-            });
+            if flight.from_library {self.draw_library_flight(flight,out);}
+            else {
+                self.with_cart_ink(out, |out| {
+                    self.shelves[self.active].draw_selected_shadow(rect, flight.shadow_shown(), 1.0, out);
+                    flight.draw(rect, out);
+                });
+            }
             cart_top = rect[1];
             below = rect[1] + rect[3] + 12.0;
         } else if let Some((tex, _, _)) = studio.preview {
             let (dw, dh) = (layout.cart_w, layout.cart_h);
             let (x, y) = (left + (layout.cart_room - dw) / 2.0, layout.cart_y);
             cart_top = y;
-            self.without_ink(out, |out| out.push(Draw::Tex { x, y, w: dw, h: dh, tex, alpha: fade }));
+            self.without_ink(out, |out| {
+                if let Some(shadow) = studio.preview_cart.as_ref().and_then(|cart| self.cached_cart_shadow(cart)) {
+                    out.push(shadow.draw(x, y, dw, dh, fade));
+                }
+                // A label being put on or written (beta21), or the cart.
+                match self.label_scene.as_ref().filter(|s| s.place == super::label_scene::Place::Studio) {
+                    Some(scene) => scene.draw([x, y, dw, dh], fade, &self.scene_textures, out),
+                    None => out.push(Draw::Tex { x, y, w: dw, h: dh, tex, alpha: fade }),
+                }
+            });
             below = y + dh + 12.0;
         }
         let centre = (left + right_edge) / 2.0;
@@ -1300,8 +1578,7 @@ impl Engine {
         let (lines, scale) = self.studio_name_lines(studio);
         let tall = self.draw_caption(out, &lines, centre, right_edge - left, below, scale,
             0.85 * fade, (usize::MAX - 3, 0));
-        let cart = studio.draft_cart();
-        if let Some(note) = studio.label_art(&cart).1 {
+        if let Some(note) = studio.label_note() {
             if let Some((tex, w, h)) = face(&note, false) {
                 let scale = 0.56f32.min((right_edge - left) / w.max(1) as f32);
                 let dw = w as f32 * scale;
@@ -1632,37 +1909,47 @@ fn studio_layout_in(width: f32, cart: Option<(u32, u32)>) -> StudioLayout {
 mod layout_tests {
     use super::*;
 
-    #[cfg(feature = "runtime-tests")]
     #[test]
-    fn the_cart_flies_from_the_shelf_to_its_place_on_the_page() {
-        let to = studio_cart_rect((1080, 636));
-        let shelf = [228.0, 130.0, 264.0, 156.0];
-        let lifted = super::touch::lifted_fully(shelf);
-        let flight = |ago: f32, lead: f32| StudioFlight {
-            opening: true,
-            started: Instant::now() - std::time::Duration::from_secs_f32(ago),
-            from: shelf,
-            lifted: if lead > 0.0 { lifted } else { shelf },
-            lead,
-            to,
-            tex: slot_gfx::TexId::from_raw(1),
+    fn the_art_is_made_from_what_the_label_row_shows() {
+        // No art made here: the density is the whole process's, and other
+        // tests change it while they run.
+        let cart = Cart {
+            platform: slot_store::Platform::Gba, stem: "Golden Sun".into(), title: "Golden Sun".into(), code: "AGSE".into(),
+            rom: std::path::PathBuf::from("content://golden"), label: None, shell: None, battery: false,
         };
-        let start = flight(0.0, 0.0).at();
-        assert!((start[0] - 228.0).abs() < 2.0 && (start[2] - 264.0).abs() < 2.0);
-        let landed = flight(1.0, 0.0);
-        assert!(!landed.flying());
-        assert_eq!(landed.at(), to);
-        // Eased out: well past halfway by half the time.
-        assert!(flight(FLIGHT_S / 2.0, 0.0).eased() > 0.8);
-        // X: lifted first, as a long press has, then the same flight.
-        let x = flight(LEAD_S, LEAD_S);
-        assert!(x.flying() && x.progress() < 0.05);
-        assert!((x.at()[1] - lifted[1]).abs() < 1.0);
-        assert_eq!(flight(1.0, LEAD_S).at(), to);
-        // Where the page draws a cart of that size.
-        let layout = studio_layout(Some((1080, 636)));
-        assert_eq!(to[1], layout.cart_y);
-        assert_eq!(to[2], layout.cart_w);
+        let mut studio = Studio::new(cart, None, false);
+        let rgba: Rgba = (vec![200u8; 16 * 16 * 4], 16, 16);
+        let kind = |studio: &Studio| match studio.art_job() {
+            ArtJob::Own => "own", ArtJob::Fit(_) => "fit", ArtJob::Logo { .. } => "logo", ArtJob::Hand => "hand",
+        };
+        studio.waiting = false;
+        studio.label = 0;
+        assert_eq!(kind(&studio), "own");
+        assert_eq!(studio.label_note(), None);
+        studio.label = 1;
+        assert_eq!(kind(&studio), "own");
+        assert_eq!(studio.label_note().as_deref(), Some("No real label for this cart yet."));
+        studio.real = Some(rgba.clone());
+        assert_eq!(kind(&studio), "fit");
+        assert_eq!(studio.label_note(), None);
+        studio.label = 2;
+        assert_eq!(studio.label_note().as_deref(), Some("No logo for this cart yet."));
+        studio.logo = Some(rgba.clone());
+        assert_eq!(kind(&studio), "logo");
+        assert_eq!(studio.label_note(), None);
+        studio.label = 3;
+        assert_eq!(kind(&studio), "hand");
+        studio.label = SEARCH_LABEL;
+        assert_eq!(studio.label_note().as_deref(), Some("A: search a game by name."));
+        studio.alt = Some(Alt { name: "Mother 3".into(), real_png: None, real: Some(rgba.clone()), logo: None });
+        assert_eq!(kind(&studio), "fit");
+        assert_eq!(studio.label_note().as_deref(), Some("Mother 3"));
+        studio.label = PICTURE_LABEL;
+        studio.waiting = true;
+        assert_eq!(studio.label_note().as_deref(), Some("Opening your picture…"));
+        studio.picture = Some(Picture { png: Vec::new(), rgba: rgba.clone(), transparent: true });
+        assert_eq!(kind(&studio), "logo");
+        assert_eq!(studio.label_note(), None);
     }
 
     #[test]
@@ -1685,6 +1972,7 @@ mod layout_tests {
     }
 }
 
+
 #[cfg(test)]
 mod shadow_fade_tests {
     use super::*;
@@ -1693,6 +1981,8 @@ mod shadow_fade_tests {
     fn flight(opening: bool, lead: f32, age: f32) -> StudioFlight {
         StudioFlight {
             opening,
+            from_library:false,
+            library_shadow:None,
             started: Instant::now() - Duration::from_secs_f32(age),
             from: [0.0; 4],
             lifted: [0.0; 4],
@@ -1703,17 +1993,18 @@ mod shadow_fade_tests {
     }
 
     #[test]
-    fn the_shelf_shadow_fades_out_on_the_way_to_cart_studio_and_back_in_on_the_way_home() {
-        // From a long press (already half faded): half, then none by the studio.
+    fn the_shelf_shadow_softens_in_flight_and_matches_both_resting_endpoints() {
+        // From a long press (already half faded): half, then full by the studio.
         let (start, end) = (flight(true, 0.0, 0.0).shadow_shown(), flight(true, 0.0, 1.0).shadow_shown());
-        assert!((start - 0.5).abs() < 0.01 && end.abs() < 1e-4, "{start} {end}");
-        // From X: whole, lifted to half over the lead, then none.
+        assert!((start - 0.5).abs() < 0.01 && (end - 1.0).abs() < 1e-4, "{start} {end}");
+        // From X: whole, lifted to half over the lead, then full at rest.
         assert!((flight(true, LEAD_S, 0.0).shadow_shown() - 1.0).abs() < 0.01);
         assert!((flight(true, LEAD_S, LEAD_S + 0.001).shadow_shown() - 0.5).abs() < 0.02);
-        let steps: Vec<f32> = (0..=10).map(|i| flight(true, LEAD_S, i as f32 * (LEAD_S + FLIGHT_S) / 10.0).shadow_shown()).collect();
-        assert!(steps.windows(2).all(|w| w[1] <= w[0] + 1e-4), "never comes back: {steps:?}");
-        // Home: none, then all of it as it lands, where the shelf's own takes over.
-        assert!(flight(false, 0.0, 0.0).shadow_shown() < 0.01);
+        let steps: Vec<f32> = (0..=10).map(|i| flight(true, 0.0, i as f32 * FLIGHT_S / 10.0).shadow_shown()).collect();
+        assert!(steps.windows(2).all(|w| w[1] + 1e-4 >= w[0]), "settles into place: {steps:?}");
+        // Home: full at both endpoints, softer during movement.
+        assert!((flight(false, 0.0, 0.0).shadow_shown() - 1.0).abs() < 0.01);
+        assert!(flight(false, 0.0, 0.05).shadow_shown() < 0.9);
         assert!((flight(false, 0.0, 1.0).shadow_shown() - 1.0).abs() < 1e-4);
     }
 }

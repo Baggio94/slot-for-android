@@ -130,6 +130,7 @@ struct Status {
     pending: AtomicBool,
     // Shared only by the evaluator and HTTP workers, never gameplay/UI.
     presence: Mutex<Option<(u64, String)>>,
+    indicators: Mutex<Option<IndicatorSnapshot>>,
 }
 
 impl Status {
@@ -175,6 +176,10 @@ impl Status {
 pub enum NoticeKind {
     Status,
     Earned,
+    /// Every achievement of the game now unlocked (RetroArch's completion
+    /// placard), shown with the game's icon (3.2.3-beta16).
+    Completed,
+    Synced { id: u32, deferred: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -185,6 +190,7 @@ pub struct Notice {
     pub title: String,
     pub detail: String,
     pub kind: NoticeKind,
+    pub award_id: Option<u32>,
 }
 
 impl Notice {
@@ -197,8 +203,23 @@ impl Notice {
             title: title.into(),
             detail: String::new(),
             kind: NoticeKind::Status,
+            award_id: None,
         }
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct IndicatorSnapshot {
+    pub generation: u64,
+    pub challenges: Vec<IndicatorBadge>,
+    pub progress: Option<IndicatorBadge>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct IndicatorBadge {
+    pub id: u32,
+    pub badge: Option<PathBuf>,
+    pub text: String,
 }
 
 enum Control {
@@ -392,10 +413,17 @@ impl Service {
         Box::new(core::Tracked::new(core, self, console))
     }
 
+    pub fn take_indicators(&self) -> Option<IndicatorSnapshot> {
+        let snapshot = self.status.indicators.try_lock().ok()?.take()?;
+        if snapshot.generation == self.current.load(Ordering::Acquire) {
+            Some(snapshot)
+        } else { Some(IndicatorSnapshot::default()) }
+    }
+
     pub fn take_notice(&self) -> Option<Notice> {
         while let Ok(notice) = self.notices.try_recv() {
             // Earned notices survive an eject; stale loading notices do not.
-            if notice.kind == NoticeKind::Earned
+            if matches!(notice.kind, NoticeKind::Earned | NoticeKind::Completed)
                 || notice.generation == 0
                 || notice.generation == self.current.load(Ordering::Acquire)
             {
@@ -414,6 +442,11 @@ struct Playing {
     achievements: BTreeMap<u32, storage::Achievement>,
     previous: Option<(u64, u64)>,
     warned_gap: bool,
+    /// The achievements still to unlock, and the game's title, icon and
+    /// count for its completion card; None when it cannot be completed
+    /// here (some unsupported) or already was.
+    left: std::collections::BTreeSet<u32>,
+    completion: Option<(String, Option<PathBuf>, usize)>,
 }
 
 fn run(
@@ -501,6 +534,9 @@ fn run(
     let mut unsaved = BTreeMap::new();
     let mut retried = Instant::now();
     let mut presence_updated = Instant::now();
+    let mut indicator_updated = Instant::now();
+    let indicator_dir = store.lock().unwrap().dir.clone();
+    let mut last_indicators = IndicatorSnapshot::default();
     loop {
         if retried.elapsed() >= Duration::from_secs(1) {
             retry_unsaved(&mut unsaved, &store, &notices);
@@ -645,6 +681,9 @@ fn run(
                 }
             }
             drop(store);
+            let left: std::collections::BTreeSet<u32> = achievements.keys().copied().collect();
+            let completion = (prepared.game.id != 0 && unsupported == 0 && total > 0 && !left.is_empty())
+                .then(|| (prepared.game.title.clone(), game_icon.clone(), total));
             log(&format!("tracking {} achievements ({unsupported} unsupported) after {} ms",
                 achievements.len(), activating.elapsed().as_millis()));
             let title = if prepared.game.id == 0 {
@@ -665,6 +704,7 @@ fn run(
                 title,
                 detail,
                 kind: NoticeKind::Status,
+                award_id: None,
             });
             playing = Some(Playing {
                 generation,
@@ -674,6 +714,8 @@ fn run(
                 achievements,
                 previous: None,
                 warned_gap: false,
+                left,
+                completion,
             });
             // Activating a large set takes over a second on the device
             // (Pokémon Emerald: 197 achievements). Frames queued meanwhile
@@ -683,6 +725,25 @@ fn run(
             for frame in frames.try_iter() {
                 let _ = frame.recycle.try_send(frame.ram);
             }
+        }
+        // At most ten UI snapshots per second. A single latest value replaces
+        // earlier progress, leaving the durable award queue entirely separate.
+        if indicator_updated.elapsed() >= Duration::from_millis(100) {
+            let next = playing.as_ref().map_or_else(IndicatorSnapshot::default, |game| {
+                let badge = |id, text: &str| game.achievements.get(&id).map(|a| IndicatorBadge {
+                    id, badge: badges::path(&indicator_dir, &a.badge), text: text.to_owned(),
+                });
+                IndicatorSnapshot {
+                    generation: game.generation,
+                    challenges: game.runtime.challenges().filter_map(|id| badge(id, "")).collect(),
+                    progress: game.runtime.measured().and_then(|(id, value)| badge(id, value)),
+                }
+            });
+            if next != last_indicators {
+                *status.indicators.lock().unwrap() = Some(next.clone());
+                last_indicators = next;
+            }
+            indicator_updated = Instant::now();
         }
         // F10: frames and controls now wake this worker immediately with
         // a bounded, nonblocking notification. On silence (paused, ejected,
@@ -732,6 +793,7 @@ fn evaluate(
         }
         game.previous = Some((frame.sequence, frame.timeline));
         if frame.valid[0] == 0 || (frame.console == 5 && frame.valid[1] == 0) {
+            game.runtime.clear_indicators();
             if !game.warned_gap {
                 let _ = notices.send(Notice::status(
                     game.generation,
@@ -751,6 +813,7 @@ fn evaluate(
                 game.runtime.frame(&frame.ram, &frame.valid, frame.console).to_vec()
             } else {
                 // ROM with an incompatible RA console ID: no false awards.
+                game.runtime.clear_indicators();
                 Vec::new()
             };
             for id in earned {
@@ -767,11 +830,26 @@ fn evaluate(
                         title: format!("{} (+{})", achievement.title, achievement.points),
                         detail: achievement.description.clone(),
                         kind: NoticeKind::Earned,
+                        award_id: Some(id),
                     };
                     match store.lock().unwrap().record(unlock.clone()) {
                         Ok(true) => {
                             log(&format!("unlock {id} earned"));
                             let _ = notices.send(notice);
+                            game.left.remove(&id);
+                            if game.left.is_empty() {
+                                if let Some((title, icon, total)) = game.completion.take() {
+                                    log("game completed");
+                                    let _ = notices.send(Notice {
+                                        badge: icon,
+                                        generation: game.generation,
+                                        title,
+                                        detail: format!("All {total} achievements unlocked"),
+                                        kind: NoticeKind::Completed,
+                                        award_id: None,
+                                    });
+                                }
+                            }
                         }
                         Ok(false) => {}
                         Err(error) => {

@@ -31,7 +31,7 @@ impl DiskCache {
     pub fn key(&self, cart: &Cart) -> String {
         // Rust Cart debug covers URI, platform, name, code, label and shell.
         // The revision invalidates old faces when rendering algorithms change.
-        let mut input = format!("KONKR-cart-r102-v8-hd3:{cart:?}").into_bytes();
+        let mut input = format!("KONKR-cart-r102-v9-edge:{cart:?}").into_bytes();
         input.extend_from_slice(&self.theme);
         // The 3.0 systems' carts are drawn anew once their materials change
         // (3.0.0-materials2); the other systems keep their faces.

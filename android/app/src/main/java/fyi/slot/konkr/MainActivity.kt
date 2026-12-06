@@ -136,10 +136,13 @@ class MainActivity : Activity() {
     external fun nativeEglPresentationReport(): String
     external fun nativeKey(code: Int, pressed: Boolean)
     external fun nativeTouch(action: Int, x: Float, y: Float, timeMs: Long)
+    external fun nativeTwoFingers(gesture: Int)
+    external fun nativeAdoptManualStates()
     external fun nativeUpdateProgress(percent: Int)
     external fun nativeSetSlotFolder(place: Int)
     /** Library's slot. folder row while the first copy runs: 0-100, -1 done. */
     external fun nativeSetSlotFolderCopy(percent: Int)
+    external fun nativeLooksArrived()
     external fun nativeSetTaskPill(spec: String)
     external fun nativeSetHasTouchscreen(has: Boolean)
     /** Wi-Fi and Bluetooth's width on the status line, in canvas pixels. */
@@ -148,7 +151,16 @@ class MainActivity : Activity() {
     external fun nativeFrameWatchFlush()
     external fun nativeJournal(): String
     external fun nativeReloadAll()
+    /** Only labels, favourites, recents or collections came from the slot.
+     *  folder: the shelves take them in place, no rebuild (beta19). */
+    external fun nativeRefreshShelf(labels: Boolean)
     external fun nativeSetRommSync(state: Int)
+    external fun nativeSetRaPage(json: String)
+    /** The RetroAchievements popup, drawn by slot. in the frame (beta16). */
+    external fun nativeRaPopup(json: String)
+    external fun nativeRaPopupAck(id: Long)
+    external fun nativeRaPopupDismissLaunch()
+    external fun nativeSetRaIndicatorPrefs(progress: Boolean, challenges: Boolean)
     external fun nativeSetRommStates(state: Int)
     external fun nativeSetRomsMissing(missing: Boolean)
     external fun nativeExternalClose()
@@ -166,6 +178,92 @@ class MainActivity : Activity() {
     external fun nativeSetScanProgress(done: Int, total: Int)
     external fun nativeSetLibrary(json: String): Int
     external fun nativeTouchLibrary(): Boolean
+    private external fun nativeOrganizerTarget(): String?
+    private external fun nativeOrganizerRequest(request: String): String?
+
+    private fun openLibraryOrganizer() {
+        val target = runCatching { JSONObject(nativeOrganizerTarget() ?: "{}") }.getOrDefault(JSONObject())
+        if (isDestroyed || isFinishing || nativeIsPlaying()) { nativeExternalReturn(); return }
+        try {
+            when (target.optString("page")) {
+                "native_add" -> {
+                    applyNativeCollection(JSONObject().put("action","membership")
+                        .put("id",target.getString("id")).put("keys",target.getJSONArray("keys")),
+                        "Added to " + target.getString("name"))
+                    return
+                }
+                "native_new" -> { nameNativeCollection(target.getJSONArray("keys")); return }
+                // Collections & Visibility (native, beta15): only the name needs Android's keyboard.
+                "native_rename" -> { nameNativeCollection(JSONArray(), target.getString("id"), target.optString("name")); return }
+                "native_edit" -> { applyNativeCollection(target.getJSONObject("command"),target.getString("notice")); return }
+            }
+            LibraryOrganizerDialog(this, target, { nativeOrganizerRequest(it) }) { changed, shared ->
+                if (!isDestroyed) {
+                    nativeExternalReturn()
+                    if (changed) {
+                        nativeTouchLibrary()
+                        wakeCarouselRender()
+                    }
+                    if (shared) slotFolder.sync(pull = false)
+                }
+            }.show()
+        } catch (error: Exception) {
+            nativeExternalReturn()
+            SlotLog.w(TAG, "Cannot open library organizer", error)
+            SlotToast.makeText(this, "Couldn't open Collections.", Toast.LENGTH_SHORT).show()
+        }
+    }
+    // The native picker owns gamepad navigation and artwork. Only the name
+    // entry needs Android's keyboard; all writes use the existing JNI organizer.
+    private fun applyNativeCollection(command: JSONObject, message: String) {
+        Thread({
+            val result = runCatching { JSONObject(nativeOrganizerRequest(command.toString()) ?: "{}") }
+                .getOrElse { JSONObject().put("error","Collection unavailable") }
+            runOnUiThread {
+                if (!isDestroyed) {
+                    nativeExternalReturn()
+                    if (result.optBoolean("changed")) nativeTouchLibrary()
+                    wakeCarouselRender()
+                    if (result.optBoolean("sharedChanged")) slotFolder.sync(pull = false)
+                    val notice = if (result.has("data") && !result.has("error")) message
+                        else result.optString("error","Couldn't save collection.")
+                    nativeQueueCollectionToast(notice)
+                    wakeCarouselFor(8500L)
+                }
+            }
+        }, "slot-collection-edit").start()
+    }
+
+    private fun nameNativeCollection(keys: JSONArray, renameId: String? = null, oldName: String = "") {
+        var submitted=false
+        val prompt=SlotModalDialog(this,if (renameId == null) "NEW COLLECTION" else "RENAME COLLECTION","") {
+            if (!submitted && !isDestroyed) {nativeExternalReturn();wakeCarouselRender()}
+        }
+        val input=prompt.addInput("NAME","Collection name").apply {
+            isSingleLine=true
+            filters=arrayOf(android.text.InputFilter.LengthFilter(32))
+            if (oldName.isNotEmpty()) { setText(oldName); selectAll() }
+        }
+        val save={
+            val name=input.text.toString().trim()
+            if(name.isEmpty()) prompt.setError("Enter a collection name")
+            else if (!submitted) {
+                submitted=true
+                prompt.dismiss()
+                if (renameId != null) applyNativeCollection(JSONObject().put("action","rename")
+                    .put("id",renameId).put("name",name),"Renamed $name")
+                else applyNativeCollection(JSONObject().put("action","create")
+                    .put("id",java.util.UUID.randomUUID().toString()).put("name",name).put("keys",keys),
+                    if (keys.length() == 0) "$name created" else "Added to $name")
+            }
+        }
+        // Confirmed on the keyboard: saved, as with SAVE (Siham, 2026-12-04).
+        SlotUi.onKeyboardDone(input) { save() }
+        prompt.addButton("SAVE") { save() }
+        prompt.setLegend("B" to "Back","A" to "Select")
+        prompt.show()
+    }
+
     external fun nativeConfigure(dataDir: String, libraryDir: String,
         isRetroidPocketClassic: Boolean)
     external fun nativePollLaunchUri(): String?
@@ -179,6 +277,7 @@ class MainActivity : Activity() {
     external fun nativeMenuDarkInk(): Int
     external fun nativeIsPlaying(): Boolean
     external fun nativeGameUnpaused(): Boolean
+    external fun nativeRetroidHome()
     external fun nativeSlotButtonReleased(held: Boolean)
     external fun nativeLidCover(closed: Boolean)
     /** The lid, with no cover animation (opened straight out of sleep). */
@@ -196,16 +295,27 @@ class MainActivity : Activity() {
     // RETROARCH pacing: panel refresh (mHz) and AudioTrack fill for rate control.
     external fun nativeSetDisplayRefresh(millihz: Int)
     external fun nativeSetAudioOutputDepth(queuedFrames: Int, capacityFrames: Int)
+
+    /** The whole low-latency track, as before 3.2.3 (adb testing switch). */
+    private fun legacyAudioBuffer(): Boolean =
+        getSharedPreferences("slot-audio", MODE_PRIVATE).getBoolean("legacy_buffer", false)
     external fun nativeAudioQueuedShorts(): Int
     external fun nativeSetMgbaLinkRecoveryEnabled(enabled: Boolean)
     external fun nativeDisplaySyncEnabled(): Boolean
     // Frame Pacing NATIVE: the game wants the swap-paced loop (RetroArch's own).
     external fun nativeRaSwapLoop(): Boolean
     external fun nativeAudioSpeedPermille(): Int
+    /** slot.'s own volume (#157), 0..100 %, from the Volume hotkeys. */
+    external fun nativeVolumePercent(): Int
     external fun nativeFastAudioSupported(supported: Boolean)
     external fun nativeReadAudioInto(samples: ShortArray): Int
     external fun nativePollMessage(): String?
+    private external fun nativeTryShelfToast(text: String, long: Boolean): Boolean
+    private external fun nativeQueueCollectionToast(text: String)
+    private external fun nativeQueueShelfToast(text: String, long: Boolean)
     external fun nativePollRaNotice(): String?
+    external fun nativePollRaIndicators(): String?
+    external fun nativeRaSurfaceVisible(): Boolean
     external fun nativeRaStatus(): String?
     external fun nativeRaNetworkAvailable()
     external fun nativeRaAccountConfigured()
@@ -254,6 +364,18 @@ class MainActivity : Activity() {
     external fun nativeLinkNetworkReady(ipv4: String)
     external fun nativeLinkNetworkError(reason: String)
     external fun nativeLinkNeedsMulticast(): Boolean
+    // Cart share (runtime/cart_share.rs): the Wi-Fi while a carousel waits
+    // for carts or a cart is sent, a cart's file, a game received, the
+    // save's choice at that game's first launch.
+    external fun nativeShareNeedsMulticast(): Boolean
+    external fun nativeShareNetworkReady(ipv4: String, name: String)
+    external fun nativeShareNetworkError(reason: String)
+    external fun nativeShareRomUri(): String?
+    external fun nativeShareRomReady(path: String)
+    external fun nativeShareImportInfo(): String?
+    external fun nativeShareImported(uri: String)
+    external fun nativeShareChoiceText(): String?
+    external fun nativeShareSaveChoice(choice: Int)
     external fun nativeLinkActive(): Boolean
     external fun nativeHomeNetplayActive(): Boolean
 
@@ -389,7 +511,10 @@ class MainActivity : Activity() {
         else if (manualArtworkRefresh.get() && autoLabelsRunning.get()) {
             tasks.add(TaskPill.Task(TaskPill.LABELS, "LABELS", -1f))
         }
-        TaskPill.spec(tasks, nativeIsPlaying())?.let { nativeSetTaskPill(it) }
+        TaskPill.spec(tasks, nativeIsPlaying())?.let {
+            nativeSetTaskPill(it)
+            if (!nativeIsPlaying()) wakeCarouselRender()
+        }
     }
 
     private fun rommLater(target: RetroArchStorage.Target, upload: Boolean, work: () -> String?) {
@@ -434,6 +559,7 @@ class MainActivity : Activity() {
     private val manualRefreshSerial = AtomicInteger(0)
     private val manualBiosFailed = AtomicBoolean(false)
     private val manualCatalogueFailed = AtomicBoolean(false)
+    private val manualScanPartial = AtomicBoolean(false)
     private val manualOfflineNotice = AtomicBoolean(false)
     private val autoLabelsNeedSync = AtomicBoolean(false)
     private val artworkCheckpointRunning = AtomicBoolean(false)
@@ -718,11 +844,16 @@ class MainActivity : Activity() {
     /** Install was pressed before Android let slot. install updates: the
      *  download starts once the player comes back with it allowed. */
     private var updateAfterPermission = false
+    private val pendingUpdateInstall = PendingUpdateInstall<File>()
 
     /** Asks Android's "install unknown apps" for slot. first, so the
      *  installer follows the download at once (Siham 2026-11-15). */
     private fun installUpdate() {
         if (nativeIsPlaying()) return
+        if (pendingUpdateInstall.hasPending) {
+            maybeOpenUpdateInstaller()
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !packageManager.canRequestPackageInstalls()) {
             try {
@@ -744,16 +875,36 @@ class MainActivity : Activity() {
             }
         }
         slotUpdater.downloadAndInstall { apk ->
-            if (!isDestroyed && resumed && !nativeIsPlaying()) {
-                try {
-                    slotUpdater.startInstaller(apk)
-                } catch (error: Exception) {
-                    SlotLog.w(TAG, "User-confirmed installer not available", error)
-                    SlotToast.makeText(this@MainActivity,
-                        "Allow slot. updates in Android settings.",
-                        Toast.LENGTH_LONG).show()
-                }
+            if (!isDestroyed && !isFinishing) {
+                pendingUpdateInstall.offer(apk)
+                maybeOpenUpdateInstaller()
             }
+        }
+    }
+
+    /** A verified download may finish during a short pause or focus loss.
+     * Never drop it, start an installer behind another Activity, or open
+     * it again automatically after the player cancels Android's installer. */
+    private fun maybeOpenUpdateInstaller() {
+        if (isDestroyed || isFinishing || !pendingUpdateInstall.hasPending) return
+        val apk = pendingUpdateInstall.take(resumed, hasWindowFocus(), nativeIsPlaying()) ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()) {
+            SlotToast.makeText(this, "Allow slot. to install updates, then retry Install Update.",
+                Toast.LENGTH_LONG).show()
+            return
+        }
+        try {
+            // Preserve About through onPause, including an installer cancel.
+            nativeExternalBegin()
+            returnFromSlotChild = true
+            slotUpdater.startInstaller(apk)
+        } catch (error: Exception) {
+            returnFromSlotChild = false
+            nativeExternalReturn()
+            SlotLog.w(TAG, "User-confirmed installer not available; APK retained for retry", error)
+            SlotToast.makeText(this, "Couldn't open Android installer. Retry Install Update.",
+                Toast.LENGTH_LONG).show()
         }
     }
     private val audioRunning = AtomicBoolean(false)
@@ -917,6 +1068,34 @@ class MainActivity : Activity() {
         wakeCarouselRender()
     }
 
+    /** Route only the foreground carousel's feedback to the native title
+     *  region. Dialogs, games and Android pages retain the fallback toast. */
+    internal fun tryShelfToast(text: String, long: Boolean, fallback: () -> Unit = {}): Boolean {
+        if (!resumed || isDestroyed || !::view.isInitialized ||
+            nativeIsPlaying() || android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) return false
+        if (hasWindowFocus() && nativeTryShelfToast(text, long)) {
+            wakeCarouselFor(if (long) 4300L else 2700L)
+            return true
+        }
+        // An Android window closing: slot. gets its focus back within a few
+        // frames; queue the message then, for slot. to show it in its own
+        // place (beta16.1). A window that stays open keeps Android's toast.
+        var tries = 0
+        val retry = object : Runnable {
+            override fun run() {
+                if (isDestroyed) return
+                if (resumed && !nativeIsPlaying() && hasWindowFocus()) {
+                    nativeQueueShelfToast(text, long)
+                    wakeCarouselFor(if (long) 4300L else 2700L)
+                } else if (++tries < 30 && resumed && !nativeIsPlaying()) {
+                    uiHandler.postDelayed(this, 50L)
+                } else fallback()
+            }
+        }
+        uiHandler.postDelayed(retry, 50L)
+        return true
+    }
+
     private fun wakeCarouselRender() {
         if (!::view.isInitialized || !resumed) return
         carouselAwakeUntil = maxOf(carouselAwakeUntil, SystemClock.uptimeMillis() + 500L)
@@ -1032,6 +1211,73 @@ class MainActivity : Activity() {
         }
         SlotLog.w(TAG, "Link Wi-Fi could not find a live interface with a matching IPv4 address")
         return null
+    }
+
+    private var shareMulticastLock: WifiManager.MulticastLock? = null
+
+    private fun releaseShareMulticast() {
+        val current = shareMulticastLock
+        shareMulticastLock = null
+        try { if (current?.isHeld == true) current.release() }
+        catch (error: RuntimeException) { SlotLog.w(TAG, "Share multicast release failed", error) }
+    }
+
+    /** This handheld as its player named it in Android (Settings > About),
+     *  for "From …" on the other one. */
+    private fun shareName(): String =
+        try { android.provider.Settings.Global.getString(contentResolver, android.provider.Settings.Global.DEVICE_NAME) }
+        catch (_: Exception) { null }?.takeIf { it.isNotBlank() } ?: Build.MODEL
+
+    /** Cart share: the Wi-Fi's address with the multicast lock held, as for
+     *  Multiplayer, kept while the native side says it needs it. */
+    private fun requestShareWifi() {
+        if (!resumed) { nativeShareNetworkError("Return to slot. to share a cart."); return }
+        val address = linkWifiAddress()
+        if (address == null) {
+            nativeShareNetworkError("Connect both handhelds to the same Wi-Fi.")
+            return
+        }
+        try {
+            if (shareMulticastLock?.isHeld != true) {
+                val manager = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+                val lock = manager.createMulticastLock("slot-konkr-cart-share")
+                lock.setReferenceCounted(false)
+                lock.acquire()
+                shareMulticastLock = lock
+            }
+            nativeShareNetworkReady(address, shareName())
+        } catch (error: Exception) {
+            releaseShareMulticast()
+            SlotLog.w(TAG, "Unable to acquire cart share discovery lock", error)
+            nativeShareNetworkError("Couldn't look for other handhelds on this Wi-Fi.")
+        }
+    }
+
+    /** A received cart's first launch with a save: which one it starts with. */
+    private fun showShareSaveChoice() {
+        val text = nativeShareChoiceText().orEmpty().split('\n')
+        val from = text.getOrNull(0).orEmpty().ifBlank { "another handheld" }.take(40)
+        val local = text.getOrNull(1) == "1"
+        val title = text.getOrNull(2).orEmpty().take(60)
+        var answered = false
+        fun reply(choice: Int) {
+            if (answered) return
+            answered = true
+            nativeShareSaveChoice(choice)
+        }
+        try {
+            val dialog = SlotModalDialog(this, "SHARED CART",
+                if (local) "$title came from $from with its save. Which save do you want to play?"
+                else "$title came from $from with its save.",
+                onDismiss = { reply(0) })
+            if (local) dialog.addButton("KEEP MY SAVE") { reply(1); dialog.dismiss() }
+            dialog.addButton("USE ${from.uppercase()}'S SAVE".take(40)) { reply(2); dialog.dismiss() }
+            dialog.addButton("START FRESH") { reply(3); dialog.dismiss() }
+            dialog.show()
+        } catch (error: Exception) {
+            SlotLog.w(TAG, "Cannot show the shared save choice", error)
+            reply(0)
+        }
     }
 
     private fun releaseLinkMulticast() {
@@ -1153,6 +1399,7 @@ class MainActivity : Activity() {
             nativeLinkNetworkError("Couldn't search for other consoles on this Wi-Fi.")
         }
     }
+    @Volatile private var raNetworkValidated = false
     private val raConnectivityCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             // Signals only that a network appeared. Rust still verifies RA HTTPS.
@@ -1166,6 +1413,11 @@ class MainActivity : Activity() {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
             if (!isDestroyed) {
                 val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                // onAvailable comes before the network works: the unlocks
+                // tried then failed and waited minutes. Send them again as
+                // soon as Android says it works (beta16.1).
+                if (validated && !raNetworkValidated) nativeRaNetworkAvailable()
+                raNetworkValidated = validated
                 if (validated) startRaSmartCache()
                 // Android repeats this callback (signal, link speed...): a
                 // label pass only when the network has just been validated,
@@ -1177,6 +1429,7 @@ class MainActivity : Activity() {
         }
         override fun onLost(network: Network) {
             labelsNetworkValidated = false
+            raNetworkValidated = false
             if (!isDestroyed) refreshRaConnectivityOnScreen()
         }
     }
@@ -1256,6 +1509,11 @@ class MainActivity : Activity() {
                 stopAudio()
             }
             keepScreenOn(playing && nativeGameUnpaused())
+            // Cancel auto-opening if the player starts a game while the
+            // completed download is waiting for a foreground handoff.
+            if (playing && pendingUpdateInstall.hasPending) {
+                pendingUpdateInstall.take(resumed, hasWindowFocus(), playing = true)
+            }
             pollLaunch()
             romm.poll()
             deleteRequestedGames()
@@ -1305,6 +1563,12 @@ class MainActivity : Activity() {
                     }
                 }
                 16 -> requestLinkWifi()
+                24 -> requestShareWifi()
+                25 -> showShareSaveChoice()
+                26 -> CartShare.copyRom(this@MainActivity, nativeShareRomUri().orEmpty())
+                27 -> CartShare.importGame(this@MainActivity, nativeShareImportInfo().orEmpty(),
+                    getSharedPreferences(PREFS, MODE_PRIVATE).getString(ROM_ROOT, null)?.let(Uri::parse)
+                        ?.takeIf { uri -> contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission } })
                 17 -> toggleShareGbaSaves()
                 70 -> slotFolder.choose()
                 71 -> {
@@ -1325,6 +1589,13 @@ class MainActivity : Activity() {
                 23 -> shareLinkCode()
                 40 -> saveScreenshot()
                 80 -> exportLogs()
+                91 -> openLibraryOrganizer()
+                // Menu > RetroAchievements is slot.'s page (beta15): what it shows,
+                // and its notice switches.
+                92 -> pushRaPage()
+                93 -> { RaIndicatorPrefs.toggle(this@MainActivity, "launch"); pushRaPage() }
+                94 -> { RaIndicatorPrefs.toggle(this@MainActivity, "progress"); pushRaPage() }
+                95 -> { RaIndicatorPrefs.toggle(this@MainActivity, "challenges"); pushRaPage() }
                 19 -> slotUpdater.check(true)
                 20 -> slotUpdater.openNotes()
                 21 -> installUpdate()
@@ -1339,6 +1610,9 @@ class MainActivity : Activity() {
             if (linkMulticastLock != null && !nativeLinkNeedsMulticast()) {
                 releaseLinkMulticast()
             }
+            if (shareMulticastLock != null && !nativeShareNeedsMulticast()) {
+                releaseShareMulticast()
+            }
             if (resumed) holdLinkLowLatency(nativeLinkActive())
             val nowPerf = android.os.SystemClock.uptimeMillis()
             if (resumed && slotFolderPullDeferred && nativeCanRefreshLibrary()) {
@@ -1351,6 +1625,7 @@ class MainActivity : Activity() {
                 nativeSetRommSync(RommSaves.state(this@MainActivity))
                 nativeSetRommStates(RommStates.state(this@MainActivity))
                 nativeSetSlotFolder(slotFolder.place())
+                pushRaPage()
                 nativeSetRomsMissing(romCardMissing())
                 slotFolder.cardCheck(resumed && nativeCanRefreshLibrary())
             }
@@ -1389,6 +1664,11 @@ class MainActivity : Activity() {
             // never a system Toast that Android may place at screen bottom.
             if (resumed) {
                 val gameActive = nativeIsPlaying()
+                val raVisible = nativeRaSurfaceVisible() && hasWindowFocus()
+                if (!gameActive && raWasPlaying) raAchievementOverlay.clearIndicators()
+                nativePollRaIndicators()?.let { raAchievementOverlay.indicators(it, gameActive) }
+                raAchievementOverlay.setGameplayVisible(gameActive && nativeGameUnpaused() && raVisible)
+                raAchievementOverlay.setSyncSurfaceVisible(raVisible)
                 // On a real game start, flush any cached early RA status.
                 // Only a PLAYING -> stopped edge means a game was ejected.
                 // Earlier Beta19 incorrectly treated loading as ejected.
@@ -1412,6 +1692,11 @@ class MainActivity : Activity() {
                     val raw = nativePollRaNotice() ?: return@repeat
                     try {
                         val notice = JSONObject(raw)
+                        if (notice.has("ack")) {
+                            raAchievementOverlay.acknowledge(notice.optLong("ack"),
+                                notice.optBoolean("deferred"))
+                            return@repeat
+                        }
                         val title = notice.optString("title", "").take(100)
                         val detail = notice.optString("detail", "").take(160)
                         if (title.isNotBlank()) {
@@ -1421,12 +1706,17 @@ class MainActivity : Activity() {
                             val isGameReady = !earned &&
                                 detail.startsWith("You have ") &&
                                 detail.contains(" achievements unlocked")
+                            // Menu > RetroAchievements > Game Start Notice (beta15).
+                            if (isGameReady && !RaIndicatorPrefs.enabled(this@MainActivity, "launch")) return@repeat
                             val uiNotice = RaAchievementOverlay.Notice(
                                 title = title,
                                 detail = detail,
                                 earned = earned,
                                 badge = notice.optString("badge", "").takeIf { it.isNotBlank() },
-                                onlineMode = if (isGameReady) hasValidatedInternet() else null
+                                onlineMode = if (isGameReady) hasValidatedInternet() else null,
+                                awardId = notice.optLong("awardId", 0L),
+                                offlineEarned = earned && !hasValidatedInternet(),
+                                completed = notice.optBoolean("completed", false)
                             )
                             if (isGameReady && !gameActive) {
                                 // During the cartridge seating/CRT animation,
@@ -1590,6 +1880,12 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Testing switch (adb): `--es slot_audio_buffer legacy` uses the whole
+        // low-latency track again, as before 3.2.3; `short` the 32 ms part.
+        intent?.getStringExtra("slot_audio_buffer")?.let { mode ->
+            getSharedPreferences("slot-audio", MODE_PRIVATE).edit()
+                .putBoolean("legacy_buffer", mode == "legacy").apply()
+        }
         getSystemService(InputManager::class.java)
             ?.registerInputDeviceListener(controllerListener, Handler(Looper.getMainLooper()))
         // A staged sign-out must finish before any native HTTP worker is started.
@@ -1731,7 +2027,7 @@ class MainActivity : Activity() {
                     // Drain on the render thread for frame-accurate insert/eject clicks.
                     var kind = nativePollCartSfx()
                     while (kind != 0) {
-                        cartSounds.play(kind)
+                        cartSounds.play(kind, nativeVolumePercent().coerceIn(0, 100) / 100f)
                         kind = nativePollCartSfx()
                     }
                 } else {
@@ -2204,7 +2500,22 @@ class MainActivity : Activity() {
             uiHandler.removeCallbacks(rotateMiddleHold)
             if (!rotateMiddleHeld) nativeSlotButtonReleased(true)
             rotateMiddleHeld = false
+        } else if (home && !RgRotate.device && retroidController() && nativeIsPlaying()) {
+            // Retroid: the firmware turns a double press of the round centre
+            // key into Android's Home (one press is BACK, the slot. button).
+            // With slot. as the home app that Home comes back here while a
+            // game plays: it is the slot. button's double press, Save States
+            // (measured on the Retroid Pocket Classic, 2026-12-06). Home has
+            // paused slot. on its way, so only a game being loaded counts.
+            SlotLog.i(TAG, "Retroid: centre key double press (Home), Save States")
+            nativeRetroidHome()
+            wakeCarouselRender()
         }
+    }
+
+    /** A Retroid's built-in controller is connected (its centre key). */
+    private fun retroidController(): Boolean = InputDevice.getDeviceIds().any { id ->
+        InputDevice.getDevice(id)?.let { !it.isVirtual && it.name.contains("Retroid", ignoreCase = true) } == true
     }
 
     /** What a failed copy to the save folders says: which copy (Daniel
@@ -2230,12 +2541,69 @@ class MainActivity : Activity() {
         return super.dispatchTouchEvent(event)
     }
 
+    /** Two fingers on the carousel (beta17): held still, Cart Studio;
+     *  swiped down, the game is hidden; swiped up soon after, shown again.
+     *  The native side acts only on the idle carousel. */
+    private var twoDownAt = 0L
+    private var twoStart = FloatArray(4)
+    private var twoMoved = 0f
+    private var twoDy = 0f
+    private var twoFired = false
+    private val twoHold = Runnable {
+        if (twoDownAt != 0L && !twoFired && twoMoved < twoSlop()) {
+            twoFired = true
+            nativeTwoFingers(1)
+            wakeCarouselRender()
+        }
+    }
+    private fun twoSlop(): Float = 24f * resources.displayMetrics.density
+
+    private fun trackTwoFingers(event: MotionEvent) {
+        if (!::view.isInitialized || nativeIsPlaying()) return
+        when (event.actionMasked) {
+            MotionEvent.ACTION_POINTER_DOWN -> if (event.pointerCount == 2) {
+                twoDownAt = event.eventTime
+                twoStart = floatArrayOf(event.getX(0), event.getY(0), event.getX(1), event.getY(1))
+                twoMoved = 0f; twoDy = 0f; twoFired = false
+                view.surfaceView.removeCallbacks(twoHold)
+                view.surfaceView.postDelayed(twoHold, 500L)
+                // The middle cart rises as under one finger (beta17.1).
+                nativeTwoFingers(4)
+                wakeCarouselRender()
+            } else { twoDownAt = 0L; view.surfaceView.removeCallbacks(twoHold) }
+            MotionEvent.ACTION_MOVE -> if (twoDownAt != 0L && event.pointerCount >= 2) {
+                val dx = (event.getX(0) - twoStart[0] + event.getX(1) - twoStart[2]) / 2f
+                val dy = (event.getY(0) - twoStart[1] + event.getY(1) - twoStart[3]) / 2f
+                twoMoved = maxOf(twoMoved, kotlin.math.hypot(dx, dy))
+                twoDy = dy
+                if (twoMoved >= twoSlop() && !twoFired) {
+                    view.surfaceView.removeCallbacks(twoHold)
+                    nativeTwoFingers(5)
+                }
+            }
+            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                view.surfaceView.removeCallbacks(twoHold)
+                if (twoDownAt != 0L && !twoFired && event.eventTime - twoDownAt < 900L) {
+                    val h = view.surfaceView.height.toFloat()
+                    val dx = (event.getX(0) - twoStart[0])
+                    if (h > 0f && kotlin.math.abs(twoDy) > h * 0.15f && kotlin.math.abs(twoDy) > kotlin.math.abs(dx)) {
+                        nativeTwoFingers(if (twoDy > 0f) 2 else 3)
+                        wakeCarouselRender()
+                    } else nativeTwoFingers(5)
+                }
+                twoFired = twoFired || twoDownAt != 0L
+                twoDownAt = 0L
+            }
+        }
+    }
+
     /** Touch on the carousel (runtime/touch.rs): one finger, its position
      *  from 0 to 1 across the view. The native side ignores it anywhere but
      *  on the carousel and in a PokeDaisy game (its touchscreen). A second
      *  finger cancels. */
     private fun sendTouch(event: MotionEvent) {
         if (!::view.isInitialized) return
+        trackTwoFingers(event)
         val playing = nativeIsPlaying()
         val w = view.surfaceView.width.toFloat()
         val h = view.surfaceView.height.toFloat()
@@ -2261,7 +2629,10 @@ class MainActivity : Activity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && ::view.isInitialized) requestUnbufferedJoystick()
+        if (hasFocus && ::view.isInitialized) {
+            requestUnbufferedJoystick()
+            if (pendingUpdateInstall.hasPending) uiHandler.post { maybeOpenUpdateInstaller() }
+        }
     }
 
     // Android batches joystick motion to the next UI frame; RetroArch's
@@ -3221,6 +3592,10 @@ class MainActivity : Activity() {
             var playerLowLatency = false
             var playerHomeNetplay = false
             var preloadTargetFrames = 0
+            // slot.'s own volume (#157) on this track: -1 = not set yet.
+            var trackVolume = -1
+            // 3.2.3: the part of a low-latency track used, grown on underruns.
+            var bufferTuner: AudioBufferTuner? = null
             // The Fast Forward speed the track's buffer was sized for.
             var playerSpeedRoom = 1000
             // Diagnostic only: how fast AudioTrack's own playback-head clock
@@ -3256,6 +3631,7 @@ class MainActivity : Activity() {
                         homeNetplay != playerHomeNetplay ||
                         (!lowLatency && speedNow > playerSpeedRoom)) {
                         player?.release()
+                        trackVolume = -1
                         val minBytes = AudioTrack.getMinBufferSize(
                             wanted, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT
                         )
@@ -3297,6 +3673,21 @@ class MainActivity : Activity() {
                         if (capacityFrames > 0 && capacityFrames != bufferBytes / 4) {
                             audioBufferBytes = capacityFrames * 4
                             nativeSetAudioOutputDepth(0, capacityFrames)
+                        }
+                        // Solo play at 1x: use only RetroArch's 32 ms of the
+                        // track, more if Android reports underruns. Home
+                        // netplay keeps its whole track (its own preload).
+                        bufferTuner = null
+                        if (lowLatency && !homeNetplay && capacityFrames > 0 && !legacyAudioBuffer() &&
+                            !nativeLinkActive()) {
+                            val tuner = AudioBufferTuner(wanted, minBytes / 4, capacityFrames)
+                            val got = player.setBufferSizeInFrames(tuner.frames)
+                            if (got > 0) {
+                                bufferTuner = tuner
+                                audioBufferBytes = got * 4
+                                nativeSetAudioOutputDepth(0, got)
+                                SlotLog.i(TAG, "Audio buffer: using $got of $capacityFrames frames")
+                            }
                         }
                         playerHomeNetplay = homeNetplay
                         val writableFrames = player.bufferSizeInFrames.takeIf { it > 0 }
@@ -3378,6 +3769,24 @@ class MainActivity : Activity() {
                     // Immutable reference for the inlined PCM writer. Avoid
                     // capturing a mutable nullable AudioTrack in hot-path lambdas.
                     val track = player ?: continue
+                    // Volume - / Volume + (#157): a gain on the track, never
+                    // on the samples or Android's own volume.
+                    val volume = nativeVolumePercent().coerceIn(0, 100)
+                    if (volume != trackVolume) {
+                        track.setVolume(volume / 100f)
+                        trackVolume = volume
+                    }
+                    // A link (mGBA's Cable) began on a solo track: the whole
+                    // track again, as before 3.2.3. A frame waited for the
+                    // other console must not empty a 43 ms buffer.
+                    if (bufferTuner != null && nativeLinkActive()) {
+                        bufferTuner = null
+                        val got = track.setBufferSizeInFrames(track.bufferCapacityInFrames)
+                        if (got > 0) {
+                            audioBufferBytes = got * 4
+                            SlotLog.i(TAG, "Audio buffer: linked, the whole track ($got frames)")
+                        }
+                    }
                     // Observe output depth BEFORE writing: post-write depth
                     // alone hides a playback starvation just before a fresh
                     // libretro chunk arrives. This is a read-only sample.
@@ -3457,6 +3866,13 @@ class MainActivity : Activity() {
                         if (underflows > observedUnderruns) {
                             SlotLog.i(TAG, "AudioTrack underruns: +${underflows - observedUnderruns}" +
                                 " over 5s (total=$underflows, rate=$wanted Hz)")
+                        }
+                        bufferTuner?.afterUnderruns(underflows - observedUnderruns)?.let { frames ->
+                            val got = player.setBufferSizeInFrames(frames)
+                            if (got > 0) {
+                                audioBufferBytes = got * 4
+                                SlotLog.i(TAG, "Audio buffer: underruns, now $got frames")
+                            }
                         }
                         if (underflows > observedUnderruns) {
                             SlotLog.i(TAG, "Audio diagnostic: rate=$wanted, " +
@@ -3780,13 +4196,15 @@ class MainActivity : Activity() {
                                         if (!isDestroyed && resumed && !manualArtworkRefresh.get() &&
                                             manualRefreshSerial.get() == serial) {
                                             val errors = report.networkError + report.otherError
-                                            val message = when {
-                                                !ok -> "Library scanned. Folder sync pending."
-                                                manualBiosFailed.get() -> "Scanned. BIOS folder unavailable."
-                                                manualCatalogueFailed.get() || errors > 0 -> "Library scanned. Some labels unchecked."
-                                                else -> "Library is up to date."
+                                            // The same task rail completes with a green check.
+                                            // A partial scan or failed sync must not show success.
+                                            when {
+                                                !ok -> TaskPill.problem("FOLDER SYNC PENDING")
+                                                manualScanPartial.get() -> TaskPill.problem("LIBRARY SCAN INCOMPLETE")
+                                                manualBiosFailed.get() -> TaskPill.problem("BIOS FOLDER UNAVAILABLE")
+                                                manualCatalogueFailed.get() || errors > 0 -> TaskPill.problem("SOME LABELS UNCHECKED")
+                                                else -> TaskPill.confirm("LIBRARY UPDATED", repeat = true)
                                             }
-                                            SlotToast.makeText(this, message, Toast.LENGTH_SHORT).show()
                                         }
                                     }
                                 }
@@ -3995,6 +4413,27 @@ class MainActivity : Activity() {
         }
     }
 
+    /** What Menu > RetroAchievements shows: no token, no URI, no ledger. */
+    private fun pushRaPage() {
+        // slot. draws the progress tracker and challenges itself (beta16).
+        nativeSetRaIndicatorPrefs(RaIndicatorPrefs.enabled(this, "progress"),
+            RaIndicatorPrefs.enabled(this, "challenges"))
+        try {
+            val user = RaAccount.configuredUser(filesDir).orEmpty()
+            val status = if (user.isEmpty()) "" else if (!hasValidatedInternet()) "Offline"
+                else retroAchievementsStatus()
+            nativeSetRaPage(JSONObject()
+                .put("user", user)
+                .put("status", status)
+                .put("launch", RaIndicatorPrefs.enabled(this, "launch"))
+                .put("progress", RaIndicatorPrefs.enabled(this, "progress"))
+                .put("challenges", RaIndicatorPrefs.enabled(this, "challenges"))
+                .toString())
+        } catch (error: Exception) {
+            SlotLog.w(TAG, "RetroAchievements page unavailable", error)
+        }
+    }
+
     /** The account panel uses the exact Slot label font instead of Android's AlertDialog. */
     private fun openRetroAchievementsAccount() {
         val existing = RaAccount.configuredUser(filesDir)
@@ -4035,7 +4474,7 @@ class MainActivity : Activity() {
         val login = SlotModalDialog(
             this,
             "RETROACHIEVEMENTS",
-            "Sign in to earn achievements (Casual mode).",
+            "",
             onDismiss = { if (!openingDashboard) nativeExternalReturn() }
         )
         val username = login.addInput("USERNAME", "RetroAchievements username")
@@ -4135,8 +4574,8 @@ class MainActivity : Activity() {
         }
         nativeSetShareSaves(enabled)
         SlotToast.makeText(this,
-            if (enabled) "mGBA, gpSP and Gambatte share saves."
-            else "Each core now keeps its own saves.",
+            if (enabled) "Compatible cores share saves."
+            else "Each core keeps its own saves.",
             Toast.LENGTH_LONG).show()
     }
 
@@ -4156,6 +4595,7 @@ class MainActivity : Activity() {
         manualRefreshSerial.incrementAndGet()
         manualBiosFailed.set(false)
         manualCatalogueFailed.set(false)
+        manualScanPartial.set(false)
         manualOfflineNotice.set(false)
         getSharedPreferences(PREFS, MODE_PRIVATE).getString(BIOS_ROOT, null)?.let { savedBios ->
             val bios = Uri.parse(savedBios)
@@ -4168,6 +4608,9 @@ class MainActivity : Activity() {
         }
         scanFolder(uri, refreshArtwork = true)
         syncPico8Favourites()
+        // The player's overlays and shaders dropped in the slot. folder:
+        // brought in and listed now, not at the next return to slot.
+        slotFolder.syncLooks { nativeLooksArrived() }
     }
 
     private fun openSharedFolderPicker(requestCode: Int) {
@@ -4928,9 +5371,7 @@ class MainActivity : Activity() {
                 "Too many games: $count ready, rest skipped.",
                 Toast.LENGTH_LONG).show()
         } else if (!next.quiet && !next.refreshArtwork && count > 0) {
-            SlotToast.makeText(this,
-                if (count == 1) "1 cartridge ready." else "$count cartridges ready.",
-                Toast.LENGTH_SHORT).show()
+            TaskPill.confirm(if (count == 1) "1 CARTRIDGE READY" else "$count CARTRIDGES READY")
         }
         // Brief subtle spinner only for a changed library; never for
         // unchanged boot scans and never while a game is active.
@@ -4978,6 +5419,7 @@ class MainActivity : Activity() {
                 // over the bounds kept its empty shelf); with nothing new,
                 // the shelf stays as it is.
                 val partial = result.truncated
+                if (refreshArtwork && partial) manualScanPartial.set(true)
                 if (partial && (result.count == 0 ||
                         (previous != null && RomLibrary.sameIndex(previous, result.json)))) {
                     SlotLog.w(TAG, "Incomplete SAF ROM listing: retaining existing index")
@@ -5008,8 +5450,7 @@ class MainActivity : Activity() {
                         if (!isDestroyed && scanSerial.get() == serial && shown) {
                             libraryRefreshIndicator.hide()
                             nativeSetShelfStatus(if (result.count == 0) shelfEmpty else shelfNone)
-                            if (!quiet && !refreshArtwork) SlotToast.makeText(this, "Library is up to date.",
-                                Toast.LENGTH_SHORT).show()
+                            if (!quiet && !refreshArtwork) TaskPill.confirm("LIBRARY UP TO DATE")
                         }
                     }
                     return@execute
@@ -5109,6 +5550,7 @@ class MainActivity : Activity() {
         if (::lidCover.isInitialized) lidCover.onDestroy()
         getSystemService(InputManager::class.java)?.unregisterInputDeviceListener(controllerListener)
         releaseLinkMulticast()
+        releaseShareMulticast()
         Choreographer.getInstance().removeFrameCallback(vsyncCallback)
         raConnectivity?.let { manager ->
             try { manager.unregisterNetworkCallback(raConnectivityCallback) }
@@ -5179,6 +5621,7 @@ class MainActivity : Activity() {
         // Rust nativeSuspend aborts discovery/linked play; never keep a
         // multicast lock across Android background sleep.
         releaseLinkMulticast()
+        releaseShareMulticast()
         if (::shelfStatus.isInitialized) shelfStatus.onPause()
         if (::autoLabelIndicator.isInitialized) autoLabelIndicator.hide()
         Choreographer.getInstance().removeFrameCallback(vsyncCallback)
@@ -5219,6 +5662,7 @@ class MainActivity : Activity() {
             if (::lidCover.isInitialized) lidCover.onResume()
             wakeCarouselRender()
             immersive()
+            if (pendingUpdateInstall.hasPending) uiHandler.post { maybeOpenUpdateInstaller() }
             return
         }
         if (returnFromSlotChild) {
@@ -5265,6 +5709,7 @@ class MainActivity : Activity() {
         wakeCarouselRender()
         updateDisplaySyncMode()
         immersive()
+        if (pendingUpdateInstall.hasPending) uiHandler.post { maybeOpenUpdateInstaller() }
     }
 
     private fun immersive() {

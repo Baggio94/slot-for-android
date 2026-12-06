@@ -5,6 +5,48 @@ import org.junit.Test
 
 class SlotUpdatePolicyTest {
     private val day = SlotUpdatePolicy.DAY_MS
+    @Test fun installerWaitsForForegroundAndFocusAndIsConsumedOnce() {
+        val pending = PendingUpdateInstall<String>()
+        pending.offer("verified.apk")
+        assertNull(pending.take(false, true, false))
+        assertTrue(pending.hasPending)
+        assertNull(pending.take(true, false, false))
+        assertTrue(pending.hasPending)
+        assertEquals("verified.apk", pending.take(true, true, false))
+        assertFalse(pending.hasPending)
+        assertNull(pending.take(true, true, false))
+    }
+
+    @Test fun startingAGameCancelsOnlyTheAutomaticHandoff() {
+        val pending = PendingUpdateInstall<String>()
+        pending.offer("verified.apk")
+        assertNull(pending.take(true, true, true))
+        assertFalse(pending.hasPending)
+        assertNull(pending.take(true, true, false))
+        // An explicit retry can offer the same verified file again.
+        pending.offer("verified.apk")
+        assertEquals("verified.apk", pending.take(true, true, false))
+    }
+
+    @Test fun cachedApkMustMatchItsEntireDigestAndSize() {
+        val file = java.io.File.createTempFile("slot-update-test", ".apk")
+        try {
+            val bytes = ByteArray(4096) { (it % 251).toByte() }
+            file.writeBytes(bytes)
+            val sha = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
+            assertTrue(SlotUpdatePolicy.matchesApk(file, sha, 8192))
+            assertTrue(SlotUpdatePolicy.matchesApk(file, sha.uppercase(), 8192))
+            assertFalse(SlotUpdatePolicy.matchesApk(file, sha, 2048))
+            assertFalse(SlotUpdatePolicy.matchesApk(file, "", 8192))
+            bytes[100] = 9
+            file.writeBytes(bytes)
+            assertFalse(SlotUpdatePolicy.matchesApk(file, sha, 8192))
+            file.writeBytes(ByteArray(100))
+            assertFalse(SlotUpdatePolicy.matchesApk(file, sha, 8192))
+        } finally { file.delete() }
+    }
+
     @Test fun automaticChecksRunOnlyAfter24Hours() {
         assertFalse(SlotUpdatePolicy.due(day, 1, 0))
         assertTrue(SlotUpdatePolicy.due(day + 1, 1, 0))

@@ -17,11 +17,16 @@ On the server (Oracle Cloud VM, Raspberry Pi, any Linux VPS), over SSH:
 curl -fsSL https://raw.githubusercontent.com/Baggio94/slot-for-android/main/tools/slot-relay/install.sh | sudo bash
 ```
 
-It builds the relay, installs it as a service on TCP 7212, opens the port in
-the server's firewall and prints the public address. Run it again to update.
-On a cloud VM, also open TCP 7212 in the provider's network rules (Oracle:
-the VCN's Security List, Ingress Rule, source 0.0.0.0/0, destination port
-7212).
+It builds the relay, installs it as a service on TCP and UDP 7212, opens the
+port in the server's firewall and prints the public address. Run it again to
+update. On a cloud VM, also open TCP **and UDP** 7212 in the provider's
+network rules (Oracle: the VCN's Security List, two Ingress Rules, source
+0.0.0.0/0, destination port 7212, one TCP and one UDP).
+
+UDP (since 3.3.0) is the fast lane's meeting point: the two consoles learn
+each other's public address there and send their inputs straight to each
+other, with the relay forwarding them until that works. Without UDP the game
+still plays, over TCP only, as before.
 
 ## Run it by hand
 
@@ -33,7 +38,7 @@ cargo build --release
 ./target/release/slot-relay 0.0.0.0:7212
 ```
 
-Open TCP port 7212 in the server's firewall. Any small Linux VPS will do: a
+Open TCP and UDP port 7212 in the server's firewall. Any small Linux VPS will do: a
 link is a few kilobytes a second. Pick one close to the players (latency is
 what matters, not bandwidth).
 

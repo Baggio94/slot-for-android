@@ -222,6 +222,8 @@ pub(super) struct RommPage {
     grown: (usize, usize),
     shrinking: Option<(usize, usize)>,
     grown_at: Option<Instant>,
+    tab_slide: Option<(Instant,f32)>,
+    downloaded_pulse: Option<(i64,Instant)>,
 }
 
 /// The grid: two rows over the whole width, at least 3 columns, one more
@@ -322,7 +324,7 @@ impl Engine {
             systems: Vec::new(), system: 0, cursor: 0, first_row: 0, picked: HashSet::new(),
             status: Some("Connecting to RomM…".into()), loading: true, progress: None, downloading: None,
             faces: HashMap::new(), labels_asked: Vec::new(), letter: None, letter_at: None,
-            grown: (0, 0), shrinking: None, grown_at: None,
+            grown: (0, 0), shrinking: None, grown_at: None, tab_slide:None, downloaded_pulse:None,
         });
         page.labels_asked.clear();
         if page.systems.iter().all(|s| s.carts.is_empty()) {
@@ -341,6 +343,8 @@ impl Engine {
             let faces: Vec<slot_gfx::TexId> = page.faces.drain().map(|(_, (tex, _))| tex)
                 .chain(page.letter.take().map(|(tex, _, _)| tex)).collect();
             page.letter_at = None;
+            page.tab_slide=None;
+            page.downloaded_pulse=None;
             page.labels_asked.clear();
             self.studio_pool.extend(faces);
         }
@@ -349,12 +353,17 @@ impl Engine {
         self.overlay = to;
     }
 
-    /// Whether the local shelf already has a cart of that name.
-    fn on_local_shelf(&self, platform: Platform, stem: &str) -> bool {
-        let video = (platform == Platform::Gba).then_some(VIDEO_RACK);
-        std::iter::once(platform as usize).chain(video).filter_map(|rack| self.shelves.get(rack))
-            .any(|shelf| shelf.carts.iter().any(|c| c.stem.eq_ignore_ascii_case(stem)))
+    /// Every local cart's system and name, lowercased, to look each server
+    /// game up at once (beta21.4: a scan of the shelf per game took the
+    /// page's opening 140 ms on the KPA).
+    fn local_names(&self) -> HashSet<(usize, String)> {
+        let racks = (0..Platform::ALL.len()).map(|rack| (rack, rack))
+            .chain(std::iter::once((VIDEO_RACK, Platform::Gba as usize)));
+        racks.filter_map(|(rack, platform)| self.shelves.get(rack).map(|shelf| (platform, shelf)))
+            .flat_map(|(platform, shelf)| shelf.carts.iter().map(move |c| (platform, c.stem.to_ascii_lowercase())))
+            .collect()
     }
+
 
     pub(super) fn romm_catalog(&mut self, entries: Vec<RommEntry>) {
         let Some(page) = self.romm.as_mut() else { return };
@@ -375,13 +384,14 @@ impl Engine {
     fn romm_rebuild(&mut self) {
         let Some(page) = self.romm.as_ref() else { return };
         let filter = page.filter.clone();
+        let local = self.local_names();
+        let on_shelf = |p: Platform, stem: &str| local.contains(&(p as usize, stem.to_ascii_lowercase()));
         let shown: Vec<RommEntry> = page.all.iter().filter(|entry| {
-            let on_shelf = Platform::parse(&entry.platform)
-                .is_some_and(|p| self.on_local_shelf(p, entry.title.trim()));
+            let on_shelf = Platform::parse(&entry.platform).is_some_and(|p| on_shelf(p, entry.title.trim()));
             filter.keeps(entry, on_shelf)
         }).cloned().collect();
         let any = !page.all.is_empty();
-        let systems = systems_of(&shown, |p, stem| self.on_local_shelf(p, stem));
+        let systems = systems_of(&shown, on_shelf);
         let first = systems.iter().position(|s| !s.carts.is_empty());
         let mut freed = Vec::new();
         if let Some(page) = self.romm.as_mut() {
@@ -389,6 +399,7 @@ impl Engine {
             // Stay on the system and cart shown, when they're still there.
             let shown = page.systems.get(page.system).and_then(|s| s.ids.get(page.cursor)).copied();
             page.systems = systems;
+            page.tab_slide=None;
             page.info = None;
             page.status = first.is_none().then(|| if any && filter.active() {
                 "No games match your filters. SELECT changes them.".into()
@@ -507,6 +518,7 @@ impl Engine {
     pub(super) fn romm_downloaded(&mut self, id: i64, ok: bool) {
         let Some(page) = self.romm.as_mut() else { return };
         if ok {
+            page.downloaded_pulse=Some((id,Instant::now()));
             page.picked.remove(&id);
             for system in &mut page.systems {
                 if let Some(i) = system.ids.iter().position(|&g| g == id) { system.on_shelf[i] = true; }
@@ -540,7 +552,10 @@ impl Engine {
         let Some(system) = page.systems.get(page.system) else { return Vec::new() };
         self.romm_cells().into_iter().filter_map(|i| {
             let version = system.version[i];
-            if page.faces.get(&i).is_some_and(|&(_, v)| v == version) { return None; }
+            let face_ready = page.faces.get(&i).is_some_and(|&(_, v)| v == version);
+            let shadow_ready = self.settings.cart_shadow == 0 ||
+                self.cached_cart_shadow(&system.carts[i]).is_some();
+            if face_ready && shadow_ready { return None; }
             Some(((ROMM_RACK, i | (version << VERSION_SHIFT)), system.carts[i].clone()))
         }).collect()
     }
@@ -589,6 +604,7 @@ impl Engine {
                     if !page.systems[next].carts.is_empty() { break; }
                 }
                 if next != page.system {
+                    page.tab_slide=Some((Instant::now(),if code==103 {1.0}else{-1.0}));
                     page.system = next;
                     page.cursor = 0;
                     page.first_row = 0;
@@ -670,6 +686,8 @@ impl Engine {
         if !matches!(self.overlay, ShelfOverlay::Romm) { return; }
         let cells = self.romm_cells();
         let Some(page) = self.romm.as_mut() else { return };
+        if page.tab_slide.is_some_and(|(at,_)|at.elapsed().as_secs_f32()>=0.20) {page.tab_slide=None;}
+        if page.downloaded_pulse.is_some_and(|(_,at)|at.elapsed().as_secs_f32()>=0.25) {page.downloaded_pulse=None;}
         let now = (page.system, page.cursor);
         if page.grown != now {
             page.shrinking = (page.grown.0 == now.0).then_some(page.grown);
@@ -758,7 +776,9 @@ impl Engine {
             let cart = &system.carts[i];
             let id = system.ids[i];
             let (col, row) = ((i - first) % g.cols, (i - first) / g.cols);
-            let (cx, cy) = (g.x + col as f32 * g.cell_w, GRID_TOP + row as f32 * g.cell_h);
+            let (dx,opacity)=cart_library::tab_motion(page.tab_slide);
+            let fade=fade*opacity;
+            let (cx, cy) = (g.x + col as f32 * g.cell_w+dx, GRID_TOP + row as f32 * g.cell_h);
             // Room for a name on two lines (Siham 2026-11-19).
             let name_y = cy + g.cell_h - 2.0 * NAME_H - 4.0;
             let (room_w, room_h) = (g.cell_w - 12.0, name_y - NAME_GAP - (cy + 4.0));
@@ -767,18 +787,26 @@ impl Engine {
             let (dw, dh) = (bw as f32 * s, bh as f32 * s);
             let (ix, iy) = (cx + (g.cell_w - dw) / 2.0, name_y - NAME_GAP - dh);
             let picked = page.picked.contains(&id);
-            let alpha = if system.on_shelf[i] { 0.45 * fade } else { fade };
+            let downloaded=page.downloaded_pulse.filter(|(downloaded,_)|*downloaded==id);
+            let pulse=downloaded.map_or(1.0,|(_,at)|slot_ui::ease((at.elapsed().as_secs_f32()/0.25).clamp(0.0,1.0)));
+            let alpha = if system.on_shelf[i] { (1.0-0.55*pulse) * fade } else { fade };
             // A picked cart sits on a lit square.
             if picked {
                 out.push(Draw::Rect { x: cx + 3.0, y: cy, w: g.cell_w - 6.0, h: name_y - cy - 2.0, colour: tint(0.55) });
             }
             match page.faces.get(&i) {
-                Some(&(tex, _)) => self.without_ink(out, |out| out.push(Draw::Tex { x: ix, y: iy, w: dw, h: dh, tex, alpha })),
+                Some(&(tex, _)) => self.without_ink(out, |out| {
+                    if let Some(shadow) = self.cached_cart_shadow(cart) {
+                        out.push(shadow.draw(ix, iy, dw, dh, alpha));
+                    }
+                    out.push(Draw::Tex { x: ix, y: iy, w: dw, h: dh, tex, alpha });
+                }),
                 None => out.push(Draw::Rect { x: ix, y: iy, w: dw, h: dh, colour: tint(0.5) }),
             }
             let badge = if picked { Some("SELECTED") } else if system.on_shelf[i] { Some("ON SHELF") } else { None };
             if let Some((tex, w, h)) = badge.and_then(|b| face(b, true)) {
                 let s = 0.42f32.min((dw - 8.0).max(10.0) / w.max(1) as f32);
+                let s=s*(1.0+0.12*(std::f32::consts::PI*pulse).sin());
                 let (tw, th) = (w as f32 * s, h as f32 * s);
                 let (tx, ty) = (ix + (dw - tw) / 2.0, iy + dh - th - 10.0);
                 // A badge on the cart: white on black, as the cart's own art.
@@ -788,6 +816,11 @@ impl Engine {
                 });
             }
             let chosen = i == page.cursor;
+            if page.info.is_none() {
+                let t=page.grown_at.map_or(1.0,|at|slot_ui::ease((at.elapsed().as_secs_f32()/GROW_S).clamp(0.0,1.0)));
+                let focus=cart_library::grid_focus_weight(chosen,page.shrinking==Some((page.system,i)),t);
+                self.draw_grid_focus(out,[ix,iy,dw,dh],[cx,cy,g.cell_w,name_y-cy],focus*fade);
+            }
             let (lines, scale) = caption_lines(&slot_ui::label_text(cart), g.cell_w - 14.0, NAME_SCALE, 2, chosen);
             self.draw_caption(out, &lines, cx + g.cell_w / 2.0, g.cell_w - 14.0, name_y, scale,
                 if chosen { fade } else { 0.7 * fade }, (usize::MAX - 2, i));
@@ -1167,7 +1200,7 @@ mod tests {
             all: Vec::new(), filter: RommFilter::default(), info: None,
             systems: Vec::new(), system: 0, cursor: 0, first_row: 0, picked: HashSet::new(),
             status: None, loading: false, progress: None, downloading: None, faces: HashMap::new(),
-            labels_asked: Vec::new(), letter: None, letter_at: None, grown: (0, 0), shrinking: None, grown_at: None,
+            labels_asked: Vec::new(), letter: None, letter_at: None, grown: (0, 0), shrinking: None, grown_at: None, tab_slide:None, downloaded_pulse:None,
         };
         assert_eq!(corner_note(&page), None);
         page.picked.extend([1, 2]);

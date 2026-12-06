@@ -1,7 +1,7 @@
 //! Cartridge PNG/embossing raster work, moved off the Android GL thread.
 //! Like upstream Slot's CartFaces, CPU raster happens in bounded workers,
 //! while texture creation and uploads remain on the GLES owner thread.
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use crate::cart_disk_cache::DiskCache;
 use std::sync::{mpsc::{self, Receiver, TryRecvError}, Arc, Condvar, Mutex};
@@ -30,7 +30,10 @@ type Job = (WorkKey, Cart, bool, bool);
 /// Three source-faithful clear-cart textures for a *selected* cartridge:
 /// original back, PCB, translucent front/label. Side carts keep one face.
 pub(crate) type Layers = [CartFace; 3];
-type ResultFace = (WorkKey, CartFace, Option<Layers>);
+use slot_ui::cartridge_shadow::{self, RenderShadowKey, RenderShadowPixels, ShadowKind};
+use std::sync::atomic::{AtomicU8, Ordering};
+pub(crate) type Shadow = (RenderShadowKey, Arc<RenderShadowPixels>);
+type ResultFace = (WorkKey, CartFace, Option<Layers>, Option<Shadow>);
 
 #[derive(Default)]
 struct WorkQueue {
@@ -42,7 +45,9 @@ struct WorkQueue {
 /// Favorites, then Library > RomM's page (runtime/romm.rs ROMM_RACK).
 /// The systems, Recents, Favorites, GBA Video and Library > RomM's page.
 /// And the 3.0 test shelf (3.0.0-cartes1).
-const RACKS: usize = slot_store::Platform::ALL.len() + 5;
+// The collection shelves are real render racks as well. Each needs its own
+// epoch, otherwise request() silently drops every collection artwork job.
+const RACKS: usize = slot_store::Platform::ALL.len() + 5 + crate::organizer::MAX_COLLECTIONS;
 
 pub(crate) struct CartRender {
     // A short-held priority queue lets rapid D-pad / L1-R1 changes discard
@@ -56,10 +61,11 @@ pub(crate) struct CartRender {
     /// Faces drawn for the disk cache only, queued or being drawn (the
     /// whole-library fill, 3.2 perf).
     filling: Arc<std::sync::atomic::AtomicUsize>,
+    shadow_level: Arc<AtomicU8>,
 }
 
 impl CartRender {
-    pub(crate) fn start(cache_root: Option<&Path>) -> Result<Self, String> {
+    pub(crate) fn start(cache_root: Option<&Path>, level: u8) -> Result<Self, String> {
         let (ready, finished) = mpsc::channel::<ResultFace>();
         let work = Arc::new((Mutex::new(WorkQueue::default()), Condvar::new()));
         // Disk writes and LZ4 compression never block the GL owner or its two
@@ -81,7 +87,11 @@ impl CartRender {
                 }).ok().map(|_|tx)
         });
         let filling = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let shadows = Arc::new(Mutex::new(HashMap::<RenderShadowKey, Arc<RenderShadowPixels>>::new()));
+        let shadow_level = Arc::new(AtomicU8::new(level));
         for index in 0..2 {
+            let shadows = Arc::clone(&shadows);
+            let shadow_level = Arc::clone(&shadow_level);
             let filling = Arc::clone(&filling);
             let source = Arc::clone(&work);
             let sink = ready.clone();
@@ -161,7 +171,23 @@ impl CartRender {
                                 })
                             })
                         } else {None};
-                        if sink.send((key,pixels,layers)).is_err() { break }
+                        // OFF schedules no cast work. Both other algorithms use
+                        // this one bounded shape/material cache and worker pool.
+                        let cast = ShadowKind::from_level(shadow_level.load(Ordering::Acquire))
+                            .and_then(|kind| {
+                                let key = cartridge_shadow::render_key(&cart, kind);
+                                let cached = shadows.lock().unwrap_or_else(|e| e.into_inner())
+                                    .get(&key).cloned();
+                                let pixels = cached.or_else(|| {
+                                    let pixels = Arc::new(cartridge_shadow::render_pixels(&cart, &pixels, key)?);
+                                    Some(shadows.lock().unwrap_or_else(|e| e.into_inner())
+                                        .entry(key).or_insert(pixels).clone())
+                                })?;
+                                // A setting change during raster must not upload the old mode.
+                                (ShadowKind::from_level(shadow_level.load(Ordering::Acquire)) == Some(kind))
+                                    .then_some((key, pixels))
+                            });
+                        if sink.send((key,pixels,layers,cast)).is_err() { break }
                         if let Some((writer,name,face))=save {
                             let _=writer.try_send((name,face));
                         }
@@ -170,8 +196,12 @@ impl CartRender {
                 .map_err(|e| format!("Cannot start cartridge renderer: {e}"))?;
         }
         Ok(Self {
-            work, finished, pending: HashSet::new(), wanted: Vec::new(), epochs: [0; RACKS], filling,
+            work, finished, pending: HashSet::new(), wanted: Vec::new(), epochs: [0; RACKS], filling, shadow_level,
         })
+    }
+
+    pub(crate) fn set_shadow_level(&self, level: u8) {
+        self.shadow_level.store(level, Ordering::Release);
     }
 
     /// The shelf may reduce its display rate only after every requested face
@@ -272,13 +302,13 @@ impl CartRender {
         self.filling.fetch_sub(before - queue.jobs.len(), Ordering::AcqRel);
     }
 
-    pub(crate) fn ready(&mut self) -> Option<(Key, CartFace, Option<Layers>)> {
+    pub(crate) fn ready(&mut self) -> Option<(Key, CartFace, Option<Layers>, Option<Shadow>)> {
         loop {
             match self.finished.try_recv() {
-                Ok(((key, epoch), face, layers))
+                Ok(((key, epoch), face, layers, cast))
                     if self.pending.remove(&(key, epoch)) &&
                         self.epochs.get(key.0).copied() == Some(epoch) =>
-                    return Some((key, face, layers)),
+                    return Some((key, face, layers, cast)),
                 Ok(_) => continue,
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => return None,
             }
@@ -301,12 +331,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn last_collection_rack_accepts_artwork_and_rejects_stale_epochs() {
+        let work=Arc::new((Mutex::new(WorkQueue::default()),Condvar::new()));
+        let (completed, finished) = mpsc::channel();
+        let mut renderer = CartRender {
+            work:work.clone(), finished, pending: HashSet::new(), wanted: Vec::new(), epochs: [0; RACKS],
+            filling: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            shadow_level: Arc::new(AtomicU8::new(1)),
+        };
+        let cart = slot_store::Cart {
+            platform: slot_store::Platform::Gba, stem: "Tetris".into(), title: String::new(),
+            code: String::new(), rom: std::path::PathBuf::from("content://roms/tetris.gba"),
+            label: None, shell: None, battery: false,
+        };
+        let key = (RACKS-1, 0);
+        renderer.request(key, &cart, false);
+        assert!(renderer.queued(key));
+        let _ = work.0.lock().unwrap().jobs.pop_front().unwrap();
+        renderer.invalidate_shelf(key.0);
+        renderer.request(key, &cart, false);
+        let face = || CartFace { rgba: vec![255;4], w:1, h:1 };
+        completed.send(((key,0),face(),None,None)).unwrap();
+        completed.send(((key,1),face(),None,None)).unwrap();
+        assert_eq!(renderer.ready().map(|r|r.0),Some(key));
+        assert!(renderer.ready().is_none());
+    }
+
+    #[test]
     fn favorites_is_a_real_render_rack_and_discards_stale_results_on_reorder() {
         let work=Arc::new((Mutex::new(WorkQueue::default()),Condvar::new()));
         let (completed, finished) = mpsc::channel();
         let mut renderer = CartRender {
             work:work.clone(), finished, pending: HashSet::new(), wanted: Vec::new(), epochs: [0; RACKS],
             filling: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            shadow_level: Arc::new(AtomicU8::new(1)),
         };
         // A fresh fifth rack must schedule work, rather than leaving
         // fallback label-colour rectangles visible forever.
@@ -329,8 +387,8 @@ mod tests {
         let ((new_key, new_epoch), _, _, _) = work.0.lock().unwrap().jobs.pop_front().expect("new FAVORITES job");
         assert_eq!((new_key,new_epoch), ((4,0),1));
         let face = || CartFace { rgba: vec![255; 4], w: 1, h: 1 };
-        completed.send((((4,0),0),face(),None)).unwrap();
-        completed.send((((4,0),1),face(),None)).unwrap();
+        completed.send((((4,0),0),face(),None,None)).unwrap();
+        completed.send((((4,0),1),face(),None,None)).unwrap();
         assert_eq!(renderer.ready().map(|result|result.0),Some((4,0)));
         assert!(renderer.ready().is_none());
         assert!(!renderer.queued((4,0)));
@@ -343,7 +401,8 @@ mod tests {
         let mut renderer=CartRender {
             work:work.clone(), finished, pending:HashSet::new(),
             wanted:Vec::new(),epochs:[0;RACKS],
-            filling:Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            filling: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            shadow_level: Arc::new(AtomicU8::new(1)),
         };
         let cart=slot_store::Cart {
             platform:slot_store::Platform::Gba, stem:"Tetris".into(),
@@ -380,14 +439,15 @@ mod tests {
         let mut renderer = CartRender {
             work:work.clone(), finished, pending: HashSet::new(), wanted: Vec::new(), epochs: [0; RACKS],
             filling: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            shadow_level: Arc::new(AtomicU8::new(1)),
         };
         renderer.pending.insert(((3, 0), 0));
         renderer.invalidate_shelf(3);
         assert!(!renderer.queued((3, 0)));
         renderer.pending.insert(((3, 0), 1));
         let face = || CartFace { rgba: vec![255; 4], w: 1, h: 1 };
-        completed.send((((3, 0), 0), face(), None)).unwrap();
-        completed.send((((3, 0), 1), face(), None)).unwrap();
+        completed.send((((3, 0), 0), face(), None, None)).unwrap();
+        completed.send((((3, 0), 1), face(), None, None)).unwrap();
         let accepted = renderer.ready().expect("fresh Recents face");
         assert_eq!(accepted.0, (3, 0));
         assert!(renderer.ready().is_none());

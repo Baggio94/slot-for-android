@@ -169,14 +169,16 @@ pub struct Side {
 
 impl Side {
     pub fn art(&self) -> OverlayArt<'_> {
-        let (w, _) = self.size;
-        let w = w as f32;
         OverlayArt {
             rgba: &self.rgba,
             size: self.size,
             window: self.window,
             column: [self.window[0], self.window[2]],
-            plain: [[2.0, 12.0], [w - 12.0, w - 2.0]],
+            // No strip of his repeated in a wider side: a fixed one at the
+            // edge ran through the NES power LED's glow, red dashes all
+            // along the side (Siham, 2026-12-03). His frames are plain
+            // black there; the room past his art takes that colour.
+            plain: [[0.0, 0.0], [0.0, 0.0]],
         }
     }
 }
@@ -239,6 +241,20 @@ mod tests {
                 }
                 // Every design has its band logo (Siham 2026-11-27).
                 assert!(band(design).is_some(), "{design:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_wide_side_is_plain_frame_past_his_art() {
+        // A small picture on the KONKR (NES, Screen Size): the room past
+        // the power LED is the frame's black, no dashes of its glow.
+        let side = side(Design::Nes, Shape::ThreeTwo).unwrap();
+        let rgba = crate::fit_overlay::fit_overlay(&side.art(), (960, 640), [165.0, 112.0, 630.0, 443.0]);
+        for y in 0..640u32 {
+            for x in 0..8u32 {
+                let i = ((y * 960 + x) * 4) as usize;
+                assert_eq!(&rgba[i..i + 4], &[0, 0, 0, 255], "({x}, {y})");
             }
         }
     }

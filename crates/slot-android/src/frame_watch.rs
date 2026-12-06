@@ -49,6 +49,15 @@ const SPAN_NAMES: [&str; SPANS_N] = ["menus", "title", "focus", "tick", "overlay
     "before", "controls", "look", "studio", "library", "romm"];
 static SPANS: Mutex<[u32; SPANS_N]> = Mutex::new([0; SPANS_N]);
 
+/// The menu page a slow frame showed, set by the caller only for a slow
+/// frame (beta21.2): the 5 s line counts slow frames by page.
+static PAGE: Mutex<Option<String>> = Mutex::new(None);
+
+/// This frame, slow, showed the menu page [name].
+pub(crate) fn page(name: String) {
+    *PAGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(name);
+}
+
 /// A frame slower than this writes its own line, with every part (bits of
 /// an f32, so the bench can lower it).
 static HITCH_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x4248_0000);
@@ -145,6 +154,8 @@ struct Window {
     causes: [u32; 9],
     /// Slow frames by the part that took most of them.
     parts: [u32; 4],
+    /// Slow frames by the menu page they showed.
+    pages: Vec<(String, u32)>,
 }
 
 impl Window {
@@ -157,16 +168,18 @@ impl Window {
             .filter(|(_, n)| *n > 0)
             .map(|(name, n)| format!("{name}={n}"))
             .collect::<Vec<_>>().join(" ");
+        let pages = self.pages.iter().map(|(name, n)| format!("{name}={n}")).collect::<Vec<_>>().join(" ");
         format!("Shelf frames ({why}): {} drawn, {} over {SLOW_MS:.0}ms, {} over {VERY_SLOW_MS:.0}ms, \
-            longest {:.1}ms; during: {}{}",
+            longest {:.1}ms; during: {}{}{}",
             self.frames, self.slow, self.very_slow, self.max_ms,
             if causes.is_empty() { "-".into() } else { causes },
-            if parts.is_empty() { String::new() } else { format!("; slowest part: {parts}") })
+            if parts.is_empty() { String::new() } else { format!("; slowest part: {parts}") },
+            if pages.is_empty() { String::new() } else { format!("; menu pages: {pages}") })
     }
 }
 
 static SHELF: Mutex<Window> = Mutex::new(Window {
-    started: None, frames: 0, slow: 0, very_slow: 0, max_ms: 0.0, causes: [0; 9], parts: [0; 4],
+    started: None, frames: 0, slow: 0, very_slow: 0, max_ms: 0.0, causes: [0; 9], parts: [0; 4], pages: Vec::new(),
 });
 
 /// One cart's way in or out.
@@ -287,6 +300,7 @@ pub(crate) fn frame(took: Duration, moment: Moment) {
     let parts = std::mem::take(&mut *PARTS.lock().unwrap_or_else(|e| e.into_inner()));
     let spans = std::mem::take(&mut *SPANS.lock().unwrap_or_else(|e| e.into_inner()));
     let ms = took.as_secs_f32() * 1000.0;
+    let page = PAGE.lock().unwrap_or_else(|e| e.into_inner()).take();
     if ms > f32::from_bits(HITCH_MS.load(Ordering::Relaxed)) && !(moment.playing && !moment.ejecting) {
         crate::game::log_launch_timing(&hitch_line(ms, &parts, &spans, moment, work));
     }
@@ -316,6 +330,13 @@ pub(crate) fn frame(took: Duration, moment: Moment) {
         let (worst, worst_us) = parts.iter().copied().enumerate().max_by_key(|(_, us)| *us).unwrap_or((3, 0));
         let rest = total_us.saturating_sub(parts.iter().sum::<u32>());
         window.parts[if worst_us >= rest { worst } else { 3 }] += 1;
+        if let Some(page) = page.filter(|_| moment.menu) {
+            match window.pages.iter().position(|(name, _)| *name == page) {
+                Some(i) => window.pages[i].1 += 1,
+                None if window.pages.len() < 12 => window.pages.push((page, 1)),
+                None => {}
+            }
+        }
     }
     if now.duration_since(started) >= WINDOW {
         if window.slow > 0 { crate::game::log_launch_timing(&window.line("5 s")); }

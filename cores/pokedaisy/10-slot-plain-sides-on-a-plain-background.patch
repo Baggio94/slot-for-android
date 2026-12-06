@@ -5,12 +5,11 @@ toward the window's edges drew a bevelled frame around a battle (Pokemon
 Blue, Crystal), and on a door's white or black and a room's dark outside
 the glow still blurred and bevelled the corners. Otherwise the glow, as
 before. Siham 2026-11-27.
-
-diff --git a/app/src/main/cpp/pk_wide_gb.c b/app/src/main/cpp/pk_wide_gb.c
-index d0ae384..8e9dfae 100644
---- a/app/src/main/cpp/pk_wide_gb.c
-+++ b/app/src/main/cpp/pk_wide_gb.c
-@@ -1296,7 +1296,35 @@ static bool gbEdgeAccOk;
+diff --git a/shared/src/commonMain/cpp/pk_wide_gb.c b/shared/src/commonMain/cpp/pk_wide_gb.c
+index 20e4ca8..3635e75 100644
+--- a/shared/src/commonMain/cpp/pk_wide_gb.c
++++ b/shared/src/commonMain/cpp/pk_wide_gb.c
+@@ -1355,7 +1355,35 @@ static bool gbEdgeAccOk;
  // middle went white (Crystal), then came back after it.
  static bool gbFading;
  
@@ -46,7 +45,7 @@ index d0ae384..8e9dfae 100644
      if (gbFading) gbEdgeAccOk = false;
      for (int side = 0; side < 2; side++) {
          int x0 = side ? GBW - GB_AMBIENT_BAND : 0, y0 = side ? GBH - GB_AMBIENT_BAND : 0;
-@@ -1332,6 +1360,7 @@ static void gbAmbientPrepare(const uint32_t* frame) {
+@@ -1391,6 +1419,7 @@ static void gbAmbientPrepare(const uint32_t* frame) {
  /** The glow at screen pixel (X, Y), off the frame; `reach` is how far the window goes past each edge (left, right, top,
   * bottom), where it is dimmest. */
  static uint32_t gbGlowAt(const uint32_t* frame, int X, int Y, const int reach[4], uint32_t alpha) {

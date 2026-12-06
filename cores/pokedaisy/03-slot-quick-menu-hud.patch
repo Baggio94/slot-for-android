@@ -2,12 +2,11 @@ slot. for Android: PokeDaisy's quick menu and HUD on any screen.
 - The paused game under the quick menu fills its canvas, its shape kept
   (drawn 1:1, it shrank to the middle of the menu's larger canvas).
 - The HUD sent to slot. at the size it has in the picture (pct 100).
-
 diff --git a/libretro/pd_libretro.c b/libretro/pd_libretro.c
-index 8a8c6dd..c08c1a9 100644
+index 53894ce..6a321ef 100644
 --- a/libretro/pd_libretro.c
 +++ b/libretro/pd_libretro.c
-@@ -405,6 +405,23 @@ static void draw_wide_quick_background(void) {
+@@ -431,6 +431,23 @@ static void draw_wide_quick_background(void) {
    }
  }
  
@@ -31,7 +30,7 @@ index 8a8c6dd..c08c1a9 100644
  enum { CANVAS_EXPAND, CANVAS_ZOOM, CANVAS_MENU };
  static int game_scale(unsigned w, unsigned h) {
    int sx = CW / canvasScale / (int)w, sy = CH / canvasScale / (int)h;
-@@ -1002,7 +1019,10 @@ static void draw_hud(void) {
+@@ -1254,7 +1271,10 @@ static void draw_hud(void) {
      hudOx = hudOy = 0;
      hudTW = CW;
      hudTH = CH;
@@ -43,8 +42,8 @@ index 8a8c6dd..c08c1a9 100644
      hudScale = 1;
      // A frontend that draws it takes the picture at its own size instead: the same quarters, each drawn once to the
      // window, so SMALL and NORMAL are as sharp at 1x as they are at 2x (the spread below halves them at 1x).
-@@ -2680,10 +2700,12 @@ RETRO_API void retro_run(void) {
-         focus_draw(&ui, focus);
+@@ -3325,10 +3345,12 @@ RETRO_API void retro_run(void) {
+       canvas = gameCanvas;
      }
    } else if (quickOpen && ovPixels) {
 -    if (polishedActions && wideReady && settings.aspect != PD_ASPECT_ORIGINAL)

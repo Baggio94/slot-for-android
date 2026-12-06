@@ -19,8 +19,10 @@ use std::collections::BTreeMap;
 
 /// Two seconds at 60 frames per second.
 pub const CHECK_EVERY: u64 = 120;
-/// Farther than any input delay (cable::MAX_DELAY), so Join is still before it.
-pub const RESYNC_LEAD: u64 = 12;
+/// Farther than any input delay (cable::INTERNET_MAX_DELAY) plus the frames
+/// a console may run ahead with rollback (rollback::MAX_FRAMES), so Join is
+/// still before it: half a second.
+pub const RESYNC_LEAD: u64 = 30;
 
 pub const KIND_HASH: u8 = 4;
 pub const KIND_RESYNC_AT: u8 = 5;

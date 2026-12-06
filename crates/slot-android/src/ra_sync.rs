@@ -167,23 +167,31 @@ pub fn rate_control_adjust(queued: usize, capacity: usize) -> f64 {
     1.0 + RATE_CONTROL_DELTA * direction
 }
 
+/// Home netplay's output reserve. 45ms since 3.3.0 (it was 30): with
+/// rollback always on, a frame that runs others again can take 25ms
+/// (Snes9x on the KPA), and 30ms left the track empty a few times.
+pub const HOME_NETPLAY_RESERVE_MS: usize = 45;
+
 /// Home netplay keeps the core's native clock and sample rate. Target only
-/// a small output reserve (30ms, or half the actual track if smaller), with
-/// the same bounded +/-0.5% correction. This never changes input scheduling
-/// or the emulated timeline, and does not increase AudioTrack capacity.
+/// a small output reserve (HOME_NETPLAY_RESERVE_MS, or half the actual
+/// track if smaller), with the same bounded +/-0.5% correction. This never
+/// changes input scheduling or the emulated timeline, and does not increase
+/// AudioTrack capacity.
 pub fn home_netplay_audio_adjust(queued: usize, capacity: usize, rate: i32) -> f64 {
-    let desired_capacity = (rate.max(0) as usize).saturating_mul(60) / 1000;
+    let desired_capacity = (rate.max(0) as usize).saturating_mul(2 * HOME_NETPLAY_RESERVE_MS) / 1000;
     rate_control_adjust(queued, capacity.min(desired_capacity))
 }
 
 #[cfg(test)]
 #[test]
-fn home_netplay_audio_control_is_bounded_and_targets_30ms() {
+fn home_netplay_audio_control_is_bounded_and_targets_45ms() {
     assert!((home_netplay_audio_adjust(0, 4096, 48000) - 1.005).abs() < 1e-9);
-    assert!((home_netplay_audio_adjust(1440, 4096, 48000) - 1.0).abs() < 1e-9);
+    assert!((home_netplay_audio_adjust(2160, 8192, 48000) - 1.0).abs() < 1e-9);
     assert!((home_netplay_audio_adjust(4096, 4096, 48000) - 0.995).abs() < 1e-9);
     assert_eq!(home_netplay_audio_adjust(0, 0, 48000), 1.0);
     assert_eq!(home_netplay_audio_adjust(512, 1024, 48000), 1.0);
+    // Snes9x's 32040Hz on the KPA's 4096-frame track: 1442 frames kept.
+    assert!((home_netplay_audio_adjust(1441, 4096, 32040) - 1.0).abs() < 1e-3);
 }
 
 /// Windowed-sinc taps per output sample, as original Slot 1.8.
@@ -378,6 +386,17 @@ pub fn monotonic_ns() -> i64 {
 /// Output frames per input frame for a core whose audio is produced at
 /// `core_rate` per emulated second while running at `display_hz` frames per
 /// real second, before Dynamic Rate Control.
+/// RA CLOCK commits one frame per display callback (two-frame catch-up felt
+/// worse on the KONKR), unless the core itself runs faster than the panel:
+/// Beetle Lynx at 75 Hz on a 60 Hz screen ran at 60 fps, 20 % of its sound
+/// missing (a constant crackle). Such a core may run the frames its rate
+/// needs per callback, as RetroArch does.
+pub fn ra_clock_frame_limit(display_hz: f64, core_fps: f64) -> usize {
+    if !(display_hz.is_finite() && core_fps.is_finite()) || display_hz <= 0.0 { return 1; }
+    if core_fps <= display_hz * (1.0 + MAX_TIMING_SKEW) { return 1; }
+    ((core_fps / display_hz).ceil() as usize).clamp(1, 4)
+}
+
 pub fn base_ratio(core_rate: f64, core_fps: f64, display_hz: f64) -> f64 {
     let real_input_rate = core_rate * display_hz / core_fps;
     f64::from(OUTPUT_RATE) / real_input_rate
@@ -389,6 +408,16 @@ mod tests {
 
     const GBA_FPS: f64 = 59.7275;
     const GBA_RATE: f64 = 32_768.0;
+
+    #[test]
+    fn ra_clock_runs_a_faster_core_at_its_own_rate() {
+        assert_eq!(ra_clock_frame_limit(60.0, GBA_FPS), 1);
+        assert_eq!(ra_clock_frame_limit(90.0, GBA_FPS), 1);
+        assert_eq!(ra_clock_frame_limit(60.0, 75.0), 2, "Lynx on a 60 Hz panel");
+        assert_eq!(ra_clock_frame_limit(60.0, 75.47), 2, "WonderSwan at 75 Hz");
+        assert_eq!(ra_clock_frame_limit(0.0, 75.0), 1);
+        assert_eq!(ra_clock_frame_limit(f64::NAN, 75.0), 1);
+    }
 
     #[test]
     fn ra_sync_gba_on_60hz_is_within_skew_but_120hz_is_not() {

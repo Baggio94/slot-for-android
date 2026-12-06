@@ -199,9 +199,9 @@ impl Engine {
     }
 
     /// Where B leaves a system's (or the game's) Controls for.
-    fn layout_exit(platform: Platform, game: bool) -> ShelfOverlay {
+    fn layout_exit(&self, platform: Platform, game: bool) -> ShelfOverlay {
         if game { ShelfOverlay::PauseSettings { row: 3 } }
-        else { ShelfOverlay::ScreenSystemSettings { platform, row: Self::system_page_rows(platform).len() - 1 } }
+        else { ShelfOverlay::ScreenSystemSettings { platform, row: self.page_rows(platform).len() - 1 } }
     }
 
     fn slot_bit(&mut self, mask: u16, pressed: bool) {
@@ -312,6 +312,7 @@ impl Engine {
             Action::RunAheadDown => self.shortcut(21),
             Action::RunAheadUp => self.shortcut(22),
             Action::Screenshot => self.screenshot_requested = true,
+            Action::VolumeDown | Action::VolumeUp => self.step_volume(action == Action::VolumeUp),
             Action::SunDown | Action::SunUp => {
                 if !linked && self.game.as_ref().is_some_and(GameSession::solar) {
                     self.nudge_sun(action == Action::SunUp);
@@ -662,7 +663,7 @@ impl Engine {
                         self.persist_controls();
                         set_message("Controls reset to default.".into());
                     }
-                    97 => self.overlay = Self::layout_exit(platform, game),
+                    97 => self.overlay = self.layout_exit(platform, game),
                     108 if !game => self.overlay = ShelfOverlay::None,
                     _ => {}
                 }
@@ -706,7 +707,7 @@ impl Engine {
                         set_message(format!("Port {} reset to default.", port + 1));
                     }
                     (97, _) if !controls::takes_port2(scope.system()) =>
-                        self.overlay = Self::layout_exit(platform, game),
+                        self.overlay = self.layout_exit(platform, game),
                     (97, _) => self.overlay = ShelfOverlay::LayoutPorts { platform, game, row: port },
                     (108, _) if !game => self.overlay = ShelfOverlay::None,
                     _ => {}
@@ -885,6 +886,11 @@ impl Engine {
                 };
                 Some(("HOTKEYS".to_owned(), lines, row, hints))
             }
+            ShelfOverlay::Organizer { row } => {
+                let (heading, rows, row, hints) = self.organizer_lines(row);
+                let lines = rows.into_iter().map(|(label, value, lit)| dim(line(&label, value, false), lit)).collect();
+                Some((heading, lines, row, hints))
+            }
             ShelfOverlay::Cheats { row } => {
                 use super::cheats_ui::{short_name, CheatRow};
                 let rows = self.cheat_rows();
@@ -1016,6 +1022,7 @@ impl Engine {
             ShelfOverlay::LayoutPorts { row, .. } => Some((21, row, rows)),
             ShelfOverlay::LayoutPort { port, row, .. } if rows > 0 => Some((22 + port as u8, row, rows)),
             ShelfOverlay::Cheats { row } if rows > 0 => Some((26, row, rows)),
+            ShelfOverlay::Organizer { row } if rows > 0 => Some((27, row, rows)),
             _ => None,
         }
     }

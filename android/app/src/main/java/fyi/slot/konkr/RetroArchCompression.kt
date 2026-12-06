@@ -17,6 +17,48 @@ internal object RetroArchCompression {
         data.size >= 20 && marker.indices.all { data[it] == marker[it] } &&
         data[7] == 35.toByte()
 
+    /** The chunks are independent: they are compressed and decompressed on
+     *  several cores at once (beta18: a 33 MB PICO-8 state took 2.2 s to
+     *  send to RetroArch and 0.75 s to read back on one). Same bytes as
+     *  one after another. */
+    private val pool: java.util.concurrent.ExecutorService by lazy {
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        java.util.concurrent.Executors.newFixedThreadPool(threads) { task ->
+            Thread(task, "slot-rzip").apply { isDaemon = true }
+        }
+    }
+
+    private fun <T> inParallel(count: Int, work: (Int) -> T): List<T> {
+        if (count <= 1) return List(count, work)
+        return pool.invokeAll((0 until count).map { i -> java.util.concurrent.Callable { work(i) } })
+            .map { future ->
+                try { future.get() } catch (e: java.util.concurrent.ExecutionException) { throw e.cause ?: e }
+            }
+    }
+
+    private fun deflateChunk(data: ByteArray, offset: Int, len: Int, level: Int, chunkSize: Int): ByteArray {
+        val deflater = Deflater(level, false)
+        val compressed = ByteArrayOutputStream(len / 2 + 64)
+        try {
+            deflater.setInput(data, offset, len)
+            deflater.finish()
+            val buffer = ByteArray(65536)
+            while (!deflater.finished()) {
+                val n = deflater.deflate(buffer)
+                check(n > 0) { "RetroArch compression stalled" }
+                compressed.write(buffer, 0, n)
+                check(compressed.size() <= 2 * chunkSize) {
+                    "Oversized compressed RetroArch chunk"
+                }
+            }
+        } finally {
+            deflater.end()
+        }
+        val chunk = compressed.toByteArray()
+        require(chunk.isNotEmpty())
+        return chunk
+    }
+
     /** RetroArch #RZIPv1# zlib writer: 128 KiB independent chunks.
      *  Preserve the format of the existing KONKR .state.auto files.
      */
@@ -28,7 +70,11 @@ internal object RetroArchCompression {
         // Every state at zlib's fastest level (3.2 perf): the same format,
         // RetroArch reads any level, a fraction of the time to write.
         val level = 1
-        val out = ByteArrayOutputStream(data.size / 2 + 64)
+        val chunks = inParallel((data.size + chunkSize - 1) / chunkSize) { i ->
+            val offset = i * chunkSize
+            deflateChunk(data, offset, minOf(chunkSize, data.size - offset), level, chunkSize)
+        }
+        val out = ByteArrayOutputStream(chunks.sumOf { it.size + 4 } + 20)
         out.write(byteArrayOf(35,82,90,73,80,118,1,35)) // #RZIPv1#
         fun write32(value: Long) {
             require(value in 0..0xffff_ffffL)
@@ -37,31 +83,9 @@ internal object RetroArchCompression {
         write32(chunkSize.toLong())
         write32(data.size.toLong())
         write32(0)
-        var offset = 0
-        while (offset < data.size) {
-            val len = minOf(chunkSize, data.size - offset)
-            val deflater = Deflater(level, false)
-            val compressed = ByteArrayOutputStream(len / 2 + 64)
-            try {
-                deflater.setInput(data, offset, len)
-                deflater.finish()
-                val buffer = ByteArray(65536)
-                while (!deflater.finished()) {
-                    val n = deflater.deflate(buffer)
-                    check(n > 0) { "RetroArch compression stalled" }
-                    compressed.write(buffer, 0, n)
-                    check(compressed.size() <= 2 * chunkSize) {
-                        "Oversized compressed RetroArch chunk"
-                    }
-                }
-            } finally {
-                deflater.end()
-            }
-            val chunk = compressed.toByteArray()
-            require(chunk.isNotEmpty())
+        for (chunk in chunks) {
             write32(chunk.size.toLong())
             out.write(chunk)
-            offset += len
         }
         val result = out.toByteArray()
         check(decode(result).contentEquals(data)) {
@@ -125,48 +149,55 @@ internal object RetroArchCompression {
         val total=readLE32(12) or (readLE32(16) shl 32)
         require(block in 1..(64L*1024*1024)) {"Invalid RZIP block size"}
         require(total in 1..LIMIT.toLong()) {"Invalid RZIP uncompressed size"}
-        val output=ByteArrayOutputStream(total.toInt())
+        // Every chunk's place first (the headers alone), then all of them
+        // at once, each into its own part of the output.
+        val starts=ArrayList<Int>()
+        val sizes=ArrayList<Int>()
         var offset=20
-        while(output.size()<total) {
+        var produced=0L
+        while(produced<total) {
             require(offset+4<=data.size) {"Truncated RetroArch RZIP chunk"}
             val compressed=readLE32(offset)
             offset+=4
             require(compressed in 1..(block*2) && offset+compressed<=data.size) {
                 "Invalid RetroArch RZIP compressed chunk size"
             }
-            if (version==2) {
-                val expected=minOf(block.toInt(),total.toInt()-output.size())
-                output.write(decodeZstdChunk(data,offset,compressed.toInt(),expected))
-                offset+=compressed.toInt()
-                continue
-            }
-            val inflater=Inflater(false)  // independent zlib stream per chunk
-            try {
-                inflater.setInput(data,offset,compressed.toInt())
-                val expected=minOf(block.toInt(),total.toInt()-output.size())
-                val buffer=ByteArray(expected)
-                var written=0
-                while(written<expected && !inflater.finished()) {
-                    val n=inflater.inflate(buffer,written,expected-written)
-                    if(n==0) {
-                        require(!inflater.needsDictionary() && !inflater.needsInput()) {
-                            "Malformed RZIP zlib chunk"
-                        }
-                        error("RetroArch inflater made no progress")
-                    }
-                    written+=n
-                }
-                require(written==expected && inflater.finished() && inflater.remaining==0) {
-                    "Incomplete or oversized RetroArch RZIP chunk"
-                }
-                output.write(buffer)
-            } finally {
-                inflater.end()
-            }
+            starts.add(offset)
+            sizes.add(compressed.toInt())
             offset+=compressed.toInt()
+            produced+=minOf(block,total-produced)
         }
         require(offset==data.size) {"Unexpected trailing RZIP data"}
-        return output.toByteArray()
+        val output=ByteArray(total.toInt())
+        inParallel(starts.size) { i ->
+            val at=(i.toLong()*block).toInt()
+            val expected=minOf(block,total-at).toInt()
+            if (version==2) {
+                decodeZstdChunk(data,starts[i],sizes[i],expected).copyInto(output,at)
+            } else {
+                val inflater=Inflater(false)  // independent zlib stream per chunk
+                try {
+                    inflater.setInput(data,starts[i],sizes[i])
+                    var written=0
+                    while(written<expected && !inflater.finished()) {
+                        val n=inflater.inflate(output,at+written,expected-written)
+                        if(n==0) {
+                            require(!inflater.needsDictionary() && !inflater.needsInput()) {
+                                "Malformed RZIP zlib chunk"
+                            }
+                            error("RetroArch inflater made no progress")
+                        }
+                        written+=n
+                    }
+                    require(written==expected && inflater.finished() && inflater.remaining==0) {
+                        "Incomplete or oversized RetroArch RZIP chunk"
+                    }
+                } finally {
+                    inflater.end()
+                }
+            }
+        }
+        return output
     }
 
     private fun decodeZstdChunk(data: ByteArray, offset: Int, size: Int, expected: Int): ByteArray {

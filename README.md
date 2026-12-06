@@ -4,7 +4,7 @@
 
 **A cartridge-first playshell for Android handhelds.**
 
-An unofficial Android port of [slot.](https://slot-cfw.fyi/#hero). Your games appear as cartridges on a shelf: pick one, insert it and play.
+An unofficial Android port of [slot.](https://slot-cfw.fyi/#hero). Games appear as cartridges on a shelf: pick one, insert it and play.
 
 **[Download the latest version](https://github.com/Baggio94/slot-for-android/releases/latest)** · **[Read the Wiki](https://github.com/Baggio94/slot-for-android/wiki)**
 
@@ -18,62 +18,48 @@ The port has since grown to other Android handhelds and more systems. The goal s
 
 ## Highlights
 
-- **Cartridges first.** Your library is a shelf of cartridges with their real labels, insertion and ejection animations and sounds.
-- **15 systems.** Game Boy, Game Boy Color, Game Boy Advance, NES, Super Nintendo, Mega Drive, Master System, Game Gear, Neo Geo Pocket/Color, WonderSwan/Color, Atari Lynx, Pokémon mini, Neo Geo, PC Engine/TurboGrafx-16 and PICO-8 (played by fake-08, or by your own copy of PICO-8), with multiple emulation cores where available.
-- **PokéDaisy.** A core for Pokémon games and ROM hacks on Game Boy, Game Boy Color and Game Boy Advance, with its companion, HUD, minimap and palettes, sharing its save with mGBA.
-- **Any screen shape.** The interface adapts to square, 4:3, 3:2 and widescreen handhelds at their native resolution.
-- **Cart Studio.** Change a cartridge's label, shell colour, finish and shape, right on the handheld.
-- **Themes.** Dark, OLED, Light and Original, with a wallpaper for each shelf.
-- **Screen options.** LCD and CRT shaders, overlays, colour correction, Frame Blending and LCD effects, per system or per game.
-- **Your slot. on every handheld.** The slot. folder carries your saves, states, labels, favorites and settings from one handheld to another, on an SD card or in a synced folder.
-- **RetroArch & Syncthing compatibility.** Use your existing RetroArch save and save state folders to keep your progress in sync with slot.
-- **RetroAchievements.** Online or offline, with achievements synced when you reconnect.
-- **Multiplayer.** Link Cable, Wireless Adapter and two-player netplay, on the same Wi-Fi or over the Internet.
-- **RomM.** Download games and supported BIOS files, and sync saves and save states with your own RomM server.
-- **Cheats.** RetroArch's cheat database is built in, with support for your own custom cheats.
+- **Cartridges first.** Games are cartridges on a shelf, with their real labels, insert and eject animations and sounds.
+- **15 systems.** From Game Boy to Neo Geo, PC Engine and PICO-8, with a choice of cores, and PokeDaisy for the Pokémon games.
+- **Collections.** Custom shelves with games from any system, hidden games and systems, and an edit mode to sort everything.
+- **Cart Studio and themes.** Labels, shell colours and shapes edited on the handheld, with a theme and a wallpaper per shelf.
+- **Screen options.** LCD and CRT shaders, overlays and effects, per system or per game, plus custom RetroArch shaders and overlays.
+- **Multiplayer.** Link Cable and two-player netplay with rollback, on the same Wi-Fi or over the Internet, and Cart Share to share a game with another handheld.
+- **slot. folder.** Saves, labels, collections and settings carried to another handheld, compatible with RetroArch and Syncthing.
+- **RomM.** Game and BIOS downloads, and save sync, with a self-hosted RomM server.
+- **Cheats.** RetroArch's cheat database built in, plus custom cheat files.
+- **RetroAchievements**, online or offline.
 
 ## Getting Started
 
-1. Download the APK from [Releases](https://github.com/Baggio94/slot-for-android/releases/latest) and install it on your Android handheld (Android 12 or later).
-2. Open slot., press **START → Library → Choose ROM Folder**, and select your games folder.
-3. Pick a cartridge, insert it, and play!
+1. Download the APK from [Releases](https://github.com/Baggio94/slot-for-android/releases/latest) and install it on an Android handheld (Android 12 or later).
+2. Open slot., press **START → Library → Choose ROM Folder**, and select the games folder.
+3. Pick a cartridge, insert it, and play.
 
-For supported formats, BIOS files, controls, updates, and optional features, see the [Getting Started guide](https://github.com/Baggio94/slot-for-android/wiki/Getting-Started).
+The [Tour](https://github.com/Baggio94/slot-for-android/wiki/Tour) explains slot. in five minutes.
 
-For PICO-8, place your Raspberry Pi build (`pico-8_*_raspi.zip`) in your BIOS folder and refresh your library to unlock the Splore cartridge. Games you add to your favorites in Splore will automatically appear on your PICO-8 shelf.
+## Controls
 
-## Essential Controls
+The **slot. cap** is the KONKR's round top button, the Retroid Pocket Classic's centre key and the RG Rotate's middle button. Other handhelds use **A** and the **SELECT** shortcuts.
 
-The KONKR's round top button is the **slot. cap**. On a Retroid Pocket, it's the round centre key. On the Anbernic RG Rotate, it's the middle button.
+| Button | On the shelf (press · hold) | While playing |
+| --- | --- | --- |
+| **A** / slot. cap | Play · play from the start | slot. cap: game menu · hold: save and eject |
+| **B** | All shelves · other shelves page | |
+| **X** | Cart Studio · share the game | **SELECT + X**: game menu |
+| **Y** | Favorite · add to a collection | **SELECT + Y**: screen settings |
+| **SELECT** | Choose the core · edit mode | Hotkey button |
+| **START** | Main menu | **SELECT + START**: save and eject |
+| **L1 / R1** | Previous / next shelf | **SELECT + L1 / R1**: load / save a state |
+| **L2 / R2** | Systems ⇄ collections · hold both: delete | Hold: rewind / fast forward |
 
-| Button | Action |
-|---|---|
-| slot. cap or **A** | Insert a cartridge |
-| Hold the slot. cap or **A** (on the shelf) | Start the game fresh, without its save state |
-| Tap the slot. cap or **SELECT + X** | Open the game menu |
-| Hold the slot. cap or **SELECT + START** | Save and eject |
-| **SELECT + Y** | Screen menu |
-| **START** (on the shelf) | Main menu |
-| **SELECT** (on the shelf) | Choose the core for a game |
-| **B** (on the shelf) | Open Shelves, to jump to another system |
-
-On a touchscreen, swipe through your cartridges, tap or pull down the middle cart to insert it, push it up to select a core, or hold a cartridge to open Cart Studio.
-
-All shortcuts can be customized in **START → Settings → Controls → Hotkeys**.
+Touch: swipe to browse, tap the middle cartridge to play, hold one finger for the edit mode, two fingers for Cart Studio, swipe two fingers up to share. Every shortcut and gesture is on [Controls & Hotkeys](https://github.com/Baggio94/slot-for-android/wiki/Controls-and-Hotkeys).
 
 ## Documentation
 
-The [slot. for Android Wiki](https://github.com/Baggio94/slot-for-android/wiki) covers everything from installation to advanced emulation settings.
-
-**Getting started:** [Installation & Setup](https://github.com/Baggio94/slot-for-android/wiki/Getting-Started) · [Controls & Hotkeys](https://github.com/Baggio94/slot-for-android/wiki/Controls-and-Hotkeys) · [Cores & Saves](https://github.com/Baggio94/slot-for-android/wiki/Cores-and-Saves)
-
-**Customization:** [Settings](https://github.com/Baggio94/slot-for-android/wiki/Settings) · [Screen, Shaders & Effects](https://github.com/Baggio94/slot-for-android/wiki/Screen-Shaders-and-Effects) · [Cart Studio](https://github.com/Baggio94/slot-for-android/wiki/Cart-Studio)
-
-**Features:** [RomM](https://github.com/Baggio94/slot-for-android/wiki/RomM) · [slot. Folder](https://github.com/Baggio94/slot-for-android/wiki/slot.-Folder) · [RetroAchievements](https://github.com/Baggio94/slot-for-android/wiki/RetroAchievements) · [Multiplayer](https://github.com/Baggio94/slot-for-android/wiki/Multiplayer)
-
-**Handhelds:** [KONKR Pocket Advance](https://github.com/Baggio94/slot-for-android/wiki/KONKR-Pocket-Advance) · [Retroid Pocket Classic](https://github.com/Baggio94/slot-for-android/wiki/Retroid-Pocket-Classic) · [RG Rotate](https://github.com/Baggio94/slot-for-android/wiki/RG-Rotate)
+The [Wiki](https://github.com/Baggio94/slot-for-android/wiki) covers everything, from installing to every setting, and [Troubleshooting & FAQ](https://github.com/Baggio94/slot-for-android/wiki/Troubleshooting-and-FAQ) lists common problems.
 
 ## Credits & License
+
 
 Thanks to **[Brandon Kowalski](https://github.com/BrandonKowalski/slot)**, creator of the original [slot.](https://slot-cfw.fyi/), **[Markus](https://github.com/MarkusMaribu)** for its artwork, and to the authors of the emulation cores, shaders, overlays and tools slot. for Android uses.
 

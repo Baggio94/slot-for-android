@@ -7,7 +7,8 @@ pub struct Focus { pub rack: usize, pub uri: String }
 /// As written: how many system shelves came before the special racks
 /// (6 until 3.0, when the file had no such field).
 #[derive(Serialize,Deserialize)]
-struct Stored { rack: usize, uri: String, #[serde(default="six")] systems: usize }
+struct Stored { rack: usize, uri: String, #[serde(default="six")] systems: usize,
+    #[serde(default,skip_serializing_if="Option::is_none")] collection_id:Option<String> }
 fn six() -> usize { 6 }
 pub fn load(root: &Path) -> Option<Focus> {
     let systems=slot_store::Platform::ALL.len();
@@ -15,16 +16,25 @@ pub fn load(root: &Path) -> Option<Focus> {
         .and_then(|bytes|serde_json::from_slice::<Stored>(&bytes).ok())
         // Recents, Favorites and GBA Video follow the system shelves: a
         // focus written with fewer systems moves along with them.
-        .map(|s| Focus {
-            rack: if s.rack>=s.systems { s.rack+systems.saturating_sub(s.systems) } else { s.rack },
-            uri: s.uri,
+        .and_then(|s| {
+            if s.uri.is_empty() {return None;}
+            let rack=if let Some(id)=s.collection_id {
+                crate::organizer::load(Some(root)).visible_collections().find(|c|c.id==id)
+                    .map(|c|systems+5+c.slot).unwrap_or(usize::MAX)
+            } else {
+                let rack=if s.rack>=s.systems {s.rack+systems.saturating_sub(s.systems)}else{s.rack};
+                if rack>=systems+3 {return None;} rack
+            };
+            Some(Focus{rack,uri:s.uri})
         })
-        .filter(|focus|focus.rack<systems+3 && !focus.uri.is_empty())
 }
 pub fn store(root: &Path, focus: &Focus) -> std::io::Result<()> {
+    store_for_collection(root,focus,None)
+}
+pub fn store_for_collection(root:&Path,focus:&Focus,collection_id:Option<&str>)->std::io::Result<()> {
     std::fs::create_dir_all(root)?;
     let temp=root.join(format!("{FILE}.partial"));
-    let stored=Stored { rack: focus.rack, uri: focus.uri.clone(), systems: slot_store::Platform::ALL.len() };
+    let stored=Stored { rack: focus.rack, uri: focus.uri.clone(), systems: slot_store::Platform::ALL.len(), collection_id:collection_id.map(str::to_owned) };
     let data=serde_json::to_vec(&stored).map_err(std::io::Error::other)?;
     std::fs::write(&temp,data)?;
     let final_path=root.join(FILE);

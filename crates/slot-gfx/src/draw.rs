@@ -39,6 +39,15 @@ pub enum Draw {
         alpha: f32,
         turn: f32,
     },
+    /// A part of a texture (`uv`: left, top, width, height in 0..1 of it)
+    /// on any four corners (top left, top right, bottom right, bottom
+    /// left): a label's strip as it curls, a marker (beta21).
+    Quad {
+        corners: [[f32; 2]; 4],
+        tex: TexId,
+        uv: [f32; 4],
+        alpha: f32,
+    },
     Game,
     Shot {
         tex: TexId,
@@ -86,11 +95,18 @@ pub struct Sprites {
     white: gl::types::GLuint,
     textures: Vec<gl::types::GLuint>,
     sizes: Vec<(u32, u32)>,
+    // Cast shadows are physical black coverage, never palette-remapped ink.
+    shadow_textures: Vec<bool>,
+    continuous_textures: Vec<bool>,
     grid: [f32; 2],
     recovery: Option<Vec<TexturePixels>>,
     u_rect: gl::types::GLint,
     u_colour: gl::types::GLint,
     u_turn: gl::types::GLint,
+    u_uv: gl::types::GLint,
+    u_quad: gl::types::GLint,
+    u_c01: gl::types::GLint,
+    u_c23: gl::types::GLint,
     u_map: gl::types::GLint,
     u_paper: gl::types::GLint,
     u_ink: gl::types::GLint,
@@ -124,6 +140,8 @@ impl Sprites {
             p.rgba.with_rgba(|rgba| target.push(p.w, p.h, rgba, p.filter))
                 .map_err(GfxError::Context)?;
         }
+        target.shadow_textures.clone_from(&self.shadow_textures);
+        target.continuous_textures.clone_from(&self.continuous_textures);
         target.recovery = Some(pixels.clone());
         Ok(())
     }
@@ -133,6 +151,8 @@ impl Sprites {
     pub(crate) fn hash_recovery(&self, hash: &mut impl std::hash::Hasher) -> Result<(), String> {
         use std::hash::Hash;
         self.recovery.is_some().hash(hash);
+        self.shadow_textures.hash(hash);
+        self.continuous_textures.hash(hash);
         if let Some(pixels) = &self.recovery {
             pixels.len().hash(hash);
             for p in pixels {
@@ -159,7 +179,7 @@ impl Sprites {
             gl::RGBA,
             Some(&[255u8; 4]),
         );
-        let (u_rect, u_colour, u_turn, u_map, u_paper, u_ink, u_span);
+        let (u_rect, u_colour, u_turn, u_map, u_paper, u_ink, u_span, u_uv, u_quad, u_c01, u_c23);
         unsafe {
             gl::UseProgram(prog);
             gl::Uniform1i(crate::gl::uniform_location(prog, "u_tex"), 0);
@@ -175,6 +195,12 @@ impl Sprites {
             u_paper = crate::gl::uniform_location(prog, "u_paper");
             u_ink = crate::gl::uniform_location(prog, "u_ink");
             u_span = crate::gl::uniform_location(prog, "u_span");
+            u_uv = crate::gl::uniform_location(prog, "u_uv");
+            u_quad = crate::gl::uniform_location(prog, "u_quad");
+            u_c01 = crate::gl::uniform_location(prog, "u_c01");
+            u_c23 = crate::gl::uniform_location(prog, "u_c23");
+            gl::Uniform4f(u_uv, 0.0, 0.0, 1.0, 1.0);
+            gl::Uniform1f(u_quad, 0.0);
             gl::Uniform1f(u_map, 0.0);
             gl::Uniform4f(u_span, SPAN_ALL[0], SPAN_ALL[1], SPAN_ALL[2], SPAN_ALL[3]);
         }
@@ -184,11 +210,17 @@ impl Sprites {
             white,
             textures: Vec::new(),
             sizes: Vec::new(),
+            shadow_textures: Vec::new(),
+            continuous_textures: Vec::new(),
             grid: [1.0, 1.0],
             recovery: None,
             u_rect,
             u_colour,
             u_turn,
+            u_uv,
+            u_quad,
+            u_c01,
+            u_c23,
             u_map,
             u_paper,
             u_ink,
@@ -202,6 +234,19 @@ impl Sprites {
         self.push(w, h, rgba, gl::LINEAR)
     }
 
+    pub fn create_shadow_texture(&mut self, w: u32, h: u32, rgba: &[u8]) -> TexId {
+        let id = self.create_texture(w, h, rgba);
+        self.shadow_textures[id.0] = true;
+        self.continuous_textures[id.0] = true;
+        id
+    }
+
+    /// A paired face and cast texture must share the exact same continuous
+    /// transform. Snapping only the face at its native size opens a seam.
+    pub fn set_texture_continuous(&mut self, id: TexId, continuous: bool) {
+        if let Some(flag) = self.continuous_textures.get_mut(id.0) { *flag = continuous; }
+    }
+
     pub fn create_texture_nearest(&mut self, w: u32, h: u32, rgba: &[u8]) -> TexId {
         self.push(w, h, rgba, gl::NEAREST)
     }
@@ -210,6 +255,8 @@ impl Sprites {
         let tex = crate::gl::texture(w, h, filter, gl::CLAMP_TO_EDGE, gl::RGBA, Some(rgba));
         self.textures.push(tex);
         self.sizes.push((w, h));
+        self.shadow_textures.push(false);
+        self.continuous_textures.push(false);
         if let Some(pixels) = &mut self.recovery {
             pixels.push(TexturePixels {
                 w,
@@ -253,6 +300,36 @@ impl Sprites {
         }
     }
 
+    /// `w` x `h` texels of `rgba` put at `x`, `y` in a texture already that
+    /// size or larger, without reallocating it: a texture changing in small
+    /// parts while it is drawn (a label's writing, step by step).
+    pub fn update_texture_region(&mut self, id: TexId, x: u32, y: u32, w: u32, h: u32, rgba: &[u8]) {
+        let (Some(tex), Some(&(tw, th))) = (self.textures.get(id.0), self.sizes.get(id.0)) else {
+            return;
+        };
+        if w == 0 || h == 0 || x + w > tw || y + h > th || rgba.len() < (w * h * 4) as usize {
+            return;
+        }
+        if let Some(pixels) = self.recovery.as_ref().and_then(|r| r.get(id.0)) {
+            pixels.rgba.patch(tw, x, y, w, h, rgba);
+        }
+        unsafe {
+            gl::BindTexture(gl::TEXTURE_2D, *tex);
+            gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
+            gl::TexSubImage2D(
+                gl::TEXTURE_2D,
+                0,
+                x as i32,
+                y as i32,
+                w as i32,
+                h as i32,
+                gl::RGBA,
+                gl::UNSIGNED_BYTE,
+                rgba.as_ptr() as *const std::ffi::c_void,
+            );
+        }
+    }
+
     /// Opt in only for static UI sprites, never live frames or scrolling carts.
     pub(crate) fn pack_static_recovery(&self, id: TexId) {
         if let Some(pixels) = self.recovery.as_ref().and_then(|r| r.get(id.0)) {
@@ -278,7 +355,24 @@ impl Sprites {
         }
         self.set_span(self.span.get());
         let mut mapped = false;
+        // A quad's own corners and texture part; set back after one.
+        let mut cornered = false;
         for item in items {
+            match *item {
+                Draw::Quad { corners: c, uv, .. } => unsafe {
+                    gl::Uniform1f(self.u_quad, 1.0);
+                    gl::Uniform4f(self.u_uv, uv[0], uv[1], uv[2], uv[3]);
+                    gl::Uniform4f(self.u_c01, c[0][0], c[0][1], c[1][0], c[1][1]);
+                    gl::Uniform4f(self.u_c23, c[2][0], c[2][1], c[3][0], c[3][1]);
+                    cornered = true;
+                },
+                _ if cornered => unsafe {
+                    gl::Uniform1f(self.u_quad, 0.0);
+                    gl::Uniform4f(self.u_uv, 0.0, 0.0, 1.0, 1.0);
+                    cornered = false;
+                },
+                _ => {}
+            }
             let (x, y, w, h, tex, colour, turn) = match *item {
                 Draw::Ink(map) => {
                     self.ink.set(map);
@@ -306,7 +400,9 @@ impl Sprites {
                 } => match self.textures.get(tex.0) {
                     Some(t) => {
                         let size = self.sizes.get(tex.0).copied().unwrap_or((0, 0));
-                        let (x, y, w, h) = on_grid([x, y, w, h], size, self.grid);
+                        let (x, y, w, h) = if self.continuous_textures.get(tex.0).copied().unwrap_or(false) {
+                            (x,y,w,h)
+                        } else { on_grid([x, y, w, h], size, self.grid) };
                         (x, y, w, h, *t, [1.0, 1.0, 1.0, alpha], 0.0)
                     }
                     None => continue,
@@ -323,10 +419,20 @@ impl Sprites {
                     Some(t) => (x, y, w, h, *t, [1.0, 1.0, 1.0, alpha], turn),
                     None => continue,
                 },
+                Draw::Quad { tex, alpha, .. } => match self.textures.get(tex.0) {
+                    Some(t) => (0.0, 0.0, 1.0, 1.0, *t, [1.0, 1.0, 1.0, alpha], 0.0),
+                    None => continue,
+                },
                 Draw::Game | Draw::Shot { .. } => continue,
             };
-            // Only textures take the ink; a Rect keeps its own colour.
-            let map = self.ink.get().is_some() && !matches!(item, Draw::Rect { .. });
+            // Recolour text and normal sprites, but never a cast shadow.
+            // In particular a light paper value must not turn its black
+            // coverage white during the missing-card and Cart Studio fades.
+            let map = self.ink.get().is_some() && match *item {
+                Draw::Tex { tex, .. } | Draw::Turned { tex, .. } | Draw::Quad { tex, .. } =>
+                    !self.shadow_textures.get(tex.0).copied().unwrap_or(false),
+                _ => false,
+            };
             if map != mapped {
                 mapped = map;
                 unsafe { gl::Uniform1f(self.u_map, if map { 1.0 } else { 0.0 }) };
@@ -346,6 +452,12 @@ impl Sprites {
         }
         if mapped {
             unsafe { gl::Uniform1f(self.u_map, 0.0) };
+        }
+        if cornered {
+            unsafe {
+                gl::Uniform1f(self.u_quad, 0.0);
+                gl::Uniform4f(self.u_uv, 0.0, 0.0, 1.0, 1.0);
+            }
         }
         if self.span.get().is_some() {
             self.set_span(None);

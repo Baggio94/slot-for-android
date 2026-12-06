@@ -20,7 +20,8 @@ const TAP_SLOP: f32 = 10.0;
 const PUSH_DOWN: f32 = 40.0;
 /// A touch held longer than this is not a tap (kept for a long press).
 const TAP_MS: i64 = 600;
-/// A finger held still this long on a cart opens Cart Studio.
+/// A finger held still this long on a cart opens the edit mode (beta17;
+/// two fingers open Cart Studio).
 const LONG_PRESS_S: f32 = 0.5;
 /// The held cart starts rising after this (a tap never shows it).
 const LIFT_FROM_S: f32 = 0.18;
@@ -145,6 +146,11 @@ impl Engine {
             if self.settings.touchscreen { self.shelves_touch(action, x, y, ms); }
             return;
         }
+        // Cart Studio: a tap on the cart keeps the label (beta18).
+        if matches!(self.overlay, ShelfOverlay::CartStudio) {
+            if self.settings.touchscreen { self.studio_touch(action, x, y, ms); }
+            return;
+        }
         if action == DOWN {
             self.touch = None;
             if self.picker_touchable() {
@@ -239,6 +245,22 @@ impl Engine {
 
     /// How far the held cart has risen, 0 to 1 (0 with no long press).
     pub(super) fn press_lift(&self) -> f32 {
+        // A cart being sent is lifted the same way (cart share).
+        self.hold_lift().max(self.share_lift().unwrap_or(0.0))
+    }
+
+    fn hold_lift(&self) -> f32 {
+        // X held on the carousel lifts the cart as it gets ready to go.
+        if let Some((99, since, _)) = self.organizer_hold.as_ref() {
+            let t = ((since.elapsed().as_secs_f32() - 0.1) / 0.385).clamp(0.0, 1.0);
+            return t * t * (3.0 - 2.0 * t);
+        }
+        // Two fingers down on the carousel lift the middle cart the same way
+        // (beta17.1): Android sends them apart, as a gesture.
+        if let Some(at) = self.two_finger_lift {
+            let t = ((at.elapsed().as_secs_f32() - LIFT_FROM_S) / (LONG_PRESS_S - LIFT_FROM_S)).clamp(0.0, 1.0);
+            return t * t * (3.0 - 2.0 * t);
+        }
         let Some(touch) = self.touch.as_ref().filter(|t| t.still()) else { return 0.0 };
         if self.shelves.get(self.active).and_then(|s| s.cart_under(touch.start.0, touch.start.1)) != Some(0) {
             return 0.0;
@@ -260,9 +282,10 @@ impl Engine {
                 self.studio_when_settled = false;
             } else if !self.shelves[self.active].is_scrolling() {
                 self.studio_when_settled = false;
-                self.open_cart_studio();
+                self.touch_edit();
             }
         }
+        self.two_finger_tick();
         let Some(touch) = self.touch.as_ref() else { return };
         if !touch.still() || touch.at.elapsed().as_secs_f32() < LONG_PRESS_S || !self.touch_ready() { return; }
         let (x, y) = touch.start;
@@ -270,14 +293,68 @@ impl Engine {
         let Some(by) = under else { return };
         self.shelves[self.active].let_go(0.0);
         if by == 0 {
-            // Opened while still lifted, so the flight starts where it is.
-            self.open_cart_studio();
+            self.touch_edit();
             if let Some(touch) = self.touch.as_mut() { touch.long_fired = true; }
         } else {
             if let Some(touch) = self.touch.as_mut() { touch.long_fired = true; }
             self.shelves[self.active].go_by(by);
             self.last_cart_navigation = Instant::now();
             self.studio_when_settled = true;
+        }
+    }
+
+    /// A finger held on the middle cart: the edit mode, as SELECT held.
+    fn touch_edit(&mut self) {
+        if self.collection_edit.is_some() { return; }
+        if let Some(key) = self.current_edit_key() { self.begin_collection_selection(key); }
+    }
+
+    /// Two fingers (Android sends them apart, beta17): held still, Cart
+    /// Studio for the middle cart; swiped down, it is hidden, and swiped up
+    /// soon after, shown again.
+    fn two_finger_tick(&mut self) {
+        // A lift no gesture followed settles back.
+        if self.two_finger_lift.is_some_and(|at| at.elapsed() > Duration::from_millis(1500)) {
+            self.two_finger_lift = None;
+        }
+        let gesture = TWO_FINGERS.swap(0, Ordering::AcqRel);
+        if gesture == 0 { return; }
+        // 4: two fingers down, the middle cart starts to rise; 5: they moved
+        // or left early, it settles back.
+        if gesture == 5 { self.two_finger_lift = None; return; }
+        let idle = self.game.is_none() && !self.inserted && self.progress == 0.0
+            && self.overlay == ShelfOverlay::None && self.collection_edit.is_none()
+            && self.picker.is_none() && self.collection_picker.is_none()
+            && !self.external_pending && self.settings.touchscreen;
+        if !idle { self.two_finger_lift = None; return; }
+        if gesture == 4 {
+            self.touch = None;
+            self.two_finger_lift = Some(Instant::now());
+            return;
+        }
+        self.touch = None;
+        self.shelves[self.active].let_go(0.0);
+        match gesture {
+            // Opened while still lifted, so the flight starts where it is.
+            1 => { self.open_cart_studio(); self.two_finger_lift = None; }
+            2 => if let Some(key) = self.current_edit_key() {
+                self.two_finger_lift = None;
+                self.open_organizer(serde_json::json!({"page":"native_edit",
+                    "notice":"Hidden. Swipe up with two fingers to undo",
+                    "command":{"action":"hide_game","keys":[key.clone()],"enabled":true}}));
+                self.last_swipe_hidden = Some((key, Instant::now()));
+            },
+            // Up: a game just hidden comes back; otherwise the middle cart
+            // is shared (cart share).
+            3 => match self.last_swipe_hidden.take() {
+                Some((key, at)) if at.elapsed() < Duration::from_secs(10) => {
+                    self.two_finger_lift = None;
+                    self.open_organizer(serde_json::json!({"page":"native_edit","notice":"Game shown",
+                        "command":{"action":"hide_game","keys":[key],"enabled":false}}));
+                }
+                _ => { self.request_share(); self.two_finger_lift = None; }
+            },
+            _ => {}
         }
     }
 

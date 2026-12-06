@@ -10,9 +10,10 @@ permissions:
   contents: read
 
 jobs:
-  # PokeDaisy 1.6.2.1's source, kept by slot. in the draft release
-  # pokedaisy-source-717f4f4 (lidor30/pokedaisy left GitHub): only a token
-  # that can write sees a draft, so this small job alone fetches it.
+  # PokeDaisy 1.7.0's source, kept by slot. in the draft release
+  # pokedaisy-source-aa150a5 (the build never fetches PokeDaisy's own
+  # repository): only a token that can write sees a draft, so this small
+  # job alone fetches it.
   pokedaisy-source:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -23,9 +24,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          asset="$(gh api "repos/${{ github.repository }}/releases?per_page=100" --jq \
+            '.[] | select(.tag_name == "pokedaisy-source-aa150a5") | .assets[]
+              | select(.name == "pokedaisy-1.7.0-aa150a5-libretro-source.tar.gz") | .id' | head -n1)"
+          [ -n "$asset" ] || { echo "PokeDaisy 1.7.0 source not found in the draft release pokedaisy-source-aa150a5" >&2; exit 1; }
           gh api -H "Accept: application/octet-stream" \
-            "repos/${{ github.repository }}/releases/assets/795292846" > pokedaisy-source.tar.gz
-          shasum -a 256 pokedaisy-source.tar.gz
+            "repos/${{ github.repository }}/releases/assets/$asset" > pokedaisy-source.tar.gz
+          echo "5d4a19885a7b24fe5ef5f7f414b686c4fd8a008e23ebcb11e115f01693cd0029  pokedaisy-source.tar.gz" | sha256sum -c -
       - uses: actions/upload-artifact@v6
         with:
           name: pokedaisy-source
@@ -95,7 +100,10 @@ jobs:
           echo "VERSION_NAME=$name" >> "$GITHUB_ENV"
           echo "slot. $name ($code)"
       - name: Export cartridge material checks
-        run: cargo run --locked -p slot-ui --example material_preview -- "$RUNNER_TEMP/material-preview" 1.3333333
+        run: |
+          cargo run --locked -p slot-ui --example material_preview -- "$RUNNER_TEMP/material-preview" 1.3333333
+          cargo run --locked -p slot-ui --example feedback_preview -- "$RUNNER_TEMP/material-preview/feedback" 1.3333333
+          cargo run --locked -p slot-ui --example label_scenes_preview -- "$RUNNER_TEMP/material-preview/label-scenes" 1.3333333
       - uses: actions/upload-artifact@v6
         with:
           name: slot-for-android-${{ env.VERSION_NAME }}-material-previews
@@ -170,7 +178,7 @@ jobs:
         if: steps.cores.outputs.cache-hit != 'true'
         run: |
           export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
-          # PokeDaisy 1.6.2.1's source (the pokedaisy-source job); the
+          # PokeDaisy 1.7.0's source (the pokedaisy-source job); the
           # script checks its SHA-256.
           export POKEDAISY_SOURCE="$RUNNER_TEMP/pokedaisy/pokedaisy-source.tar.gz"
           bash scripts/build-pokedaisy-android.sh
@@ -287,8 +295,8 @@ jobs:
               "geolith": "f91bfdee1e821c4078cea68187f72d7ee0f59d1b",
               "mednafen_pce_fast": "4cf066e22533186d0cfad85a0fec2aced93e4e29",
               "mednafen_pce": "974fe085a9842be2069afc95beaf469a90e9ae44",
-              # PokeDaisy 1.6.2.1 (mGBA 0.10.5 inside).
-              "pokedaisy": "717f4f49979f4aa5c4c8f4cd64638a0fa935d844",
+              # PokeDaisy 1.7.0 (mGBA 0.10.5 inside).
+              "pokedaisy": "aa150a548c4b6f5217c5f7969a4f2e19beb0cc35",
           }
           for name, revision in home.items():
               with zipfile.ZipFile(sys.argv[1]) as archive:
@@ -374,6 +382,10 @@ jobs:
       - name: Test interface graphics
         run: |
           cargo test -p slot-ui --lib onboarding_tests
+          cargo test -p slot-ui --lib task_pill::tests
+          cargo test -p slot-ui --lib resting_and_moving_gaps_are_uniform_for_equal_width_carts
+          cargo test -p slot-ui --lib toast::tests
+          cargo test -p slot-ui --test toast
           cargo test -p slot-ui --test cart_material --test new_cart_material --test upstream_v17_assets --test native_resolution --test insert_neighbour_motion --test mixed_shelf_parity --test chrome_crt_parity --test native_density --test link_hardware
       - name: Test Android library
         run: cargo test -p slot-android --lib
@@ -383,6 +395,15 @@ jobs:
           bash .github/scripts/apt-install.sh libegl-dev
           cargo test -p slot-android --features runtime-tests --lib runtime:: 2>&1 | tee "$RUNNER_TEMP/menu-tests.log"
           grep -F 'test runtime::settings_value_tests::every_settings_row_shows_its_value ... ok' "$RUNNER_TEMP/menu-tests.log"
+      - name: Film the cart share scenes on the real carousel
+        run: |
+          set -euo pipefail
+          SCRATCH_SHARE="$RUNNER_TEMP/cart-share" cargo test -p slot-android --features runtime-tests --lib runtime::cart_share::preview -- --nocapture
+      - uses: actions/upload-artifact@v6
+        with:
+          name: cart-share-previews
+          path: ${{ runner.temp }}/cart-share
+          if-no-files-found: error
       - name: Test Android debug and release policies on JVM
         run: gradle --no-daemon -p android :app:testDebugUnitTest :app:testReleaseUnitTest
 

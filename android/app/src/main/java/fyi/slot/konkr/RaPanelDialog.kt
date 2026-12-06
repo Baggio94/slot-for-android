@@ -70,6 +70,8 @@ internal class RaPanelDialog(
                     }
                     return true
                 }
+                // Progress and Challenges are switched on slot.'s own
+                // RetroAchievements page now (beta16): no shortcut here.
                 KeyEvent.KEYCODE_BUTTON_A -> return true
             }
             return super.dispatchKeyEvent(event)
@@ -142,7 +144,7 @@ internal class RaPanelDialog(
                 SlotUi.menuPixel(activity, 32), dp(12))
             setBackgroundColor(SlotUi.menuBackground)
         }
-        root.addView(SlotUi.menuHeader(activity, "RETROACHIEVEMENTS"),
+        root.addView(SlotUi.menuHeader(activity, "ACHIEVEMENTS & ACCOUNT"),
             LinearLayout.LayoutParams(-1, SlotUi.menuPixel(activity, 50)))
         root.addView(View(activity), LinearLayout.LayoutParams(-1,
             SlotUi.menuPixel(activity, 18)))

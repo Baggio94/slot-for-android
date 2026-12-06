@@ -2,6 +2,25 @@
 
 This changelog covers the public releases of slot. for Android, an Android port born on the KONKR Pocket Advance (formerly slot. for KONKR Pocket Advance). Earlier development experiments are preserved in Git history.
 
+## v3.3.0 — 6 December 2026
+
+- Collections (up to 12, any system) and Visibility (hidden games, systems and collections), with Shared or Local lists in the slot. folder (#145); Y held adds to a collection, L2 / R2 switch systems and collections.
+- Edit mode on the carousel and on the Shelves page (SELECT or a finger held): multi-selection, hide / show, move within a collection, batch actions; systems and collections reordered on the Shelves page.
+- Cart Share on the home network (X held or two fingers swiped up): cartridge sent with its label, Cart Studio look and save; first-launch save choice.
+- Player's own RetroArch GLSL shaders (Shaders/CRT, Shaders/LCD, .glsl and .glslp presets) and overlays (Overlays/[system], .png + .cfg) from the slot. folder, ordered and hidden by list.txt; crash guard for shaders.
+- Cartridge shadows (from PR #151 by dontsnm, #142), always Soft, on the shelf, Shelves, RomM and Cart Studio.
+- Label scenes from slot. original: downloaded labels applied as the old one peels off, slot. labels handwritten with a marker.
+- RetroAchievements drawn in the frame as RetroArch places them (popup, Game Completed, progress, challenges); offline unlocks sent when the network returns.
+- Multiplayer: rollback for home consoles (always on), UDP fast lane beside TCP, desync check, host / guest balance, sound fade while waiting, input delay and ping in Show Stats, Geolith netplay.
+- Hotkey Button mappable to any allowed button (PR #160 by ridhoperdana, #158); Volume - / Volume + hotkeys (slot.'s own gain, 5 % steps, #157); Status Bar Clock & Battery and Icons can be OFF (#154).
+- PokeDaisy 1.7.0 (cores/pokedaisy patches rebased), wide-frame crop on close, no THEME row for Game Boy games, sharp party icons with Screen Effects on (#155).
+- Audio: low-latency track started one step above Android's minimum and grown on underruns; gpSP sound kept through Preemptive Frames rollbacks; Beetle Lynx at 75 fps.
+- Core options: bsnes blur and hotfixes off, PC Engine and RACE sound options as in RetroArch.
+- Screen: NES sizes follow Hide Side Bars in Settings (#156); PC Engine Screen Ratio applied at launch; square-screen Game Boy borders (#118).
+- Retroid Pocket Classic: the centre button's double press (firmware Home) opens Save States when slot. is the home app.
+- Library updates, Cart Studio art and RomM lookups off the GL thread; "Insert the SD card" for games on a missing card; a failing frame saves the game first.
+- Stable Android 3.3.0, versionCode 755. Signed ARM64 upgrade retaining existing package, signature and user data.
+
 ## v3.2.2 — 30 November 2026
 
 - Neo Geo (FinalBurn Neo) and PC Engine (Beetle PCE Fast, Beetle PCE) multiplayer; cheats for FinalBurn Neo and Beetle PCE Fast.
@@ -11,7 +30,7 @@ This changelog covers the public releases of slot. for Android, an Android port 
 ## v3.2.1 — 29 November 2026
 
 - Fast Forward (MainActivity.kt, runtime.rs): sound at 3x and above (the audio track is sized for the speed, so Android's time-stretch is no longer refused); on a panel at the core's rate exactly the speed's frames each refresh, elsewhere at most one frame of debt, so no catch-up bursts.
-- PokéDaisy: the quick menu as its own picture over the game (cores/pokedaisy/13), sized for square screens (GRID no longer cut off, RING no longer overlapping), the game's shader kept behind it; EXPAND kept while rewinding (cores/pokedaisy/14).
+- PokeDaisy: the quick menu as its own picture over the game (cores/pokedaisy/13), sized for square screens (GRID no longer cut off, RING no longer overlapping), the game's shader kept behind it; EXPAND kept while rewinding (cores/pokedaisy/14).
 - Overlays (video_mode.rs, own_overlay.rs): NES, SNES and PC Engine square pixels placed for the picture actually drawn (RG Rotate Integer: the band no longer covers the game), with a cross-check test; PICO-8 Pocket overlay on black with the window edge of Color and Palette; no message when Stretch hides the overlay.
 - Defaults, once (settings.rs): Game Boy Pocket overlay for Game Boy, Vignette +5 for NES, SNES, Mega Drive, Master System and PC Engine where it was 0; the player's own choices kept.
 - Real PICO-8 (RetroArchStorage.kt): no RetroArch folder copy of its saves and states (RetroArch has no PICO-8 core), so no 3 s state copy at eject; fake-08 unchanged.
@@ -26,7 +45,7 @@ This changelog covers the public releases of slot. for Android, an Android port 
 - Neo Geo (FinalBurn Neo for .zip sets, Neo Geo subset build; Geolith for .neo files): one cart for a game found as both (FinalBurn Neo by default, SELECT for Geolith); sets found in neogeo, arcade, fbneo, fba and mame (only the sets FinalBurn Neo knows), with their real titles and labels by set name; neogeo.zip and aes.zip from the BIOS folder or next to the games; BIOS (Auto, AES, MVS, Universe BIOS) and Region settings; FinalBurn Neo's NVRAM and memory card in Saves/FinalBurn Neo/fbneo as in RetroArch, Geolith's memory card, NVRAM and cartridge RAM shared.
 - PC Engine / TurboGrafx-16 / SuperGrafx (Beetle PCE Fast, Beetle PCE): one shelf over pcengine, tg16 and supergrafx; a .sgx, or a .pce in a supergrafx folder, always on Beetle PCE; 6-button pad (III to VI on Y, X, L1, R1); 224 lines shown; HuCard labels from slot.'s art set.
 - PICO-8 (fake-08, or the player's own PICO-8 from its Raspberry Pi zip in the BIOS folder, with Splore as the shelf's first cart): .p8 and .p8.png carts, one cartdata save per game (.p8d.txt), Splore favourites saved in the ROM folder's pico8 and shown on the shelf; Integer picture; three overlays (Pocket by default, Color, Palette) drawn for the panel beside the picture when the bars are at least 8% of the height.
-- PokéDaisy (mGBA 0.10.5 with its companion, HUD, minimap and palettes) for Pokémon games and ROM hacks on GB, GBC and GBA: picture filling the screen, quick menu Y, companion X, HUD cursor L3, intro Expanded or Original; its save is mGBA's own file.
+- PokeDaisy (mGBA 0.10.5 with its companion, HUD, minimap and palettes) for Pokémon games and ROM hacks on GB, GBC and GBA: picture filling the screen, quick menu Y, companion X, HUD cursor L3, intro Expanded or Original; its save is mGBA's own file.
 - Vignette and Curvature for NES, SNES, Mega Drive, Master System, Neo Geo and PC Engine: one line each from -10 to +10 (GDV Mini Ultra's vignette / crt-pi's barrel below 0, crt-royale's border / sphere above 0), per system and per game.
 - Overlays: Watomsk's Neo Geo, PC Engine, TurboGrafx-16 (AUTO from the game's name) and Master System (default); a band under the picture moved to the top on every system when there is no side room; thin bars start OFF once per handheld.
 - Shelves: a third layout, OFF (B on the shelf no longer opens the Shelves page).

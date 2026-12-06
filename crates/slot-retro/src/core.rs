@@ -190,6 +190,16 @@ pub trait RetroCore: Send {
     fn speculative_audio_supported(&self) -> bool { true }
     fn capture_speculative_audio(&mut self) -> Result<(), CoreError> { Ok(()) }
     fn restore_speculative_audio(&mut self) -> Result<(), CoreError> { Ok(()) }
+    /// Preemptive Frames: the audio sidecar kept with each state of the
+    /// window, put back right after that state is loaded, before the replay
+    /// (gpSP zeroes its mixer ring on every load: the sound already mixed
+    /// for the next frames was lost, a cut at each button change). False
+    /// when the core needs none; `out` is then left empty.
+    fn capture_audio_sidecar(&mut self, out: &mut Vec<u8>) -> Result<bool, CoreError> {
+        out.clear();
+        Ok(false)
+    }
+    fn restore_audio_sidecar(&mut self, _from: &[u8]) -> Result<(), CoreError> { Ok(()) }
     fn save_ram(&self) -> Option<Vec<u8>>;
     /// Strict, current-timeline battery snapshot. mGBA's usual libretro
     /// memory pointer may remain stale after savestate masking; the official

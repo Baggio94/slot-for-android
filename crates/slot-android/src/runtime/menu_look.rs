@@ -340,6 +340,7 @@ impl Engine {
             ShelfOverlay::LayoutPorts { .. } | ShelfOverlay::LayoutPort { .. } if game => "Game Menu \u{203a} Settings",
             ShelfOverlay::LayoutPorts { .. } | ShelfOverlay::LayoutPort { .. } => "Settings \u{203a} Systems",
             ShelfOverlay::Cheats { .. } => "Game Menu",
+            ShelfOverlay::Organizer { .. } => self.org_path(),
             _ => "",
         }
     }
@@ -357,6 +358,8 @@ impl Engine {
             5 => matches!(item, 135 | 150),
             // Interface's Wallpaper and Status Bar.
             82 => matches!(item, 83 | 58),
+            // Wallpapers' Collections (beta16).
+            148 => item == super::WALLPAPER_COLLECTIONS_ROW,
             // A system's Controls.
             h if super::SYSTEM_TITLES.contains(&h) => item == 125,
             _ => false,
@@ -374,7 +377,8 @@ impl Engine {
             ShelfOverlay::WallpaperSettings { .. } => self.menu_path(148),
             ShelfOverlay::ControlsSettings { .. } | ShelfOverlay::ControlsPort { .. }
             | ShelfOverlay::LayoutPorts { .. } | ShelfOverlay::LayoutPort { .. }
-            | ShelfOverlay::Hotkeys { .. } | ShelfOverlay::Cheats { .. } => self.controls_path(),
+            | ShelfOverlay::Hotkeys { .. } | ShelfOverlay::Cheats { .. }
+            | ShelfOverlay::Organizer { .. } => self.controls_path(),
             ShelfOverlay::Menu { .. } => self.menu_path(0),
             ShelfOverlay::Library { .. } => self.menu_path(5),
             ShelfOverlay::SavesStates { .. } => self.menu_path(151),
@@ -454,7 +458,12 @@ impl Engine {
         let (title_h, system_h) = (title.2 as f32 * title_scale, system.2 as f32 * system_scale);
         let block = h + 10.0 + title_h + system_h;
         let y = (top + shown as f32 * QUICK_PITCH / 2.0 - block / 2.0).round();
-        self.without_ink(out, |out| out.push(Draw::Tex { x: centre - w / 2.0, y, w, h, tex, alpha: fade }));
+        self.without_ink(out, |out| {
+            if let Some(shadow) = self.cached_cart_shadow(cart) {
+                out.push(shadow.draw(centre - w / 2.0, y, w, h, fade));
+            }
+            out.push(Draw::Tex { x: centre - w / 2.0, y, w, h, tex, alpha: fade });
+        });
         let title_w = title.1 as f32 * title_scale;
         out.push(Draw::Tex { x: (centre - title_w / 2.0).round(), y: y + h + 10.0,
             w: title_w, h: title_h, tex: title.0, alpha: 0.92 * fade });
@@ -952,7 +961,7 @@ mod render {
         let _surface = slot_gfx::TestEgl::new();
         menu_style::set_palette(None);
         menu_style::set_oled(false);
-        crate::library::LIBRARY.lock().unwrap().entries = Some(entries.clone());
+        crate::library::LIBRARY.lock().unwrap().entries = Some(std::sync::Arc::new(entries.clone()));
         let mut engine = Engine::new(1, Some(&entries)).unwrap();
         engine.settings.show_titles = true;
         engine.settings.wallpaper = crate::settings::WallpaperPick::Default;

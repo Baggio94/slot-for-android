@@ -2,7 +2,7 @@ use slot_gfx::{Draw, TexId, out_w};
 use slot_store::{BLUE_LIGHT_MAX, BRIGHTNESS_MAX, VOLUME_MAX};
 
 use crate::icon::icon_box;
-use crate::toast::toast_rect;
+use crate::toast::toast_rect_in;
 use crate::{Badge, Icon, Toast};
 
 pub type Millis = u64;
@@ -154,6 +154,11 @@ impl Hud {
         self.toasts = toasts;
     }
 
+    /// A toast's texture (to draw one whose words change: ShaderCustom).
+    pub fn toast_texture(&self, toast: Toast) -> Option<TexId> {
+        self.toasts.get(toast.index()).copied()
+    }
+
     pub fn toast(&mut self, toast: Toast, now: Millis) {
         self.said = Some((toast, now));
     }
@@ -216,19 +221,25 @@ impl Hud {
     }
 
     pub fn draw(&self, now: Millis, out: &mut Vec<Draw>) {
+        self.draw_in(now, None, out);
+    }
+
+    pub fn draw_in(&self, now: Millis, game: Option<[f32; 4]>, out: &mut Vec<Draw>) {
         let alpha = self.alpha(now);
         let toast = self.toast_alpha(now);
-        if alpha > 0.0 || toast > 0.0 {
+        // A toast now carries its own compact translucent pill; only the
+        // volume/brightness/rewind HUD retains the full-width backing.
+        if alpha > 0.0 && toast <= 0.0 {
             out.push(Draw::Rect {
                 x: 0.0,
                 y: 0.0,
                 w: out_w() as f32,
                 h: PLATE_H,
-                colour: faded(PLATE, alpha.max(toast)),
+                colour: faded(PLATE, alpha),
             });
         }
         if toast > 0.0 {
-            self.draw_toast(now, out);
+            self.draw_toast(now, game, out);
         } else if alpha > 0.0 {
             self.draw_bar(alpha, out);
         }
@@ -285,7 +296,7 @@ impl Hud {
         });
     }
 
-    fn draw_toast(&self, now: Millis, out: &mut Vec<Draw>) {
+    fn draw_toast(&self, now: Millis, game: Option<[f32; 4]>, out: &mut Vec<Draw>) {
         let alpha = self.toast_alpha(now);
         if alpha <= 0.0 {
             return;
@@ -297,7 +308,7 @@ impl Hud {
         else {
             return;
         };
-        let (x, y, w, h) = toast_rect();
+        let (x, y, w, h) = toast_rect_in(game);
         out.push(Draw::Tex {
             x,
             y,

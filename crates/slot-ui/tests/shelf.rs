@@ -29,6 +29,7 @@ fn placed(s: &Shelf) -> Vec<(f32, f32)> {
             Draw::Rect { x, w, .. } => (x, w),
             Draw::Tex { x, w, .. } => (x, w),
             Draw::Turned { x, w, .. } => (x, w),
+            Draw::Quad { corners, .. } => (corners[0][0], corners[1][0] - corners[0][0]),
             Draw::Game | Draw::Shot { .. } | Draw::Ink(_) | Draw::Span(_) => (0.0, out_w() as f32),
         })
         .collect()
@@ -37,6 +38,7 @@ fn placed(s: &Shelf) -> Vec<(f32, f32)> {
 fn xw(d: &Draw) -> (f32, f32) {
     match *d {
         Draw::Rect { x, w, .. } | Draw::Tex { x, w, .. } | Draw::Turned { x, w, .. } => (x, w),
+        Draw::Quad { corners, .. } => (corners[0][0], corners[1][0] - corners[0][0]),
         Draw::Game | Draw::Shot { .. } | Draw::Ink(_) | Draw::Span(_) => (0.0, out_w() as f32),
     }
 }
@@ -666,6 +668,7 @@ fn cart_spans(out: &[Draw]) -> Vec<(f32, f32)> {
             Draw::Rect { x, w, h, .. }
             | Draw::Tex { x, w, h, .. }
             | Draw::Turned { x, w, h, .. } => (h > 60.0).then_some((x, x + w)),
+            Draw::Quad { .. } => None,
             Draw::Game | Draw::Shot { .. } | Draw::Ink(_) | Draw::Span(_) => None,
         })
         .filter(|(x0, x1)| *x1 > 0.0 && *x0 < out_w() as f32)

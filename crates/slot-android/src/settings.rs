@@ -1,26 +1,18 @@
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use std::{fs, io, path::Path};
 use slot_gfx::ScreenEffect;
 use slot_store::GbPalette;
 
 /// Interface > Cart Shadow's levels: OFF, SOFT, MEDIUM, STRONG.
 pub const CART_SHADOW_LEVELS: u8 = 4;
-/// The shadow's strength at each level (SOFT is the original look).
+/// The menu's historical intensity values. SOFT uses the V6.5 cast instead.
 const CART_SHADOW_STRENGTH: [f32; CART_SHADOW_LEVELS as usize] = [0.0, 0.5, 0.75, 1.0];
+
+/// Full volume (#157), for a settings file from before the Volume hotkeys.
+fn full_volume() -> u8 { 100 }
 
 /// SOFT, for a settings file that has no Cart Shadow yet.
 fn default_cart_shadow() -> u8 { 1 }
-
-/// A level in range; an earlier ON/OFF file's true is SOFT and false is OFF.
-fn cart_shadow_level<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Raw { Level(u8), Flag(bool) }
-    Ok(match Raw::deserialize(d)? {
-        Raw::Level(n) => n.min(CART_SHADOW_LEVELS - 1),
-        Raw::Flag(on) => u8::from(on),
-    })
-}
 
 /// Matches Slot v1.7.0's canonical WallpaperPick semantics, while storing
 /// the user's choice in the existing Android JSON settings file.
@@ -376,6 +368,26 @@ impl Bezel {
             Platform::Pce => &Self::PCE,
         }
     }
+    /// Its name in the menus, and in an Overlays/<system>/list.txt.
+    pub fn list_name(self)->&'static str {
+        use Bezel::*;
+        match self {
+            None=>"OFF", Default=>"SLOT.", Gb=>"GAME BOY", Pocket=>"POCKET", Color=>"COLOR",
+            GbaClassic=>"GBA CLASSIC", Gba=>"GBA", GbaSp=>"GBA SP", GbaAlt=>"GBA ALT",
+            Nes=>"NES", NesGrayLogo=>"NES SILVER",
+            Snes=>"SNES", SnesAlt=>"SNES ALT", SnesGrayLogo=>"SNES SILVER",
+            SnesGrayLogoAlt=>"SNES SILVER ALT",
+            GenesisClassic=>"GENESIS CLASSIC", Genesis=>"GENESIS", MegaDrive=>"MEGA DRIVE",
+            NgpAuto|WsAuto|PceAuto=>"AUTO",
+            MasterSystem=>"SLOT.", GameGear=>"GAME GEAR",
+            Ngp=>"NEO GEO POCKET", NgpColor=>"NGP COLOR",
+            Ws=>"WONDERSWAN", WsColor=>"WONDERSWAN COLOR",
+            Lynx=>"LYNX", LynxGold=>"LYNX GOLD", PokemonMini=>"POKEMON MINI",
+            WatomskMasterSystem=>"MASTER SYSTEM",
+            NeoGeo=>"NEO GEO", PcEngine=>"PC ENGINE", TurboGrafx=>"TURBOGRAFX-16",
+            Pico8Pocket=>"POCKET", Pico8Colour=>"COLOR", Pico8Palette=>"PALETTE",
+        }
+    }
     pub fn step_in(self,list:&[Bezel],right:bool)->Self {
         let n=list.len();
         let at=list.iter().position(|b| *b==self).unwrap_or(0);
@@ -590,6 +602,33 @@ impl Shader {
             Self::CrtRoyale => ScreenEffect::CrtRoyale,
         }
     }
+    /// A system's Shader row: its choices, OFF first.
+    pub fn list_for(platform: slot_store::Platform) -> &'static [Self] {
+        use slot_store::Platform::*;
+        match platform {
+            Gba => &Self::GBA,
+            Gb => &Self::DMG,
+            Gbc => &Self::GBC,
+            _ => Self::list_3_0(platform),
+        }
+    }
+    /// Its name in the menus and in the Shaders folders' list.txt.
+    pub fn list_name(self) -> &'static str {
+        match self {
+            Self::Off => "OFF", Self::Lcd3x => "LCD3x", Self::Grid => "Grid", Self::Dot => "Dot",
+            Self::Simpletex | Self::SimpletexGba => "Simpletex",
+            Self::LcdGridV2 => "LCD Grid V2", Self::LcdGridV2Gba => "Grid V2 + GBA",
+            Self::ZfastLcd => "zfast LCD", Self::Lcd1x => "LCD1x",
+            Self::Agb001 => "AGB-001", Self::Ags001 => "AGS-001", Self::SharpBilinear => "Sharp Bilinear",
+            Self::ZfastCrt => "zfast-crt", Self::CrtGdvTrinitron => "GDV Trinitron",
+            Self::CrtGeomDeluxe => "CRT Geom Deluxe", Self::CrtPi => "crt-pi",
+            Self::Fakelottes => "fakelottes", Self::CrtAperture => "crt-aperture",
+            Self::DotMatrix => "Dot Matrix", Self::CrtEasymode => "crt-easymode",
+            Self::CrtHyllian => "crt-hyllian", Self::Sabr => "SABR", Self::SuperEagle => "Super Eagle",
+            Self::XbrLv2 => "xBR-lv2", Self::DotMatrixColor => "Dot Matrix Color",
+            Self::CrtRoyale => "crt-royale",
+        }
+    }
     pub fn includes_gba_color(self) -> bool {
         // Simpletex on the GBA lost its own GBA Color in 2.2.1: Color
         // Correction is an option there too (Siham 2026-11-10).
@@ -599,11 +638,6 @@ impl Shader {
         // GBA Color is already in the shader; avoid applying it twice
         // through mGBA/gpSP core options when user enables correction.
         requested && !self.includes_gba_color()
-    }
-    fn step(self, values: &[Self], right: bool) -> Self {
-        let at = values.iter().position(|v| *v == self).unwrap_or(0);
-        values[if right { (at + 1) % values.len() }
-               else { (at + values.len() - 1) % values.len() }]
     }
 }
 
@@ -630,6 +664,7 @@ struct DeviceSettings {
     #[serde(default)] own_bezels_room: bool,
     #[serde(default)] bezels_3_2: bool,
     #[serde(default)] bezels_3_2_2: bool,
+    #[serde(default)] custom_overlays: std::collections::BTreeMap<String, String>,
     home_bezel_three_two: bool,
     responsive_loop: bool, run_ahead_frames: u8,
     rotate_game_cover: u8, rotate_shelf_cover: u8, rotate_dim: u8, rotate_sleep: u8,
@@ -646,6 +681,7 @@ impl DeviceSettings {
             bezel_ws: s.bezel_ws, bezel_lynx: s.bezel_lynx, bezel_pokemini: s.bezel_pokemini,
             bezel_neogeo: s.bezel_neogeo, bezel_pce: s.bezel_pce, bezel_pico8: s.bezel_pico8,
             own_bezels_room: s.own_bezels_room, bezels_3_2: s.bezels_3_2, bezels_3_2_2: s.bezels_3_2_2,
+            custom_overlays: s.custom_overlays.clone(),
             home_bezel_three_two: s.home_bezel_three_two,
             responsive_loop: s.responsive_loop, run_ahead_frames: s.run_ahead_frames,
             rotate_game_cover: s.rotate_game_cover, rotate_shelf_cover: s.rotate_shelf_cover,
@@ -791,6 +827,13 @@ pub struct Settings {
     /// Wi-Fi, Bluetooth and app icons on the bar instead of at the top.
     #[serde(default)]
     pub icons_on_bottom: bool,
+    /// Status Bar > Clock & Battery OFF (#154): not shown on the shelf.
+    /// The game's blinking low battery sign stays (#87).
+    #[serde(default)]
+    pub clock_hidden: bool,
+    /// Status Bar > Icons OFF (#154): no Wi-Fi, Bluetooth or app icons.
+    #[serde(default)]
+    pub icons_hidden: bool,
     /// Apps: only the running ones, instead of the stopped ones dimmed.
     #[serde(default)]
     pub apps_running_only: bool,
@@ -837,6 +880,10 @@ pub struct Settings {
     /// Slot v1.7 GENERAL: Recents is off by default; persist its list regardless.
     pub show_recents: bool,
     pub show_titles: bool,
+    /// slot.'s own volume (#157), 0 to 100 % in 5 % steps, from the
+    /// Volume - / Volume + hotkeys: a gain on slot.'s sound, not Android's.
+    #[serde(default = "full_volume")]
+    pub volume: u8,
     /// Interface > Shelves (3.0.1-beta12): the shelves page scrolls
     /// sideways (Scroll, the default) or down as a grid.
     #[serde(default)]
@@ -849,9 +896,11 @@ pub struct Settings {
     /// on a shelf of their own, to put in and take out without a game.
     #[serde(default)]
     pub test_shelf: bool,
-    /// Interface > Cart Shadow: how strong the soft shadow under each cart
-    /// is, 0 (OFF), 1 (SOFT, the default), 2 (MEDIUM) or 3 (STRONG).
-    #[serde(default = "default_cart_shadow", deserialize_with = "cart_shadow_level")]
+    /// The soft shadow under each cart: always 1 (SOFT) since 3.3.0, its
+    /// Interface row removed (Siham 2026-12-06). Levels 0 (OFF), 2
+    /// (MEDIUM) and 3 (STRONG) are kept for the renderer and its tests; a
+    /// settings file's old choice is read past.
+    #[serde(skip, default = "default_cart_shadow")]
     pub cart_shadow: u8,
     /// Touch on the shelf (runtime/touch.rs): on by default (Siham 2026-11-17).
     pub touchscreen: bool,
@@ -955,6 +1004,16 @@ pub struct Settings {
     /// on this screen (the NGP on the RG Rotate) got it back ON (3.2.2).
     #[serde(default)]
     pub bezels_3_2_2: bool,
+    /// The player's own overlay chosen for a system (its folder's name ->
+    /// the file's name), over the Bezel above (kept for when it goes):
+    /// custom_overlay.rs. This handheld's, as the bezels (3.2.3).
+    #[serde(default)]
+    pub custom_overlays: std::collections::BTreeMap<String, String>,
+    /// The player's own shader per system (system folder name -> file name
+    /// in Shaders/CRT or Shaders/LCD), see custom_shader.rs. It travels
+    /// with the settings, as the Shader rows (3.2.3).
+    #[serde(default)]
+    pub custom_shaders: std::collections::BTreeMap<String, String>,
     /// Set once 3.2.1's defaults were given (Siham 2026-11-29): the Game
     /// Boy Pocket overlay in place of the Game Boy one, Vignette +5 on NES,
     /// SNES, Mega Drive, Master System and PC Engine where it was off.
@@ -1066,7 +1125,7 @@ impl Default for Settings {
             run_ahead_frames: 0,
             show_wifi: false, show_bluetooth: false, show_integrations: false,
             time_format: TimeFormat::TwentyFourHour,
-            clock_on_top: false, icons_on_bottom: false, apps_running_only: false,
+            clock_on_top: false, icons_on_bottom: false, clock_hidden: false, icons_hidden: false, apps_running_only: false,
             rotate_game_cover: 1, rotate_shelf_cover: 0, rotate_dim: 2, rotate_sleep: 1,
             rotate_animations: true,
             rotate_game_info: 0,
@@ -1076,7 +1135,7 @@ impl Default for Settings {
             wallpaper_look: WallpaperLook::default(),
             wallpaper_shelf_looks: Default::default(),
             wallpaper_tint: WallpaperTint::Off, appearance: Appearance::Dark,
-            show_recents: false, show_titles: false, shelves_grid: false, shelves_off: false, test_shelf: false, cart_shadow: 1, touchscreen: true, home_bezel_three_two: false,
+            show_recents: false, show_titles: false, volume: 100, shelves_grid: false, shelves_off: false, test_shelf: false, cart_shadow: 1, touchscreen: true, home_bezel_three_two: false,
             pokemini_lcd_filter: 0,
             no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
             ws_palette: 0, pokemini_palette: 0, pokemini_lcd_mode: 0,
@@ -1086,7 +1145,7 @@ impl Default for Settings {
             nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false,
             gb_palette_twb64: false, gb_overlays_watomsk: false,
             simpletex_gba_colour: false, lcd_3_0: false, lcd3x_3_0: false, side_bars_3_0: false,
-            own_bezels_room: false, bezels_3_2: false, bezels_3_2_2: false, defaults_3_2_1: false,
+            own_bezels_room: false, bezels_3_2: false, bezels_3_2_2: false, custom_overlays: Default::default(), custom_shaders: Default::default(), defaults_3_2_1: false,
             blending_gba: Blending::Off, blending_gbc: Blending::Off, blending_gb: Blending::Off,
             blending_nes: Blending::Off, blending_snes: Blending::Off, blending_md: Blending::Off,
             blending_sms: Blending::Off, blending_gg: Blending::Off,
@@ -1652,6 +1711,8 @@ impl Settings {
     pub fn as_gba_video(&self) -> Settings {
         let mut video = self.clone();
         video.shader_gba = self.shader_gbav;
+        // A GBA Video cart keeps slot.'s own shaders (its Upscaler).
+        video.set_custom_shader_for(slot_store::Platform::Gba, None);
         video.set_colour_for(slot_store::Platform::Gba, self.colour_correction_gbav);
         video.lcd_effect_gba = LcdEffect::Off;
         video.blending_gba = Blending::Off;
@@ -1774,9 +1835,84 @@ impl Settings {
     pub fn bezel_platform(key:usize)->Option<slot_store::Platform> {
         slot_store::Platform::ALL.into_iter().find(|p| Self::bezel_key(*p)==key)
     }
+    /// The player's own overlay chosen for `platform`, by file name (it may
+    /// be gone: custom_overlay::find says).
+    pub fn custom_overlay_for(&self,platform:slot_store::Platform)->Option<&str> {
+        self.custom_overlays.get(platform.dir_name()).map(String::as_str)
+    }
+    pub fn set_custom_overlay_for(&mut self,platform:slot_store::Platform,name:Option<String>) {
+        match name {
+            Some(name)=>{self.custom_overlays.insert(platform.dir_name().to_owned(),name);}
+            None=>{self.custom_overlays.remove(platform.dir_name());}
+        }
+    }
+    /// The player's own shader chosen for `platform`, by file name (it may
+    /// be gone: custom_shader::find says).
+    pub fn custom_shader_for(&self,platform:slot_store::Platform)->Option<&str> {
+        self.custom_shaders.get(platform.dir_name()).map(String::as_str)
+    }
+    pub fn set_custom_shader_for(&mut self,platform:slot_store::Platform,name:Option<String>) {
+        match name {
+            Some(name)=>{self.custom_shaders.insert(platform.dir_name().to_owned(),name);}
+            None=>{self.custom_shaders.remove(platform.dir_name());}
+        }
+    }
+    /// The shader of slot.'s the picture goes through: OFF under one of
+    /// the player's own (which draws instead), else the row's.
+    pub fn look_shader(&self,platform:slot_store::Platform)->Shader {
+        if crate::custom_shader::family(platform).is_some() && self.custom_shader_for(platform).is_some() {
+            Shader::Off
+        } else { self.shader_for(platform) }
+    }
+    /// A Shader row's system (0 GBA, 1 Game Boy, 21 Game Boy Color, the
+    /// home consoles' and 3.0 systems' own keys).
+    pub fn shader_platform(key:usize)->Option<slot_store::Platform> {
+        match key {
+            0=>Some(slot_store::Platform::Gba),
+            1=>Some(slot_store::Platform::Gb),
+            21=>Some(slot_store::Platform::Gbc),
+            _=>slot_store::Platform::ALL.into_iter().find(|p| Self::home_shader_key(*p)==Some(key)),
+        }
+    }
+    /// Through OFF, slot.'s shaders and the player's own in the order of
+    /// the family's list.txt (custom_shader::ordered), round.
+    fn step_shader(&mut self,platform:slot_store::Platform,right:bool) {
+        use crate::custom_shader::{self, Choice};
+        let mut choices=vec![Choice::Ours(Shader::Off)];
+        choices.extend(custom_shader::ordered(platform,Shader::list_for(platform)));
+        let count=choices.len();
+        let at=match self.custom_shader_for(platform) {
+            Some(name)=>choices.iter().position(|c| matches!(c, Choice::Theirs(e) if e.name.eq_ignore_ascii_case(name))),
+            None=>None,
+        }.or_else(|| choices.iter().position(|c| *c==Choice::Ours(self.shader_for(platform)))).unwrap_or(0);
+        let next=if right {(at+1)%count} else {(at+count-1)%count};
+        match &choices[next] {
+            Choice::Ours(shader)=>{
+                self.set_custom_shader_for(platform,None);
+                self.set_shader_for(platform,*shader);
+            }
+            Choice::Theirs(entry)=>self.set_custom_shader_for(platform,Some(entry.name.clone())),
+        }
+    }
+    /// Through OFF, then slot.'s overlays and the player's own in the
+    /// order of the system's list.txt (custom_overlay::ordered), round.
     fn step_bezel(&mut self,platform:slot_store::Platform,right:bool) {
-        let next=self.bezel_for(platform).step_in(Bezel::list(platform),right);
-        self.set_bezel_for(platform,next);
+        use crate::custom_overlay::{self, Choice};
+        let mut choices=vec![Choice::Ours(Bezel::None)];
+        choices.extend(custom_overlay::ordered(platform));
+        let count=choices.len();
+        let at=match self.custom_overlay_for(platform) {
+            Some(name)=>choices.iter().position(|c| matches!(c, Choice::Theirs(e) if e.name.eq_ignore_ascii_case(name))),
+            None=>None,
+        }.or_else(|| choices.iter().position(|c| *c==Choice::Ours(self.bezel_for(platform)))).unwrap_or(0);
+        let next=if right {(at+1)%count} else {(at+count-1)%count};
+        match &choices[next] {
+            Choice::Ours(bezel)=>{
+                self.set_custom_overlay_for(platform,None);
+                self.set_bezel_for(platform,*bezel);
+            }
+            Choice::Theirs(entry)=>self.set_custom_overlay_for(platform,Some(entry.name.clone())),
+        }
     }
     // Screen: 0 GBA shader, 1 GB shader, 2 legacy GBA correction, 3 palettes.
     // 21 GBC shader, 22/23/24 independent corrections, 25/26/27 bezels.
@@ -1785,15 +1921,15 @@ impl Settings {
     pub fn change(&mut self, key: usize, right: bool) -> bool {
         let before = self.clone();
         match key {
-            0 => self.shader_gba = self.shader_gba.step(&Shader::GBA, right),
-            1 => self.shader_gb = self.shader_gb.step(&Shader::DMG, right),
+            0 => self.step_shader(slot_store::Platform::Gba, right),
+            1 => self.step_shader(slot_store::Platform::Gb, right),
             2 | 22 => self.set_colour_for(slot_store::Platform::Gba,
                 !self.colour_correction_gba),
             23 => self.set_colour_for(slot_store::Platform::Gbc,
                 !self.colour_correction_gbc),
             24 => self.set_colour_for(slot_store::Platform::Gb,
                 !self.colour_correction_gb),
-            21 => self.shader_gbc=self.shader_gbc.step(&Shader::GBC,right),
+            21 => self.step_shader(slot_store::Platform::Gbc,right),
             60..=65 | BLENDING_SMS_KEY | BLENDING_GG_KEY | BLENDING_NGP_KEY | BLENDING_WS_KEY
             | BLENDING_LYNX_KEY | BLENDING_POKEMINI_KEY | BLENDING_PICO8_KEY
             | BLENDING_NEOGEO_KEY | BLENDING_PCE_KEY => {
@@ -1842,18 +1978,12 @@ impl Settings {
                 let Some(platform) = Self::bezel_platform(key) else { return false };
                 self.step_bezel(platform,right);
             }
-            47 => self.shader_nes=self.shader_nes.step(&Shader::HOME,right),
-            48 => self.shader_snes=self.shader_snes.step(&Shader::HOME,right),
-            49 => self.shader_md=self.shader_md.step(&Shader::HOME,right),
-            SHADER_SMS_KEY => self.shader_sms=self.shader_sms.step(&Shader::HOME,right),
-            SHADER_GG_KEY => self.shader_gg=self.shader_gg.step(&Shader::LCD,right),
-            SHADER_NGP_KEY => self.shader_ngp=self.shader_ngp.step(&Shader::LCD,right),
-            SHADER_WS_KEY => self.shader_ws=self.shader_ws.step(&Shader::LCD,right),
-            SHADER_LYNX_KEY => self.shader_lynx=self.shader_lynx.step(&Shader::LCD,right),
-            SHADER_POKEMINI_KEY => self.shader_pokemini=self.shader_pokemini.step(&Shader::POKEMINI,right),
-            SHADER_PICO8_KEY => self.shader_pico8=self.shader_pico8.step(&Shader::LCD,right),
-            SHADER_NEOGEO_KEY => self.shader_neogeo=self.shader_neogeo.step(&Shader::HOME,right),
-            SHADER_PCE_KEY => self.shader_pce=self.shader_pce.step(&Shader::HOME,right),
+            47 | 48 | 49 | SHADER_SMS_KEY | SHADER_GG_KEY | SHADER_NGP_KEY | SHADER_WS_KEY
+            | SHADER_LYNX_KEY | SHADER_POKEMINI_KEY | SHADER_PICO8_KEY | SHADER_NEOGEO_KEY
+            | SHADER_PCE_KEY => {
+                let Some(platform) = Self::shader_platform(key) else { return false };
+                self.step_shader(platform, right);
+            }
             NEOGEO_BIOS_KEY => self.neogeo_bios = step_index(self.neogeo_bios, 4, right),
             NEOGEO_REGION_KEY => self.neogeo_region = step_index(self.neogeo_region, 3, right),
             PCE_PAD_KEY => self.pce_six_buttons = !self.pce_six_buttons,
@@ -1896,8 +2026,19 @@ impl Settings {
                 (self.show_integrations, self.apps_running_only) =
                     APPS[if right { (at + 1) % 3 } else { (at + 2) % 3 }];
             }
-            32 => self.clock_on_top = !self.clock_on_top,
-            33 => self.icons_on_bottom = !self.icons_on_bottom,
+            // TOP > BOTTOM > OFF, the other way on Left (#154).
+            32 => {
+                let at = if self.clock_hidden { 2 } else if self.clock_on_top { 0 } else { 1 };
+                let next = if right { (at + 1) % 3 } else { (at + 2) % 3 };
+                self.clock_hidden = next == 2;
+                if next != 2 { self.clock_on_top = next == 0; }
+            }
+            33 => {
+                let at = if self.icons_hidden { 2 } else if self.icons_on_bottom { 1 } else { 0 };
+                let next = if right { (at + 1) % 3 } else { (at + 2) % 3 };
+                self.icons_hidden = next == 2;
+                if next != 2 { self.icons_on_bottom = next == 1; }
+            }
             28 => self.time_format = self.time_format.toggle(),
             _ => return false,
         }
@@ -2472,20 +2613,36 @@ mod tests {
     }
 
     #[test]
-    fn cart_shadow_defaults_to_soft_persists_and_old_files_still_load() {
+    fn files_from_the_multiplayer_rollback_row_still_load() {
+        // Multiplayer Rollback is always on since 3.3.0 (Siham 2026-12-06):
+        // the old row's value, either way, is read past.
+        for old in [r#"{"eject_save":false,"multiplayer_rollback":false}"#,
+                    r#"{"eject_save":false,"multiplayer_rollback":true}"#] {
+            let s: Settings = serde_json::from_str(old).unwrap();
+            assert!(!s.eject_save);
+        }
+    }
+
+    #[test]
+    fn volume_is_full_until_changed_and_kept() {
+        assert_eq!(Settings::default().volume, 100);
+        let old: Settings = serde_json::from_str(r#"{"show_titles":true}"#).unwrap();
+        assert_eq!(old.volume, 100);
+        let s = Settings { volume: 40, ..Settings::default() };
+        let copy: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(copy.volume, 40);
+    }
+
+    #[test]
+    fn cart_shadow_is_always_soft_whatever_an_old_file_chose() {
         assert_eq!(Settings::default().cart_shadow, 1, "SOFT");
-        let mut s = Settings::default();
-        s.cart_shadow = 3;
-        let copy: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
-        assert_eq!(copy.cart_shadow, 3);
-        // A settings file from before Cart Shadow keeps everything else and
-        // gets the default; one from its ON/OFF days maps to SOFT / OFF.
         let old: Settings = serde_json::from_str(r#"{"ff_speed":4,"show_titles":true}"#).unwrap();
         assert!(old.cart_shadow == 1 && old.show_titles);
-        for (json, level) in [("true", 1), ("false", 0), ("2", 2), ("9", 3)] {
-            let s: Settings = serde_json::from_str(&format!(r#"{{"cart_shadow":{json}}}"#)).unwrap();
-            assert_eq!(s.cart_shadow, level, "{json}");
+        for json in ["true", "false", "0", "2", "9"] {
+            let s: Settings = serde_json::from_str(&format!(r#"{{"cart_shadow":{json},"show_titles":true}}"#)).unwrap();
+            assert!(s.cart_shadow == 1 && s.show_titles, "{json}");
         }
+        assert!(!serde_json::to_string(&Settings::default()).unwrap().contains("cart_shadow"));
         let strengths: Vec<f32> = (0..4).map(|n| Settings { cart_shadow: n, ..Settings::default() }.cart_shadow_strength()).collect();
         assert_eq!(strengths, [0.0, 0.5, 0.75, 1.0]);
     }
@@ -3297,12 +3454,19 @@ mod tests {
         assert!(s.show_integrations && s.apps_running_only);
         s.change(15, true);
         assert!(!s.show_integrations && !s.apps_running_only);
-        // Clock & Battery and Icons swap places.
-        assert!(!s.clock_on_top && !s.icons_on_bottom);
-        assert!(s.change(32, true) && s.clock_on_top);
-        assert!(s.change(33, true) && s.icons_on_bottom);
+        // Clock & Battery and Icons: TOP > BOTTOM > OFF (#154).
+        assert!(!s.clock_on_top && !s.icons_on_bottom && !s.clock_hidden && !s.icons_hidden);
+        assert!(s.change(32, true) && s.clock_hidden, "BOTTOM > OFF");
+        assert!(s.change(32, true) && s.clock_on_top && !s.clock_hidden, "OFF > TOP");
+        assert!(s.change(32, true) && !s.clock_on_top && !s.clock_hidden, "TOP > BOTTOM");
+        assert!(s.change(32, false) && s.clock_on_top, "Left: BOTTOM > TOP");
+        assert!(s.change(32, false) && s.clock_hidden, "Left: TOP > OFF");
+        assert!(s.change(33, true) && s.icons_on_bottom && !s.icons_hidden, "TOP > BOTTOM");
+        assert!(s.change(33, true) && s.icons_hidden, "BOTTOM > OFF");
         let restored: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(restored, s);
+        let old: Settings = serde_json::from_str(r#"{"clock_on_top":true}"#).unwrap();
+        assert!(old.clock_on_top && !old.clock_hidden && !old.icons_hidden);
     }
     #[test]
     fn old_status_defaults_are_migrated_without_resurrecting_permission_prompts() {

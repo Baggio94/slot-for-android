@@ -78,25 +78,27 @@ fn load(bytes: &'static [u8], w: u32, h: u32, slot: &'static OnceLock<Vec<u8>>) 
 }
 
 /// Copy an opaque neighbour's colour into each transparent pixel, leaving its alpha at 0.
-fn bleed(rgba: &mut [u8], w: u32, h: u32) {
-    let src = rgba.to_vec();
+pub(crate) fn bleed(rgba: &mut [u8], w: u32, h: u32) {
+    // Alpha never changes, so a nonzero-alpha neighbour is always original.
+    // Include diagonals: linear filtering can sample all four corner texels.
     let (w, h) = (w as i32, h as i32);
     for y in 0..h {
         for x in 0..w {
             let i = ((y * w + x) * 4) as usize;
-            if src[i + 3] != 0 {
+            if rgba[i + 3] != 0 {
                 continue;
             }
-            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1,1), (1,-1), (-1,1), (-1,-1)] {
                 let (nx, ny) = (x + dx, y + dy);
                 if nx < 0 || ny < 0 || nx >= w || ny >= h {
                     continue;
                 }
                 let n = ((ny * w + nx) * 4) as usize;
-                if src[n + 3] == 0 {
+                if rgba[n + 3] == 0 {
                     continue;
                 }
-                rgba[i..i + 3].copy_from_slice(&src[n..n + 3]);
+                let rgb = [rgba[n],rgba[n+1],rgba[n+2]];
+                rgba[i..i + 3].copy_from_slice(&rgb);
                 break;
             }
         }

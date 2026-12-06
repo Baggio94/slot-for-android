@@ -107,6 +107,9 @@ enum Input {
     /// The update's download, 0 to 100 %.
     UpdateProgress(u8),
     Reset,
+    /// A Retroid's centre key pressed twice: its firmware sends Android's
+    /// Home, which comes back to slot. (the home app) as this.
+    RetroidHome,
     GameReady { uri: String, path: String },
     GameError { uri: String, message: String },
     Exit,
@@ -150,6 +153,14 @@ enum Input {
     LidCover(bool, bool),
     /// While closed with no game: the shelf moves on by one cart.
     LidStep,
+    /// Cart share (runtime/cart_share.rs): the Wi-Fi's address and this
+    /// handheld's name, or why not; a cart's file copied for a send; a game
+    /// received, put in the ROM folder; the save's choice at its first launch.
+    ShareNetwork(String, String),
+    ShareNetworkError(String),
+    ShareRomReady(String),
+    ShareImported(String),
+    ShareSaveChoice(i32),
 }
 
 static INPUT: Mutex<VecDeque<Input>> = Mutex::new(VecDeque::new());
@@ -254,10 +265,28 @@ fn status_has_bar(status: u8) -> bool { matches!(status, 1 | 8) }
 
 const FF_DOUBLE_TAP_MS: u128 = 320;
 static MESSAGE: Mutex<Option<String>> = Mutex::new(None);
+// Android may offer a toast to the native carousel only when its title
+// region is free. The GL thread owns the texture and animation.
+static SHELF_TOAST_ALLOWED: AtomicBool = AtomicBool::new(false);
+static SHELF_TOAST_REQUEST: Mutex<Option<(String, bool, Instant)>> = Mutex::new(None);
+/// The edit mode is on (beta17): hidden games stay on the shelves, as
+/// ghosts, so Y can show them again.
+static SHOW_HIDDEN: AtomicBool = AtomicBool::new(false);
+/// The shelves to be built again in place from the library they have (the
+/// edit mode on or off, with hidden games).
+static RESHELVE: AtomicBool = AtomicBool::new(false);
+/// Shelves' edit mode: hidden systems keep their carts, their tiles shown
+/// as ghosts with them (beta20).
+static SHOW_HIDDEN_SYSTEMS: AtomicBool = AtomicBool::new(false);
+/// A two-finger gesture from Android: 1 held, 2 down, 3 up (beta17); 4 two
+/// fingers down, 5 they moved or left before the hold (beta17.1).
+static TWO_FINGERS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 // RA worker runs off the GL thread. The engine samples its nonblocking status
 // and forwards bounded, sanitized user-facing notices to Android's main thread.
 static RA_NOTICES: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 static RA_STATUS: Mutex<Option<String>> = Mutex::new(None);
+static RA_INDICATORS: Mutex<Option<String>> = Mutex::new(None);
+static RA_SURFACE_VISIBLE: AtomicBool = AtomicBool::new(false);
 // F10: do not allocate, stringify and lock a new RA JSON status on every
 // 60/120Hz GL draw. Only publish on actual status/progress changes.
 static RA_STATUS_KEY: AtomicU64 = AtomicU64::new(u64::MAX);
@@ -272,7 +301,8 @@ fn cyclic_distance(a: usize, b: usize, len: usize) -> usize {
     let d = a.abs_diff(b) % len;
     d.min(len - d)
 }
-const CART_IDLE_PREFETCH_CAP: usize = 155;
+// Leave headroom for in-flight uploads and newly created collection racks.
+const CART_IDLE_PREFETCH_CAP: usize = 120;
 /// Carts asked for ahead of the screen while the shelf moves.
 const CART_LOOK_AHEAD: i32 = 6;
 /// The shelf at rest this long: its carts go into the disk cache.
@@ -356,6 +386,8 @@ static MGBA_CABLE_RECOVERY: AtomicBool = AtomicBool::new(true);
 // Android AudioTrack time-stretches 2x game audio while preserving pitch.
 // Expose the current transport speed separately from libretro's sample rate.
 static AUDIO_SPEED_PERMILLE: AtomicI32 = AtomicI32::new(1000);
+/// slot.'s own volume (#157), 0..=100 %: Kotlin's game track and cart sounds.
+pub(super) static VOLUME_PERCENT: AtomicI32 = AtomicI32::new(100);
 /// Fast Forward MAX: at most this many frames, for at most this long, in
 /// one refresh (about two thirds of a 60 Hz one).
 const FF_MAX_FRAMES: usize = 120;
@@ -624,9 +656,11 @@ enum ShelfOverlay {
     CartLibrary,
     /// Library > RomM: the server's games to download (runtime/romm.rs).
     Romm,
+    /// Collections & Visibility, slot.'s own pages (runtime/organizer_ui.rs).
+    Organizer { row: usize },
 }
 
-const MENU_TEXT: [&str; 190] = [
+const MENU_TEXT: [&str; 194] = [
     "MENU",                             // 0
     "Library",                          // 1
     "Cart Studio",                      // 2
@@ -822,6 +856,10 @@ const MENU_TEXT: [&str; 190] = [
     "Vignette",                           // 187, home consoles: darker edges
     "Curvature",                          // 188, home consoles: a curved tube
     "Cart Shadow",                        // 189, Interface: a soft shadow under the carts
+    "Collections & Visibility",          // 190, Library organization
+    "ALL GAMES HIDDEN",                    // 191, reversible library filter
+    "Collections",                        // 192, Wallpapers: each collection's own (beta16)
+    "Multiplayer Rollback",               // 193, unused since 3.3.0 (always on)
 ];
 
 /// Settings > Systems, top to bottom.
@@ -833,11 +871,30 @@ const SYSTEM_ORDER: [Platform; 15] = [
     Platform::NeoGeo, Platform::Pce,
 ];
 const SYSTEM_TITLES: [usize; 15] = [91, 92, 93, 121, 122, 123, 157, 158, 159, 160, 161, 162, 180, 182, 183];
+
+fn populated_systems(nonempty:impl Fn(usize)->bool)->Vec<Platform> {
+    SYSTEM_ORDER.into_iter().filter(|p|nonempty(*p as usize)
+        || (*p==Platform::Gba&&nonempty(VIDEO_RACK))).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn populated_systems_ignore_special_racks_and_include_gba_video() {
+    assert_eq!(populated_systems(|_|false),Vec::<Platform>::new());
+    assert_eq!(populated_systems(|r|r==VIDEO_RACK||r==Platform::NeoGeo as usize||r==FAVORITES_RACK),
+        vec![Platform::Gba,Platform::NeoGeo]);
+}
 // Special racks follow the supported platforms, not hard-coded GB-era indices.
 const RECENTS_RACK: usize = Platform::ALL.len();
 const FAVORITES_RACK: usize = RECENTS_RACK + 1;
 /// The 3.0 test shelf (3.0.0-cartes1), after Library > RomM's rack.
 const TEST_RACK: usize = Platform::ALL.len() + 4;
+const COLLECTION_BASE: usize = TEST_RACK + 1;
+const COLLECTION_COUNT: usize = crate::organizer::MAX_COLLECTIONS;
+/// Shelves' last collection tile (beta17): "+", a new collection. Never a
+/// rack: nothing indexes the shelves with it.
+const NEW_TILE: usize = usize::MAX / 2;
+static ORGANIZER_TARGET: Mutex<Option<String>> = Mutex::new(None);
 
 /// The 3.0 test shelf's carts (3.0.0-cartes1). Every 3.0 system has real
 /// carts since 3.0.0-lynxmini1, so the shelf is empty and Interface no
@@ -1033,6 +1090,9 @@ fn narrow_label(label: &str) -> &str {
 static SLOT_FOLDER: AtomicU8 = AtomicU8::new(0);
 /// The slot. folder's first copy under way: its percent, -1 none.
 static SLOT_FOLDER_COPY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+/// The slot. folder's copy brought Overlays/ and Shaders/ in: the menus look
+/// at the player's own again on the next frame.
+static LOOKS_ARRIVED: AtomicBool = AtomicBool::new(false);
 /// The task pill (beta39): Android's long tasks, most important first, a
 /// line each, "kind<TAB>progress<TAB>words" (progress -1 for none); its
 /// revision changes with it.
@@ -1053,6 +1113,7 @@ const TASK_PROBLEM: u8 = 0;
 const TASK_COPY: u8 = 1;
 const TASK_DOWNLOADS: u8 = 3;
 const TASK_SCAN: u8 = 5;
+const TASK_DONE: u8 = 7;
 /// Sync Saves with RomM: 0 RomM not connected, 1 off, 2 on.
 static ROMM_SYNC: AtomicU8 = AtomicU8::new(0);
 /// Sync States with RomM (3.0): as ROMM_SYNC, and 3 off and idle (Sync
@@ -1088,7 +1149,8 @@ fn rg_rotate() -> bool {
 
 /// A near-square panel (the RG Rotate, the Retroid Pocket Classic): no room
 /// on the console bar for the clock, battery or icons, so they stay on top
-/// and Status Bar doesn't offer the bar (Siham 2026-11-14). 4:3 still does.
+/// and Status Bar doesn't offer the bar (Siham 2026-11-14), only TOP or OFF
+/// (3.3.0-rc2). 4:3 still does.
 fn near_square_panel() -> bool {
     let packed = PANEL_SIZE.load(Ordering::Acquire);
     let (w, h) = ((packed >> 32) as u32, packed as u32);
@@ -1138,8 +1200,7 @@ fn lid_place(draw: Draw, cx: f32, cy: f32, k: f32, dy: f32, fade: f32) -> Draw {
 }
 
 fn interface_rows() -> (&'static [usize], &'static [usize]) {
-    if near_square_panel() { (&INTERFACE_ROWS[2..], &INTERFACE_KEYS[2..]) }
-    else { (&INTERFACE_ROWS, &INTERFACE_KEYS) }
+    (&INTERFACE_ROWS, &INTERFACE_KEYS)
 }
 
 /// Whether the Neo Geo BIOS `name` (aes.zip, neogeo.zip) is among the BIOS
@@ -1192,7 +1253,7 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
     Some(match key {
         0 => shader(scoped.shader_gba),
         1 => shader(scoped.shader_gb),
-        2 => if scoped.shader_for(cart).includes_gba_color() {42}
+        2 => if scoped.look_shader(cart).includes_gba_color() {42}
              else if scoped.colour_for(cart) {4}else{5},
         3 => if scoped.gb_palettes { 4 } else { 5 },
         4 => match scoped.ff_speed { 0 => 5, 2 => 0, 3 => 1, 4 => 2,
@@ -1216,8 +1277,10 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         15 => match (settings.show_integrations, settings.apps_running_only) {
             (false, _) => 5, (true, false) => 103, (true, true) => 104,
         },
-        32 => if settings.clock_on_top { 99 } else { 98 },
-        33 => if settings.icons_on_bottom { 98 } else { 99 },
+        32 if settings.clock_hidden => OFF_VALUE,
+        32 => if settings.clock_on_top || near_square_panel() { 99 } else { 98 },
+        33 if settings.icons_hidden => OFF_VALUE,
+        33 => if settings.icons_on_bottom && !near_square_panel() { 98 } else { 99 },
         16 => match &settings.wallpaper {
             crate::settings::WallpaperPick::None => 17,
             crate::settings::WallpaperPick::Random => 18,
@@ -1268,7 +1331,7 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
             1 if !neogeo_aes_present(scoped.neogeo_region == 2) => NEOGEO_BIOS_VALUES + 3,
             n => NEOGEO_BIOS_VALUES + usize::from(n) - 1,
         },
-        22 => if scoped.shader_gba.includes_gba_color() { 42 }
+        22 => if scoped.look_shader(Platform::Gba).includes_gba_color() { 42 }
             else if scoped.colour_correction_gba {4}else{5},
         23 => if scoped.colour_correction_gbc {4}else{5},
         24 => if scoped.colour_correction_gb {4}else{5},
@@ -1371,7 +1434,20 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
 /// The library's carts by system shelf, and the GBA Video carts (their own
 /// shelf, behind the GBA's, as slot. original 1.15), each with its
 /// app-private label path.
-fn library_carts(library: Option<&[RomEntry]>, root: Option<&std::path::Path>)
+/// A library made ready on a worker (Engine::prepare_library): the shelf
+/// takes it in a frame.
+pub(super) struct PreparedLibrary {
+    organization: crate::organizer::Data,
+    systems: Vec<Vec<slot_store::Cart>>,
+    video: Vec<slot_store::Cart>,
+    /// Each game's portable name, only when some game is hidden.
+    keys: std::collections::BTreeMap<String, String>,
+    given: bool,
+    has_games: bool,
+}
+
+fn library_carts(library: Option<&[RomEntry]>, root: Option<&std::path::Path>,
+    organization: &crate::organizer::Data)
     -> (Vec<Vec<slot_store::Cart>>, Vec<slot_store::Cart>)
 {
     let mut grouped = library.map(|entries| {
@@ -1418,6 +1494,19 @@ fn library_carts(library: Option<&[RomEntry]>, root: Option<&std::path::Path>)
         // Splore, first on the PICO-8 shelf while PICO-8 is in the BIOS folder.
         if let Some(splore) = library.and_then(|_| crate::pico8::splore_cart(root)) {
             systems[Platform::Pico8 as usize].insert(0, splore);
+        }
+    }
+    if !organization.hidden_games.is_empty() || !organization.hidden_systems.is_empty() {
+        let keys = crate::library::game_keys(library.unwrap_or_default());
+        // Editing: hidden games stay (as ghosts), hidden systems still go.
+        let ghosts = SHOW_HIDDEN.load(Ordering::Acquire);
+        let systems_too = SHOW_HIDDEN_SYSTEMS.load(Ordering::Acquire);
+        for carts in &mut systems {
+            carts.retain(|cart| {
+                if organization.hidden_systems.contains(&cart.platform.dir_name().to_ascii_lowercase()) {
+                    systems_too
+                } else { ghosts || !organization.hidden(cart, &keys) }
+            });
         }
     }
     let video = systems.pop().unwrap_or_default();
@@ -1552,8 +1641,9 @@ fn settings_rows() -> &'static [usize] {
 /// Settings > Interface: Theme, Wallpaper (its page), Recents, Game Titles,
 /// Shelves (Scroll, Grid or Off), Status Bar (its page).
 /// 3.0 Test Shelf (156) left it in 3.0.0-lynxmini1: no test cart is left.
-const INTERFACE_PAGE_ROWS: [usize; 7] = [85, 83, 86, 87, 189, 177, 58];
-const INTERFACE_PAGE_KEYS: [usize; 7] = [18, usize::MAX, 19, 20, CART_SHADOW_KEY, SHELVES_LAYOUT_KEY, usize::MAX];
+/// Cart Shadow (189) left it in 3.3.0: always SOFT (Siham 2026-12-06).
+const INTERFACE_PAGE_ROWS: [usize; 6] = [85, 83, 86, 87, 177, 58];
+const INTERFACE_PAGE_KEYS: [usize; 6] = [18, usize::MAX, 19, 20, SHELVES_LAYOUT_KEY, usize::MAX];
 /// Interface > Cart Shadow's value.
 const CART_SHADOW_KEY: usize = 177;
 /// Interface > Shelves' value.
@@ -1562,7 +1652,7 @@ const SHELVES_LAYOUT_KEY: usize = 160;
 /// Interface > 3.0 Test Shelf's value (3.0.0-cartes1).
 const TEST_SHELF_KEY: usize = 107;
 const INTERFACE_WALLPAPER_ROW: usize = 1;
-const INTERFACE_STATUS_ROW: usize = 6;
+const INTERFACE_STATUS_ROW: usize = 5;
 /// Settings > Interface > Wallpaper (Engine::wallpaper_rows): Shelf
 /// (General or a shelf), its Wallpaper, Blur, then Halo with Default or
 /// Tint (idle but for an image), Import, Delete.
@@ -1583,8 +1673,14 @@ fn percent_value(percent: u8) -> usize {
 /// Refresh. Seven rows: the page scrolls, six shown (Siham 2026-11-09).
 /// Library, six rows (Siham 2026-11-16, slot. 2.5): slot. Folder, ROM,
 /// BIOS, Saves & States, RomM Server, Refresh Library.
+/// Collections & Visibility went (beta17): hidden games and systems show
+/// in edit mode, collections are made and set from Shelves.
 const LIBRARY_ROWS: [usize; 6] = [149, 6, 24, 150, 135, 9];
 const LIBRARY_SLOT_ROW: usize = 0;
+/// Library's slot. Folder row once showed its place and copy (beta16.1: no).
+const SHOW_FOLDER_ON_LIBRARY: bool = false;
+/// Wallpapers > Collections (MENU_TEXT 192).
+const WALLPAPER_COLLECTIONS_ROW: usize = 192;
 const LIBRARY_SAVES_ROW: usize = 3;
 const LIBRARY_ROMM_ROW: usize = 4;
 /// Library > Saves & States: Save Folder, Save State Folder, Share Core
@@ -1596,6 +1692,7 @@ const SAVES_STATES_ROW: usize = 4;
 
 /// X/Y Buttons (38, key 7) moved to Systems > Controls (X / Y), where its
 /// old value is the default until a system or game chooses.
+/// Multiplayer Rollback (193) has no row since 3.3.0: always on (Siham 2026-12-06).
 const GAMEPLAY_ROWS: [usize; 5] = [27, 28, 37, 30, 39];
 const GAMEPLAY_KEYS: [usize; 5] = [4, 5, 6, 8, 9];
 
@@ -1636,10 +1733,115 @@ struct ClearMaterial {
     tex:[slot_gfx::TexId;3], // official back -> PCB -> plastic front
 }
 
+/// The page open when the library is built again, put back on the new
+/// Engine (beta17): the overlay with Library's own page and its way back.
+struct KeptPage {
+    overlay: ShelfOverlay,
+    pending: bool,
+    org_page: organizer_ui::OrgPage,
+    org_stack: Vec<(organizer_ui::OrgPage, usize)>,
+    org_return: ShelfOverlay,
+}
+
+impl KeptPage {
+    fn take(engine: &mut Engine) -> KeptPage {
+        KeptPage {
+            overlay: engine.overlay,
+            pending: engine.external_pending,
+            org_page: std::mem::replace(&mut engine.org_page, organizer_ui::OrgPage::Home),
+            org_stack: std::mem::take(&mut engine.org_stack),
+            org_return: engine.org_return,
+        }
+    }
+
+    fn restore(self, engine: &mut Engine) {
+        engine.overlay = self.overlay;
+        engine.external_pending = self.pending;
+        engine.org_page = self.org_page;
+        engine.org_stack = self.org_stack;
+        engine.org_return = self.org_return;
+        // The page's own lists (slot. Folder's Local/Shared…) are read
+        // again: the new Engine has none yet.
+        if matches!(engine.overlay, ShelfOverlay::Organizer { .. }) { engine.org_refresh(); }
+    }
+}
+
 struct Engine {
     gpu: Compositor,
     size: (u32, u32),
     shelves: Vec<Shelf>,
+    organization: crate::organizer::Data,
+    collection_faces: Vec<Option<(String, Printed, (slot_gfx::TexId, u32, u32))>>,
+    collection_return: usize,
+    last_collection_rack: Option<usize>,
+    shelves_back_hold: Option<Instant>,
+    organizer_hold: Option<(i32, Instant, String)>,
+    /// A held Y / SELECT that already acted: its release is swallowed.
+    organizer_hold_fired: Option<i32>,
+    /// The first system tab shown (Cart Studio, RomM): see edge_tab_window.
+    tab_strip_start: std::cell::Cell<usize>,
+    /// Where the current shelf message was first drawn (its start, y).
+    shelf_toast_y: Option<(Instant, f32)>,
+    /// Collections & Visibility: the page shown, the pages under it (with
+    /// their row), where B leaves to, and what Library Preferences and the
+    /// wallpaper list read from disk on opening.
+    org_page: organizer_ui::OrgPage,
+    org_stack: Vec<(organizer_ui::OrgPage, usize)>,
+    org_return: ShelfOverlay,
+    /// A system's settings opened from Shelves (X, beta17): B goes back there.
+    system_settings_return: Option<ShelfOverlay>,
+    org_scopes: Option<crate::organizer::Scopes>,
+    org_wallpapers: Vec<String>,
+    /// The RetroAchievements popup slot. draws in the frame (beta16).
+    ra_popup: ra_popup::Popups,
+    /// A held B that already opened the other Shelves.
+    shelves_back_fired: bool,
+    collection_picker: Option<collection_picker::CollectionPicker>,
+    collection_edit:Option<collection_session::EditMode>,
+    collection_edit_fan:Vec<(usize,usize)>,
+    /// Hidden games on the shelves while editing (their ROMs), drawn see-through.
+    ghosts: std::collections::HashSet<PathBuf>,
+    /// Carts flying up out of the carousel as they leave it (hidden, taken
+    /// out of a collection), slot. original's REMOVE_RISE (beta19).
+    /// (face, place, since, opacity at the start, rising): a ghost just
+    /// fades where it is (beta20).
+    leaving: Vec<(slot_gfx::TexId, [f32; 4], Instant, f32, bool)>,
+    /// slot. original's label scenes (beta21): the one playing, its
+    /// textures, the carts whose labels just came down, and a downloaded
+    /// label's new face waiting for its bared cart.
+    label_scene: Option<label_scene::LabelScene>,
+    scene_textures: label_scene::SceneTextures,
+    label_arrivals: Vec<PathBuf>,
+    label_fetch: Option<(slot_store::Cart, slot_gfx::TexId, slot_ui::CartFace, std::sync::mpsc::Receiver<label_scene::Prep>)>,
+    /// Cart share (beta22): the cart being sent, the one coming in, and
+    /// the texture of the faces that come in.
+    share_out: Option<cart_share::ShareOut>,
+    share_in: Option<cart_share::ShareIn>,
+    share_tex: Option<slot_gfx::TexId>,
+    /// The crossed-eye mark on hidden games while editing, made on first
+    /// use, for the light or dark shelf it was made for.
+    hidden_badge: Option<(slot_gfx::TexId, f32, f32, bool)>,
+    share: cart_share::ShareLink,
+    /// L2 / R2 between the systems and the collections: the rack left, since
+    /// when, and the side the new row comes from (-1 left, 1 right).
+    group_slide: Option<(usize, Instant, f32)>,
+    /// The game a two-finger swipe just hid: a swipe up shows it again.
+    last_swipe_hidden: Option<(String, Instant)>,
+    /// Two fingers down on the middle cart: since when (it rises as with one).
+    two_finger_lift: Option<Instant>,
+    /// A finger in the edit mode: where it went down, the last step's
+    /// place, whether it slides.
+    edit_touch: Option<collection_session::EditTouch>,
+    /// Moving by finger: the carts around the moved ones, off their places;
+    /// and, once let go, from how far they come back and since when.
+    edit_move_dx: f32,
+    edit_move_settle: Option<(f32, Instant)>,
+    /// A finger down on Cart Studio: where and when.
+    studio_tap: Option<(f32, f32, i64)>,
+    collection_edit_started:Instant,
+    collection_edit_faces:Option<collection_session::EditFaces>,
+    collection_picker_faces: Option<collection_picker::PickerFaces>,
+    last_collection_target: Option<String>,
     active: usize,
     inserted: bool,
     progress: f32,
@@ -1663,7 +1865,9 @@ struct Engine {
     /// of a cold start before the cached library came: its shelves can take
     /// new games in place, with no 5 s rebuild (RomM's first games).
     has_library: bool,
+    library_has_games: bool,
     texture_cache: VecDeque<(usize, usize, slot_gfx::TexId)>,
+    cast_shadows: std::collections::HashMap<slot_ui::cartridge_shadow::RenderShadowKey, slot_ui::cartridge_shadow::CastShadow>,
     /// Labels that arrived (the label search, RomM), each redrawn on its
     /// cart one per frame when the shelf isn't moving: no wait for a still
     /// carousel or a closed menu (RetroPup's video, 2026-11-16).
@@ -1773,6 +1977,10 @@ struct Engine {
     ra_resampler: crate::ra_sync::Resampler,
     ra_resampled: Vec<i16>,
     home_pcm_resampler: crate::ra_sync::Resampler,
+    /// Multiplayer: the last frame's sound and the waits since, for the
+    /// fade played while the other console is late.
+    link_audio_tail: Vec<i16>,
+    link_waits: u32,
     home_pcm_active: bool,
     ra_adjust: f64,
     /// RETROARCH mode's automatic Frame Delay; `frame_delay_used_ns` is the
@@ -1869,10 +2077,25 @@ struct Engine {
     gbc_bezel_tex: slot_gfx::TexId,
     /// The bezel fitted to the panel, and what it was fitted for (the
     /// picture rect it frames, rounded).
-    fitted_bezel: Option<(slot_gfx::TexId, (crate::settings::Bezel, Platform, (u32, u32), [i32; 4]))>,
+    fitted_bezel: Option<(slot_gfx::TexId, (crate::settings::Bezel, Platform, (u32, u32), [i32; 4], u32))>,
     /// The game picture sits at the top of the screen: a Watomsk logo is
     /// in the band under it.
     picture_top: bool,
+    /// The player's own overlay the picture was placed for (its number and
+    /// hole), so a change places it again (custom_overlay.rs).
+    custom_shown: Option<(u32, [f32; 4])>,
+    /// One that could not be read: not tried again each frame.
+    custom_failed: Option<u32>,
+    /// The player's overlays' names, by their file name in lower case.
+    custom_overlay_faces: std::collections::HashMap<String, (slot_gfx::TexId, u32, u32)>,
+    /// The player's shaders' names, likewise (custom_shader.rs).
+    custom_shader_faces: std::collections::HashMap<String, (slot_gfx::TexId, u32, u32)>,
+    /// The player's shader given to the screen (its name in lower case,
+    /// whether it runs or not), so it is built once.
+    custom_shader_on: Option<String>,
+    /// Built and waiting for its first picture: until then, a stop of
+    /// slot. puts it aside (custom_shader::trying).
+    custom_shader_trying: bool,
     custom_wallpaper_present: bool,
     /// user.png's modified time, to tell a fresh import from any other reload.
     user_wallpaper_stamp: Option<std::time::SystemTime>,
@@ -1929,6 +2152,9 @@ struct Engine {
     task_pill: Vec<(u8, f32, String)>,
     task_pill_face: Option<(slot_gfx::TexId, u32, u32)>,
     task_pill_key: String,
+    shelf_toast: Option<(String, bool, Instant)>,
+    shelf_toast_face: Option<(slot_gfx::TexId, u32, u32)>,
+    shelf_toast_key: String,
     /// How grey the carts are without their SD card (0 normal, 1 grey) and
     /// when it was last moved: a 0.3 s fade (beta38).
     missing_mix: f32,
@@ -1982,9 +2208,13 @@ struct Engine {
     /// cores' and the blank one in a hop): each mould's are not one size.
     picker_mould_chips: Option<[slot_gfx::TexId; 3]>,
     picker_mould_cores: Option<[Core; 2]>,
+    picker_mould_cache: Option<(slot_ui::HomeMould,[Core;2])>,
+    picker_pce_ready: Option<(slot_store::Cart,slot_ui::CartFace)>,
+    picker_pce_rx: Option<std::sync::mpsc::Receiver<(slot_store::Cart,slot_ui::CartFace)>>,
     /// The front that lifts off a cart that leaves its contacts on the board
     /// (the Lynx), and whether the open picker's cart has one.
     picker_lid: (Option<slot_gfx::TexId>, bool),
+    picker_clear_shadows: std::collections::HashMap<slot_ui::Body, slot_ui::cartridge_shadow::CastShadow>,
     picker: Option<CorePicker>,
     /// A finger chose a core: A once the chip has hopped there (ms, born).
     picker_auto_seat: Option<u64>,
@@ -1996,9 +2226,6 @@ struct Engine {
     /// The NES, Super Nintendo and Mega Drive chips with no core name.
     home_chip_blanks: [slot_gfx::TexId; 10],
     chip_shadow: slot_gfx::TexId,
-    /// Interface > Cart Shadow: the shadow of each cart shape built so far,
-    /// shared by every shelf.
-    drop_shadows: Vec<(slot_ui::Body, slot_ui::DropShadow)>,
     core_legend_faces: [(slot_gfx::TexId, u32); 3],
     /// The same, their words in Light's dark ink: over a light shelf
     /// (shelf_ink), as the shelf's name (Siham 2026-11-18).
@@ -2168,6 +2395,15 @@ fn shelf_wallpaper_pixels(root: Option<&Path>, pick: &crate::settings::Wallpaper
     }
 }
 
+/// The carousel as an update found it (Engine::shelf_seen).
+struct ShelfSeen {
+    rack: usize,
+    roms: Vec<PathBuf>,
+    ghosts: std::collections::HashSet<PathBuf>,
+    selected: usize,
+    on_screen: Vec<(PathBuf, slot_gfx::TexId, [f32; 4])>,
+}
+
 impl Engine {
     fn new(library_version: u64, library: Option<&[RomEntry]>) -> Result<Self, String> {
         let mut steps = crate::frame_watch::Steps::new();
@@ -2270,7 +2506,8 @@ impl Engine {
         let mut shelves = Vec::new();
 
         // First-run empty shelf: never synthesize fake demo cartridges.
-        let (systems, video_carts) = library_carts(library, visuals_root.as_deref());
+        let organization = crate::organizer::load(visuals_root.as_deref());
+        let (systems, video_carts) = library_carts(library, visuals_root.as_deref(), &organization);
         for carts in systems { shelves.push(Shelf::new_by_title(carts)); }
         // The rack following all supported systems mirrors ten recent ROMs.
         // Do not modify the system shelves or their ROM roots.
@@ -2299,6 +2536,11 @@ impl Engine {
         shelves.push(Shelf::new(Vec::new()));
         debug_assert_eq!(shelves.len(), TEST_RACK);
         shelves.push(Shelf::new(if settings.test_shelf { test_carts() } else { Vec::new() }));
+        debug_assert_eq!(shelves.len(), COLLECTION_BASE);
+        let sources: Vec<&[slot_store::Cart]> = shelves.iter().take(Platform::ALL.len())
+            .chain(shelves.get(VIDEO_RACK)).map(|s| s.carts.as_slice()).collect();
+        let collections = organization.racks(&sources);
+        for carts in collections { shelves.push(Shelf::new_by_title(carts)); }
 
         // Original Slot names, not abbreviations: Game Boy Advance,
         // Game Boy, Game Boy Color. Keep the existing 3x antialiased 16px
@@ -2323,6 +2565,14 @@ impl Engine {
         let video_platform_face=Printed::new(gpu.create_face(&video_label), video_label.w);
         let test_label=platform_name_face("3.0 TEST");
         let test_platform_face=Printed::new(gpu.create_face(&test_label), test_label.w);
+
+        let collection_faces = (0..COLLECTION_COUNT).map(|slot| {
+            let collection = organization.collection(slot)?;
+            let name = platform_name_face(&collection.name);
+            let platform = Printed::new(gpu.create_face(&name), name.w);
+            let tile = quick_value_face(&collection.name, true);
+            Some((collection.name.clone(), platform, (gpu.create_face(&tile), tile.w, tile.h)))
+        }).collect();
 
         steps.mark("platform names");
         let gba = upload(&mut gpu);
@@ -2536,10 +2786,9 @@ impl Engine {
             .map(|p| gpu.create_face(&slot_ui::home_chip_face(p, None)));
         let shadow = chip_shadow_face();
         let chip_shadow = gpu.create_face(&shadow);
-        // Interface > Cart Shadow: its textures are built on demand, as the
-        // shapes come into view (`ensure_drop_shadows`).
+        // Both shadow algorithms share the existing raster workers.
         for shelf in &mut shelves {
-            shelf.set_drop_shadow(settings.cart_shadow_strength());
+            shelf.set_cart_shadow_level(settings.cart_shadow);
         }
         // The actual Slot legend is a set of three compact keycaps, not
         // oversized menu labels. These are the original Slot UI generators.
@@ -2597,7 +2846,6 @@ impl Engine {
         let saved_focus=visuals_root.as_deref().and_then(crate::selection::load);
         let active=saved_focus.as_ref().and_then(|focus|restore_saved_focus(&mut shelves,focus))
             .unwrap_or_else(||shelves.iter().position(|s|!s.carts.is_empty()).unwrap_or(0));
-        let active = gba_before_video(&shelves, active);
         let now = Instant::now();
         let has_multiple_systems = shelves.iter().filter(|s| !s.carts.is_empty()).count() > 1;
         steps.mark("rest");
@@ -2615,6 +2863,48 @@ impl Engine {
             gpu,
             size,
             shelves,
+            organization,
+            collection_faces,
+            collection_return: if active < COLLECTION_BASE { active } else { 0 },
+            last_collection_rack: (active>=COLLECTION_BASE).then_some(active),
+            shelves_back_hold: None,
+            organizer_hold: None,
+            organizer_hold_fired: None,
+            tab_strip_start: std::cell::Cell::new(0),
+            shelf_toast_y: None,
+            org_page: organizer_ui::OrgPage::Home,
+            org_stack: Vec::new(),
+            org_return: ShelfOverlay::None,
+            system_settings_return: None,
+            org_scopes: None,
+            org_wallpapers: Vec::new(),
+            ra_popup: Default::default(),
+            shelves_back_fired: false,
+            collection_picker: None,
+            collection_edit:None,
+            collection_edit_fan:Vec::new(),
+            ghosts: Default::default(),
+            leaving: Vec::new(),
+            label_scene: None,
+            scene_textures: Default::default(),
+            label_arrivals: Vec::new(),
+            label_fetch: None,
+            share_out: None,
+            share_in: None,
+            share_tex: None,
+            hidden_badge: None,
+            share: Default::default(),
+            group_slide: None,
+            last_swipe_hidden: None,
+            two_finger_lift: None,
+            edit_touch: None,
+            edit_move_dx: 0.0,
+            edit_move_settle: None,
+            studio_tap: None,
+            collection_edit_started:Instant::now(),
+            collection_edit_faces:None,
+            collection_picker_faces: None,
+            last_collection_target: None,
             active,
             inserted: false,
             progress: 0.0,
@@ -2633,11 +2923,13 @@ impl Engine {
             last: now,
             library_version,
             has_library: library.is_some(),
+            library_has_games: library.is_some_and(|entries| !entries.is_empty()),
             texture_cache: VecDeque::new(),
+            cast_shadows: std::collections::HashMap::new(),
             relabel: VecDeque::new(),
             relabelled: Vec::new(),
             last_cart_navigation: now,
-            cart_render: CartRender::start(visuals_root.as_deref())?,
+            cart_render: CartRender::start(visuals_root.as_deref(), settings.cart_shadow)?,
             clear_material: None,
             game: None,
             pending_game: None,
@@ -2709,6 +3001,8 @@ impl Engine {
             ra_resampler: crate::ra_sync::Resampler::default(),
             ra_resampled: Vec::with_capacity(4096),
             home_pcm_resampler: crate::ra_sync::Resampler::default(),
+            link_audio_tail: Vec::new(),
+            link_waits: 0,
             home_pcm_active: false,
             ra_adjust: 1.0,
             frame_delay: crate::ra_sync::FrameDelay::default(),
@@ -2767,6 +3061,12 @@ impl Engine {
             gbc_bezel_tex,
             fitted_bezel: None,
             picture_top: false,
+            custom_shown: None,
+            custom_failed: None,
+            custom_overlay_faces: std::collections::HashMap::new(),
+            custom_shader_faces: std::collections::HashMap::new(),
+            custom_shader_on: None,
+            custom_shader_trying: false,
             custom_wallpaper_present,
             user_wallpaper_stamp,
             screenshot_requested: false,
@@ -2802,6 +3102,9 @@ impl Engine {
             task_pill: Vec::new(),
             task_pill_face: None,
             task_pill_key: String::new(),
+            shelf_toast: None,
+            shelf_toast_face: None,
+            shelf_toast_key: String::new(),
             missing_mix: if ROMS_MISSING.load(Ordering::Acquire) { 1.0 } else { 0.0 },
             missing_at: Instant::now(),
             menu_paths: Default::default(),
@@ -2837,7 +3140,11 @@ impl Engine {
             pak_three_textures: None,
             picker_mould_chips: None,
             picker_mould_cores: None,
+            picker_mould_cache: None,
+            picker_pce_ready: None,
+            picker_pce_rx: None,
             picker_lid: (None, false),
+            picker_clear_shadows: std::collections::HashMap::new(),
             picker: None,
             picker_auto_seat: None,
             socket_textures,
@@ -2847,7 +3154,6 @@ impl Engine {
             pak_chip_blank,
             home_chip_blanks,
             chip_shadow,
-            drop_shadows: Vec::new(),
             core_legend_faces,
             core_legend_dark,
             a_down_at: None,
@@ -2928,7 +3234,7 @@ impl Engine {
         // A shelf's own wallpaper, and General's Default: each shelf has its
         // own mosaic. Each with the look it shows (Blur, Halo).
         let jobs: Vec<(usize, WallpaperPick, crate::settings::WallpaperLook)> = order.into_iter()
-            .filter_map(|i| self.settings.shelf_wallpaper(i).cloned()
+            .filter_map(|i| self.effective_shelf_wallpaper(i).cloned()
                 .or_else(|| self.settings.wallpaper.is_mosaic().then(|| self.settings.wallpaper.clone()))
                 .map(|pick| (i, pick, self.settings.look_on(i))))
             .filter(|(_, pick, _)| matches!(pick, WallpaperPick::Default | WallpaperPick::Blur
@@ -3002,11 +3308,26 @@ impl Engine {
     /// own pick, or its mosaic for General's Default), else General's; with
     /// how much its Tint shades it (an image only) and its top line's
     /// luma. None for Wallpaper None, the theme's ground.
+    fn effective_shelf_wallpaper(&self,rack:usize)->Option<&crate::settings::WallpaperPick> {
+        if let Some(slot)=rack.checked_sub(COLLECTION_BASE) {
+            self.organization.collection(slot).and_then(|c|c.wallpaper.as_ref())
+        } else {self.settings.shelf_wallpaper(rack)}
+    }
+    /// A collection without a wallpaper of its own while General shows
+    /// the shelves' mosaics: no mosaic is a collection's, so it shows the
+    /// theme's plain colour, as Wallpaper None does (Siham 2026-12-05). It
+    /// showed whichever system's mosaic General had last made.
+    fn collection_plain(&self, rack: usize) -> bool {
+        rack >= COLLECTION_BASE && self.effective_shelf_wallpaper(rack).is_none()
+            && (self.settings.wallpaper.is_mosaic() || self.settings.wallpaper == crate::settings::WallpaperPick::Shelf)
+    }
+
     fn active_wallpaper(&self) -> Option<(slot_gfx::TexId, f32, Option<f32>)> {
         use crate::settings::WallpaperPick;
         let shelf = self.active;
-        if *self.settings.wallpaper_on(shelf) == WallpaperPick::None { return None; }
-        if (self.settings.shelf_wallpaper(shelf).is_some() || self.settings.wallpaper.is_mosaic())
+        if self.collection_plain(shelf) { return None; }
+        if *self.effective_shelf_wallpaper(shelf).unwrap_or(&self.settings.wallpaper) == WallpaperPick::None { return None; }
+        if (self.effective_shelf_wallpaper(shelf).is_some() || self.settings.wallpaper.is_mosaic())
             && self.shelf_wallpaper_ready.get(shelf).copied().unwrap_or(false) {
             if let Some(tex) = self.shelf_wallpaper_texs.get(shelf).copied().flatten() {
                 let personal = self.shelf_wallpaper_personal.get(shelf).copied().unwrap_or(false);
@@ -3021,7 +3342,8 @@ impl Engine {
 
     /// The shelf on screen shows Wallpaper None: the theme's own colour.
     fn wallpaper_none(&self) -> bool {
-        *self.settings.wallpaper_on(self.active) == crate::settings::WallpaperPick::None
+        self.collection_plain(self.active)
+            || *self.effective_shelf_wallpaper(self.active).unwrap_or(&self.settings.wallpaper) == crate::settings::WallpaperPick::None
     }
 
     /// The status bar's top line is inked black on a light wallpaper, white
@@ -3035,6 +3357,23 @@ impl Engine {
         luma.unwrap_or(0.0) * (1.0 - tint) > slot_ui::LIGHT_WALLPAPER
     }
 
+    /// The crossed-eye badge for the shelf's ink: light disc on a dark
+    /// shelf, dark disc on a light one.
+    fn hidden_badge(&mut self) -> Option<(slot_gfx::TexId, f32, f32)> {
+        let light = self.shelf_ink().is_some();
+        match self.hidden_badge {
+            Some((tex, w, h, made)) if made == light => return Some((tex, w, h)),
+            _ => {}
+        }
+        let face = slot_ui::hidden_badge_face(light);
+        let tex = match self.hidden_badge {
+            Some((tex, ..)) => { self.gpu.update_face(tex, &face); tex }
+            None => self.gpu.create_face(&face),
+        };
+        self.hidden_badge = Some((tex, face.w as f32, face.h as f32, light));
+        Some((tex, face.w as f32, face.h as f32))
+    }
+
     /// The shelf's name, letter and game title in dark ink over the light
     /// colour Wallpaper None shows in Light, and Original's GBA and Game Boy
     /// Color; and over a light mosaic (Default, Default Blur: every one in
@@ -3045,6 +3384,21 @@ impl Engine {
             if !menu_style::shelf_takes_dark_ink() { return None; }
             let [r, g, b, _] = menu_style::shelf_ground();
             return Some(slot_gfx::InkMap { paper: [r, g, b], ink });
+        }
+        // A collection has no Platform index in mosaic_ground. Use the
+        // actual effective wallpaper and its luminance, as its title and
+        // editing legends must follow the same theme as system shelves.
+        if self.active>=COLLECTION_BASE {
+            if !self.effective_shelf_wallpaper(self.active).unwrap_or(&self.settings.wallpaper).is_mosaic() {
+                if let Some((_,tint,Some(luma)))=self.active_wallpaper(){
+                    return (luma*(1.0-tint)>slot_ui::LIGHT_WALLPAPER).then_some(slot_gfx::InkMap{paper:[luma;3],ink});
+                }
+                return menu_style::ink_map();
+            }
+            if let Some((_,tint,Some(luma)))=self.active_wallpaper(){
+                return (luma*(1.0-tint)>0.5).then_some(slot_gfx::InkMap{paper:[luma;3],ink});
+            }
+            return menu_style::ink_map();
         }
         if !self.settings.wallpaper_on(self.active).is_mosaic() { return None; }
         let ground = slot_ui::mosaic_ground(self.active, self.settings.appearance.mosaic_theme())?
@@ -3072,7 +3426,10 @@ impl Engine {
     /// with how many others run.
     fn task_pill_now(&self) -> Option<(u8, f32, String, usize)> {
         let hidden = |kind: u8| match self.overlay {
-            ShelfOverlay::Library { .. } => kind == TASK_COPY || kind == TASK_SCAN,
+            // The Library shows the copy in the pill now its row is bare
+            // (beta17); slot. Folder shows it on its Location row instead.
+            ShelfOverlay::Library { .. } => kind == TASK_SCAN,
+            ShelfOverlay::Organizer { .. } if self.org_page == organizer_ui::OrgPage::Folder => kind == TASK_COPY,
             ShelfOverlay::Romm => kind == TASK_DOWNLOADS,
             _ => false,
         };
@@ -3083,13 +3440,19 @@ impl Engine {
 
     /// The pill's texture now, made again only when what it says changes
     /// (its ring in 40 steps); its logical size.
-    fn task_pill_tex(&mut self) -> Option<(u8, slot_gfx::TexId, f32, f32)> {
+    fn task_pill_tex(&mut self, ink: Option<slot_gfx::InkMap>) -> Option<(u8, slot_gfx::TexId, f32, f32)> {
         self.refresh_task_pill();
         let (kind, progress, words, more) = self.task_pill_now()?;
         let filled = (progress >= 0.0).then(|| (progress.min(1.0) * 40.0).round() / 40.0);
-        let key = format!("{kind}|{words}|{more}|{filled:?}");
+        let success_ink = ink.map_or([255; 3], |map| map.ink.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
+        let key = format!("{kind}|{words}|{more}|{filled:?}|{:?}",
+            (kind == TASK_DONE).then_some(success_ink));
         if key != self.task_pill_key || self.task_pill_face.is_none() {
-            let face = slot_ui::task_pill_face(&words, more, filled, kind == TASK_PROBLEM);
+            let face = if kind == TASK_DONE {
+                slot_ui::task_pill_success_face(&words, more, success_ink)
+            } else {
+                slot_ui::task_pill_face(&words, more, filled, kind == TASK_PROBLEM)
+            };
             let tex = match self.task_pill_face {
                 Some((tex, _, _)) => { self.gpu.update_face(tex, &face); tex }
                 None => self.gpu.create_face(&face),
@@ -3103,7 +3466,7 @@ impl Engine {
     /// The pill at `x`, `y`, white or inked as `ink` (a problem stays red).
     fn push_task_pill(kind: u8, tex: slot_gfx::TexId, x: f32, y: f32, w: f32, h: f32,
                       ink: Option<slot_gfx::InkMap>, out: &mut Vec<Draw>) {
-        let ink = ink.filter(|_| kind != TASK_PROBLEM);
+        let ink = ink.filter(|_| kind != TASK_PROBLEM && kind != TASK_DONE);
         out.push(Draw::Ink(ink));
         out.push(Draw::Tex { x: x.round(), y, w, h, tex, alpha: 1.0 });
         out.push(Draw::Ink(None));
@@ -3114,7 +3477,8 @@ impl Engine {
     /// it takes beside the battery, for the icons Android places there.
     fn draw_shelf_task_pill(&mut self, clock_top: bool, icons_top: bool, battery_w: f32,
                             dark_ink: bool, out: &mut Vec<Draw>) -> f32 {
-        let Some((kind, tex, w, h)) = self.task_pill_tex() else { return 0.0 };
+        let ink = dark_ink.then_some(slot_gfx::InkMap { paper: [0.0; 3], ink: [0.0; 3] });
+        let Some((kind, tex, w, h)) = self.task_pill_tex(ink) else { return 0.0 };
         let margin = if out_w() < 640 { 12.0 } else { 24.0 };
         let (x, y, room) = if clock_top {
             // Before Wi-Fi and Bluetooth when they show (Android places them
@@ -3130,7 +3494,6 @@ impl Engine {
         } else {
             (out_w() as f32 - margin - w, 14.0, 0.0)
         };
-        let ink = dark_ink.then_some(slot_gfx::InkMap { paper: [0.0; 3], ink: [0.0; 3] });
         Self::push_task_pill(kind, tex, x, y, w, h, ink, out);
         room
     }
@@ -3141,9 +3504,9 @@ impl Engine {
             // About: it would cover the version's label (Siham 2026-11-25).
             || matches!(self.overlay, ShelfOverlay::None | ShelfOverlay::CartStudio | ShelfOverlay::Shelves { .. }
                 | ShelfOverlay::About { .. }) { return; }
-        let Some((kind, tex, w, h)) = self.task_pill_tex() else { return };
-        let margin = if out_w() < 640 { 12.0 } else { 24.0 };
         let ink = self.menu_ink();
+        let Some((kind, tex, w, h)) = self.task_pill_tex(ink) else { return };
+        let margin = if out_w() < 640 { 12.0 } else { 24.0 };
         Self::push_task_pill(kind, tex, out_w() as f32 - margin - w, 14.0, w, h, ink, out);
     }
 
@@ -3460,6 +3823,16 @@ impl Engine {
                 } else { self.change_setting(key,code == 96); }
                 let shader = self.game_shader();
                 self.apply_game_look();
+                // One of the player's own: its name.
+                if let Some(name) = self.game_custom_shader_name() {
+                    let label = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem);
+                    let face = slot_ui::shader_toast_face(label);
+                    if let Some(tex) = self.hud.toast_texture(Toast::ShaderCustom) {
+                        self.gpu.update_face(tex, &face);
+                        self.hud.toast(Toast::ShaderCustom, time);
+                    } else { set_message(format!("Shader: {label}")); }
+                    return;
+                }
                 self.hud.toast(match shader {
                     crate::settings::Shader::Off => Toast::ShaderOff,
                     crate::settings::Shader::Lcd3x => Toast::ShaderLcd3x,
@@ -3494,7 +3867,7 @@ impl Engine {
                 let platform=self.current_cart_platform();
                 // Game Boy colours are the palette's: nothing to correct.
                 if platform==Platform::Gb {return;}
-                if self.game_settings().shader_for(platform).includes_gba_color() {
+                if self.game_settings().look_shader(platform).includes_gba_color() {
                     set_message("This shader already corrects color.".into());
                     return;
                 }
@@ -4003,13 +4376,16 @@ impl Engine {
             mode: self.link_mode,
             trusted_dir: storage.join("TrustedLinkDevices"),
             home_bios: match kind {
-                Core::FbNeo => vec![storage.join("BIOS/neogeo.zip"), storage.join("BIOS/aes.zip")],
+                Core::FbNeo | Core::Geolith => vec![storage.join("BIOS/neogeo.zip"), storage.join("BIOS/aes.zip")],
                 _ => Vec::new(),
             },
             home_options: {
                 let extras = crate::settings::CoreExtras::current();
                 match kind {
                     Core::FbNeo => format!("neogeo bios={} region={}",
+                        extras.neogeo_bios, extras.neogeo_region),
+                    // Geolith: another core, never the same as FinalBurn Neo's.
+                    Core::Geolith => format!("geolith bios={} region={}",
                         extras.neogeo_bios, extras.neogeo_region),
                     Core::BeetlePceFast | Core::BeetlePce => format!("pce six={}", extras.pce_six_buttons),
                     _ => String::new(),
@@ -4213,7 +4589,7 @@ impl Engine {
         }
         let settings = self.game_settings();
         (settings.gb_palettes.then(|| settings.palette_name().to_owned()),
-         settings.shader_for(platform).core_colour(settings.colour_for(platform)))
+         settings.look_shader(platform).core_colour(settings.colour_for(platform)))
     }
 
     fn restore_gpsp_solo_after_link_failure(&mut self, rom: &Path,
@@ -4533,6 +4909,11 @@ impl Engine {
             }
             Input::StudioArt { uri, real, logo, kind, name } => self.studio_art(uri, real, logo, kind, name),
             Input::ReloadCartLabel { uri } => if !self.relabel.contains(&uri) { self.relabel.push_back(uri) },
+            Input::ShareNetwork(ip, name) => self.share_network(&ip, &name),
+            Input::ShareNetworkError(reason) => self.share_network_error(&reason),
+            Input::ShareRomReady(path) => self.share_rom_ready(&path),
+            Input::ShareImported(uri) => self.share_imported(&uri),
+            Input::ShareSaveChoice(choice) => self.share_choice(choice),
             Input::RommCatalog(entries) => self.romm_catalog(entries),
             Input::RommStatus(kind, text) => self.romm_status(kind, text),
             Input::RommLabel(id) => self.romm_label(id),
@@ -4558,12 +4939,19 @@ impl Engine {
                 if self.external_pending {
                     self.external_pending = false;
                     self.menu_held = None;
-                    self.menu_seen = 0;
                     // Keep the original Menu and selected row when coming back
                     // from Cart Studio, Apps or the RetroAchievements panel.
+                    // The page stays as it is, never faded in again from
+                    // nothing (beta21.4: each Shared/Local switch and each
+                    // collection's Games page left flashed the page blank).
                 }
             }
+            Input::RetroidHome => self.retroid_home(),
             Input::Reset => {
+                self.collection_picker = None;
+                self.collection_edit = None;
+                self.organizer_hold = None;
+                self.shelves_back_hold=None;
                 self.reset_time_controls();
                 self.shelves_grid.reset();
                 self.menu_held = None;
@@ -4621,7 +5009,11 @@ impl Engine {
                 AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear();
             }
             Input::Suspend => {
+                self.collection_picker = None;
+                self.collection_edit = None;
+                self.organizer_hold = None;
                 self.cancel_link_discovery();
+                self.stop_cart_share();
                 if let Some(session) = self.game.as_mut() { session.end_multiplayer(); }
                 self.hud.set_link(LinkBadge::Off);
                 // Android can go to sleep while a linked game is fullscreen,
@@ -4659,6 +5051,7 @@ impl Engine {
             Input::LidCover(closed, now) => {
                 if closed == self.lid_covered { return; }
                 self.lid_covered = closed;
+                if closed {self.collection_picker=None;self.collection_edit=None;self.organizer_hold=None;}
                 self.lid_title_started = None;
                 // Animations are always on (Siham 2026-11-15).
                 if now { self.lid_t = if closed { 1.0 } else { 0.0 }; }
@@ -4757,6 +5150,9 @@ impl Engine {
                 // Preserve the final video texture for the original 160ms CRT
                 // power-off before the mechanical 450ms cartridge ejection.
                 if self.game.is_some() {
+                    // The game's start notice leaves now, not once Android
+                    // sees the shelf again: it reappeared there (beta16.1).
+                    self.ra_popup.dismiss_launch();
                     self.exiting_screen = true;
                     crate::frame_watch::eject_started(eject_save_took);
                     self.eject_hold_remaining = EJECT_HOLD_S;
@@ -4892,7 +5288,9 @@ impl Engine {
             Input::PadKey { device, code, pressed, stick } =>
                 self.pad_key(device, code, pressed, stick),
             Input::Controllers(devices) => self.controllers_changed(devices),
-            Input::Touch(action, x, y, ms) => self.touch(action, x, y, ms),
+            Input::Touch(action, x, y, ms) => {
+                if !self.collection_picker_touch(action,x,y) && !self.collection_edit_touch(action,x,y,ms) {self.touch(action,x,y,ms);}
+            },
             Input::Key(code, pressed) => {
                 // A Map or Detect waits for a controller's button (pad_key);
                 // the slot. button cancels it.
@@ -4913,6 +5311,10 @@ impl Engine {
                     if code == 109 { self.select_physical = false; }
                     if code == self.controls.hotkeys.hotkey_button() { self.screen_hotkey_held = false; }
                 }
+                if self.game.is_none() && self.share_key(code, pressed) { return; }
+                if self.collection_picker_key(code,pressed) || self.collection_edit_key(code,pressed) {return;}
+                if self.organizer_button(code, pressed) { return; }
+                if self.shelves_back_button(code,pressed) {return;}
                 if self.game.is_some() && !self.controls.hotkeys.is_default()
                     && self.custom_hotkey(code, pressed) { return; }
                 if code == 109 { self.select_physical = pressed; }
@@ -5223,6 +5625,7 @@ impl Engine {
                                     let linked=self.game.as_ref().is_some_and(GameSession::linked);
                                     self.overlay=match row {
                                         0 => ShelfOverlay::PauseScreenSettings { row: 0 },
+                                        1 if linked => ShelfOverlay::PauseEmulationSettings { row: 0 },
                                         1 if !linked => ShelfOverlay::PauseGameplaySettings { row: 0 },
                                         2 if !linked => ShelfOverlay::PauseEmulationSettings { row: 0 },
                                         3 if !linked => Self::layout_entry(self.current_cart_platform(), true),
@@ -5286,7 +5689,9 @@ impl Engine {
                                     Some(key) => self.change_game_emulation(key, code == 22),
                                     None => {}
                                 },
-                                97 => self.overlay = ShelfOverlay::PauseSettings { row: 2 },
+                                97 => self.overlay = ShelfOverlay::PauseSettings {
+                                    row: if self.game.as_ref().is_some_and(GameSession::linked) { 1 } else { 2 },
+                                },
                                 _ => {}
                             },
                             _ => {}
@@ -5432,15 +5837,23 @@ impl Engine {
                                         // Cart Studio's library page.
                                         1 => if self.open_cart_library() { ShelfOverlay::CartLibrary }
                                             else { ShelfOverlay::Menu { row } },
-                                        2 => {
-                                            // Keep Menu rendered behind the RA dialog until
-                                            // Android has actually shown it, just like Apps.
-                                            // Closing the native overlay immediately flashes
-                                            // the carousel before Dialog.show() is reached.
-                                            UI_ACTION.lock().unwrap_or_else(|e| e.into_inner())
-                                                .push_back(3);
+                                        // RetroAchievements: slot.'s own page (beta15);
+                                        // its sign-in and dashboard stay Android's.
+                                        // Signed out, straight to the sign-in window,
+                                        // as before that page (Siham 2026-12-06).
+                                        2 if organizer_ui::RA_PAGE.lock().unwrap_or_else(|e| e.into_inner())
+                                            .as_ref().is_some_and(|ra| ra.user.is_empty()) => {
+                                            UI_ACTION.lock().unwrap_or_else(|e| e.into_inner()).push_back(3);
                                             self.external_pending = true;
                                             ShelfOverlay::Menu { row }
+                                        },
+                                        2 => {
+                                            UI_ACTION.lock().unwrap_or_else(|e| e.into_inner()).push_back(92);
+                                            self.org_stack.clear();
+                                            self.org_return = ShelfOverlay::Menu { row };
+                                            self.org_page = organizer_ui::OrgPage::Ra;
+                                            self.menu_opened = Instant::now();
+                                            ShelfOverlay::Organizer { row: 0 }
                                         },
                                         3 => {
                                             UI_ACTION.lock().unwrap_or_else(|e| e.into_inner()).push_back(15);
@@ -5467,10 +5880,13 @@ impl Engine {
                                     self.overlay = ShelfOverlay::SavesStates { row: 0 },
                                 // RomM, after Saves & States (Siham 2026-11-16).
                                 96 if row == LIBRARY_ROMM_ROW && !self.external_pending => self.open_romm(),
+                                // slot. Folder: slot.'s own page, its place and
+                                // the lists it shares (beta16).
+                                96 if row == LIBRARY_SLOT_ROW && !self.external_pending =>
+                                    self.open_organizer_page(organizer_ui::OrgPage::Folder,
+                                        ShelfOverlay::Library { row: LIBRARY_SLOT_ROW }),
                                 96 if !self.external_pending => if let Some(action) = match row {
-                                    // slot. Folder (its window, then Android's
-                                    // picker), ROM, BIOS, Refresh.
-                                    LIBRARY_SLOT_ROW => Some(70),
+                                    // ROM, BIOS, Refresh.
                                     1 => Some(1),
                                     2 => Some(4),
                                     5 => Some(2),
@@ -5482,7 +5898,13 @@ impl Engine {
                                     // both selection and cancellation send ExternalReturn.
                                     // Refresh has no picker and shows its scan on the shelf.
                                     if action == 2 { self.overlay = ShelfOverlay::None; }
-                                    else { self.external_pending = true; }
+                                    else {
+                                        if action == 91 {
+                                            *ORGANIZER_TARGET.lock().unwrap_or_else(|e| e.into_inner()) =
+                                                Some(serde_json::json!({"page":"home"}).to_string());
+                                        }
+                                        self.external_pending = true;
+                                    }
                                 },
                                 97 => self.overlay = ShelfOverlay::Menu { row: 0 },
                                 108 => self.overlay = ShelfOverlay::None,
@@ -5521,6 +5943,7 @@ impl Engine {
                             ShelfOverlay::CartStudio => self.cart_studio_key(code),
                             ShelfOverlay::CartLibrary => self.cart_library_key(code),
                             ShelfOverlay::Romm => self.romm_key(code),
+                            ShelfOverlay::Organizer { .. } => self.organizer_key(code),
                             ShelfOverlay::Settings { row } => match code {
                                 19 | 20 | 102 | 103 => self.overlay = ShelfOverlay::Settings {
                                     row: move_menu_row(row, code, settings_rows().len(), self.menu_repeat_dispatch),
@@ -5550,7 +5973,7 @@ impl Engine {
                                 _ => {}
                             },
                             ShelfOverlay::WallpaperSettings { row } => {
-                                // Six rows; a row past the end (an older
+                                // Its rows; a row past the end (an older
                                 // page) comes back onto it.
                                 let count = self.wallpaper_rows().0.len();
                                 let row = row.min(count - 1);
@@ -5598,13 +6021,17 @@ impl Engine {
                             },
                             ShelfOverlay::ScreenSettings { row } => match code {
                                 19 | 20 | 102 | 103 => self.overlay = ShelfOverlay::ScreenSettings {
-                                    row: move_menu_row(row, code, SYSTEM_ORDER.len(), self.menu_repeat_dispatch),
+                                    row: move_menu_row(row.min(self.shelf_systems().len().saturating_sub(1)), code,
+                                        self.shelf_systems().len(), self.menu_repeat_dispatch),
                                 },
                                 96 => {
-                                    self.load_default_cores();
-                                    self.overlay=ShelfOverlay::ScreenSystemSettings {
-                                        platform:Self::screen_submenu_platform(row),row:0,
-                                    };
+                                    let systems=self.shelf_systems();
+                                    if let Some(&platform)=systems.get(row.min(systems.len().saturating_sub(1))) {
+                                        self.load_default_cores();
+                                        self.system_settings_return=None;
+                                        self.refresh_custom_overlays();
+                                        self.overlay=ShelfOverlay::ScreenSystemSettings {platform,row:0};
+                                    }
                                 },
                                 97 => self.overlay = ShelfOverlay::Settings { row: 1 },
                                 108 => self.overlay = ShelfOverlay::None,
@@ -5612,18 +6039,18 @@ impl Engine {
                             },
                             ShelfOverlay::ScreenSystemSettings { platform,row } => match code {
                                 19 | 20 | 102 | 103 => self.overlay=ShelfOverlay::ScreenSystemSettings {
-                                    platform,row:move_menu_row(row,code,Self::system_page_rows(platform).len(), self.menu_repeat_dispatch),
+                                    platform,row:move_menu_row(row,code,self.page_rows(platform).len(), self.menu_repeat_dispatch),
                                 },
-                                96 if row+1==Self::system_page_rows(platform).len() =>
+                                96 if row+1==self.page_rows(platform).len() =>
                                     self.overlay=Self::layout_entry(platform, false),
-                                21 | 22 | 96 => if let Some(key)=Self::system_page_keys(platform).get(row).copied()
+                                21 | 22 | 96 => if let Some(key)=self.page_keys(platform).get(row).copied()
                                     .filter(|key| *key!=usize::MAX) {
                                     self.change_setting(key,code!=21);
                                 },
-                                97 => self.overlay=ShelfOverlay::ScreenSettings {
-                                    row:SYSTEM_ORDER.iter().position(|p| *p==platform).unwrap_or(0),
-                                },
-                                108 => self.overlay=ShelfOverlay::None,
+                                97 => self.overlay=self.system_settings_return.take().unwrap_or(ShelfOverlay::ScreenSettings {
+                                    row:self.shelf_systems().iter().position(|p|*p==platform).unwrap_or(0),
+                                }),
+                                108 => { self.system_settings_return=None; self.overlay=ShelfOverlay::None; }
                                 _=>{}
                             },
                             ShelfOverlay::EmulationSettings { row } => match code {
@@ -5705,7 +6132,8 @@ impl Engine {
                 }
                 if pressed {
                     match code {
-                        // X edits the current cartridge directly without insertion.
+                        // X: Cart Studio on its release, the cart shared when held
+                        // (organizer_button); with no cart to hold, nothing.
                         99 if !self.inserted && !self.shelves[self.active].carts.is_empty() => {
                             self.open_cart_studio();
                             return;
@@ -5732,6 +6160,7 @@ impl Engine {
                             if next != self.active {
                                 self.shelves[self.active].release_hold();
                                 self.active = next;
+                                self.remember_shelf_group();
                                 self.progress = 0.0;
                                 self.letter_shown_at = None;
                                 self.platform_shown_at = Some(Instant::now());
@@ -5747,7 +6176,7 @@ impl Engine {
                         96 if !self.inserted && ROMS_MISSING.load(Ordering::Acquire) => {
                             self.refusal = Some(slot_ui::Refusal::started(
                                 self.born.elapsed().as_millis() as u64));
-                            set_message("The SD card with your games isn't in.".into());
+                            set_message("Insert the SD card".into());
                             return;
                         }
                         96 if !self.inserted && !self.shelves[self.active].carts.is_empty()
@@ -5770,6 +6199,12 @@ impl Engine {
                             && !PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
                                 .is_some_and(|(storage, _)| crate::pico8::installed(storage)) => {
                             set_message(crate::pico8::MISSING.to_string());
+                        }
+                        // A cart received with a save: which save it starts with, first.
+                        96 if !self.inserted && !self.shelves[self.active].carts.is_empty()
+                            && self.share_choice_needed() => {
+                            self.ask_share_choice();
+                            return;
                         }
                         96 if !self.inserted && !self.shelves[self.active].carts.is_empty() => {
                             self.load_selected_emulation();
@@ -5802,7 +6237,7 @@ impl Engine {
                         97 if !self.inserted && self.progress <= 0.0 && !self.settings.shelves_off
                             && self.triggers.hold.is_none() && self.triggers.ejecting.is_none()
                             && !self.lid_covered && self.lid_t <= 0.0 => {
-                            self.open_shelves();
+                            self.open_shelves(false);
                             return;
                         }
                         97 => {
@@ -5881,16 +6316,36 @@ impl Engine {
             .is_some_and(|(_, library)| library.join(format!("lib{}_libretro.so", Core::PokeDaisy.as_str())).is_file());
         let three = (carried && core_selection::pokedaisy_plays(&uri, selected.platform))
             .then(|| slot_ui::three_chips(selected)).flatten();
-        let face = if three.is_some() { slot_ui::board_face_three(selected) } else { board_face(selected) };
+        let picker_at = Instant::now();
+        // PC Engine's board is prepared during an idle carousel frame.
+        // Match the complete cart, including its material, title and battery.
+        let warm = selected.platform == Platform::Pce && three.is_none()
+            && self.picker_pce_ready.as_ref().is_some_and(|(cart,_)| cart == selected);
+        let cold;
+        let face = if warm {
+            &self.picker_pce_ready.as_ref().expect("checked above").1
+        } else {
+            cold = if three.is_some() { slot_ui::board_face_three(selected) } else { board_face(selected) };
+            &cold
+        };
         if three.as_ref().is_some_and(|t| t.socket.is_none()) && self.pak_three_textures.is_none() {
             let gpu = &mut self.gpu;
             self.pak_three_textures = Some([Some(Core::PokeDaisy), Some(Core::Mgba), Some(Core::Gambatte), None]
                 .map(|core| gpu.create_face(&slot_ui::three_pak_chip_face(core))));
         }
         if let Some(texture) = self.board_texture {
-            self.gpu.update_face(texture, &face);
+            self.gpu.update_face(texture, face);
         } else {
-            self.board_texture = Some(self.gpu.create_face(&face));
+            self.board_texture = Some(self.gpu.create_face(face));
+        }
+        // Only one cached lifted-lid shadow per mould; no work per frame.
+        // Generate it on opening, not while the animation is already moving.
+        if self.settings.cart_shadow != 0 && slot_ui::is_clear(selected) {
+            let shape = slot_ui::body_of(selected);
+            if !self.picker_clear_shadows.contains_key(&shape) {
+                let shadow = slot_ui::cartridge_shadow::protected_lid_drop(shape).upload(&mut self.gpu);
+                self.picker_clear_shadows.insert(shape, shadow);
+            }
         }
         let lid = slot_ui::lid_face(selected);
         self.picker_lid.1 = lid.is_some();
@@ -5929,22 +6384,28 @@ impl Engine {
         // the system's standard mould's (Siham 2026-11-28).
         self.picker_mould_cores = None;
         if let (slot_ui::Body::Home(mould), None) = (slot_ui::body_of(selected), three) {
-            let faces = [Some(primary), Some(alternate), None]
-                .map(|core| slot_ui::home_mould_chip_face(mould, core));
-            match self.picker_mould_chips {
-                Some(textures) => for (texture, face) in textures.into_iter().zip(&faces) {
-                    self.gpu.update_face(texture, face);
-                },
-                None => {
-                    let gpu = &mut self.gpu;
-                    self.picker_mould_chips = Some([0, 1, 2].map(|i| gpu.create_face(&faces[i])));
+            let key = (mould,[primary,alternate]);
+            if self.picker_mould_cache != Some(key) {
+                let faces = [Some(primary), Some(alternate), None]
+                    .map(|core| slot_ui::home_mould_chip_face(mould, core));
+                match self.picker_mould_chips {
+                    Some(textures) => for (texture, face) in textures.into_iter().zip(&faces) {
+                        self.gpu.update_face(texture, face);
+                    },
+                    None => {
+                        let gpu = &mut self.gpu;
+                        self.picker_mould_chips = Some([0, 1, 2].map(|i| gpu.create_face(&faces[i])));
+                    }
                 }
+                self.picker_mould_cache = Some(key);
             }
             self.picker_mould_cores = Some([primary, alternate]);
         }
-        // A clear cart's lid waits for its plastic without
-        // the board (start_waiting_picker), or the shelf
-        // face would lift with the board drawn on it.
+        if selected.platform == Platform::Pce {
+            crate::log_info(&format!("PC Engine picker preparation: {} ms, warm board: {warm}",picker_at.elapsed().as_millis()));
+        }
+        // Begin the animation only after its textures are ready.
+        let now = self.born.elapsed().as_millis() as u64;
         if self.picker_lid_ready() { picker.start(now); }
         self.picker = Some(picker);
         self.picker_auto_seat = None;
@@ -6031,7 +6492,26 @@ impl Engine {
         }
     }
 
+    /// Labels came from the slot. folder (beta19): every cart with a face
+    /// drawn again over it by the raster workers, the on-screen ones first.
+    pub(super) fn redraw_faces(&mut self) {
+        for (sid, shelf) in self.shelves.iter().enumerate() {
+            for index in 0..shelf.carts.len() {
+                if shelf.face(index).is_some() && !self.relabelled.contains(&(sid, index)) {
+                    self.cart_render.invalidate((sid, index));
+                    self.relabelled.push((sid, index));
+                }
+            }
+        }
+    }
+
     fn reload_cart_label(&mut self, uri: &str) {
+        // A label downloaded: the cart in the middle shows it put on (beta21).
+        let rom = PathBuf::from(uri);
+        if !self.label_arrivals.contains(&rom) {
+            if self.label_arrivals.len() >= 32 { self.label_arrivals.remove(0); }
+            self.label_arrivals.push(rom);
+        }
         for (sid, shelf) in self.shelves.iter().enumerate() {
             for (index, cart) in shelf.carts.iter().enumerate() {
                 if cart.rom.to_string_lossy() == uri {
@@ -6049,6 +6529,29 @@ impl Engine {
         }
     }
 
+    /// Warm a single selected PCE board away from the render thread.
+    /// No queue of abandoned boards when the user scrolls.
+    fn warm_pce_picker(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        if let Some(rx) = &self.picker_pce_rx {
+            match rx.try_recv() {
+                Ok(result) => { self.picker_pce_ready = Some(result); self.picker_pce_rx = None; }
+                Err(TryRecvError::Disconnected) => self.picker_pce_rx = None,
+                Err(TryRecvError::Empty) => return,
+            }
+        }
+        let shelf = &self.shelves[self.active];
+        let Some(cart) = shelf.carts.get(shelf.index).filter(|c| c.platform == Platform::Pce) else { return };
+        if self.picker_pce_ready.as_ref().is_some_and(|(ready,_)| ready == cart) { return; }
+        let cart = cart.clone();
+        let density = slot_ui::density::scale();
+        let (tx,rx) = std::sync::mpsc::channel();
+        if std::thread::Builder::new().name("slot-pce-board".into()).spawn(move || {
+            let face = slot_ui::density::with_scale(density,|| slot_ui::board_face(&cart));
+            let _ = tx.send((cart,face));
+        }).is_ok() { self.picker_pce_rx = Some(rx); }
+    }
+
     fn prepare_visible(&mut self) {
         // During scrolling cap uploads to one per frame and never work on
         // background disk tasks on the OpenGL thread.
@@ -6057,6 +6560,9 @@ impl Engine {
             && self.last_cart_navigation.elapsed()>=CART_IDLE_GRACE
             && !self.shelves[self.active].is_scrolling()
             && matches!(self.overlay,ShelfOverlay::None);
+        if quiet && self.game.is_none() && self.cart_render.is_idle() {
+            self.warm_pce_picker();
+        }
         // A cartridge transition needs the selected face, not a second
         // unrelated upload in the same frame. Keep the existing 2ms budget
         // and all requests/ordering; only defer one ready face to next frame.
@@ -6067,9 +6573,26 @@ impl Engine {
         let mut uploads=0u32;
         for _ in 0..limit {
             if upload_started.elapsed()>=CART_GPU_UPLOAD_BUDGET {break}
-            let Some(((shelf_id,index),face,layers))=self.cart_render.ready() else {break};
+            let Some(((shelf_id,index),face,layers,cast))=self.cart_render.ready() else {break};
             crate::frame_watch::did(crate::frame_watch::WORK_LABEL);
             uploads+=1;
+            let cast = cast.and_then(|(key, pixels)| {
+                if shelf_id != romm::ROMM_RACK &&
+                    self.shelves.get(shelf_id).and_then(|s| s.carts.get(index))
+                        .is_none_or(|cart| slot_ui::cartridge_shadow::render_key(cart,key.2) != key) {
+                    return None;
+                }
+                if slot_ui::cartridge_shadow::ShadowKind::from_level(self.settings.cart_shadow) != Some(key.2) {
+                    return None;
+                }
+                let shadow = if let Some(&cached) = self.cast_shadows.get(&key) { cached }
+                else {
+                    let shadow = pixels.upload(&mut self.gpu);
+                    self.cast_shadows.insert(key, shadow);
+                    shadow
+                };
+                Some((key.2, shadow))
+            });
             // Library > RomM's carts live on its page, not on a shelf.
             if shelf_id==romm::ROMM_RACK { self.romm_face(index,&face); continue; }
             let Some(shelf)=self.shelves.get(shelf_id) else {continue};
@@ -6080,10 +6603,15 @@ impl Engine {
                 }
             }
             if let Some(tex) = self.shelves[shelf_id].face(index) {
+                if let Some((kind, shadow)) = cast { self.shelves[shelf_id].set_render_shadow(index, kind, shadow); }
                 // A new label's face over the old one.
                 if let Some(at) = self.relabelled.iter().position(|k| *k == (shelf_id, index)) {
                     self.relabelled.swap_remove(at);
-                    self.gpu.update_face(tex, &face);
+                    // Downloaded for the cart in the middle: put on as
+                    // slot. original does (beta21).
+                    if let Err(face) = self.begin_label_fetch(shelf_id, index, tex, face) {
+                        self.gpu.update_face(tex, &face);
+                    }
                 }
                 continue
             }
@@ -6096,12 +6624,15 @@ impl Engine {
                 // Nothing on screen on the active shelf is ever taken.
                 let active = self.active;
                 let on_screen = self.shelves[active].on_screen();
-                let victim = self.texture_cache.iter().position(|(sid, index, _)| {
+                let flying=self.studio_flight.filter(|f|f.from_library&&(f.flying()||f.opening)).map(|f|f.texture());
+                let leaving=&self.leaving;
+                let victim = self.texture_cache.iter().position(|(sid, index, tex)| {
+                    if flying==Some(*tex) || leaving.iter().any(|(t,..)|t==tex) || self.label_scene_holds(*tex){return false;}
                     self.shelves.get(*sid).is_none_or(|shelf|
                         shelf.carts.is_empty()
                             || (cyclic_distance(shelf.index, *index, shelf.carts.len()) > 1
                                 && !(*sid == active && on_screen.contains(index))))
-                }).unwrap_or(0);
+                }).unwrap_or_else(||self.texture_cache.iter().position(|(_,_,tex)|flying!=Some(*tex)).unwrap_or(0));
                 let (old_shelf, old_index, tex) = self.texture_cache
                     .remove(victim).expect("nonempty texture pool");
                 if let Some(shelf) = self.shelves.get_mut(old_shelf) {
@@ -6112,7 +6643,12 @@ impl Engine {
             } else {
                 self.gpu.create_face(&face)
             };
+            // GB/GBC and transparent plastic use continuous transforms:
+            // a native-size snap on only the face causes a one-frame seam.
+            let cart = &self.shelves[shelf_id].carts[index];
+            self.gpu.set_texture_continuous(texture, matches!(slot_ui::body_of(cart),slot_ui::Body::Gb(_)) || slot_ui::is_clear(cart));
             self.shelves[shelf_id].set_face(index, texture);
+            if let Some((kind, shadow)) = cast { self.shelves[shelf_id].set_render_shadow(index, kind, shadow); }
             self.texture_cache.push_back((shelf_id, index, texture));
         }
         let shelf_id = self.active;
@@ -6131,6 +6667,13 @@ impl Engine {
         // Order: selected, active +/-1, next/previous system, the rest.
         let mut priority: Vec<(usize,usize)> = selected_prefetch_entry(&self.shelves,shelf_id)
             .into_iter().collect();
+        if self.collection_edit.is_some() || self.collection_picker.is_some() {
+            for &(rack,index) in &self.collection_edit_fan {
+                if self.shelves.get(rack).is_some_and(|s|index<s.carts.len()) && !priority.contains(&(rack,index)) {
+                    priority.push((rack,index));
+                }
+            }
+        }
         for delta in [-1isize,1] {
             let pos=(selected as isize+delta).rem_euclid(
                 self.shelves[shelf_id].carts.len().max(1) as isize) as usize;
@@ -6174,22 +6717,11 @@ impl Engine {
                 priority.push((sid,shelf.index));
             }
         }
-        // The shelves page shows each system's chosen cart (above) with the
-        // one before and after it, and the first three of Recents and
-        // Favorites, fanned.
-        if matches!(self.overlay, ShelfOverlay::Shelves { .. }) {
-            // GBA Video too: its rack follows Recents and Favorites.
+        // All tiles use the same selected identity and neighbours,
+        // including Favorites and Recents after a reorder.
+        if matches!(self.overlay, ShelfOverlay::Shelves { .. }) || self.shelves_grid.animating() || self.collection_picker.is_some() {
             for (sid,shelf) in self.shelves.iter().enumerate() {
-                if sid == RECENTS_RACK || sid == FAVORITES_RACK { continue; }
-                let len=shelf.carts.len();
-                if len < 2 { continue; }
-                for index in [(shelf.index+len-1)%len,(shelf.index+1)%len] {
-                    if !priority.contains(&(sid,index)) { priority.push((sid,index)); }
-                }
-            }
-            for sid in [RECENTS_RACK,FAVORITES_RACK] {
-                let len=self.shelves.get(sid).map_or(0,|shelf| shelf.carts.len());
-                for index in 0..len.min(3) {
+                for index in shelf.showcase_indices() {
                     if !priority.contains(&(sid,index)) { priority.push((sid,index)); }
                 }
             }
@@ -6209,6 +6741,7 @@ impl Engine {
                 if priority.len()>=CART_IDLE_PREFETCH_CAP {break}
             }
         }
+        priority.truncate(CART_TEXTURE_CACHE_CAPACITY.saturating_sub(24));
         // Cart Studio's library page: the carts it shows come first.
         let mut cells = self.cart_library_cells();
         if !cells.is_empty() {
@@ -6216,6 +6749,7 @@ impl Engine {
             cells.extend(rest);
             priority = cells;
         }
+        priority.truncate(CART_TEXTURE_CACHE_CAPACITY.saturating_sub(16));
         // Library > RomM: its page's carts before anything else.
         let romm = if matches!(self.overlay, ShelfOverlay::Romm) { self.romm_render_wants() } else { Vec::new() };
         if !romm.is_empty() {
@@ -6246,7 +6780,21 @@ impl Engine {
                 self.shelves[sid].carts.get(index).is_some_and(slot_ui::is_clear) &&
                 self.clear_material.map(|m|m.key)!=Some((sid,index));
             if self.shelves[sid].face(index).is_some() {
-                if !wants_material && !self.relabelled.contains(&(sid, index)) {continue;}
+                let mut wants_shadow = false;
+                if let Some(kind) = self.shelves[sid].shadow_kind() {
+                    if self.shelves[sid].cast_shadow(index).is_none() {
+                        // Switching levels keeps the face and reuses an existing
+                        // shared shape texture if possible. Only a genuine cache
+                        // miss is sent back to the raster workers.
+                        if let Some(key) = self.shelves[sid].carts.get(index)
+                            .map(|cart| slot_ui::cartridge_shadow::render_key(cart, kind)) {
+                            if let Some(&shadow) = self.cast_shadows.get(&key) {
+                                self.shelves[sid].set_render_shadow(index, kind, shadow);
+                            } else { wants_shadow = true; }
+                        }
+                    }
+                }
+                if !wants_material && !wants_shadow && !self.relabelled.contains(&(sid, index)) {continue;}
             }
             // A freshly configured AVD has no ROMs yet. Skip the empty
             // shelf instead of indexing carts[0] and aborting the GL thread.
@@ -6338,7 +6886,7 @@ impl Engine {
             match GameSession::open(Path::new(local), &core_file, &storage,
                 core, platform, wants_state,
                 rom_stem, effective_settings.gb_palettes.then(|| effective_settings.palette_name()),
-                effective_settings.shader_for(platform)
+                effective_settings.look_shader(platform)
                     .core_colour(effective_settings.colour_for(platform)),
                 self.ra_service.as_ref()) {
                 Ok(session) => {
@@ -6537,6 +7085,13 @@ impl Engine {
 
     fn apply_video_geometry(&mut self) {
         let platform = self.current_cart_platform();
+        self.gpu.set_game_bounds(None);
+        let custom = self.game_custom_overlay();
+        self.custom_shown = custom.as_ref().map(|e| (e.id(), e.hole));
+        if let Some(entry) = custom {
+            self.place_in_custom_overlay(platform, entry.hole);
+            return;
+        }
         if let Some(frame) = self.game.as_ref()
             .filter(|session| session.core_kind() == Core::PokeDaisy)
             .map(GameSession::frame_size) {
@@ -6584,6 +7139,50 @@ impl Engine {
         self.apply_game_look();
     }
 
+    /// The picture in a player's overlay hole (a share of the screen), at
+    /// its Screen Size there, against the top or bottom the hole touches.
+    fn place_in_custom_overlay(&mut self, platform: Platform, hole: [f32; 4]) {
+        let align = crate::custom_overlay::align(hole);
+        self.picture_top = false;
+        if !platform.handheld() {
+            let aspect = self.game.as_ref().map_or(4.0 / 3.0, GameSession::display_aspect);
+            self.gpu.set_picture(slot_gfx::WHOLE_TEXTURE);
+            self.gpu.set_game_source_rect(slot_gfx::WHOLE_TEXTURE);
+            let frame = self.game.as_ref().map_or((256, 224), GameSession::frame_size);
+            self.gpu.set_game_fit(video_mode::home_fit(platform, self.video_mode, aspect,
+                frame, self.game_square()));
+            self.gpu.set_game_top(false);
+            self.gpu.set_game_bounds(Some((hole, align)));
+            self.apply_game_look();
+            return;
+        }
+        self.gpu.set_game_fit(slot_gfx::Fit::Canvas);
+        let (w, h) = platform.picture();
+        let x = (slot_gfx::SRC_W - w) as f32 / (2 * slot_gfx::SRC_W) as f32;
+        let y = (slot_gfx::SRC_H - h) as f32 / (2 * slot_gfx::SRC_H) as f32;
+        self.gpu.set_picture([x, y, 1.0 - x, 1.0 - y]);
+        let panel = panel_size();
+        let (pw, ph) = (panel.0 as f32, panel.1 as f32);
+        let [hx, hy, hw, hh] = [hole[0] * pw, hole[1] * ph, hole[2] * pw, hole[3] * ph];
+        let room = (hw.round().max(1.0) as u32, hh.round().max(1.0) as u32);
+        let [_, _, mut dw, mut dh] = video_mode::picture_rect(platform, self.video_mode, room);
+        // Never cut inside a hole: too big a whole multiple takes its shape.
+        if dw > hw + 0.5 || dh > hh + 0.5 {
+            let [_, _, aw, ah] = video_mode::picture_rect(platform, VideoMode::Aspect, room);
+            (dw, dh) = (aw, ah);
+        }
+        let px = (hx + (hw - dw) / 2.0).floor();
+        let py = match align {
+            slot_gfx::Align::Top => hy,
+            slot_gfx::Align::Middle => (hy + (hh - dh) / 2.0).floor(),
+            slot_gfx::Align::Bottom => hy + hh - dh,
+        };
+        let (sx, sy) = (slot_gfx::out_w() as f32 / pw, OUT_H as f32 / ph);
+        self.gpu.set_game_area([px * sx, py * sy, dw * sx, dh * sy]);
+        self.gpu.set_game_source_rect(video_mode::picture_source(platform));
+        self.apply_game_look();
+    }
+
     /// Square pixels for the game played (video_mode::square_game).
     fn game_square(&self) -> bool {
         video_mode::square_game(self.current_cart_platform(), panel_size(),
@@ -6614,6 +7213,8 @@ impl Engine {
         if let Some(profile) = self.game_emulation {
             profile.apply_visual_and_gameplay(&mut effective, self.current_cart_platform());
         }
+        // An overlay deleted from the system's list.txt gives way to its first.
+        crate::custom_overlay::fix_hidden(&mut effective, self.current_cart_platform());
         effective
     }
     /// Frame Blending, LCD Effect and Dither Blending of the game played:
@@ -6641,7 +7242,81 @@ impl Engine {
         LiveGameOptions::from_profile(&self.settings, self.game_emulation)
     }
     fn game_shader(&self) -> crate::settings::Shader {
-        self.game_settings().shader_for(self.current_cart_platform())
+        let (settings, platform) = (self.game_settings(), self.current_cart_platform());
+        if self.pokedaisy_running() { settings.shader_for(platform) } else { settings.look_shader(platform) }
+    }
+    /// The player's shader the game is played with, by file name: none on
+    /// PokeDaisy, a GBA Video cart or the Pokemon mini.
+    fn game_custom_shader_name(&self) -> Option<String> {
+        if self.pokedaisy_running() || self.playing_video() { return None; }
+        let platform = self.current_cart_platform();
+        crate::custom_shader::family(platform)?;
+        self.game_settings().custom_shader_for(platform).map(str::to_owned)
+    }
+    /// Gives the screen the player's shader the game plays with (built once
+    /// per choice), or takes it away. One that can't run says why and the
+    /// game shows without it (OFF); the choice stays.
+    fn apply_custom_shader(&mut self) {
+        let Some(name) = self.game_custom_shader_name() else {
+            if self.custom_shader_on.take().is_some() {
+                let _ = self.gpu.set_user_shader(None);
+                self.finish_custom_shader_try();
+            }
+            return;
+        };
+        let key = name.to_lowercase();
+        if self.custom_shader_on.as_deref() == Some(key.as_str()) { return; }
+        self.finish_custom_shader_try();
+        self.custom_shader_on = Some(key);
+        let platform = self.current_cart_platform();
+        let root = PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(root, _)| root.clone());
+        let result = match (crate::custom_shader::find(platform, &name), root) {
+            (Some(entry), Some(root)) => crate::custom_shader::load(&root, &entry).and_then(|shader| {
+                crate::custom_shader::trying(&root, &entry);
+                let built = self.gpu.set_user_shader(Some(shader));
+                if built.is_ok() { self.custom_shader_trying = true } else { crate::custom_shader::tried(&root) }
+                built
+            }),
+            _ => Err("its file isn't in the Shaders folder".to_owned()),
+        };
+        if let Err(why) = result {
+            let _ = self.gpu.set_user_shader(None);
+            let label = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem);
+            crate::log_info(&format!("Shader {name} can't run: {why}"));
+            set_message(format!("Shader {label} can't run: {why}. Shown without it."));
+        }
+    }
+    /// The player's shader drew (or was let go): no longer a suspect.
+    fn finish_custom_shader_try(&mut self) {
+        if !self.custom_shader_trying { return; }
+        self.custom_shader_trying = false;
+        if let Some((root, _)) = PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            crate::custom_shader::tried(root);
+        }
+    }
+    /// After a frame: the player's shader's first picture clears it; one
+    /// that stopped on this screen says so once.
+    fn watch_custom_shader(&mut self) {
+        if self.custom_shader_on.is_none() { return; }
+        if self.custom_shader_trying && self.gpu.user_shader_running() {
+            self.finish_custom_shader_try();
+        }
+        if self.custom_shader_trying {
+            if let Some(why) = self.gpu.user_shader_error() {
+                self.finish_custom_shader_try();
+                set_message(format!("Shader can't run: {why}. Shown without it."));
+            }
+        }
+    }
+    /// What a system's page and the in-game Screen page leave out under
+    /// one of the player's shaders: LCD Effect, Vignette and Curvature
+    /// (kept, back with slot.'s shaders).
+    fn hidden_look_keys(settings: &Settings, platform: Platform) -> Vec<usize> {
+        if crate::custom_shader::family(platform).is_none() || settings.custom_shader_for(platform).is_none() {
+            return Vec::new();
+        }
+        [Settings::lcd_effect_key(platform), Settings::crt_key(platform, false), Settings::crt_key(platform, true)]
+            .into_iter().flatten().collect()
     }
     /// The game's shader and what it needs: Simpletex's paper, Dot
     /// Matrix's grain and the game's palette, the system's LCD Effect
@@ -6665,12 +7340,14 @@ impl Engine {
         } else { slot_gfx::Upscaler::Off };
         self.gpu.set_upscaler(upscaler);
         self.gpu.set_screen_effect(effect);
-        let lcd = if self.pokedaisy_menu && self.pokedaisy_running() {
+        self.apply_custom_shader();
+        let custom = self.game_custom_shader_name().is_some();
+        let lcd = if (self.pokedaisy_menu && self.pokedaisy_running()) || custom {
             crate::settings::LcdEffect::Off
         } else { self.game_lcd_effect(self.current_cart_platform()) };
         self.gpu.set_lcd_effect(lcd.gpu());
         // A home console's Vignette and Curvature, over every shader.
-        let crt = if self.playing_video() || self.pokedaisy_running() { (0, 0) } else {
+        let crt = if self.playing_video() || self.pokedaisy_running() || custom { (0, 0) } else {
             let (view, platform) = (self.game_settings(), self.current_cart_platform());
             (view.crt_look(platform, false), view.crt_look(platform, true))
         };
@@ -6809,6 +7486,8 @@ impl Engine {
     fn tell_hidden_bezel(&self) {
         if self.current_cart_platform() == Platform::Gba {return;}
         if !video_mode::bezel_offered(self.current_cart_platform(),panel_size()) {return;}
+        // The player's own overlays take every size, in their hole.
+        if self.game_custom_overlay().is_some() {return;}
         let bezel=self.game_settings().bezel_for(self.current_cart_platform());
         if let Some(message)=video_mode::bezel_hidden_message(bezel,self.video_mode) {
             set_message(message.into());
@@ -6822,6 +7501,103 @@ impl Engine {
             video_mode::home_aspect(platform, session.display_aspect(), session.frame_size(),
                 self.game_square()),
             video_mode::logical_frame(platform, session.frame_size())))
+    }
+
+    /// Once at launch: the game's or system's own overlay is gone from the
+    /// folder, or isn't this screen's shape: slot.'s choice shows instead.
+    fn tell_missing_custom_overlay(&self) {
+        let platform=self.current_cart_platform();
+        let settings=self.game_settings();
+        let Some(name)=settings.custom_overlay_for(platform) else {return};
+        if crate::custom_overlay::find(platform,name).is_none() {
+            set_message(format!("Overlay {name} not found or not this screen's shape."));
+        }
+    }
+
+    /// The player's own overlay for the game played, when one is chosen
+    /// (the game's, else its system's), still in the folder, of this
+    /// screen's shape, and offered here (custom_overlay.rs).
+    fn game_custom_overlay(&self) -> Option<crate::custom_overlay::Entry> {
+        if !crate::custom_overlay::has_any(self.current_cart_platform()) {return None;}
+        if self.game.as_ref().is_some_and(|session| session.core_kind()==Core::PokeDaisy) {return None;}
+        let platform=self.current_cart_platform();
+        if !video_mode::custom_offered(platform,panel_size()) {return None;}
+        let settings=self.game_settings();
+        crate::custom_overlay::find(platform,settings.custom_overlay_for(platform)?)
+    }
+
+    /// Look at the player's overlays again (slot.'s files, kept by the
+    /// slot. folder's sync), and make their names' faces.
+    fn refresh_custom_overlays(&mut self) {
+        let root=PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(root,_)| root.clone());
+        let Some(root)=root else {return};
+        crate::custom_overlay::refresh(&root,panel_size());
+        self.custom_failed=None;
+        let before=self.settings.clone();
+        for platform in Platform::ALL {
+            crate::custom_overlay::fix_hidden(&mut self.settings,platform);
+        }
+        if self.settings!=before {self.persist_settings();}
+        self.refresh_custom_shaders(&root);
+        for platform in Platform::ALL {
+            for entry in crate::custom_overlay::entries(platform) {
+                let key=entry.name.to_lowercase();
+                if self.custom_overlay_faces.contains_key(&key) {continue;}
+                let label: String=entry.label.to_uppercase().chars().take(24).collect();
+                let face=quick_value_face(&label,true);
+                let tex=self.gpu.create_face(&face);
+                self.custom_overlay_faces.insert(key,(tex,face.w,face.h));
+            }
+        }
+    }
+
+    /// Look at the player's shaders again, put aside one that stopped
+    /// slot. last time (said once), and make their names' faces.
+    fn refresh_custom_shaders(&mut self, root: &Path) {
+        if let Some(name) = crate::custom_shader::refresh(root) {
+            let label = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem).to_owned();
+            crate::log_info(&format!("Shader {name} stopped slot. last time: put aside"));
+            set_message(format!("Shader {label} stopped slot. last time: it stays off until its file changes."));
+            // A choice of it shows OFF: built again only if the file changed.
+            self.custom_shader_on = None;
+        }
+        let before = self.settings.clone();
+        for platform in Platform::ALL {
+            crate::custom_shader::fix_hidden(&mut self.settings, platform);
+        }
+        if self.settings != before { self.persist_settings(); }
+        for family in [crate::custom_shader::CRT, crate::custom_shader::LCD] {
+            for entry in crate::custom_shader::entries(family) {
+                let key = entry.name.to_lowercase();
+                if self.custom_shader_faces.contains_key(&key) { continue; }
+                let label: String = entry.label.to_uppercase().chars().take(24).collect();
+                let face = quick_value_face(&label, true);
+                let tex = self.gpu.create_face(&face);
+                self.custom_shader_faces.insert(key, (tex, face.w, face.h));
+            }
+        }
+    }
+
+    /// A Shader row's value when it is one of the player's shaders.
+    fn custom_shader_face(&self, key: usize) -> Option<(slot_gfx::TexId, u32, u32)> {
+        let key_platform = Settings::shader_platform(key)?;
+        let paused = matches!(self.overlay, ShelfOverlay::PauseScreenSettings { .. });
+        let platform = if paused { self.current_cart_platform() } else { key_platform };
+        crate::custom_shader::family(platform)?;
+        let settings = if paused { self.game_settings() } else { self.settings.clone() };
+        let name = settings.custom_shader_for(platform)?.to_lowercase();
+        self.custom_shader_faces.get(&name).copied()
+    }
+
+    /// A Bezel row's value when it is one of the player's overlays.
+    fn custom_overlay_face(&self, key: usize) -> Option<(slot_gfx::TexId, u32, u32)> {
+        let key_platform=Settings::bezel_platform(key)?;
+        let paused=matches!(self.overlay,ShelfOverlay::PauseScreenSettings{..});
+        let platform=if paused {self.current_cart_platform()} else {key_platform};
+        if !video_mode::custom_offered(platform,panel_size()) {return None;}
+        let settings=if paused {self.game_settings()} else {self.settings.clone()};
+        let entry=crate::custom_overlay::find(platform,settings.custom_overlay_for(platform)?)?;
+        self.custom_overlay_faces.get(&entry.name.to_lowercase()).copied()
     }
 
     /// Native 3:2 KONKR: GBA fills the panel and has no overlay. GB/GBC
@@ -6838,6 +7614,29 @@ impl Engine {
             return None;
         }
         let platform=self.current_cart_platform();
+        // The player's own overlay, over the whole screen; the picture in
+        // its hole (apply_video_geometry).
+        let custom=self.game_custom_overlay();
+        if custom.as_ref().map(|e| (e.id(),e.hole))!=self.custom_shown {
+            self.apply_video_geometry();
+        }
+        if let Some(entry)=custom {
+            let panel=panel_size();
+            let whole=[0.0,0.0,slot_gfx::out_w() as f32,OUT_H as f32];
+            let key=(Bezel::None,platform,panel,[0;4],entry.id());
+            if let Some((tex,fitted))=self.fitted_bezel {
+                if fitted==key {return Some((tex,whole));}
+            }
+            if self.custom_failed==Some(entry.id()) {return None;}
+            let Some(rgba)=crate::custom_overlay::load_scaled(&entry,panel) else {
+                crate::log_warn(&format!("Overlay {} could not be read", entry.name));
+                self.custom_failed=Some(entry.id());
+                return None;
+            };
+            let tex=self.bezel_texture(panel,&rgba);
+            self.fitted_bezel=Some((tex,key));
+            return Some((tex,whole));
+        }
         // AUTO: the Neo Geo Pocket Color or WonderSwan Color logo for a
         // Color game, the plain one otherwise.
         let colour=self.game.as_ref().is_some_and(GameSession::colour);
@@ -6867,7 +7666,7 @@ impl Engine {
             }
             if !video_mode::bezel_has_room(bezel,platform,panel) {return None;}
             let window=video_mode::bezel_window(bezel,platform,panel);
-            let key=(bezel,platform,panel,rect(window));
+            let key=(bezel,platform,panel,rect(window),0);
             if let Some((tex,fitted))=self.fitted_bezel {
                 if fitted==key {return Some((tex,whole));}
             }
@@ -6878,7 +7677,7 @@ impl Engine {
             let fit=fit?;
             let key=(bezel,platform,panel,rect(match fit {
                 WatomskFit::Side(_,r)|WatomskFit::Band(r)|WatomskFit::Own(_,r)=>r,
-            }));
+            }),0);
             // On the KONKR the 3:2 game frame is the whole panel.
             let area=if fitted_canvas() {whole} else {slot_gfx::default_area()};
             if let Some((tex,fitted))=self.fitted_bezel {
@@ -7093,6 +7892,22 @@ impl Engine {
     fn system_page_keys(platform: Platform) -> Vec<usize> {
         Self::system_page(platform).1
     }
+    /// A system's page as this player has it: under one of their own
+    /// shaders, without the looks it replaces (hidden_look_keys).
+    fn page_rows(&self, platform: Platform) -> Vec<usize> {
+        self.page(platform).0
+    }
+    fn page_keys(&self, platform: Platform) -> Vec<usize> {
+        self.page(platform).1
+    }
+    fn page(&self, platform: Platform) -> (Vec<usize>, Vec<usize>) {
+        let (mut rows, mut keys) = Self::system_page(platform);
+        let hidden = Self::hidden_look_keys(&self.settings, platform);
+        while let Some(at) = keys.iter().position(|k| hidden.contains(k)) {
+            rows.remove(at); keys.remove(at);
+        }
+        (rows, keys)
+    }
     fn system_page(platform: Platform) -> (Vec<usize>, Vec<usize>) {
         let mut rows = Self::system_rows(platform).to_vec();
         let mut keys = Self::system_keys(platform).to_vec();
@@ -7147,6 +7962,13 @@ impl Engine {
                 while let Some(at) = keys.iter().position(|&k| Settings::bezel_platform(k).is_some()) {
                     rows.remove(at); keys.remove(at);
                 }
+            }
+        }
+        // Under the player's own shader, no looks it replaces.
+        let hidden = Self::hidden_look_keys(&self.game_settings(), self.current_cart_platform());
+        if self.game_custom_shader_name().is_some() {
+            while let Some(at) = keys.iter().position(|k| hidden.contains(k)) {
+                rows.remove(at); keys.remove(at);
             }
         }
         Self::order_game_screen(&mut rows, &mut keys, self.screen_page_sizes());
@@ -7370,7 +8192,9 @@ impl Engine {
         let at=platform as usize;
         let now=self.system_video_modes[at];
         let mode=if right { now.bigger_on(platform,panel_size()) } else { now.smaller_on(platform,panel_size()) };
-        if mode==now { return; }
+        // At either end the value shown is saved all the same: until then
+        // it is only the system's automatic size, and a player who chose
+        // it expects every game to start there (EmxPop, 2026-12-06).
         let paths=PATHS.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let Some((root,_))=paths else { return };
         match video_mode::write_system_mode(&root,platform,mode) {
@@ -7407,6 +8231,12 @@ impl Engine {
     }
     fn screen_submenu_platform(row:usize)->Platform {
         SYSTEM_ORDER.get(row).copied().unwrap_or(Platform::Gb)
+    }
+
+    /// Keep persisted per-system settings untouched. This is only the
+    /// menu's list of systems which currently have a populated shelf.
+    fn shelf_systems(&self)->Vec<Platform> {
+        populated_systems(|rack|self.shelves.get(rack).is_some_and(|s|!s.carts.is_empty()))
     }
 
     fn pause_screen_rows(&self) -> &'static [usize] {
@@ -7469,6 +8299,9 @@ impl Engine {
     /// (pause_emulation_page).
     fn pause_emulation(&self) -> (Vec<usize>, Vec<usize>) {
         let game = self.game.as_ref();
+        // Multiplayer: Show Stats alone (its input delay and ping); the
+        // pacing and Run-Ahead rows would change the linked game's cadence.
+        if game.is_some_and(GameSession::linked) { return (vec![51], vec![10]); }
         pause_emulation_page(game.map(GameSession::core_kind), self.current_cart_platform(),
             game.is_some_and(GameSession::solar), game.is_some_and(GameSession::motion))
     }
@@ -7479,8 +8312,9 @@ impl Engine {
     }
     fn pause_settings_rows(&self) -> &'static [usize] {
         if self.game.as_ref().is_some_and(GameSession::linked) {
-            // Display-only settings cannot alter GBA Link/RFU state.
-            &[32]
+            // Display-only settings cannot alter GBA Link/RFU state: the
+            // Screen, and Emulation with Show Stats alone.
+            &[32, 49]
         } else {
             &[32,33,49,125,57]
         }
@@ -7605,7 +8439,7 @@ impl Engine {
         let Some(uri)=self.selected_rom_uri() else { return };
         let core=self.selected_emulation_core();
         let platform=self.current_cart_platform();
-        if key == 2 && self.game_settings().shader_for(platform).includes_gba_color() {
+        if key == 2 && self.game_settings().look_shader(platform).includes_gba_color() {
             // These two RetroArch presets bake GBA Color into the shader.
             // Never silently toggle an option that cannot affect the picture.
             set_message("This shader already corrects color.".into());
@@ -7671,7 +8505,7 @@ impl Engine {
         // Recompute core colour here as well as when the correction toggle moves.
         if matches!(key,0|1|21|2|22|23|24) {
             if let Some(session)=self.game.as_mut() {
-                session.set_colour_correction(view.shader_for(platform)
+                session.set_colour_correction(view.look_shader(platform)
                     .core_colour(view.colour_for(platform)));
             }
         }
@@ -7689,6 +8523,18 @@ impl Engine {
     }
 
     fn change_game_emulation(&mut self, key: usize, right: bool) {
+        if key == 10 && self.game.as_ref().is_some_and(GameSession::linked) {
+            // Show Stats only draws: it changes nothing of the linked game.
+            let Some(uri) = self.selected_rom_uri() else { return; };
+            let core = self.selected_emulation_core();
+            let mut profile = self.game_emulation
+                .unwrap_or_else(|| EmulationProfile::from_settings(&self.settings));
+            profile.show_fps = profile.show_fps_override.unwrap_or(self.settings.show_fps);
+            if !profile.change(key, right) { return; }
+            if !save_profile_later(profile, &uri, core) { return; }
+            self.game_emulation = Some(profile);
+            return;
+        }
         if self.game.as_ref().is_some_and(|game|game.linked() || game.requires_relaunch()) {
             // In a linked session, do not alter the effective frame cadence
             // or speculative time travel. Keep the current session in sync.
@@ -7823,7 +8669,7 @@ impl Engine {
         let extras=crate::settings::CoreExtras::of(&globals);
         if let Some(session)=self.game.as_mut() { session.apply_core_extras(extras,platform); }
         if let Some(session)=self.game.as_mut() {
-            session.set_colour_correction(globals.shader_for(platform)
+            session.set_colour_correction(globals.look_shader(platform)
                 .core_colour(globals.colour_for(platform)));
             session.set_gb_palette_mode(globals.gb_palettes,globals.palette_name());
         }
@@ -7831,6 +8677,18 @@ impl Engine {
         self.reset_time_controls();
         AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
+    /// Volume - / Volume + (#157): slot.'s own volume, 5 % a step, kept
+    /// between sessions, shown as a pill at the top like the shaders'.
+    pub(super) fn step_volume(&mut self, up: bool) {
+        let now = self.settings.volume.min(100) / 5 * 5;
+        let next = if up { (now + 5).min(100) } else { now.saturating_sub(5) };
+        self.settings.volume = next;
+        VOLUME_PERCENT.store(i32::from(next), Ordering::Release);
+        self.persist_settings();
+        let time = self.born.elapsed().as_millis() as u64;
+        self.hud.toast(Toast::Volume(next / 5), time);
+    }
+
     fn persist_settings(&self) {
         crate::settings::CoreExtras::store(&self.settings);
         if let Some((root, _)) = PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -7939,8 +8797,9 @@ impl Engine {
             if let Some((rack,uri))=self.focus_seen.as_ref() {
                 if let Some(root)=Self::recents_root() {
                     let focus=crate::selection::Focus { rack:*rack,uri:uri.clone() };
+                    let id=rack.checked_sub(COLLECTION_BASE).and_then(|slot|self.organization.collection(slot)).map(|c|c.id.clone());
                     crate::later_write::write(root.join("selection"), move || {
-                        if let Err(err)=crate::selection::store(&root,&focus) {
+                        if let Err(err)=crate::selection::store_for_collection(&root,&focus,id.as_deref()) {
                             crate::log_warn(&format!("last selection could not persist: {err}"));
                         }
                     });
@@ -7960,7 +8819,19 @@ impl Engine {
         let Some(uri)=self.selected_rom_uri() else {return};
         let Some(root)=Self::recents_root() else {return};
         match crate::favorites::toggle(&root,&uri) {
-            Ok(_) => self.rebuild_favorites(),
+            Ok(added) => {
+                self.rebuild_favorites();
+                if added {
+                    if let Some(shelf)=self.shelves.get_mut(self.active){
+                        shelf.pulse_favorite(&uri);
+                        // A small hop as its star pops (beta19).
+                        shelf.play(std::path::Path::new(&uri), slot_ui::CartFx::Hop);
+                    }
+                } else if let Some(shelf)=self.shelves.get_mut(self.active) {
+                    // Its star shrinks away (beta20).
+                    shelf.play(std::path::Path::new(&uri), slot_ui::CartFx::Unstar);
+                }
+            },
             Err(error)=>set_error_message("Couldn't save this favorite.", &error),
         }
     }
@@ -7968,10 +8839,63 @@ impl Engine {
     /// Library): the shelves take it in place, every unchanged cart keeping
     /// its face, so no shelf has to be drawn again (Siham 2026-11-10: L1/R1
     /// froze after RomM downloads). The very same carts sent again: nothing
-    /// to do (true). False when the same ROMs come with other titles or
-    /// shells: the caller then builds everything again.
+    /// to do (true). The same ROMs with other titles or shells are taken
+    /// in place as well, each changed cart drawn again (beta19).
     pub(super) fn update_library(&mut self, version: u64, library: Option<&[RomEntry]>) -> bool {
-        let (systems, video) = library_carts(library, Self::recents_root().as_deref());
+        self.update_library_prepared(version, Self::prepare_library(library))
+    }
+
+    /// The shelf update the same, `library` taken already by the
+    /// worker of prepare_library.
+    pub(super) fn update_library_prepared(&mut self, version: u64, prepared: PreparedLibrary) -> bool {
+        // Before the shelf is looked at: a cart received takes its real
+        // address, so the update sees no game leave and none arrive.
+        self.adopt_received_carts(&prepared);
+        let seen = self.shelf_seen();
+        let done = self.apply_library(version, prepared);
+        if done { self.play_shelf_changes(seen); }
+        done
+    }
+
+    /// What an update reads from the disk (the organizer's data, shells,
+    /// labels, saves) and makes of the library: off the GL thread, as a
+    /// worker can (beta21.2: 50 to 80 ms a frame on the KPA at each
+    /// Shared/Local switch or each collection's Games page left).
+    pub(super) fn prepare_library(library: Option<&[RomEntry]>) -> PreparedLibrary {
+        let root = Self::recents_root();
+        let organization = crate::organizer::load(root.as_deref());
+        let (systems, video) = library_carts(library, root.as_deref(), &organization);
+        let keys = if organization.hidden_games.is_empty() { Default::default() }
+            else { crate::library::game_keys(library.unwrap_or_default()) };
+        PreparedLibrary { organization, systems, video, keys, given: library.is_some(),
+            has_games: library.is_some_and(|entries| !entries.is_empty()) }
+    }
+
+    /// A cart received (cart share) waits on its shelf as a provisional
+    /// cart: it takes the real one's address once the library has it, so
+    /// the update sees the same game, nothing fades out and nothing slides
+    /// in, however late the read comes (Siham 2026-12-05).
+    fn adopt_received_carts(&mut self, prepared: &PreparedLibrary) {
+        let racks = (0..Platform::ALL.len()).chain(std::iter::once(VIDEO_RACK));
+        for (rack, carts) in racks.zip(prepared.systems.iter().chain(std::iter::once(&prepared.video))) {
+            let Some(shelf) = self.shelves.get_mut(rack) else { continue };
+            for cart in shelf.carts.iter_mut().filter(|c| c.rom.to_string_lossy().starts_with("share://")) {
+                let file = cart.rom.to_string_lossy().trim_start_matches("share://").to_lowercase();
+                if let Some(real) = carts.iter().find(|c| crate::library::file_name_of(&c.rom.to_string_lossy()).to_lowercase() == file) {
+                    *cart = real.clone();
+                }
+            }
+        }
+    }
+
+    fn apply_library(&mut self, version: u64, prepared: PreparedLibrary) -> bool {
+        let PreparedLibrary { organization, systems, video, keys, given, has_games } = prepared;
+        self.library_has_games = has_games;
+        self.ghosts.clear();
+        if SHOW_HIDDEN.load(Ordering::Acquire) && !organization.hidden_games.is_empty() {
+            self.ghosts = systems.iter().flatten().chain(video.iter())
+                .filter(|cart| organization.hidden(cart, &keys)).map(|cart| cart.rom.clone()).collect();
+        }
         let roms = |carts: &mut dyn Iterator<Item = &slot_store::Cart>| {
             let mut roms: Vec<PathBuf> = carts.map(|c| c.rom.clone()).collect();
             roms.sort();
@@ -7983,29 +8907,42 @@ impl Engine {
         if before == after {
             // The very same carts (a library sent again): nothing to do. A
             // rebuild threw every face away for nothing, 5 s on an empty
-            // shelf (2.4.1-beta15 log). Other changes (titles, shells) still
-            // rebuild, as before.
+            // shelf (2.4.1-beta15 log).
             let racks = (0..Platform::ALL.len()).chain(std::iter::once(VIDEO_RACK));
             let same = racks.zip(systems.iter().chain(std::iter::once(&video)))
                 .all(|(rack, carts)| self.shelves[rack].carts == *carts);
             if same {
+                self.rebuild_favorites();
+                self.rebuild_collections(organization);
                 self.library_version = version;
-                self.has_library |= library.is_some();
+                self.has_library |= given;
+                return true;
             }
-            return same;
+            // Other titles, labels or shells: taken in place below too, each
+            // changed cart drawn again over its old face. A whole rebuild
+            // here blanked every shelf a moment (the flash, beta19).
         }
         let racks = (0..Platform::ALL.len()).chain(std::iter::once(VIDEO_RACK));
         for (rack, carts) in racks.zip(systems.into_iter().chain(std::iter::once(video))) {
             // A shelf the download left alone keeps its faces being drawn.
             if self.shelves[rack].carts == carts { continue; }
             self.cart_render.invalidate_shelf(rack);
-            let moves = self.shelves[rack].update_carts(carts);
+            // A cart received in place: the provisional cart becomes the
+            // real one where it is, without the row moving again.
+            let visible = rack == self.active && !self.inserted && self.game.is_none()
+                && self.progress == 0.0 && self.share_in.is_none();
+            let moves = if visible {
+                self.shelves[rack].update_carts_animated(carts)
+            } else {
+                self.shelves[rack].update_carts(carts)
+            };
             self.rekey_rack_visuals(rack, &moves);
         }
         self.rebuild_recents();
         self.rebuild_favorites();
+        self.rebuild_collections(organization);
         self.library_version = version;
-        self.has_library |= library.is_some();
+        self.has_library |= given;
         if self.shelves.get(self.active).is_none_or(|s| s.carts.is_empty()) {
             self.active = self.next_shelf(self.active.min(Platform::ALL.len()), 1);
             self.platform_shown_at = Some(Instant::now());
@@ -8013,6 +8950,276 @@ impl Engine {
         self.focus_dirty_since = Some(Instant::now());
         true
     }
+    /// The carousel before an update: its rack, carts, ghosts, the cart in
+    /// the middle and each cart on screen with its face and place.
+    fn shelf_seen(&self) -> ShelfSeen {
+        let rack = self.active;
+        let shelf = &self.shelves[rack];
+        let visible = !self.inserted && self.game.is_none() && self.progress == 0.0
+            && matches!(self.overlay, ShelfOverlay::None) && self.collection_picker.is_none();
+        let on_screen = if visible {
+            shelf.transition_poses().into_iter().filter(|(_, i, _)| shelf.face(*i).is_some())
+                .filter_map(|(_, i, rect)| Some((shelf.carts.get(i)?.rom.clone(), shelf.face(i)?, rect)))
+                .collect()
+        } else { Vec::new() };
+        ShelfSeen {
+            rack, roms: shelf.carts.iter().map(|c| c.rom.clone()).collect(),
+            ghosts: self.ghosts.clone(), selected: shelf.index, on_screen,
+        }
+    }
+
+    /// After an update, on the carousel seen before it (beta19): a cart
+    /// gone flies up and fades (the selected one's neighbours closing the
+    /// gap), a cart hidden while editing fades into a ghost, one shown
+    /// again comes back. Ghosts leaving with the edit mode just go.
+    fn play_shelf_changes(&mut self, seen: ShelfSeen) {
+        if seen.rack != self.active || seen.on_screen.is_empty() { return; }
+        let rack = seen.rack;
+        let now: std::collections::HashSet<PathBuf> = self.shelves[rack].carts.iter().map(|c| c.rom.clone()).collect();
+        let before: std::collections::HashSet<&PathBuf> = seen.roms.iter().collect();
+        let on_screen: std::collections::HashSet<&PathBuf> = seen.on_screen.iter().map(|(rom, _, _)| rom).collect();
+        let mut effects = Vec::new();
+        for rom in self.shelves[rack].carts.iter().map(|c| &c.rom).filter(|r| before.contains(r) && on_screen.contains(r)) {
+            match (seen.ghosts.contains(rom), self.ghosts.contains(rom)) {
+                (false, true) => effects.push((rom.clone(), slot_ui::CartFx::ToGhost)),
+                (true, false) => effects.push((rom.clone(), slot_ui::CartFx::FromGhost)),
+                _ => {}
+            }
+        }
+        for (rom, fx) in effects { self.shelves[rack].play(&rom, fx); }
+        // Ghosts leaving with the edit mode fade where they stood (beta20).
+        for (_, tex, rect) in seen.on_screen.iter().filter(|(rom, _, _)| !now.contains(rom) && seen.ghosts.contains(rom)) {
+            self.leaving.push((*tex, *rect, Instant::now(), slot_ui::GHOST_ALPHA, false));
+        }
+        let gone: Vec<&(PathBuf, slot_gfx::TexId, [f32; 4])> = seen.on_screen.iter()
+            .filter(|(rom, _, _)| !now.contains(rom) && !seen.ghosts.contains(rom)).collect();
+        if gone.is_empty() || gone.len() > 3 { return; }
+        let selected = seen.roms.get(seen.selected);
+        for (rom, tex, rect) in gone {
+            self.leaving.push((*tex, *rect, Instant::now(), 1.0, true));
+            if Some(rom) == selected && !self.shelves[rack].carts.iter().any(|c| Some(&c.rom) == selected)
+                && !self.shelves[rack].has_motion() {
+                // Its right neighbour takes its place, the row closing in
+                // (when the update itself did not slide the row).
+                let i = seen.roms.iter().take(seen.selected).filter(|r| now.contains(*r)).count();
+                self.shelves[rack].close_in_at(i);
+            }
+        }
+    }
+
+    /// The carts leaving the carousel: each rises 150 px and fades in
+    /// 300 ms (slot. original's REMOVE_RISE).
+    fn draw_leaving(&self, out: &mut Vec<Draw>) {
+        for &(tex, [x, y, w, h], at, from, rising) in &self.leaving {
+            let t = at.elapsed().as_secs_f32();
+            if rising {
+                let g = t / 0.3;
+                if g >= 1.0 { continue; }
+                out.push(Draw::Tex { x, y: y - 150.0 * g * g, w, h, tex, alpha: from * (1.0 - g).powi(3) });
+            } else {
+                // A ghost fades where it stood, the row closing after it.
+                let g = t / slot_ui::REMOVE_FADE_S;
+                if g >= 1.0 { continue; }
+                out.push(Draw::Tex { x, y, w, h, tex, alpha: from * (1.0 - g * g * (3.0 - 2.0 * g)) });
+            }
+        }
+    }
+
+    fn collection_order(&self) -> Vec<usize> {
+        self.organization.visible_collections()
+            .map(|c| COLLECTION_BASE + c.slot)
+            .filter(|&rack| self.shelves.get(rack).is_some_and(|s| !s.carts.is_empty()))
+            .collect()
+    }
+
+    fn rebuild_collections(&mut self, next: crate::organizer::Data) {
+        let previous_order = self.shelf_grid_order();
+        let carts = next.racks(&self.system_carts());
+        let favorite_ids = Self::recents_root().as_deref().map(crate::favorites::load).unwrap_or_default();
+        for (slot, carts) in carts.into_iter().enumerate() {
+            let rack = COLLECTION_BASE + slot;
+            let same_identity = self.organization.collection(slot).map(|c| &c.id)
+                == next.collection(slot).map(|c| &c.id);
+            if self.shelves[rack].carts != carts || !same_identity {
+                self.cart_render.invalidate_shelf(rack);
+                // The collection on screen: games taken out close in (beta20).
+                let visible = same_identity && rack == self.active && !self.inserted && self.game.is_none()
+                    && self.progress == 0.0;
+                let moves = if visible { self.shelves[rack].update_carts_animated(carts) }
+                    else { self.shelves[rack].update_carts(carts) };
+                self.rekey_rack_visuals(rack, &moves);
+                if !same_identity && !self.shelves[rack].carts.is_empty() { self.shelves[rack].select(0); }
+                self.shelves[rack].mark_starred(|cart| crate::favorites::holds(&favorite_ids, cart.rom.to_string_lossy().as_ref()));
+            }
+            // Keep at most one pair of name textures per slot. Rename
+            // updates them in place; deleted slots retain their allocation.
+            if let Some(collection) = next.collection(slot) {
+                if self.collection_faces[slot].as_ref().is_none_or(|(name, _, _)| name != &collection.name) {
+                    let platform = platform_name_face(&collection.name);
+                    let tile = quick_value_face(&collection.name, true);
+                    let (p, t) = match &self.collection_faces[slot] {
+                        Some((_, old, (tex, _, _))) if old.face.is_some() => {
+                            let p = old.face.unwrap();
+                            self.gpu.update_face(p, &platform);
+                            self.gpu.update_face(*tex, &tile);
+                            (p, *tex)
+                        }
+                        _ => (self.gpu.create_face(&platform), self.gpu.create_face(&tile)),
+                    };
+                    self.collection_faces[slot] = Some((collection.name.clone(),
+                        Printed::new(p, platform.w), (t, tile.w, tile.h)));
+                }
+            }
+        }
+        let wallpaper_changed=(0..COLLECTION_COUNT).any(|slot| {
+            let old=self.organization.collection(slot).and_then(|c|c.wallpaper.as_ref().map(|w|(&c.id,w)));
+            let new=next.collection(slot).and_then(|c|c.wallpaper.as_ref().map(|w|(&c.id,w)));
+            // A collection without an override inherits General's wallpaper.
+            // Adding/removing it does not require decoding every shelf again.
+            old!=new
+        });
+        if wallpaper_changed {
+            for slot in 0..COLLECTION_COUNT {
+                let rack=COLLECTION_BASE+slot;
+                if let Some(ready)=self.shelf_wallpaper_ready.get_mut(rack) {*ready=false;}
+            }
+        }
+        self.organization = next;
+        if wallpaper_changed {self.reload_shelf_wallpapers(Self::recents_root().as_deref());}
+        if matches!(self.overlay, ShelfOverlay::Organizer { .. }) { self.org_refresh(); }
+        let order = self.shelf_grid_order();
+        if previous_order != order {
+            // Preserve a valid open page and all no-op refresh transitions.
+            // If a tile really vanished, rebase selection rather than
+            // closing the entire page without animation.
+            if let ShelfOverlay::Shelves { rack } = self.overlay {
+                if let Some(&next) = order.iter().find(|&&r| r == rack).or_else(|| order.first()) {
+                    self.overlay = ShelfOverlay::Shelves { rack: next };
+                    if next != rack { self.shelves_grid.reset(); }
+                } else {
+                    self.overlay = ShelfOverlay::None;
+                    self.shelves_grid.reset();
+                }
+            }
+        }
+        if self.shelves[self.active].carts.is_empty() ||
+            (self.active>=COLLECTION_BASE && !self.collection_order().contains(&self.active)) {
+            if let Some(first)=self.group_target(self.active>=COLLECTION_BASE).or_else(||self.group_target(false)).or_else(||self.group_target(true)) {self.active=first;}
+            else {self.active=next_nonempty_shelf(&self.shelves,self.active,1);}
+            self.platform_shown_at=Some(Instant::now());
+        }
+    }
+
+    fn open_organizer(&mut self, target: serde_json::Value) {
+        if self.external_pending || self.game.is_some() || self.inserted { return; }
+        *ORGANIZER_TARGET.lock().unwrap_or_else(|e| e.into_inner()) = Some(target.to_string());
+        self.external_pending = true;
+        self.shelves[self.active].release_hold();
+        self.organizer_hold = None;
+        self.cancel_shelves_triggers();
+        UI_ACTION.lock().unwrap_or_else(|e| e.into_inner()).push_back(91);
+    }
+
+    /// Shelves' X (beta17): a collection's page (Games, Rename, Sort, Hide,
+    /// Delete), or the system's own settings; B comes back to Shelves.
+    fn organizer_tile(&mut self, rack: usize) {
+        use organizer_ui::OrgPage;
+        let from = self.overlay;
+        if rack >= COLLECTION_BASE {
+            let Some(page) = self.organization.collection(rack - COLLECTION_BASE).map(|c| OrgPage::Collection(c.id.clone()))
+                else { return };
+            self.shelves_grid.reset();
+            self.open_organizer_page(page, from);
+            return;
+        }
+        let platform = if rack == VIDEO_RACK { Some(Platform::Gba) } else { Platform::ALL.get(rack).copied() };
+        let Some(platform) = platform else { return };
+        self.shelves_grid.reset();
+        self.load_default_cores();
+        self.system_settings_return = Some(from);
+        self.refresh_custom_overlays();
+        self.overlay = ShelfOverlay::ScreenSystemSettings { platform, row: 0 };
+    }
+
+    fn organizer_button(&mut self, code: i32, pressed: bool) -> bool {
+        if !pressed && matches!(code, 99 | 100 | 109) && self.organizer_hold_fired == Some(code) {
+            self.organizer_hold_fired = None;
+            return true;
+        }
+        if pressed && self.organizer_hold.as_ref().is_some_and(|(key, _, _)| *key != code) {
+            self.organizer_hold = None;
+        }
+        if !matches!(code, 99 | 100 | 109) || self.game.is_some() || self.inserted
+            || self.progress != 0.0 || self.overlay != ShelfOverlay::None || self.picker.is_some()
+            || self.external_pending || self.lid_covered || self.lid_t > 0.0
+            || self.triggers.hold.is_some() || self.triggers.ejecting.is_some()
+        {
+            if self.organizer_hold.as_ref().is_some_and(|(key, _, _)| *key == code) {
+                self.organizer_hold = None;
+            }
+            return false;
+        }
+        if pressed {
+            self.organizer_hold_fired = None;
+            if self.organizer_hold.is_none() {
+                if let Some(uri) = self.selected_rom_uri() {
+                    self.organizer_hold = Some((code, Instant::now(), uri));
+                }
+            }
+        } else if self.organizer_hold_fired == Some(code) {
+            // The long press already acted while held: its release does nothing.
+            self.organizer_hold_fired = None;
+        } else if let Some((key, since, uri)) = self.organizer_hold.take() {
+            if key == code && self.selected_rom_uri().as_deref() == Some(uri.as_str()) {
+                if since.elapsed() >= Duration::from_millis(organizer_hold_ms(code)) {
+                    self.organizer_long(code, uri);
+                } else if code == 100 {
+                    self.toggle_favorite();
+                } else if code == 99 {
+                    self.open_cart_studio();
+                } else {
+                    self.open_core_picker();
+                }
+            }
+        }
+        true
+    }
+
+    /// Y or SELECT held long enough: as in the original, the action comes
+    /// while the button is still down (Y 485 ms, SELECT 600 ms), not on release.
+    fn organizer_long(&mut self, code: i32, uri: String) {
+        if code == 99 {
+            // Held to the top already: it goes from there.
+            self.request_share();
+            if let Some(out) = self.share_out.as_mut() { out.from_lift = 1.0; }
+            return;
+        }
+        let name = crate::organizer::game_id(self.current_cart_platform(), &uri);
+        if code==100 {
+            if self.active>=COLLECTION_BASE {self.confirm_remove_current(vec![name],None);}
+            else {self.open_collection_picker(uri,name);}
+        } else {self.begin_collection_selection(name);}
+    }
+
+    /// Every frame: fire a held Y / SELECT (organizer) or B (Shelves) once
+    /// its time is up, without waiting for the release.
+    fn tick_long_presses(&mut self) {
+        if let Some((code, since, uri)) = self.organizer_hold.clone() {
+            if since.elapsed() >= Duration::from_millis(organizer_hold_ms(code)) {
+                let still = self.game.is_none() && !self.inserted && self.progress == 0.0
+                    && self.overlay == ShelfOverlay::None && self.picker.is_none()
+                    && !self.external_pending && !self.lid_covered && self.lid_t <= 0.0
+                    && self.selected_rom_uri().as_deref() == Some(uri.as_str());
+                self.organizer_hold = None;
+                if still {
+                    self.organizer_hold_fired = Some(code);
+                    self.organizer_long(code, uri);
+                }
+            }
+        }
+        self.tick_shelves_back_hold();
+    }
+
     fn rebuild_favorites(&mut self) {
         let Some(root)=Self::recents_root() else {return};
         let ids=crate::favorites::load(&root);
@@ -8062,6 +9269,19 @@ impl Engine {
                 }
             }
         }
+        // A redraw still to come follows its cart to its new place.
+        self.relabelled.retain_mut(|(shelf, index)| *shelf != rack || moved.get(&*index)
+            .copied().map(|new| *index = new).is_some());
+        // Carts changed in the same plastic (another title, label, code)
+        // keep their old faces and are drawn again over them, as an arrived
+        // label is: no blank cart, no flash (beta19).
+        let Some(shelf) = self.shelves.get_mut(rack) else { return };
+        for index in shelf.take_restyled() {
+            if self.clear_material.is_some_and(|m| m.key == (rack, index)) {
+                if let Some(material) = self.clear_material.as_mut() { material.key = (usize::MAX, usize::MAX); }
+            }
+            if !self.relabelled.contains(&(rack, index)) { self.relabelled.push((rack, index)); }
+        }
     }
     /// Interface > 3.0 Test Shelf turned on or off (3.0.0-cartes1).
     fn rebuild_test_shelf(&mut self) {
@@ -8108,7 +9328,8 @@ impl Engine {
         // Launches may immediately leave the shelf renderer. Flush the selected
         // game identity now, rather than relying on a 500ms idle debounce.
         let focus=crate::selection::Focus {rack:self.active,uri:uri.clone()};
-        if let Err(err)=crate::selection::store(&root,&focus) {
+        let id=self.active.checked_sub(COLLECTION_BASE).and_then(|slot|self.organization.collection(slot)).map(|c|c.id.as_str());
+        if let Err(err)=crate::selection::store_for_collection(&root,&focus,id) {
             crate::log_warn(&format!("launch shelf-focus save failed: {err}"));
         } else {
             self.focus_seen=Some((focus.rack,focus.uri));
@@ -8160,8 +9381,8 @@ impl Engine {
     fn wallpaper_rows(&self) -> (Vec<usize>, Vec<usize>) {
         let (third, key) = if self.edited_wallpaper().is_mosaic() { (HALO_ROW, HALO_KEY) }
             else { (DARKEN_ROW, DARKEN_KEY) };
-        (vec![133, 83, BLUR_ROW, third, 43, 45],
-         vec![SHELF_PICK_KEY, WALLPAPER_PICK_KEY, BLUR_KEY, key, usize::MAX, usize::MAX])
+        (vec![133, 83, BLUR_ROW, third, 43, 45, WALLPAPER_COLLECTIONS_ROW],
+         vec![SHELF_PICK_KEY, WALLPAPER_PICK_KEY, BLUR_KEY, key, usize::MAX, usize::MAX, usize::MAX])
     }
     /// Blur, Halo or Tint one step, on General or the page's shelf; a new
     /// Blur or Halo remakes the wallpapers it shows on.
@@ -8273,27 +9494,24 @@ impl Engine {
             _ => {}
         }
     }
-    /// Interface > Cart Shadow, on or off, for every shelf.
-    fn apply_cart_shadow(&mut self) {
-        let strength = self.settings.cart_shadow_strength();
-        for shelf in &mut self.shelves { shelf.set_drop_shadow(strength); }
-        self.ensure_drop_shadows();
+    /// One lookup for every non-carousel cart surface. No new raster work
+    /// occurs in a draw function, and a changed mould never uses a stale key.
+    fn cached_cart_shadow(&self, cart: &slot_store::Cart) -> Option<slot_ui::cartridge_shadow::CastShadow> {
+        use slot_ui::cartridge_shadow::{self, ShadowKind};
+        let kind = ShadowKind::from_level(self.settings.cart_shadow)?;
+        let key = cartridge_shadow::render_key(cart, kind);
+        let shadow = *self.cast_shadows.get(&key)?;
+        Some(shadow.scaled_alpha(match kind {
+            ShadowKind::Soft => 1.0,
+            ShadowKind::Drop => self.settings.cart_shadow_strength(),
+        }))
     }
-    /// With Cart Shadow on, build the shadow of any cart shape in view that
-    /// has none yet (a short list scan per frame; each shape is made once,
-    /// about 10 KB, and kept for every shelf). Nothing at all when off.
-    fn ensure_drop_shadows(&mut self) {
-        if self.settings.cart_shadow == 0 { return; }
-        while let Some(body) = self.shelves[self.active].lacking_drop_shadow() {
-            let known = self.drop_shadows.iter().find(|(b, _)| *b == body).map(|(_, d)| *d);
-            let shadow = known.unwrap_or_else(|| {
-                let face = slot_ui::soft_shadow(body);
-                let shadow = slot_ui::DropShadow::new(self.gpu.create_face(&face), &face);
-                self.drop_shadows.push((body, shadow));
-                shadow
-            });
-            self.shelves[self.active].add_drop_shadow(body, shadow);
-        }
+
+    /// Change the drawing mode and worker policy together; cached faces and
+    /// textures stay valid. Returning to a level reuses its original handles.
+    fn apply_cart_shadow(&mut self) {
+        self.cart_render.set_shadow_level(self.settings.cart_shadow);
+        for shelf in &mut self.shelves { shelf.set_cart_shadow_level(self.settings.cart_shadow); }
     }
     fn cycle_wallpaper_row(&mut self, row: usize, right: bool, confirm: bool) {
         let Some(which)=self.wallpaper_rows().0.get(row).copied() else {return};
@@ -8307,6 +9525,9 @@ impl Engine {
                 self.set_wallpaper_target();
                 UI_ACTION.lock().unwrap_or_else(|e|e.into_inner()).push_back(8);
             }
+            // Each collection's wallpaper, moved here from its own page (beta16).
+            WALLPAPER_COLLECTIONS_ROW if confirm => self.open_organizer_page(
+                organizer_ui::OrgPage::CollectionWallpapers, ShelfOverlay::WallpaperSettings { row }),
             45 if confirm && self.removable_wallpaper() => {
                 self.wallpaper_import = None;
                 self.set_wallpaper_target();
@@ -8412,9 +9633,9 @@ impl Engine {
                     seat: self.progress, alert: None, dim: 0.0,
                     screen: self.screen_power, game: true, over: false,
                     slot_faces: pick_slot_faces(self.slot_faces, self.home_slot_faces, Some(cart)),
-                }.draw_with_closer(commands,self.clear_layers().0,self.clear_layers().1,
+                }.draw_with_cast_shadow(commands,self.clear_layers().0,self.clear_layers().1,
                     pick_closer(self.slot_faces, self.home_closers, Some(cart)),
-                    !self.inserted && self.progress > 0.0);
+                    !self.inserted && self.progress > 0.0, shelf.cast_shadow(shelf.index));
             } else {
                 commands.push(Draw::Game);
             }
@@ -8769,8 +9990,110 @@ impl Engine {
             seat: 1.0, alert: None, dim: 0.0,
             screen: 0.0, game: true, over: false,
             slot_faces: pick_slot_faces(self.slot_faces, self.home_slot_faces, Some(cart)),
-        }.draw_with_closer(commands, self.clear_layers().0, self.clear_layers().1,
-            pick_closer(self.slot_faces, self.home_closers, Some(cart)), false);
+        }.draw_with_cast_shadow(commands, self.clear_layers().0, self.clear_layers().1,
+            pick_closer(self.slot_faces, self.home_closers, Some(cart)), false, shelf.cast_shadow(shelf.index));
+    }
+
+    // Prepare before borrowing the shelf for drawing. Rasterize only when
+    // text, width or palette changes; retain one texture between messages.
+    fn footer_feedback_menu(&self) -> bool {
+        matches!(self.overlay,
+            ShelfOverlay::Menu{..} | ShelfOverlay::Library{..} | ShelfOverlay::SavesStates{..}
+            | ShelfOverlay::Organizer{..}
+            | ShelfOverlay::Settings{..} | ShelfOverlay::ScreenSettings{..}
+            | ShelfOverlay::ScreenSystemSettings{..} | ShelfOverlay::GameplaySettings{..}
+            | ShelfOverlay::EmulationSettings{..} | ShelfOverlay::InterfaceSettings{..}
+            | ShelfOverlay::RotateSettings{..} | ShelfOverlay::GeneralSettings{..}
+            | ShelfOverlay::WallpaperSettings{..} | ShelfOverlay::About{..}
+            | ShelfOverlay::ControlsSettings{..} | ShelfOverlay::ControlsPort{..}
+            | ShelfOverlay::LayoutPorts{..} | ShelfOverlay::LayoutPort{..}
+            | ShelfOverlay::Hotkeys{..} | ShelfOverlay::CartStudio
+            | ShelfOverlay::CartLibrary | ShelfOverlay::Romm
+            // Shelves has its buttons now (beta17).
+            | ShelfOverlay::Shelves{..})
+    }
+
+    fn menu_feedback_alpha(&self) -> f32 {
+        if !self.footer_feedback_menu() || self.game.is_some() {return 1.0;}
+        self.shelf_toast.as_ref().map_or(1.0, |(_,long,at)|
+            slot_ui::shelf_feedback_mix(at.elapsed().as_millis() as u64,
+                if *long {3500}else{2000}).0)
+    }
+
+    fn prepare_shelf_toast(&mut self) -> (f32, Option<Draw>) {
+        let menu = self.footer_feedback_menu();
+        let eligible = self.game.is_none() && !self.inserted && self.progress == 0.0
+            // Shelves (no title of its own: over its tiles, where the
+            // carousel's title is) and a collection's edit modes (in place
+            // of their buttons) show theirs too (beta16.1).
+            && (matches!(self.overlay, ShelfOverlay::None | ShelfOverlay::Core | ShelfOverlay::Shelves { .. }) || menu)
+            && self.collection_picker.is_none()
+            && !self.external_pending && !self.lid_covered && self.lid_t == 0.0
+            && !self.shelves_grid.animating() && self.triggers.hold.is_none()
+            && self.triggers.ejecting.is_none()
+            && (menu || self.shelves.iter().any(|s| !s.carts.is_empty()))
+            && !self.studio_flight_hides_cart();
+        SHELF_TOAST_ALLOWED.store(eligible, Ordering::Release);
+        if !eligible {
+            self.shelf_toast = None;
+            // A request accepted just before opening a menu may wait briefly
+            // for the carousel. Never replay it long after its action.
+            if let Ok(mut pending) = SHELF_TOAST_REQUEST.try_lock() {
+                if pending.as_ref().is_some_and(|(_, _, at)| at.elapsed() >= Duration::from_secs(8)) {
+                    *pending = None;
+                }
+            }
+            return (1.0, None);
+        }
+        let pending = SHELF_TOAST_REQUEST.try_lock().ok().and_then(|mut request| request.take());
+        if let Some((words, long, at)) = pending {
+            if at.elapsed() < Duration::from_secs(8)
+                && !self.shelf_toast.as_ref().is_some_and(|(old, _, _)| *old == words) {
+                self.shelf_toast = Some((words, long, Instant::now()));
+            }
+        }
+        let Some((words, long, at)) = self.shelf_toast.as_ref() else { return (1.0, None); };
+        let hold_ms = if *long { 3500 } else { 2000 };
+        let elapsed = at.elapsed().as_millis() as u64;
+        if elapsed >= hold_ms + 610 {
+            self.shelf_toast = None;
+            return (1.0, None);
+        }
+        let (title, opacity) = slot_ui::shelf_feedback_mix(elapsed, hold_ms);
+        let light = if menu {self.menu_ink().is_some()} else {self.shelf_ink().is_some()};
+        let tone = if light { slot_ui::FeedbackTone::ShelfLight } else { slot_ui::FeedbackTone::ShelfDark };
+        let max_w = out_w().saturating_sub(24).min(620);
+        let key = format!("{words}|{long}|{light}|{max_w}");
+        if key != self.shelf_toast_key || self.shelf_toast_face.is_none() {
+            let glyph = shelf_feedback_glyph(words, *long);
+            let face = slot_ui::feedback_pill_face(words, max_w, slot_ui::FEEDBACK_PILL_H, tone, glyph);
+            let tex = match self.shelf_toast_face {
+                Some((tex, _, _)) => { self.gpu.update_face(tex, &face); tex }
+                None => self.gpu.create_face(&face),
+            };
+            self.shelf_toast_face = Some((tex, face.w, face.h));
+            self.shelf_toast_key = key;
+        }
+        // A message stays where it appeared until it has gone: closing the
+        // core picker under it no longer moves it from the legend's line to
+        // the slot's name.
+        let started = self.shelf_toast.as_ref().map(|(_, _, at)| *at);
+        let y_for = |me: &Self, h: u32| if menu {me.legend_y()+(HINT_H as f32-h as f32)/2.0}
+            else if me.picker.is_some() || me.collection_edit.is_some() {386.0+(HINT_H as f32-h as f32)/2.0}
+            else {slot_ui::shelf_feedback_y(h as f32)};
+        let y = match (self.shelf_toast_face, started) {
+            (Some((_, _, h)), Some(at)) => match self.shelf_toast_y {
+                Some((when, y)) if when == at => y,
+                _ => { let y = y_for(self, h); self.shelf_toast_y = Some((at, y)); y }
+            },
+            _ => 0.0,
+        };
+        let draw = self.shelf_toast_face.filter(|_| opacity > 0.0).map(|(tex,w,h)| Draw::Tex {
+            x:(out_w() as f32-w as f32)/2.0,
+            y,
+            w:w as f32,h:h as f32,tex,alpha:opacity,
+        });
+        (if menu {1.0}else{title}, draw)
     }
 
     fn refresh_selected_title(&mut self) {
@@ -8836,11 +10159,18 @@ impl Engine {
             self.cycle_default_core(platform);
             return;
         }
-        if matches!(key,2|22) && self.settings.shader_gba.includes_gba_color() {
+        if matches!(key,2|22) && self.settings.look_shader(Platform::Gba).includes_gba_color() {
             set_message("This shader already corrects color.".into());
             return;
         }
-        if !self.settings.change(key, right) { return; }
+        // A near-square panel has no bar below: Clock & Battery and Icons
+        // are TOP or OFF there, the choice under it kept for other panels.
+        let changed = match key {
+            32 if near_square_panel() => { self.settings.clock_hidden = !self.settings.clock_hidden; true }
+            33 if near_square_panel() => { self.settings.icons_hidden = !self.settings.icons_hidden; true }
+            _ => self.settings.change(key, right),
+        };
+        if !changed { return; }
         // Clock formatting can change independently of Android's next
         // status event. Force one re-render of the existing clock value.
         if key == 28 { self.last_system_status_rev = 0; }
@@ -8852,7 +10182,7 @@ impl Engine {
         if matches!(key,0|1|21|2|22|23|24) {
             let platform=self.current_cart_platform();
             let view=self.game_settings();
-            let colour=view.shader_for(platform).core_colour(view.colour_for(platform));
+            let colour=view.look_shader(platform).core_colour(view.colour_for(platform));
             if let Some(game) = self.game.as_mut() {
                 game.set_colour_correction(colour);
             }
@@ -8900,6 +10230,9 @@ impl Engine {
     /// Library's values: the slot. folder's place (nothing without one);
     /// COPYING n% while its first copy runs. (row, face, toggle)
     fn library_value_faces(&self) -> Vec<(usize, (slot_gfx::TexId, u32, u32), bool)> {
+        // Its place and first copy show on its own page's Location row, the
+        // copy in the task pill too (beta16.1): none on Library's row.
+        if !SHOW_FOLDER_ON_LIBRARY { return Vec::new(); }
         if SLOT_FOLDER_COPY.load(Ordering::Acquire) >= 0 {
             return vec![(LIBRARY_SLOT_ROW, self.slot_copy_face, false)];
         }
@@ -9060,6 +10393,10 @@ impl Engine {
                     crate::settings::WallpaperPick::File(_)) {
                     self.wallpaper_name_face.unwrap_or(self.setting_values[26])
                 } else if let Some(face) = (key == 3).then(|| self.palette_value()).flatten() {
+                    face
+                } else if let Some(face) = self.custom_overlay_face(key) {
+                    face
+                } else if let Some(face) = self.custom_shader_face(key) {
                     face
                 } else if let Some(face) = self.setting_value(key)
                     .and_then(|value| self.setting_values.get(value)) {
@@ -9308,6 +10645,9 @@ impl Engine {
     fn legend_y(&self) -> f32 {
         if self.screen_panel() {
             OUT_H as f32 - MOUTH_H + ((MOUTH_H - HINT_H as f32) / 2.0).round() + self.footer_dy()
+        } else if matches!(self.overlay, ShelfOverlay::Shelves { .. }) {
+            // Shelves' buttons sit a little lower (beta17.1), its messages too.
+            shelves_grid::LEGEND_Y
         } else { 427.0 }
     }
 
@@ -9323,8 +10663,8 @@ impl Engine {
             cart, face: shelf.face(shelf.index), rest, scale,
             seat: 1.0, alert: None, dim: 0.0, screen: 0.0, game: false, over: true,
             slot_faces: pick_slot_faces(self.slot_faces, self.home_slot_faces, Some(cart)),
-        }.draw_with_closer(out, [None, None], None,
-            pick_closer(self.slot_faces, self.home_closers, Some(cart)), false);
+        }.draw_with_cast_shadow(out, [None, None], None,
+            pick_closer(self.slot_faces, self.home_closers, Some(cart)), false, shelf.cast_shadow(shelf.index));
         shift_down(&mut out[start..], self.footer_dy());
     }
 
@@ -9630,13 +10970,31 @@ impl Engine {
     }
 
     fn draw_overlay(&self, out: &mut Vec<Draw>) {
-        if self.draw_shelves_overlay(out) { return; }
+        self.draw_overlay_with_row(out,None);
+    }
+
+    fn draw_overlay_with_row(&self, out: &mut Vec<Draw>,shelf_row:Option<std::ops::Range<usize>>) {
+        if self.draw_shelves_overlay(out,shelf_row) { return; }
         // Light and Original: the pages' text turns dark on their light grounds.
         let ink = self.menu_ink();
         if ink.is_some() { out.push(Draw::Ink(ink)); }
         let start = out.len();
         self.pill_band.set(None);
         self.draw_overlay_page(out);
+        // All ordinary full-screen menu legends share this line, including
+        // Cart Studio and RomM. Fade only the hint sprites, not menu rows
+        // or the footer background. No input state is changed.
+        let hints_alpha=self.menu_feedback_alpha();
+        if hints_alpha<1.0 {
+            let legend=self.legend_y();
+            for draw in &mut out[start..] {
+                if let Draw::Tex {y,h,alpha,..}=draw {
+                    if (*y-legend).abs()<0.5 && (*h-HINT_H as f32).abs()<0.5 {
+                        *alpha*=hints_alpha;
+                    }
+                }
+            }
+        }
         if ink.is_some() {
             self.theme_hints(start, out);
             out.push(Draw::Ink(None));
@@ -9748,11 +11106,12 @@ impl Engine {
                 });
             }
             ShelfOverlay::ScreenSettings { row } => {
-                self.draw_original_style_menu(117, &SYSTEM_TITLES, row, out);
+                let rows:Vec<usize>=self.shelf_systems().into_iter().map(Self::screen_title).collect();
+                self.draw_original_style_menu(117,&rows,row.min(rows.len().saturating_sub(1)),out);
             }
             ShelfOverlay::ScreenSystemSettings {platform,row} => {
-                let rows=Self::system_page_rows(platform);
-                let keys=Self::system_page_keys(platform);
+                let rows=self.page_rows(platform);
+                let keys=self.page_keys(platform);
                 self.draw_settings_menu(Self::screen_title(platform),&rows,row,&keys,out);
             }
             ShelfOverlay::GameplaySettings { row } => {
@@ -9866,7 +11225,8 @@ impl Engine {
             ShelfOverlay::Romm => self.draw_romm(out),
             ShelfOverlay::ControlsSettings { .. } | ShelfOverlay::ControlsPort { .. }
             | ShelfOverlay::LayoutPorts { .. } | ShelfOverlay::LayoutPort { .. }
-            | ShelfOverlay::Hotkeys { .. } | ShelfOverlay::Cheats { .. } =>
+            | ShelfOverlay::Hotkeys { .. } | ShelfOverlay::Cheats { .. }
+            | ShelfOverlay::Organizer { .. } =>
                 self.draw_controls(out),
             ShelfOverlay::Core => {
                 self.draw_original_core_picker(out);
@@ -9894,11 +11254,9 @@ impl Engine {
         let zoom = layout.zoom(board);
         // Interface > Cart Shadow: the model keeps its shadow while it is
         // opened, half as strong once it is, and the lid casts its own.
-        let strength = self.settings.cart_shadow_strength();
-        let drop = shelf.selected_drop_shadow();
+        let drop = shelf.cast_shadow(shelf.index);
         if let Some(drop) = drop {
-            out.push(drop.draw(board.x, board.y, board.w, board.h, slot_ui::DROP_DY,
-                strength * (1.0 - 0.5 * lift)));
+            out.push(drop.draw(board.x, board.y, board.w, board.h, 1.0 - 0.5 * lift));
         }
 
         if let Some(tex) = self.board_texture {
@@ -9985,23 +11343,28 @@ impl Engine {
         // The original lid slides up first (160ms), lifts and tilts (260ms)
         // and returns smoothly from any partial openness on B/A (320ms).
         let (lid, turn) = lid_toward(cart, slot_ui::lid_rest_body(shape), progress);
-        let k = lid.w / slot_ui::lid_at(1.0).0.w;
-        let (w, h) = (168.0 * k, 18.0 * k);
-        match drop {
-            // With Cart Shadow on, the lid casts the cart's own shadow, falling
-            // further as it lifts, in place of the soft ellipse.
-            // It turns half as far as the lid does, and is lighter than the
-            // cart's own on the shelf.
-            Some(drop) => out.push(drop.draw_turned(lid.x, lid.y, lid.w, lid.h,
-                slot_ui::DROP_DY + LID_DROP * lift, strength * LID_SHADOW * lift, turn * 0.5)),
-            None => out.push(Draw::Tex {
-                x: lid.x + (lid.w - w) / 2.0,
-                y: lid.y + lid.h + 29.0 * k - h / 2.0,
-                w, h,
-                tex: self.chip_shadow,
-                alpha: 0.8 * lift,
-            }),
+        // For clear plastic, its contour knockout must stay registered to
+        // the actual lid. A half-angle rotation or extra displacement exposes
+        // the shadow through the front, creating a false edge.
+        if let Some(drop) = drop {
+            if drop.contour_locked() {
+                // A separate projection for the lifted clear front. Crossfade
+                // from the resting projection as the lid separates.
+                let strength = self.settings.cart_shadow_strength();
+                if let Some(lifted) = self.picker_clear_shadows.get(&shape).copied() {
+                    out.push(drop.draw_turned(lid.x,lid.y,lid.w,lid.h,
+                        LID_SHADOW * lift * (1.0-lift),turn));
+                    out.push(lifted.draw_turned(lid.x,lid.y,lid.w,lid.h,
+                        strength * 0.85 * lift * lift,turn));
+                } else {
+                    out.push(drop.draw_turned(lid.x,lid.y,lid.w,lid.h,LID_SHADOW*lift,turn));
+                }
+            } else {
+                out.push(drop.shifted(LID_DROP * lift).draw_turned(lid.x,lid.y,lid.w,lid.h,
+                    LID_SHADOW * lift, turn * 0.5));
+            }
         }
+        // OFF removes the lid's cast shadow, not the chip's own small shadow.
         let (mut behind,front)=self.clear_layers();
         // The board has left the cart: its lifted front shows only its own
         // plastic and label, not the board a clear shell shows on the shelf.
@@ -10024,10 +11387,16 @@ impl Engine {
         let legends = if self.shelf_ink().is_some() { self.core_legend_dark } else { self.core_legend_faces };
         let widths = legends.map(|(_, w)| w.saturating_sub(HINT_EDGE));
         let positions = crate::core_legend::positions(widths);
-        // A chip that can't move (a Neo Geo file's core, Splore): no Swap.
+        // A chip that can't move (a Neo Geo file's core, Splore).
         let fixed = self.picker.is_some_and(|picker| picker.fixed());
+        let hint_alpha = self.shelf_toast.as_ref().map_or(1.0, |(_, long, at)| {
+            slot_ui::shelf_feedback_mix(at.elapsed().as_millis() as u64,
+                if *long { 3500 } else { 2000 }).0
+        });
         for (at, ((tex, w), (x, scale))) in legends.into_iter().zip(positions).enumerate() {
-            if fixed && at == 1 { continue; }
+            // A chip that can't move keeps Swap in its place, greyed: the
+            // three keys never shift and it says the chip stays.
+            let dim = if fixed && at == 1 { 0.35 } else { 1.0 };
             let height = HINT_H as f32 * scale;
             out.push(Draw::Tex {
                 x: x.round(),
@@ -10035,7 +11404,7 @@ impl Engine {
                 w: w as f32 * scale,
                 h: height,
                 tex,
-                alpha: lift,
+                alpha: lift * hint_alpha * dim,
             });
         }
     }
@@ -10088,6 +11457,28 @@ impl Engine {
             }
         };
         p.set_title_face(Some(tex));
+    }
+
+    /// A Retroid's centre key pressed twice in a game: Save States, as the
+    /// slot. button's double press. Home has paused slot. on its way in
+    /// (Reset closed any menu), so this never waits on the game being
+    /// unpaused, and with no states yet the game goes on with the message:
+    /// no menu is left open for the next double press (RPC, 3.3.0-rc1).
+    fn retroid_home(&mut self) {
+        let Some(game) = self.game.as_ref() else { return };
+        if game.requires_relaunch() || self.exiting_screen || self.lid_covered { return; }
+        self.mode_down_at = None;
+        self.mode_last_tap = None;
+        self.mode_double_press = false;
+        self.menu_reveal_at = None;
+        self.states_from_menu = false;
+        self.buttons = 0;
+        self.game_accum = 0.0;
+        AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.reset_time_controls();
+        clear_rumble();
+        self.overlay = ShelfOverlay::None;
+        self.open_polaroids();
     }
 
     fn open_polaroids(&mut self) {
@@ -10154,14 +11545,38 @@ impl Engine {
         let phase_native_started = Instant::now();
         LINK_ACTIVE.store(self.game.as_ref().is_some_and(|game| game.linked()), Ordering::Release);
         self.tick_menu_repeat();
+        self.tick_collection_picker();
+        self.leaving.retain(|(_, _, at, ..)| at.elapsed().as_secs_f32() < 0.3);
+        self.tick_label_fetch();
+        self.tick_label_scene();
+        self.tick_cart_share();
+        if LOOKS_ARRIVED.swap(false, Ordering::AcqRel) { self.refresh_custom_overlays(); }
+        self.watch_custom_shader();
+        self.tick_share_link();
+        // Shelves' edit mode on or off: hidden systems' carts come or go.
+        let want = self.shelves_grid.edit.is_some();
+        if SHOW_HIDDEN_SYSTEMS.swap(want, Ordering::AcqRel) != want && !self.organization.hidden_systems.is_empty() {
+            RESHELVE.store(true, Ordering::Release);
+        }
+        self.tick_long_presses();
+        self.tick_collection_edit();
         // A game on screen, no menu or polaroid over it: Android keeps the
         // screen on (MainActivity.keepScreenOn).
         let unpaused = self.game.is_some() && matches!(self.overlay, ShelfOverlay::None)
             && self.polaroids.is_none() && !self.exiting_screen && !self.lid_covered;
         GAME_UNPAUSED.store(unpaused, Ordering::Release);
+        if self.game.is_some() || self.inserted ||
+            (!matches!(self.overlay, ShelfOverlay::None | ShelfOverlay::Core) && !self.footer_feedback_menu()) {
+            SHELF_TOAST_ALLOWED.store(false, Ordering::Release);
+            self.shelf_toast = None;
+        }
+        RA_SURFACE_VISIBLE.store(unpaused || (self.game.is_none() && !self.inserted
+            && !self.exiting_screen && !self.lid_covered && self.progress == 0.0
+            && matches!(self.overlay, ShelfOverlay::None | ShelfOverlay::Shelves { .. })), Ordering::Release);
         let home_link = self.game.as_ref().is_some_and(|game|
             game.linked() && game.home_netplay());
         HOME_NETPLAY_ACTIVE.store(home_link, Ordering::Release);
+        VOLUME_PERCENT.store(i32::from(self.settings.volume.min(100)), Ordering::Release);
         let home_pcm = unpaused && home_link;
         if self.home_pcm_active != home_pcm {
             self.home_pcm_resampler.reset();
@@ -10182,8 +11597,10 @@ impl Engine {
         let cart_transition = self.exiting_screen || self.eject_hold_remaining > 0.0
             || (self.game.is_none() && (self.inserted || self.progress > 0.0));
         let active_wallpaper_ready = self.shelf_wallpaper_ready.get(self.active).copied().unwrap_or(false);
-        if !self.poll_wallpaper() && !(cart_transition && active_wallpaper_ready) {
-            self.poll_shelf_wallpapers();
+        if !self.shelves_grid.animating() {
+            if !self.poll_wallpaper() && !(cart_transition && active_wallpaper_ready) {
+                self.poll_shelf_wallpapers();
+            }
         }
         crate::frame_watch::part(crate::frame_watch::PART_WALLPAPER, wallpaper_at.elapsed());
         let before_at = Instant::now();
@@ -10211,14 +11628,27 @@ impl Engine {
                 }).to_string();
                 *RA_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(snapshot);
             }
+            if let Some(snapshot) = service.take_indicators() {
+                // Drawn by slot. now (beta16), no longer by Android's views.
+                self.ra_popup.indicators.set(&snapshot);
+            }
             // Bound per-frame overhead and pending Android UI messages.
             for _ in 0..4 {
                 let Some(notice) = service.take_notice() else { break };
-                let payload = ra_notice_payload(
-                    &notice.title, &notice.detail,
-                    notice.kind == slot_achievements::NoticeKind::Earned,
-                    notice.badge.as_deref(),
-                );
+                let payload = if let slot_achievements::NoticeKind::Synced { id, deferred } = notice.kind {
+                    serde_json::json!({"ack": id, "deferred": deferred}).to_string()
+                } else {
+                    let mut value: serde_json::Value = serde_json::from_str(&ra_notice_payload(
+                        &notice.title, &notice.detail,
+                        notice.kind == slot_achievements::NoticeKind::Earned,
+                        notice.badge.as_deref(),
+                    )).unwrap_or_default();
+                    if let Some(id) = notice.award_id { value["awardId"] = serde_json::json!(id); }
+                    if notice.kind == slot_achievements::NoticeKind::Completed {
+                        value["completed"] = serde_json::json!(true);
+                    }
+                    value.to_string()
+                };
                 let mut queue = RA_NOTICES.lock().unwrap_or_else(|e| e.into_inner());
                 queue_ra_notice(&mut queue, payload);
             }
@@ -10292,8 +11722,17 @@ impl Engine {
                         self.frame_delay.delay_ns() as f64 / 1e6,
                         if RA_SWAP_LOOP.load(Ordering::Acquire) { "swap" } else { "vsync" }));
                 if show_fps {
+                    // Multiplayer: the input delay and, online, the round
+                    // trip join the stats bar (no message over the game).
+                    let link = self.game.as_ref().and_then(|g| g.link_net_status()).map(|(delay, rtt)| {
+                        let delay_ms = (1000.0 * delay as f64 / 60.0).round();
+                        match rtt {
+                            Some(rtt) => format!(" | PING {} ms | DELAY {delay} ({delay_ms} ms)", rtt.round()),
+                            None => format!(" | DELAY {delay} ({delay_ms} ms)"),
+                        }
+                    }).unwrap_or_default();
                     *PERF_STATUS.lock().unwrap_or_else(|e|e.into_inner()) =
-                        Some(format!("EMU {emu:.1}/{target:.1} | DISPLAY {render:.1} | CATCHUP {catchup:.0}%"));
+                        Some(format!("EMU {emu:.1}/{target:.1} | DISPLAY {render:.1} | CATCHUP {catchup:.0}%{link}"));
                 }
                 self.perf_last = now;
                 self.perf_rendered = 0;
@@ -10394,6 +11833,7 @@ impl Engine {
             use crate::frame_watch::{span, SPAN_MENU_CONTROLS, SPAN_MENU_LIBRARY, SPAN_MENU_LOOK, SPAN_MENU_ROMM, SPAN_MENU_STUDIO};
             let at = Instant::now();
             self.prepare_controls();
+            self.prepare_cart_share();
             span(SPAN_MENU_CONTROLS, at.elapsed());
             let at = Instant::now();
             self.prepare_menu_look();
@@ -10424,7 +11864,8 @@ impl Engine {
             ShelfOverlay::Settings { row } => (4u8, row, settings_rows().len()),
             ShelfOverlay::ControlsSettings { .. } | ShelfOverlay::ControlsPort { .. }
             | ShelfOverlay::LayoutPorts { .. } | ShelfOverlay::LayoutPort { .. }
-            | ShelfOverlay::Hotkeys { .. } | ShelfOverlay::Cheats { .. } =>
+            | ShelfOverlay::Hotkeys { .. } | ShelfOverlay::Cheats { .. }
+            | ShelfOverlay::Organizer { .. } =>
                 self.controls_cursor().unwrap_or((0, 0, 0)),
             ShelfOverlay::GeneralSettings { row } =>
                 (12u8, row, self.general_rows().len()),
@@ -10435,9 +11876,12 @@ impl Engine {
             ShelfOverlay::EmulationSettings { row } => (8u8, row, 3usize),
             ShelfOverlay::PauseEmulationSettings { row } =>
                 (9u8, row, self.pause_emulation_rows().len()),
-            ShelfOverlay::ScreenSettings { row } => (5u8, row, SYSTEM_ORDER.len()),
+            ShelfOverlay::ScreenSettings { row } => {
+                let count=self.shelf_systems().len();
+                (5u8,row.min(count.saturating_sub(1)),count)
+            },
             ShelfOverlay::ScreenSystemSettings { platform,row } =>
-                (16u8,row,Self::system_page_rows(platform).len()),
+                (16u8,row,self.page_rows(platform).len()),
             ShelfOverlay::GameplaySettings { row } => (6u8, row, GAMEPLAY_KEYS.len()),
             ShelfOverlay::CartStudio => (30u8, 0, 0),
             ShelfOverlay::CartLibrary => (31u8, 0, 0),
@@ -10596,6 +12040,11 @@ impl Engine {
                     self.pokedaisy_menu = false;
                     self.pokedaisy_hud.clear();
                     let settings_ms = look_at.elapsed().as_millis();
+                    self.refresh_custom_overlays();
+                    self.tell_missing_custom_overlay();
+                    // The player's shader looked at again for this game (its
+                    // file may have changed): rebuilt only if it did.
+                    if self.custom_shader_on.is_some() { self.custom_shader_on = Some(String::new()); }
                     self.apply_video_geometry();
                     crate::game::log_launch_timing(&format!(
                         "Screen on work: screen settings {settings_ms}ms, shader and look {}ms",
@@ -10672,6 +12121,7 @@ impl Engine {
             if matches!(self.overlay, ShelfOverlay::Multiplayer) || self.screen_panel() {
                 self.hud.draw(self.born.elapsed().as_millis() as u64, &mut commands);
             }
+            self.draw_ra_popup(&mut commands);
             self.gpu.fit(self.size);
             self.gpu.begin_frame();
             self.gpu.draw_list(&commands);
@@ -10892,7 +12342,8 @@ impl Engine {
                     else if ff_max { FF_MAX_FRAMES }
                     else if ff_clocked { usize::from(live.ff_speed) }
                     else if fast { usize::from(live.ff_speed) + 1 }
-                    else if ra_clock { 1 } else { 4 };
+                    else if ra_clock { crate::ra_sync::ra_clock_frame_limit(display_hz, session.fps) }
+                    else { 4 };
                 // A13.1: revert the experimental second-frame budget.
                 // Real-world A13 KONKR/AVD tests suffered repeated Link
                 // wait_peer stalls and severe AudioTrack starvation.
@@ -10916,15 +12367,42 @@ impl Engine {
                         // multiplayer retains bounded native-rate debt; mGBA
                         // Cable retains its existing recovery policy.
                         self.game_accum = if home_netplay_pacing && session.link_fault().is_none() {
-                            self.game_accum.min(period * 3.0)
+                            // A frame waited to fall back in step with the
+                            // other console: its time is given up.
+                            if session.take_link_balance_wait() {
+                                (self.game_accum - period).clamp(0.0, period * 3.0)
+                            } else { self.game_accum.min(period * 3.0) }
                         } else if mgba_cable_pacing && session.link_fault().is_none() {
-                            self.game_accum.min(period * 2.0)
+                            if session.take_link_balance_wait() {
+                                (self.game_accum - period).clamp(0.0, period * 2.0)
+                            } else { self.game_accum.min(period * 2.0) }
                         } else { 0.0 };
                         if let Some(fault) = session.link_fault() {
                             // Release the session borrow after its last frame, then recover.
                             peer_fault = Some(fault);
+                        } else if session.linked() && !fast {
+                            // The other console is late: rather than let the
+                            // sound run dry (a click), the last frame's sound
+                            // fades out, only when the queue is nearly empty.
+                            self.link_waits += 1;
+                            let mut audio = AUDIO.lock().unwrap_or_else(|e| e.into_inner());
+                            if audio.len() < self.link_audio_tail.len() {
+                                let mut fill = Vec::with_capacity(self.link_audio_tail.len());
+                                crate::audio_pcm::wait_fill(&self.link_audio_tail, self.link_waits, &mut fill);
+                                if !fill.is_empty() {
+                                    crate::audio_pcm::enqueue_pcm_bounded(&mut audio, &fill, 96_000);
+                                    drop(audio);
+                                    on_pcm_ready();
+                                }
+                            }
                         }
                         break;
+                    }
+                    if self.link_waits > 0 {
+                        crate::game::log_launch_timing(&format!(
+                            "Link wait: {} frames, sound faded over {}", self.link_waits,
+                            self.link_waits.min(crate::audio_pcm::WAIT_FILL_FRAMES)));
+                        self.link_waits = 0;
                     }
                     // This frame read every pending press: apply held releases.
                     self.unseen_presses = 0;
@@ -10967,6 +12445,10 @@ impl Engine {
                                 crate::ra_sync::fifo_limit_shorts(
                                     AUDIO_OUT_CAPACITY_FRAMES.load(Ordering::Acquire).max(0) as usize)
                             } else { 96_000 };
+                            if session.linked() {
+                                self.link_audio_tail.clear();
+                                self.link_audio_tail.extend_from_slice(pcm);
+                            }
                             let dropped = crate::audio_pcm::enqueue_pcm_bounded(
                                 &mut audio, pcm, limit);
                             if dropped > 0 {
@@ -10990,6 +12472,8 @@ impl Engine {
                 // home games carry their bounded debt to the next callback.
                 if ra_display_clocked || ff_max { self.game_accum = 0.0; }
             }
+            session.drive_core_runahead(if self.rewind_held || self.ff_held || self.ff_latched { 0 }
+                else { profile.run_ahead_frames });
             if stepped > 0 && !self.rewind_held && !self.ff_held && !self.ff_latched
                 && profile.run_ahead_frames > 0 && !preemptive {
                 // The normal frames and their audio are already consumed.
@@ -11084,9 +12568,9 @@ impl Engine {
                         seat: self.progress, alert: None, dim: 0.0,
                         screen: self.screen_power, game: true, over: false,
                         slot_faces: pick_slot_faces(self.slot_faces, self.home_slot_faces, Some(cart)),
-                    }.draw_with_closer(&mut commands, transition_back, transition_front,
+                    }.draw_with_cast_shadow(&mut commands, transition_back, transition_front,
                     pick_closer(self.slot_faces, self.home_closers, Some(cart)),
-                    !self.inserted && self.progress > 0.0);
+                    !self.inserted && self.progress > 0.0, shelf.cast_shadow(shelf.index));
                 } else {
                     commands.push(Draw::Game);
                 }
@@ -11101,7 +12585,9 @@ impl Engine {
             }
             commands.extend_from_slice(&footer_draws);
             commands.append(&mut low_battery);
-            self.hud.draw(self.born.elapsed().as_millis() as u64, &mut commands);
+            self.hud.draw_in(self.born.elapsed().as_millis() as u64, self.gpu.hud_game_rect(), &mut commands);
+            self.ra_popup.indicators.draw(&mut self.gpu, &mut commands);
+            self.ra_popup.draw(&mut self.gpu, &mut commands);
             frame_phases.submit_build_us = build_started.elapsed().as_micros() as u64;
             let draw_started = Instant::now();
             self.gpu.draw_list(&commands);
@@ -11162,6 +12648,12 @@ impl Engine {
         // Shelf mode is not emulation: do not merge idle UI into game phases.
         FRAME_PHASE_PROBE.with(|probe| *probe.borrow_mut() = None);
         let ms = self.born.elapsed().as_millis() as u64;
+        // A refusal is a 300ms effect, not a persistent render mode.
+        // Previously a single SELECT on a single-core cart left Some forever,
+        // disqualifying the carousel row from every later Shelves morph.
+        if self.refusal.is_some_and(|r|!r.active(ms)) {
+            self.refusal=None;
+        }
         let repeated_letter = if !self.inserted && matches!(self.overlay,ShelfOverlay::None) {
             self.shelves[self.active].tick(ms)
         } else {
@@ -11178,6 +12670,9 @@ impl Engine {
         self.relabel_one();
         self.prepare_visible();
         self.prepare_shelves_grid();
+        let carousel_visible = !self.inserted && self.progress == 0.0
+            && matches!(self.overlay, ShelfOverlay::None) && !self.shelves_grid.animating();
+        self.shelves[self.active].begin_visible_arrivals(carousel_visible);
         crate::frame_watch::part(crate::frame_watch::PART_UPLOAD, upload_at.elapsed());
         self.start_waiting_picker();
         // Only warm a settled carousel selection. Actual ROM I/O takes place
@@ -11212,6 +12707,9 @@ impl Engine {
         let ejecting_stem = self.ejecting_stem().map(str::to_owned);
         let mut trigger_draws = Vec::new();
         self.draw_triggers(&mut trigger_draws);
+        self.draw_leaving(&mut trigger_draws);
+        self.draw_label_scene(&mut trigger_draws);
+        self.draw_cart_share(&mut trigger_draws);
         // The shelf's own wallpaper, else General's, read before the shelf
         // is borrowed for drawing.
         let wallpaper_none = self.wallpaper_none();
@@ -11219,18 +12717,52 @@ impl Engine {
         // A long press lifts the selected cart; it hides while it flies to or
         // from Cart Studio (Siham 2026-11-17). Read before the shelf's borrow.
         let press_lift = self.press_lift();
-        let flight_hides = self.studio_flight_hides_cart();
+        // The cart flying home from the collection picker is drawn by it.
+        let flight_hides = self.studio_flight_hides_cart() || self.picker_returning_cart() || self.share_hides_cart();
+        // A cart offered: the carousel steps back under it.
+        let (share_recede, share_dim) = self.share_row();
+        // Keep the existing short/long button actions while introducing the
+        // original's physical 150ms hold feedback. No extra texture work.
+        let edit_motion = self.organizer_hold.as_ref().filter(|(code, _, _)| *code != 99).and_then(|(_,since,uri)| {
+            let elapsed = since.elapsed().as_millis() as u64;
+            (elapsed >= crate::collection_editing::JIGGLE_DELAY_MS
+                && self.overlay == ShelfOverlay::None && self.progress == 0.0
+                && !self.inserted && !self.lid_covered && !self.shelves_grid.animating()
+                && self.selected_rom_uri().as_deref() == Some(uri.as_str()))
+                .then(|| (crate::collection_editing::hold_jiggle(elapsed).to_radians(),
+                    crate::collection_editing::neighbor_dim(elapsed)))
+        });
         // A title too long for a narrow screen scrolls (#119).
         let (title_shift, _) = self.title_scroll();
+        let edit_turns=self.collection_edit_turns();
+        let (edit_raised,edit_ghosts)=(self.collection_edit_raised(),self.collection_edit_ghosts());
+        let edit_fan=self.collection_edit_fan_count();
+        let hidden_badge = if self.collection_edit.is_some() { self.hidden_badge() } else { None };
+        let edit_dx=self.edit_move_offset();
+        let editing=self.collection_edit.is_some();
         let lifted = self.shelves[self.active].selected_rect().map(|(x, y, w, h)| self.lifted([x, y, w, h]));
         let mut studio_return = Vec::new();
         self.draw_studio_return(&mut studio_return);
         // The grey of carts whose card is out (beta39), read before the
         // shelf is borrowed.
         let (missing_ink, cart_ink) = (self.missing_ink(), self.cart_ink());
+        let (mut title_feedback_alpha, feedback_draw) = self.prepare_shelf_toast();
+        if self.collection_edit.is_some(){title_feedback_alpha=0.0;}
+        let menu_feedback=self.footer_feedback_menu();
         crate::frame_watch::span(crate::frame_watch::SPAN_STATE, state_at.elapsed());
         let shelf_at = Instant::now();
-        self.ensure_drop_shadows();
+        // L2 / R2 between the groups: the row left behind, drawn going.
+        if self.group_slide.is_some_and(|(_, at, _)| at.elapsed().as_secs_f32() >= GROUP_SLIDE_S) { self.group_slide = None; }
+        let mut slide_in: Option<(f32, f32)> = None;
+        let mut leaving_row: Vec<Draw> = Vec::new();
+        if let Some((from, at, side)) = self.group_slide {
+            let e = slot_ui::ease((at.elapsed().as_secs_f32() / GROUP_SLIDE_S).clamp(0.0, 1.0));
+            if let Some(old) = self.shelves.get(from) {
+                old.draw_row(None, 0.0, 0.0, 1.0, &mut leaving_row);
+                shift_draws(&mut leaving_row, -side * GROUP_SLIDE_PX * e, 1.0 - e);
+            }
+            slide_in = Some((side * GROUP_SLIDE_PX * (1.0 - e), e));
+        }
         let shelf = &mut self.shelves[self.active];
 
         // Original Slot: 450ms seating + 280ms hold. Start the original
@@ -11294,6 +12826,7 @@ impl Engine {
                 // Match upstream Refusal: only the shelf carts shake.
                 // The physical slot stays fixed; no input delay or layout changes.
                 let shake = self.refusal.map_or(0.0, |r| r.offset(ms));
+                commands.append(&mut leaving_row);
                 let row_from = commands.len();
                 let hidden = ejecting_stem.as_deref().or_else(|| {
                     (press_lift > 0.0 || flight_hides)
@@ -11303,7 +12836,11 @@ impl Engine {
                 // while it changes; one row only otherwise).
                 let grey = missing_mix;
                 if grey < 1.0 {
-                    shelf.draw_row(hidden, shake, 0.0, 1.0, &mut commands);
+                    if editing && hidden.is_none() {
+                        shelf.draw_row_edit(&edit_turns,&edit_raised,&edit_ghosts,hidden_badge,edit_fan,edit_dx,1.0,&mut commands);
+                    } else if let Some((turn,dim)) = edit_motion.filter(|_|hidden.is_none()) {
+                        shelf.draw_row_editing(turn,dim,1.0,&mut commands);
+                    } else { shelf.draw_row(hidden, shake, share_recede, share_dim, &mut commands); }
                     if let Some([x, y, w, h]) = lifted.filter(|_| press_lift > 0.0 && !flight_hides) {
                         // The lifted cart keeps its shadow, half gone by the top.
                         shelf.draw_selected_shadow([x, y, w, h], 1.0 - 0.5 * press_lift, 1.0, &mut commands);
@@ -11312,13 +12849,18 @@ impl Engine {
                 }
                 if grey > 0.0 {
                     commands.push(Draw::Ink(Some(missing_ink)));
-                    shelf.draw_row(hidden, shake, 0.0, grey, &mut commands);
+                    if editing && hidden.is_none() {
+                        shelf.draw_row_edit(&edit_turns,&edit_raised,&edit_ghosts,hidden_badge,edit_fan,edit_dx,grey,&mut commands);
+                    } else if let Some((turn,dim)) = edit_motion.filter(|_|hidden.is_none()) {
+                        shelf.draw_row_editing(turn,dim,grey,&mut commands);
+                    } else { shelf.draw_row(hidden, shake, share_recede, grey * share_dim, &mut commands); }
                     if let Some([x, y, w, h]) = lifted.filter(|_| press_lift > 0.0 && !flight_hides) {
                         shelf.draw_selected_shadow([x, y, w, h], 1.0 - 0.5 * press_lift, grey, &mut commands);
                         shelf.draw_selected_at(x, y, w, h, grey, &mut commands);
                     }
                     commands.push(Draw::Ink(None));
                 }
+                if let Some((dx, alpha)) = slide_in { shift_draws(&mut commands[row_from..], dx, alpha); }
                 lid_row = row_from..commands.len();
                 slot_ui::draw_empty_slot_closed(
                     pick_slot_faces(self.slot_faces, self.home_slot_faces, shelf.carts.get(shelf.index)),
@@ -11337,6 +12879,8 @@ impl Engine {
                                 FAVORITES_RACK=>self.favorites_platform_face,
                                 VIDEO_RACK=>self.video_platform_face,
                                 TEST_RACK=>self.test_platform_face,
+                                index if index >= COLLECTION_BASE => self.collection_faces.get(index - COLLECTION_BASE)
+                                    .and_then(|face| face.as_ref()).map(|(_, face, _)| *face).unwrap_or_default(),
                                 index=>self.platform_faces.get(index).copied()
                                     .unwrap_or(self.test_platform_face),
                             };
@@ -11358,18 +12902,23 @@ impl Engine {
                 let shelf_ink = self.shelf_ink();
                 if shelf_ink.is_some() { commands.push(Draw::Ink(shelf_ink)); }
                 if let Some((face,elapsed,is_platform))=name {
-                    let alpha=slot_name_alpha(elapsed);
+                    let alpha=slot_name_alpha(elapsed) * title_feedback_alpha;
                     if alpha>0.0 {
                         if is_platform {draw_platform_name(face,alpha,&mut commands);}
                         else {draw_slot_name(face,alpha,&mut commands);}
                     }
                 }
                 // HOLD TO DELETE takes the title's place while L2 + R2 are held.
-                if self.settings.show_titles && self.triggers.hold.is_none() && self.triggers.ejecting.is_none() {
-                    let alpha=name.map_or(1.0,|(_,elapsed,_)|slot_title_alpha(elapsed));
+                if self.settings.show_titles && self.triggers.hold.is_none() && self.triggers.ejecting.is_none()
+                    && self.share_in.is_none() && self.share_out.is_none() {
+                    let alpha=name.map_or(1.0,|(_,elapsed,_)|slot_title_alpha(elapsed)) * title_feedback_alpha;
                     slot_ui::draw_slot_title_scrolled(self.selected_title_face,alpha,title_shift,&mut commands);
                 }
                 if shelf_ink.is_some() { commands.push(Draw::Ink(None)); }
+                if self.picker.is_none() && !menu_feedback && self.collection_edit.is_none()
+                    && !matches!(self.overlay, ShelfOverlay::Shelves { .. }) {
+                    if let Some(draw) = feedback_draw { commands.push(draw); }
+                }
                 commands.append(&mut studio_return);
             }
         } else {
@@ -11391,9 +12940,9 @@ impl Engine {
                 over: true,
                 slot_faces: pick_slot_faces(self.slot_faces, self.home_slot_faces, Some(cart)),
             }
-            .draw_with_closer(&mut commands,selected_clear_back,selected_clear_front,
+            .draw_with_cast_shadow(&mut commands,selected_clear_back,selected_clear_front,
                 pick_closer(self.slot_faces, self.home_closers, Some(cart)),
-                !self.inserted && self.progress > 0.0);
+                !self.inserted && self.progress > 0.0, shelf.cast_shadow(shelf.index));
         }
         // The onboarding keycap belongs to Slot's own rendering lifecycle,
         // never the Android overlay. No hint is drawn behind an open menu.
@@ -11438,6 +12987,19 @@ impl Engine {
                     }
                 }
             } else if self.shelves.iter().all(|s| s.carts.is_empty()) {
+                if self.library_has_games &&
+                    (!self.organization.hidden_games.is_empty() || !self.organization.hidden_systems.is_empty()) {
+                    let (tex,w,h)=self.menu_textures[191];
+                    commands.push(Draw::Tex {
+                        x:(out_w() as f32 - w as f32 * 0.79)/2.0, y:74.0,
+                        w:w as f32 * 0.79, h:h as f32 * 0.79, tex, alpha:1.0,
+                    });
+                    commands.push(Draw::Tex {
+                        x:(out_w() as f32 - self.shelf_status_start.1 as f32)/2.0, y:110.0,
+                        w:self.shelf_status_start.1 as f32, h:HINT_H as f32,
+                        tex:self.shelf_status_start.0, alpha:1.0,
+                    });
+                } else {
                 let (tex, w) = self.first_run_hint;
                 // Shrunk just enough to fit a square screen (Siham 2026-11-09).
                 let k = ((out_w() as f32 - 24.0) / w.max(1) as f32).min(1.0);
@@ -11456,14 +13018,27 @@ impl Engine {
                     w: w as f32, h: HINT_H as f32,
                     tex, alpha: 0.76,
                 });
+                }
             }
         }
         crate::frame_watch::span(crate::frame_watch::SPAN_SHELF, shelf_at.elapsed());
         let overlay_at = Instant::now();
-        self.draw_overlay(&mut commands);
+        self.draw_overlay_with_row(&mut commands,(self.lid_t==0.0 && self.progress==0.0 && self.picker.is_none()
+            && press_lift==0.0 && !flight_hides && missing_mix==0.0
+            && self.refusal.is_none() && ejecting_stem.is_none()).then_some(lid_row.clone()));
+        if (self.picker.is_some() || self.footer_feedback_menu()
+            || matches!(self.overlay, ShelfOverlay::Shelves { .. })) && self.collection_edit.is_none() {
+            if let Some(draw) = feedback_draw { commands.push(draw); }
+        }
         crate::frame_watch::span(crate::frame_watch::SPAN_OVERLAY, overlay_at.elapsed());
         let chrome_at = Instant::now();
         self.draw_menu_task_pill(&mut commands);
+        self.draw_collection_edit(&mut commands);
+        // Over the edit mode's page, in place of its buttons.
+        if self.collection_edit.is_some() {
+            if let Some(draw) = feedback_draw { commands.push(draw); }
+        }
+        self.draw_collection_picker(&mut commands);
         if cover_with_hold {
             let mut hold = Vec::with_capacity(commands.len() + 8);
             self.push_hold_scene(&mut hold);
@@ -11482,13 +13057,16 @@ impl Engine {
         // until the first scan starts (Siham 2026-11-09).
         let first_run = self.shelf_status == 0 && self.shelves.iter().all(|s| s.carts.is_empty());
         // Not over the shelves page: its tiles take the screen (3.0.1-beta12).
-        let chrome = self.progress == 0.0 && matches!(self.overlay, ShelfOverlay::None) && !first_run;
+        let chrome = self.progress == 0.0 && matches!(self.overlay, ShelfOverlay::None)
+            && self.collection_picker.is_none() && self.collection_edit.is_none() && !first_run;
         let mut indicator_flags = 0;
         if chrome {
             indicator_flags |= 1; // show upper indicators
-            if self.settings.show_wifi { indicator_flags |= 2; }
-            if self.settings.show_bluetooth { indicator_flags |= 4; }
-            if self.settings.show_integrations { indicator_flags |= 8; }
+            // Icons OFF (#154): Android draws none of them.
+            let shown = !self.settings.icons_hidden;
+            if shown && self.settings.show_wifi { indicator_flags |= 2; }
+            if shown && self.settings.show_bluetooth { indicator_flags |= 4; }
+            if shown && self.settings.show_integrations { indicator_flags |= 8; }
             let light=self.settings.appearance==crate::settings::Appearance::Light;
             if light { indicator_flags |= 16; } // theme ink for Android Wi-Fi/task glyphs
             // Settings > Status Bar: where the icons and the clock go. On
@@ -11496,9 +13074,11 @@ impl Engine {
             let near_square = near_square_panel();
             let clock_top = self.settings.clock_on_top || near_square;
             let icons_bottom = self.settings.icons_on_bottom && !near_square;
-            let icons = self.settings.show_wifi || self.settings.show_bluetooth
-                || self.settings.show_integrations;
-            let grouped = icons && clock_top != icons_bottom;
+            let icons = !self.settings.icons_hidden && (self.settings.show_wifi
+                || self.settings.show_bluetooth || self.settings.show_integrations);
+            // Clock & Battery OFF (#154): the icons have their line alone.
+            let clock_shown = !self.settings.clock_hidden;
+            let grouped = icons && clock_shown && clock_top != icons_bottom;
             if icons_bottom { indicator_flags |= 32; }
             if grouped { indicator_flags |= 64; }
             if self.settings.apps_running_only { indicator_flags |= 128; }
@@ -11518,6 +13098,8 @@ impl Engine {
                     let ink_dark = dark_ink && self.settings.rotate_shelf_cover == 0;
                     self.push_lid_status(ink_dark, 1.0, &mut commands);
                 }
+                (0.0, 0.0)
+            } else if !clock_shown {
                 (0.0, 0.0)
             } else {
                 slot_ui::draw_status_clock(clock_top,
@@ -11540,11 +13122,13 @@ impl Engine {
         }
         SHELF_INDICATOR_FLAGS.store(indicator_flags, Ordering::Release);
         crate::frame_watch::span(crate::frame_watch::SPAN_CHROME, chrome_at.elapsed());
+        self.draw_ra_popup(&mut commands);
         let gpu_at = Instant::now();
         self.gpu.fit(self.size);
         self.gpu.begin_frame();
         self.gpu.draw_list(&commands);
         self.gpu.end_frame(self.size);
+        self.shelves_grid.presented();
         crate::frame_watch::part(crate::frame_watch::PART_GPU, gpu_at.elapsed());
         // Idle throttle is an output-only pacing hint; never change upstream
         // animation timings, input handling, or cartridge prefetch priorities.
@@ -11553,17 +13137,26 @@ impl Engine {
             && !self.awaiting_game && !self.external_pending
             && self.progress <= 0.0
             && matches!(self.overlay, ShelfOverlay::None)
+            && !self.shelves_grid.animating()
             && !status_has_bar(self.shelf_status) // scan and download progress stay animated
             && self.last_cart_navigation.elapsed() >= Duration::from_millis(3200)
             && self.menu_opened.elapsed() >= Duration::from_millis(1200)
             && !self.shelves[self.active].is_scrolling()
+            // A cart moving in place or leaving (beta19) plays smoothly.
+            && !self.shelves[self.active].playing() && self.leaving.is_empty()
+            && self.label_scene.is_none() && self.label_fetch.is_none()
+            // A cart shared, going or coming: its scenes play smoothly.
+            && self.share_in.is_none() && self.share_out.is_none() && self.two_finger_lift.is_none()
+            && self.group_slide.is_none()
             // The delete hold and the eject animate with no key held down
             // anew: dozing there made them stutter (Siham 2026-11-10).
             && self.triggers.hold.is_none() && self.triggers.ejecting.is_none()
+            && self.organizer_hold.is_none() && self.collection_picker.is_none() && self.collection_edit.is_none()
             // The RG Rotate's cover animation (clock and battery growing).
             && self.lid_t == if self.lid_covered { 1.0 } else { 0.0 }
             // A long title scrolling its passes (#119).
             && !self.title_scroll().1
+            && self.shelf_toast.is_none()
             && self.missing_mix == if ROMS_MISSING.load(Ordering::Acquire) { 1.0 } else { 0.0 }
             && self.cart_render.is_idle();
         CAROUSEL_QUIET.store(quiet, Ordering::Release);
@@ -11580,6 +13173,7 @@ fn ghost(draw: Draw) -> Option<Draw> {
             Some(Draw::Tex { x, y, w, h, tex, alpha: alpha * GHOST }),
         Draw::Turned { x, y, w, h, tex, alpha, turn } =>
             Some(Draw::Turned { x, y, w, h, tex, alpha: alpha * GHOST, turn }),
+        Draw::Quad { corners, tex, uv, alpha } => Some(Draw::Quad { corners, tex, uv, alpha: alpha * GHOST }),
         Draw::Game | Draw::Shot { .. } | Draw::Ink(_) | Draw::Span(_) => None,
     }
 }
@@ -12011,6 +13605,7 @@ fn shift_down(draws: &mut [Draw], dy: f32) {
     for draw in draws {
         match draw {
             Draw::Rect { y, .. } | Draw::Tex { y, .. } | Draw::Turned { y, .. } => *y += dy,
+            Draw::Quad { corners, .. } => for c in corners.iter_mut() { c[1] += dy },
             Draw::Game | Draw::Shot { .. } | Draw::Ink(_) | Draw::Span(_) => {}
         }
     }
@@ -12054,7 +13649,7 @@ const GBA_SLOT: usize = 6;
 /// thread (beta41): the slot bars in both themes, every console's bars in
 /// the three bar themes, the GB and GBC bezels, the carts' shadows. In
 /// upload order.
-enum StartJob { Band(&'static [u8]), Bezel(bool), Shadow(Option<GbShell>), HomeShadow(slot_ui::HomeMould) }
+enum StartJob { Band(&'static [u8]), ConsoleBand(&'static [u8],usize,bool), Bezel(bool), Shadow(Option<GbShell>), HomeShadow(slot_ui::HomeMould) }
 
 /// A StartJob's result, ready for the GPU.
 enum StartPicture { Texture(Vec<u8>, u32, u32), Face(slot_ui::CartFace) }
@@ -12070,7 +13665,7 @@ impl StartJob {
         for theme in 0..3 {
             for family in 0..slot_ui::bitmaps::CONSOLE_SLOTS {
                 let (back, front) = home_slot_png(family, theme);
-                jobs.extend([StartJob::Band(back), StartJob::Band(front)]);
+                jobs.extend([StartJob::ConsoleBand(back,family,false), StartJob::ConsoleBand(front,family,true)]);
             }
         }
         jobs.extend([StartJob::Bezel(false), StartJob::Bezel(true)]);
@@ -12082,9 +13677,18 @@ impl StartJob {
 
     fn make(&self) -> StartPicture {
         match *self {
-            StartJob::Band(png) => {
+            StartJob::Band(png) | StartJob::ConsoleBand(png,_,_) => {
                 let (rgba, w, h) = slot_ui::native_png(
                     png, slot_ui::bitmaps::SLOT_W, slot_ui::bitmaps::SLOT_H);
+                let rgba=match *self {
+                    StartJob::ConsoleBand(_,16,_) => slot_ui::refit_console_mouth(&rgba,w,h,16),
+                    _=>rgba,
+                };
+                let rgba=match *self {
+                    StartJob::ConsoleBand(_,family,true) if matches!(family,15|16) =>
+                        slot_ui::seal_slot_front(&rgba,w,h,family),
+                    _=>rgba,
+                };
                 let wide = (w as f32 * out_w() as f32 / slot_ui::bitmaps::SLOT_W as f32)
                     .round() as u32;
                 StartPicture::Texture(slot_ui::refit_band(&rgba, w, h, wide), wide, h)
@@ -12113,7 +13717,10 @@ impl StartJob {
             _ => String::new(),
         };
         let (png, what): (&[u8], &str) = match *self {
-            StartJob::Band(png) => (png, "band"),
+            StartJob::ConsoleBand(png,16,true) => (png, "band-pce-clearance-r1-seam-r1"),
+            StartJob::ConsoleBand(png,16,false) => (png, "band-pce-clearance-r1"),
+            StartJob::ConsoleBand(png,15,true) => (png, "band-neogeo-seam-r1"),
+            StartJob::Band(png) | StartJob::ConsoleBand(png,_,_) => (png, "band"),
             StartJob::Bezel(gbc) => (slot_ui::bitmaps::bezel_master(gbc), "bezel"),
             StartJob::Shadow(_) | StartJob::HomeShadow(_) => (&[], shadow.as_str()),
         };
@@ -12222,6 +13829,12 @@ mod carousel_delete;
 mod touch;
 mod pokedaisy_hud;
 mod shelves_grid;
+mod label_scene;
+mod cart_share;
+mod collection_picker;
+mod collection_session;
+mod organizer_ui;
+mod ra_popup;
 use carousel_delete::VIDEO_RACK;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use jni_exports::exercise_session_graphics_recovery;
@@ -12558,6 +14171,12 @@ mod settings_value_tests {
         }
         // slot.'s own: each its own name, AUTO for the two that follow the game.
         assert_eq!(SETTING_VALUE_NAMES[bezel_value(Bezel::NgpAuto)], "AUTO");
+        // list.txt names slot.'s overlays as the menus do.
+        for platform in Platform::ALL {
+            for &bezel in Bezel::list(platform) {
+                assert_eq!(bezel.list_name(), SETTING_VALUE_NAMES[bezel_value(bezel)], "{bezel:?}");
+            }
+        }
         assert_eq!(SETTING_VALUE_NAMES[bezel_value(Bezel::WsColor)], "WONDERSWAN COLOR");
         assert_eq!(SETTING_VALUE_NAMES[bezel_value(Bezel::PokemonMini)], "POKEMON MINI");
         assert_eq!(SETTING_VALUE_NAMES[ROTATE_VALUES], "INSERTED CART");
@@ -12575,8 +14194,8 @@ mod library_update_tests {
     }
 
     #[test]
-    fn new_roms_join_the_shelves_in_place_and_the_same_roms_rebuild() {
-        // The same ROMs with another title: everything is built again.
+    fn new_roms_and_new_titles_join_the_shelves_in_place() {
+        // The same ROMs with another title: taken in place too (beta19).
         let renamed = |names: &[&str], title: &str| {
             let mut list = entries(names);
             list[0].title = title.into();
@@ -12596,8 +14215,10 @@ mod library_update_tests {
         assert!(engine.update_library(3, Some(&entries(&["CC", "BB", "AA"]))),
                 "the very same carts sent again: nothing to rebuild");
         assert_eq!(engine.library_version, 3);
-        assert!(!engine.update_library(4, Some(&renamed(&["CC", "BB", "AA"], "Other"))),
-                "the same ROMs with another title build everything again");
+        assert!(engine.update_library(4, Some(&renamed(&["CC", "BB", "AA"], "Other"))),
+                "the same ROMs with another title are taken in place, no rebuild");
+        assert_eq!(engine.library_version, 4);
+        assert!(engine.shelves[gba].carts.iter().any(|c| c.title == "Other"));
     }
 }
 
@@ -12713,3 +14334,77 @@ mod audio_and_refresh_parity_tests {
         assert!(handheld_core_60hz_for_display(72.0, 0.0));
     }
 }
+
+/// The shelf's message says with its icon what just happened: a long one is
+/// a warning, a favourite a star, a hidden game an eye, and so on.
+fn shelf_feedback_glyph(words: &str, long: bool) -> slot_ui::FeedbackGlyph {
+    use slot_ui::FeedbackGlyph as G;
+    let lower = words.to_ascii_lowercase();
+    let has = |any: &[&str]| any.iter().any(|w| lower.contains(w));
+    // Something failed or is missing: a warning, whatever it is about.
+    if long || has(&["couldn't", "can't", "cannot", "failed", "isn't", "not available", "unavailable",
+        "needs ", "need ", " first", "lost", "no access", "disconnected", "incompatible", " must"])
+        || lower.starts_with("insert ") { G::Warning }
+    // What it is about, when one picture says it.
+    else if has(&["favorite"]) { G::Star }
+    else if has(&["hidden"]) || lower.starts_with("hide") { G::Hidden }
+    else if lower.starts_with("removed from") { G::Remove }
+    else if lower.starts_with("added to") { G::Add }
+    else if has(&["order saved"]) { G::Move }
+    else if has(&["achievement"]) { G::Trophy }
+    else if has(&["run-ahead"]) { G::Speed }
+    else if has(&["shader"]) { G::Palette }
+    else if has(&["sets the sun"]) { G::Sun }
+    else if has(&["save protected", "save kept"]) { G::Save }
+    else if has(&["multiplayer", "link", "play solo", "controller 2"]) { G::Link }
+    // Done.
+    else if has(&["shared", "saved", "reset to default", "updated", "removed", "deleted", "copied",
+        " ready", "shown", "kept"]) { G::Check }
+    // A hint or a plain fact.
+    else { G::Info }
+}
+
+#[cfg(test)]
+mod feedback_glyph_tests {
+    use super::shelf_feedback_glyph as glyph;
+    use slot_ui::FeedbackGlyph as G;
+
+    #[test]
+    fn each_message_shows_what_it_is() {
+        for (words, want) in [
+            ("Cart shared.", G::Check), ("Controls reset to default.", G::Check), ("Game shown", G::Check),
+            ("Cartridge saved.", G::Check), ("Label updated.", G::Check), ("Code copied. Send it to your friend.", G::Check),
+            ("Couldn't share this cart.", G::Warning), ("Insert the SD card", G::Warning),
+            ("Choose your ROM folder first.", G::Warning), ("Controller 2 disconnected.", G::Warning),
+            ("Multiplayer needs the Snes9x core.", G::Warning), ("Not available during Multiplayer.", G::Warning),
+            ("Reinsert the cartridge to link again.", G::Link), ("Press A, then reinsert to play solo.", G::Link), ("Controller 2 is off during Multiplayer.", G::Link),
+            ("Run-Ahead off to protect saves.", G::Speed), ("Save protected. Eject again to quit.", G::Save),
+            ("This shader already corrects color.", G::Palette), ("System order saved", G::Move),
+            ("Added to Favorites", G::Star), ("No states yet. SELECT + R1 saves one.", G::Info),
+            ("Cancelled.", G::Info), ("Already on your shelf.", G::Info), ("BIOS ready. Used from your next game.", G::Check),
+        ] {
+            assert_eq!(glyph(words, false), want, "{words}");
+        }
+        assert_eq!(glyph("Anything", true), G::Warning);
+    }
+}
+
+/// The original's hold times (slot-input gesture.rs): Y 485 ms, SELECT 600 ms.
+/// L2 / R2 between the systems and the collections on the carousel: as
+/// Shelves' groups, the new row slides in from the side as it appears.
+const GROUP_SLIDE_S: f32 = 0.3;
+const GROUP_SLIDE_PX: f32 = 80.0;
+
+/// Draws moved sideways by `dx` and faded to `alpha` (a row going or coming).
+fn shift_draws(draws: &mut [Draw], dx: f32, alpha: f32) {
+    for draw in draws {
+        match draw {
+            Draw::Rect { x, colour, .. } => { *x += dx; colour[3] *= alpha; }
+            Draw::Tex { x, alpha: a, .. } | Draw::Turned { x, alpha: a, .. } => { *x += dx; *a *= alpha; }
+            Draw::Quad { corners, alpha: a, .. } => { for c in corners.iter_mut() { c[0] += dx; } *a *= alpha; }
+            _ => {}
+        }
+    }
+}
+
+fn organizer_hold_ms(code: i32) -> u64 { if matches!(code, 99 | 100) { 485 } else { 600 } }

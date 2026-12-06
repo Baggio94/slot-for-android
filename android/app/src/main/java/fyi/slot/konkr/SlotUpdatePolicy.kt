@@ -1,5 +1,8 @@
 package fyi.slot.konkr
 
+import java.io.File
+import java.security.MessageDigest
+
 /** No Android dependencies: update decisions are independently regression tested. */
 internal object SlotUpdatePolicy {
     const val DAY_MS = 24L * 60 * 60 * 1000
@@ -74,8 +77,49 @@ internal object SlotUpdatePolicy {
         else -> 0
     }
 
+    /** The digest must still match when a downloaded APK is reused.
+     * Keep reads bounded even if the cached file changes while being read. */
+    fun matchesApk(file: File, expected: String, maxBytes: Long): Boolean = try {
+        if (!expected.matches(Regex("[0-9a-fA-F]{64}")) || !file.isFile ||
+            file.length() !in 1025L..maxBytes) false
+        else {
+            val digest = MessageDigest.getInstance("SHA-256")
+            var count = 0L
+            file.inputStream().use { input ->
+                val buffer = ByteArray(32 * 1024)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    count += n
+                    require(count <= maxBytes)
+                    digest.update(buffer, 0, n)
+                }
+            }
+            count > 1024 && digest.digest().joinToString("") {
+                "%02x".format(it.toInt() and 255)
+            }.equals(expected, ignoreCase = true)
+        }
+    } catch (_: Exception) { false }
+
     /** Public stable builds never fetch prerelease updates. */
     fun eligible(current: String, candidate: String, prerelease: Boolean): Boolean =
         ((!prerelease && parse(candidate)?.pre == null) || parse(current)?.pre != null) &&
             newer(candidate, current)
+}
+
+// Main-thread handoff: a temporary loss of focus does not consume a verified
+// result. Launch at most once per explicit request. Starting a game cancels
+// the automatic handoff, not the verified file.
+internal class PendingUpdateInstall<T : Any> {
+    private var pending: T? = null
+    val hasPending: Boolean get() = pending != null
+    fun offer(value: T) { pending = value }
+    fun take(resumed: Boolean, focused: Boolean, playing: Boolean): T? {
+        if (playing) {
+            pending = null
+            return null
+        }
+        if (!resumed || !focused) return null
+        return pending.also { pending = null }
+    }
 }

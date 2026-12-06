@@ -68,6 +68,9 @@ mod tilt_light;
 mod gambatte_state;
 mod recents;
 mod favorites;
+mod organizer;
+#[allow(dead_code)] // Pure picker state will also drive the native collection overlay.
+mod collection_editing;
 mod selection;
 mod later_write;
 mod emulation;
@@ -104,6 +107,8 @@ mod cheats;
 mod wallpaper;
 // Use Slot's original per-game Actual/Stretch geometry and video_mode.ini.
 mod video_mode;
+mod custom_overlay;
+mod custom_shader;
 mod pokedaisy_view;
 // Master System and Mega Drive games played 256 pixels wide: 8:7 on narrow screens.
 mod square_games;
@@ -135,6 +140,8 @@ mod link_internet;
 mod multiplayer;
 mod link_rom;
 mod link_compat;
+// Cart share: one cart, its save and label, to a handheld on the same Wi-Fi.
+mod cart_share_net;
 // Every mGBA Link attempt gets a fresh session namespace, preserving historical
 // Host/Join progress and never writing into the solo/RetroArch save root.
 mod linked_storage;
@@ -142,6 +149,9 @@ mod linked_storage;
 mod link_play;
 // Desync check and resync for an mGBA pair in Cable lockstep.
 mod link_sync;
+mod rollback;
+mod link_balance;
+mod link_lane;
 // The native Link menu consumes the same transitions as discovery and gameplay.
 mod app;
 mod link_screen;

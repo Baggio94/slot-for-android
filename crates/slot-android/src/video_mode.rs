@@ -279,8 +279,17 @@ pub fn home_console(platform: Platform) -> bool {
 /// Representative gameplay geometry for the system settings, before a core
 /// is loaded. At launch use the core's dimensions instead.
 fn default_frame(platform: Platform, square: bool) -> (u32, u32) {
+    // NES with Hide Side Bars: the cores hand over 240 columns, so the
+    // settings offer the sizes a game then has (issue #156: on the RG
+    // Rotate, Integer 3x of 240x224 is Original Ratio itself).
+    default_frame_for(platform, square, crate::settings::CoreExtras::current().hide_left_bar_nes)
+}
+
+fn default_frame_for(platform: Platform, square: bool, nes_bars_hidden: bool) -> (u32, u32) {
+    let nes_w = if nes_bars_hidden { 240 } else { 256 };
     match platform {
-        Platform::Nes if square => (256, 224),
+        Platform::Nes if square => (nes_w, 224),
+        Platform::Nes => (nes_w, 240),
         Platform::Md if square => (256, 224),
         _ => platform.picture(),
     }
@@ -292,14 +301,21 @@ fn default_frame(platform: Platform, square: bool) -> (u32, u32) {
 /// then every game played 320x224 at 2x (Siham 2026-11-25). Its width comes
 /// from the list of 256-wide games, its height from its region. The Super
 /// Nintendo's height too comes from its region, its width is always 256
-/// (hi-res games start at 256 and logical_frame halves 512).
+/// (hi-res games start at 256 and logical_frame halves 512). The PC
+/// Engine's height is the 224 lines slot. asks its cores for (scanlines 11
+/// to 234), not the 243 they announce before their first frame: Settings >
+/// Systems' Integer then is the game's (EmxPop on the RPC, 2026-12-06).
 pub fn launch_frame(platform: Platform, frame: (u32, u32), square: bool, pal: bool) -> (u32, u32) {
     match platform {
         Platform::Md => (if square { 256 } else { 320 }, if pal { 240 } else { 224 }),
         Platform::Snes => (256, if pal { 239 } else { 224 }),
+        Platform::Pce => (frame.0, PCE_LINES),
         _ => frame,
     }
 }
+
+/// The PC Engine's lines, as game.rs asks Beetle PCE (Fast) for them.
+pub const PCE_LINES: u32 = 224;
 
 /// Where a game's Screen Size comes from, for the launch's log line.
 pub fn video_mode_source(root: &Path, stem: &str, platform: Platform) -> &'static str {
@@ -758,6 +774,20 @@ pub fn american_name(stem: &str) -> bool {
 
 /// Whether a system's Bezel row means anything on this panel.
 pub fn bezel_offered(platform: Platform, panel: (u32, u32)) -> bool {
+    builtin_bezel_offered(platform, panel) || custom_offered(platform, panel)
+}
+
+/// The player's own overlays (3.2.3, Siham 2026-12-05): wherever a Screen
+/// Size leaves bars (not GBA on the KONKR, where Integer is the whole
+/// screen), when some of theirs fit this screen's shape.
+pub fn custom_offered(platform: Platform, panel: (u32, u32)) -> bool {
+    sizes_offered(platform, panel)
+        && crate::custom_overlay::panel() == Some(panel)
+        && crate::custom_overlay::has_any(platform)
+}
+
+/// Where slot.'s own overlays can show on this screen.
+pub fn builtin_bezel_offered(platform: Platform, panel: (u32, u32)) -> bool {
     let a = panel_aspect(panel);
     match platform {
         Platform::Gb | Platform::Gbc => {
@@ -1231,6 +1261,21 @@ mod tests {
     }
 
     #[test]
+    fn nes_settings_sizes_follow_hide_side_bars() {
+        // Issue #156: the RG Rotate's 720x720. Side bars shown: Integer
+        // (overscaled), Original Ratio and Stretch all differ. Hidden: the
+        // game's 240x224 at 3x is Original Ratio itself, as in a game.
+        let rotate = (720, 720);
+        let shown = home_mode_choices(Platform::Nes, 4.0 / 3.0,
+            default_frame_for(Platform::Nes, true, false), true, rotate);
+        assert!(!shown.integer_ratio && !shown.ratio_stretch);
+        let hidden = home_mode_choices(Platform::Nes, 4.0 / 3.0,
+            default_frame_for(Platform::Nes, true, true), true, rotate);
+        assert!(hidden.integer_ratio && !hidden.ratio_stretch);
+        assert_eq!(default_frame_for(Platform::Nes, false, false), Platform::Nes.picture());
+    }
+
+    #[test]
     fn nes_hides_its_overscan_only_on_narrow_screens() {
         use slot_gfx::Fit;
         for narrow in [(1240, 1080), (720, 720), (1280, 1024)] {
@@ -1507,6 +1552,23 @@ mod watomsk_preview {
                     std::fs::write(name, rgba).unwrap();
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_pc_engine_game_starts_at_what_settings_systems_shows() {
+    // Beetle PCE Fast announces 256x243 before its first frame; slot. asks
+    // for 224 lines. Integer shown by Settings > Systems is the game's.
+    for panel in [(1240, 1080), (960, 640), (1920, 1080), (720, 720), (1280, 960), (1600, 720)] {
+        let square = square_game(Platform::Pce, panel, false);
+        let shown = default_mode(Platform::Pce, panel).on(Platform::Pce, panel);
+        for core in [(256, 243), (512, 243), (256, 224)] {
+            let frame = launch_frame(Platform::Pce, core, square, false);
+            assert_eq!(frame.1, PCE_LINES);
+            assert_eq!(game_default_mode(Platform::Pce, panel, square, frame).at_launch(Platform::Pce, panel),
+                shown, "{panel:?} {core:?}");
         }
     }
 }

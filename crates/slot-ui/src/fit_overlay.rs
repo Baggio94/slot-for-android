@@ -71,6 +71,9 @@ pub fn fit_overlay(art: &OverlayArt, out: (u32, u32), pic: [f32; 4]) -> Vec<u8> 
         let y = pic[1] + pic[3] / 2.0 - (wy0 + art.window[3]) / 2.0 * ks;
         (from, to, s0, s1, ks, x, y, plain)
     });
+    // No plain strip given (Watomsk's frames): past the art, the frame's
+    // own colour, read just outside the window's column.
+    let frame = sample(art, (art.column[0] - 1.0).max(0.0), (wy0 + art.window[3]) / 2.0);
     let mut rgba = vec![0u8; (ow * oh * 4) as usize];
     for oy in 0..oh {
         let y = oy as f32 + 0.5;
@@ -84,6 +87,9 @@ pub fn fit_overlay(art: &OverlayArt, out: (u32, u32), pic: [f32; 4]) -> Vec<u8> 
                 let (u, v) = ((x - ax) / ks + s0, (y - ay) / ks);
                 if u >= s0 && u < s1 && v >= 0.0 && v < sh {
                     (u, v)
+                } else if plain[1] <= plain[0] {
+                    rgba[((oy * ow + ox) * 4) as usize..][..4].copy_from_slice(&frame);
+                    continue;
                 } else {
                     // Mirrored plain texture, continuous from the column.
                     let span = plain[1] - plain[0];

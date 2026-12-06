@@ -60,6 +60,10 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSurfaceCreated(
         RA_STATUS_KEY.store(u64::MAX, Ordering::Release);
     *RA_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = None;
         RA_NOTICES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        *RA_INDICATORS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        RA_SURFACE_VISIBLE.store(false, Ordering::Release);
+        SHELF_TOAST_ALLOWED.store(false, Ordering::Release);
+        *SHELF_TOAST_REQUEST.lock().unwrap_or_else(|e| e.into_inner()) = None;
         PLAYING.store(false, Ordering::Release);
         CAROUSEL_QUIET.store(false, Ordering::Release);
         *WARM_ROM_URI.lock().unwrap_or_else(|e|e.into_inner()) = None;
@@ -68,7 +72,7 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSurfaceCreated(
             let state = LIBRARY.lock().unwrap_or_else(|err| err.into_inner());
             (state.version, state.entries.clone())
         };
-        match Engine::new(version, snapshot.as_deref()) {
+        match Engine::new(version, snapshot.as_deref().map(|v| v.as_slice())) {
             Ok(engine) => {
                 *holder.borrow_mut() = Some(engine);
                 LIBRARY_UPDATE_SAFE.store(true, Ordering::Release);
@@ -225,8 +229,72 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeReloadVisualAssets
     INPUT.lock().unwrap_or_else(|e| e.into_inner()).push_back(Input::ReloadVisuals);
 }
 
+/// A library update being read on a worker (Engine::prepare_library).
+struct LibraryJob {
+    version: u64,
+    /// REFRESH_SHELF's value taken with it: 2, labels came in.
+    refresh: u8,
+    rx: std::sync::mpsc::Receiver<PreparedLibrary>,
+}
+
+static LIBRARY_JOB: Mutex<Option<LibraryJob>> = Mutex::new(None);
+
+/// The worker's library, once ready, taken by the shelves in place; if
+/// they cannot (or the worker failed), the whole library is built again.
+fn finish_library_job(holder: &std::cell::RefCell<Option<Engine>>) {
+    let mut job = LIBRARY_JOB.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(pending) = job.as_ref() else { return };
+    let prepared = match pending.rx.try_recv() {
+        Ok(prepared) => Some(prepared),
+        Err(std::sync::mpsc::TryRecvError::Empty) => return,
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+    };
+    let Some(LibraryJob { version, refresh, .. }) = job.take() else { return };
+    drop(job);
+    let Some(prepared) = prepared else { RELOAD_ALL.store(true, Ordering::Release); return };
+    crate::frame_watch::did(crate::frame_watch::WORK_LIBRARY);
+    let mut engine = holder.borrow_mut();
+    let Some(engine) = engine.as_mut() else { return };
+    if engine.game.is_some() { RELOAD_ALL.store(true, Ordering::Release); return; }
+    if engine.update_library_prepared(version, prepared) {
+        if refresh == 2 { engine.redraw_faces(); }
+    } else {
+        RELOAD_ALL.store(true, Ordering::Release);
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeDrawFrame(
+    env: JNIEnv<'_>,
+    activity: JObject<'_>,
+    vsync_frame_ns: jni::sys::jlong,
+) {
+    // A panic must not leave the frame across the JNI boundary (the whole
+    // app would stop at once, the game unsaved): the game in play is saved
+    // first, what happened is logged, then slot. stops.
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        draw_frame(env, activity, vsync_frame_ns)
+    }));
+    if let Err(panic) = run {
+        let what = panic.downcast_ref::<&str>().map(|s| s.to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown".into());
+        crate::log_warn(&format!("slot. stopped after an error in a frame: {what}"));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ENGINE.with(|holder| {
+                if let Ok(mut engine) = holder.try_borrow_mut() {
+                    if let Some(session) = engine.as_mut().and_then(|e| e.game.as_mut()) {
+                        let saved = session.save(false);
+                        crate::log_warn(&format!("game saved before stopping: {saved}"));
+                    }
+                }
+            });
+        }));
+        std::process::abort();
+    }
+}
+
+fn draw_frame(
     mut env: JNIEnv<'_>,
     activity: JObject<'_>,
     vsync_frame_ns: jni::sys::jlong,
@@ -242,16 +310,45 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeDrawFrame(
                 && !matches!(e.overlay, ShelfOverlay::Romm));
         LIBRARY_UPDATE_SAFE.store(safe, Ordering::Release);
         let current = holder.borrow().as_ref().map(|engine| engine.library_version);
+        // A library made ready on a worker: the shelf takes it now.
+        if safe { finish_library_job(holder); }
+        // While a worker reads, the next change waits for it.
+        let busy = LIBRARY_JOB.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        let ready = safe && !busy && current.is_some();
         // The slot. folder brought settings, favourites or labels in: the
         // shelf is built again from them (SlotFolder.kt, 2.5).
-        let reload = safe && current.is_some() && RELOAD_ALL.swap(false, Ordering::AcqRel);
-        let updated = {
+        let reload = ready && RELOAD_ALL.swap(false, Ordering::AcqRel);
+        // The edit mode on or off: the same library, its hidden games kept or not.
+        let reshelve = ready && RESHELVE.swap(false, Ordering::AcqRel);
+        // The slot. folder brought only labels, favourites, recents or
+        // collections: the shelves take them in place (no flash, beta19).
+        let refresh = if ready { REFRESH_SHELF.swap(0, Ordering::AcqRel) } else { 0 };
+        let updated = if !ready { None } else {
             let state = LIBRARY.lock().unwrap_or_else(|err| err.into_inner());
-            if safe && current.is_some_and(|version| version != state.version || reload) {
+            if safe && current.is_some_and(|version| version != state.version || reload || reshelve || refresh != 0) {
                 Some((state.version, state.entries.clone()))
             } else {
                 None
             }
+        };
+        // The shelves on hand take the update in place: what it reads from
+        // the disk is read on a worker, the shelf takes it a frame later
+        // (beta21.2: 50 to 80 ms frames at each Shared/Local switch or each
+        // collection's Games page left, on the KPA).
+        let updated = match updated {
+            Some((version, snapshot)) if !reload && holder.borrow().as_ref().is_some_and(|engine|
+                engine.game.is_none() && engine.shelves.len() > VIDEO_RACK
+                    && (engine.has_library || engine.shelves.iter().any(|s| !s.carts.is_empty()))) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                match std::thread::Builder::new().name("slot-library".into())
+                    .spawn(move || { let _ = tx.send(Engine::prepare_library(snapshot.as_deref().map(|v| v.as_slice()))); }) {
+                    Ok(_) => *LIBRARY_JOB.lock().unwrap_or_else(|e| e.into_inner()) = Some(LibraryJob { version, refresh, rx }),
+                    // No worker: the whole library built again next frame.
+                    Err(_) => RELOAD_ALL.store(true, Ordering::Release),
+                }
+                None
+            }
+            other => other,
         };
         if let Some((version, snapshot)) = updated {
             crate::frame_watch::did(crate::frame_watch::WORK_LIBRARY);
@@ -275,27 +372,37 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeDrawFrame(
                     ).collect::<Vec<_>>(),
                 ));
             // Other ROMs: the shelves take them in place, their faces kept.
-            let library_page = holder.borrow().as_ref().and_then(|engine| {
-                matches!(engine.overlay, ShelfOverlay::Library { .. } | ShelfOverlay::SavesStates { .. }
-                    | ShelfOverlay::Menu { .. })
-                    .then_some((engine.overlay, engine.external_pending))
-            });
             let in_place = !reload && holder.borrow_mut().as_mut()
                 // An empty list on the cold start's placeholder: nothing to
                 // show, so nothing to rebuild (5 s: 2.4.1-beta16 log).
                 .is_some_and(|engine| (engine.has_library || engine.shelves.iter().any(|s| !s.carts.is_empty())
-                        || snapshot.as_deref().is_some_and(|games| games.is_empty()))
-                    && engine.update_library(version, snapshot.as_deref()));
+                        || snapshot.as_deref().map(|v| v.as_slice()).is_some_and(|games| games.is_empty()))
+                    && engine.update_library(version, snapshot.as_deref().map(|v| v.as_slice())));
+            // Labels came in: each face on hand drawn again over the old one.
+            if in_place && refresh == 2 {
+                if let Some(engine) = holder.borrow_mut().as_mut() { engine.redraw_faces(); }
+            }
             if !in_place {
+                // The page open stays open across a rebuild, Library's own
+                // pages (slot. Folder…) included, with its message and the RA
+                // card (beta17: the slot. folder's copy ends on its page).
+                let library_page = holder.borrow_mut().as_mut().and_then(|engine| {
+                    matches!(engine.overlay, ShelfOverlay::Library { .. } | ShelfOverlay::SavesStates { .. }
+                        | ShelfOverlay::Menu { .. } | ShelfOverlay::Organizer { .. })
+                        .then(|| super::KeptPage::take(engine))
+                });
+                let kept_card = holder.borrow_mut().as_mut()
+                    .map(|engine| (engine.ra_popup.carried(), engine.shelf_toast.take()));
                 // Destruct old GL resources on the GL thread before recreating them.
                 let size = holder.borrow().as_ref().map(|engine| engine.size).unwrap_or_else(panel_size);
                 *holder.borrow_mut() = None;
-                match Engine::new(version, snapshot.as_deref()) {
+                match Engine::new(version, snapshot.as_deref().map(|v| v.as_slice())) {
                     Ok(mut engine) => {
                         engine.size = size;
-                        if let Some((overlay, pending)) = library_page {
-                            engine.overlay = overlay;
-                            engine.external_pending = pending;
+                        if let Some(page) = library_page { page.restore(&mut engine); }
+                        if let Some((popups, toast)) = kept_card {
+                            engine.ra_popup = popups;
+                            engine.shelf_toast = toast;
                         }
                         if let Some((active, uris)) = selected_uris {
                             let active = restore_shelf_focus(&mut engine.shelves, active, &uris);
@@ -323,7 +430,15 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeDrawFrame(
                 inserting: engine.inserted && engine.game.is_none(),
                 ejecting: engine.exiting_screen || (!engine.inserted && engine.progress > 0.0),
             };
-            crate::frame_watch::frame(frame_at.elapsed(), moment);
+            let took = frame_at.elapsed();
+            // Which page a slow menu frame showed: named only then, never
+            // each frame (beta21.2).
+            if moment.menu && took > std::time::Duration::from_millis(17) {
+                let name = format!("{:?}", engine.overlay);
+                let end = name.find(|c: char| c == ' ' || c == '{' || c == '(').unwrap_or(name.len());
+                crate::frame_watch::page(name[..end].to_owned());
+            }
+            crate::frame_watch::frame(took, moment);
             let now = uptime_ms();
             let since = FIRST_FRAME_SINCE.swap(0, Ordering::AcqRel);
             if since != 0 {
@@ -365,6 +480,18 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeKey(
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .push_back(Input::Key(key, pressed != 0));
+}
+
+/// A Retroid's centre key pressed twice (Android's Home) during a game.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeRetroidHome(
+    _env: *mut c_void,
+    _activity: *mut c_void,
+) {
+    INPUT
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .push_back(Input::RetroidHome);
 }
 
 /// Kotlin reports a compact, predefined library status. The renderer alone
@@ -716,6 +843,20 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativePollRaNotice(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativePollRaIndicators(
+    env: JNIEnv<'_>, _this: JObject<'_>,
+) -> jstring {
+    let state = RA_INDICATORS.lock().unwrap_or_else(|e| e.into_inner()).take();
+    state.and_then(|s| env.new_string(s).ok())
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeRaSurfaceVisible(
+    _env: *mut c_void, _this: *mut c_void,
+) -> jboolean { RA_SURFACE_VISIBLE.load(Ordering::Acquire) as jboolean }
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeRaStatus(
     env: JNIEnv<'_>, _this: JObject<'_>,
 ) -> jstring {
@@ -1002,6 +1143,12 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeGameUnpaused(
     _env: *mut c_void, _this: *mut c_void,
 ) -> jboolean { GAME_UNPAUSED.load(Ordering::Acquire) as jboolean }
 
+/// slot.'s own volume (#157), 0..=100 %.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeVolumePercent(
+    _env: *mut c_void, _this: *mut c_void,
+) -> jint { VOLUME_PERCENT.load(Ordering::Acquire) }
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeAudioSpeedPermille(
     _env: *mut c_void, _this: *mut c_void,
@@ -1104,6 +1251,67 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeReadAudioInto(
         return -1;
     }
     count as jint
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeOrganizerTarget(
+    env: JNIEnv<'_>, _this: JObject<'_>,
+) -> jstring {
+    let target = ORGANIZER_TARGET.lock().unwrap_or_else(|e| e.into_inner()).take();
+    target.and_then(|value| env.new_string(value).ok()).map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeOrganizerRequest(
+    mut env: JNIEnv<'_>, _this: JObject<'_>, raw: JString<'_>,
+) -> jstring {
+    let result = (|| {
+        let raw = env.get_string(&raw).ok()?.to_string_lossy().into_owned();
+        let root = Engine::recents_root()?;
+        Some(crate::organizer::request(&root, &raw)
+            .unwrap_or_else(|error| serde_json::json!({"error":error.to_string()})).to_string())
+    })().unwrap_or_else(|| serde_json::json!({"error":"Organizer unavailable"}).to_string());
+    env.new_string(result).map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeTryShelfToast(
+    mut env: JNIEnv<'_>, _this: JObject<'_>, text: JString<'_>, long: jboolean,
+) -> jboolean {
+    if !SHELF_TOAST_ALLOWED.load(Ordering::Acquire) { return 0; }
+    let Ok(value) = env.get_string(&text) else { return 0; };
+    let words: String = value.to_string_lossy().chars()
+        .map(|c| if c.is_control() { ' ' } else { c }).take(180).collect();
+    if words.trim().is_empty() { return 0; }
+    let Ok(mut request) = SHELF_TOAST_REQUEST.try_lock() else { return 0; };
+    *request = Some((words, long != 0, Instant::now()));
+    1
+}
+
+/// A message asked while an Android window was closing (beta16.1): slot.
+/// shows it in its own place once its page is back (within 8 s), as a
+/// collection's confirmation, never as Android's toast at the bottom.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeQueueShelfToast(
+    mut env: JNIEnv<'_>, _this: JObject<'_>, text: JString<'_>, long: jboolean,
+) {
+    let Ok(value) = env.get_string(&text) else { return };
+    let words: String = value.to_string_lossy().chars().map(|c| if c.is_control() { ' ' } else { c }).take(180).collect();
+    if words.trim().is_empty() { return; }
+    *SHELF_TOAST_REQUEST.lock().unwrap_or_else(|e| e.into_inner()) = Some((words, long != 0, Instant::now()));
+}
+
+// Collection confirmation can arrive before the first carousel frame
+// after an external dialog. Queue it explicitly instead of falling back
+// to an Android toast at the physical screen bottom.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeQueueCollectionToast(
+    mut env: JNIEnv<'_>, _this: JObject<'_>, text: JString<'_>,
+) {
+    let Ok(value)=env.get_string(&text) else{return;};
+    let words:String=value.to_string_lossy().chars().map(|c|if c.is_control(){' '}else{c}).take(180).collect();
+    if words.trim().is_empty(){return;}
+    *SHELF_TOAST_REQUEST.lock().unwrap_or_else(|e|e.into_inner())=Some((words,false,Instant::now()));
 }
 
 #[unsafe(no_mangle)]
@@ -1327,6 +1535,46 @@ pub extern "system" fn Java_fyi_slot_konkr_GameKeys_nativeGameKey(
     env.new_string(name).map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
+/// A RetroAchievements popup to draw (beta16): Android's notice as JSON.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeRaPopup(
+    mut env: JNIEnv<'_>, _this: JObject<'_>, raw: JString<'_>,
+) {
+    let Ok(raw) = env.get_string(&raw).map(|s| s.to_string_lossy().into_owned()) else { return };
+    if raw.len() > 8 * 1024 { return; }
+    if let Ok(notice) = serde_json::from_str::<super::ra_popup::Notice>(&raw) {
+        super::ra_popup::RA_POPUP_IN.lock().unwrap_or_else(|e| e.into_inner())
+            .push_back(super::ra_popup::PopupMsg::Show(notice));
+    }
+}
+
+/// An unlock RetroAchievements has confirmed: its mark turns to synced.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeRaPopupAck(
+    _env: *mut c_void, _this: *mut c_void, id: i64,
+) {
+    super::ra_popup::RA_POPUP_IN.lock().unwrap_or_else(|e| e.into_inner())
+        .push_back(super::ra_popup::PopupMsg::Ack(id));
+}
+
+/// Menu > RetroAchievements' Progress and Challenges switches (beta16).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetRaIndicatorPrefs(
+    _env: *mut c_void, _this: *mut c_void, progress: u8, challenges: u8,
+) {
+    super::ra_popup::RA_SHOW_PROGRESS.store(progress != 0, Ordering::Release);
+    super::ra_popup::RA_SHOW_CHALLENGES.store(challenges != 0, Ordering::Release);
+}
+
+/// The game is gone: its start notice leaves, unlocks stay.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeRaPopupDismissLaunch(
+    _env: *mut c_void, _this: *mut c_void,
+) {
+    super::ra_popup::RA_POPUP_IN.lock().unwrap_or_else(|e| e.into_inner())
+        .push_back(super::ra_popup::PopupMsg::DismissLaunch);
+}
+
 /// Where the slot. folder is (Library's first row): 0 none, 1 internal
 /// storage, 2 SD card.
 #[unsafe(no_mangle)]
@@ -1342,6 +1590,15 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetSlotFolderCopy(
     _env: *mut c_void, _this: *mut c_void, percent: i32,
 ) {
     SLOT_FOLDER_COPY.store(percent.clamp(-1, 101), Ordering::Release);
+}
+
+/// The slot. folder's copy brought the player's overlays and shaders in
+/// (after a launch's copy, or Refresh Library's): the menus list them now.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeLooksArrived(
+    _env: *mut c_void, _this: *mut c_void,
+) {
+    LOOKS_ARRIVED.store(true, Ordering::Release);
 }
 
 /// Whether the handheld has a touchscreen (beta41).
@@ -1410,6 +1667,17 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeReloadAll(
     RELOAD_ALL.store(true, Ordering::Release);
 }
 
+/// Only labels (2) or favourites, recents and collections (1) changed on
+/// disk: the shelves take them in place, every face kept until drawn again.
+static REFRESH_SHELF: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeRefreshShelf(
+    _env: *mut c_void, _this: *mut c_void, labels: u8,
+) {
+    REFRESH_SHELF.fetch_max(if labels != 0 { 2 } else { 1 }, Ordering::AcqRel);
+}
+
 /// The bench's end (SlotBench): the shelf's frames since the last line.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeFrameWatchFlush(
@@ -1433,3 +1701,113 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeJournal(
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetStatusIconsWidth(
     _env: *mut c_void, _this: *mut c_void, width: jint,
 ) { STATUS_ICONS_W.store(width.clamp(0, 400) as u32, Ordering::Release); }
+
+/// Menu > RetroAchievements' page (beta15): the account and its notices,
+/// as JSON from Android ({"user","status","launch","progress","challenges"}).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetRaPage(
+    mut env: JNIEnv<'_>, _this: JObject<'_>, raw: JString<'_>,
+) {
+    let Ok(raw) = env.get_string(&raw).map(|s| s.to_string_lossy().into_owned()) else { return };
+    if let Ok(page) = serde_json::from_str::<super::organizer_ui::RaPage>(&raw) {
+        *super::organizer_ui::RA_PAGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(page);
+    }
+}
+
+/// Two fingers on the carousel (beta17): 1 held still, 2 swiped down, 3 up.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeTwoFingers(
+    _env: *mut c_void, _this: *mut c_void, gesture: i32,
+) {
+    TWO_FINGERS.store(gesture.clamp(0, 5) as u8, Ordering::Release);
+}
+
+/// Android brought RetroArch's manual states in (after the launch, beta17.1):
+/// they become Polaroids on a low-priority thread.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeAdoptManualStates(
+    _env: *mut c_void, _this: *mut c_void,
+) {
+    crate::game::adopt_manual_states_later();
+}
+
+// Cart share (runtime/cart_share.rs).
+
+fn push_input(input: Input) {
+    INPUT.lock().unwrap_or_else(|e| e.into_inner()).push_back(input);
+}
+
+fn jstring_of(env: &mut JNIEnv<'_>, text: &str) -> jstring {
+    env.new_string(text).map_or(std::ptr::null_mut(), |v| v.into_raw())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeShareNeedsMulticast(
+    _env: *mut c_void, _this: *mut c_void,
+) -> jboolean {
+    cart_share::SHARE_NEEDS_MULTICAST.load(Ordering::Acquire) as jboolean
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeShareNetworkReady(
+    mut env: JNIEnv<'_>, _this: JObject<'_>, ipv4: JString<'_>, name: JString<'_>,
+) {
+    let ip = env.get_string(&ipv4).map(|v| v.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = env.get_string(&name).map(|v| v.to_string_lossy().into_owned()).unwrap_or_default();
+    push_input(Input::ShareNetwork(ip, name));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeShareNetworkError(
+    mut env: JNIEnv<'_>, _this: JObject<'_>, reason: JString<'_>,
+) {
+    let reason = env.get_string(&reason).map(|v| v.to_string_lossy().into_owned()).unwrap_or_default();
+    push_input(Input::ShareNetworkError(reason));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeShareRomUri(
+    mut env: JNIEnv<'_>, _this: JObject<'_>,
+) -> jstring {
+    let uri = cart_share::SHARE_ROM_URI.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    jstring_of(&mut env, &uri)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeShareRomReady(
+    mut env: JNIEnv<'_>, _this: JObject<'_>, path: JString<'_>,
+) {
+    let path = env.get_string(&path).map(|v| v.to_string_lossy().into_owned()).unwrap_or_default();
+    push_input(Input::ShareRomReady(path));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeShareImportInfo(
+    mut env: JNIEnv<'_>, _this: JObject<'_>,
+) -> jstring {
+    let info = cart_share::SHARE_IMPORT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    jstring_of(&mut env, &info)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeShareImported(
+    mut env: JNIEnv<'_>, _this: JObject<'_>, uri: JString<'_>,
+) {
+    let uri = env.get_string(&uri).map(|v| v.to_string_lossy().into_owned()).unwrap_or_default();
+    push_input(Input::ShareImported(uri));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeShareChoiceText(
+    mut env: JNIEnv<'_>, _this: JObject<'_>,
+) -> jstring {
+    let text = cart_share::SHARE_CHOICE_TEXT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    jstring_of(&mut env, &text)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeShareSaveChoice(
+    _env: *mut c_void, _this: *mut c_void, choice: jint,
+) {
+    push_input(Input::ShareSaveChoice(choice));
+}

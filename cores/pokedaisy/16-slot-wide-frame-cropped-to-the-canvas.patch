@@ -1,0 +1,43 @@
+slot. for Android: crop a wide frame to the canvas in the direct 565 path.
+
+ORIGINAL picked from slot.'s menu while the game is held leaves the last
+wide frame (240x160) to draw into the 160x144 canvas. The direct path wrote
+each row whole from a negative x: 40 pixels before the frontend buffer,
+which broke the heap and crashed slot. when the game closed. The slow path
+already clipped; this one now crops the same way.
+
+--- a/libretro/pd_libretro.c
++++ b/libretro/pd_libretro.c
+@@ -507,20 +507,27 @@
+   if (wideReady) {
+     const int ws = 1; // wide_window's pixels: 1:1 (ZOOM's canvas is shown smaller by the frontend)
+     int wx = (CW - (int)wideW * ws) / 2, wy = (CH - (int)wideH * ws) / 2;
++    // slot.: a wide frame wider than the canvas (ORIGINAL picked while the frontend holds the game: no new frame
++    // yet) is cropped to the canvas, never written past its rows' ends or before the buffer.
++    const int x0 = wx < 0 ? (-wx + ws - 1) / ws : 0;
++    const int x1 = wx + (int)wideW * ws > CW ? (CW - wx) / ws : (int)wideW;
++    if (x1 <= x0)
++      return;
+     for (unsigned y = 0; y < wideH; y++) {
+       int cy = wy + (int)y * ws;
+       if (cy < 0 || cy + ws > CH)
+         continue;
+-      uint16_t *row = out565 + (size_t)cy * CW + wx;
+-      const uint32_t *src = wideFrame + (size_t)y * wideW;
++      uint16_t *row = out565 + (size_t)cy * CW + wx + x0 * ws;
++      const uint32_t *src = wideFrame + (size_t)y * wideW + x0;
++      const unsigned n = (unsigned)(x1 - x0);
+       if (ws == 1) {
+-        row_to565(row, src, wideW);
++        row_to565(row, src, n);
+       } else {
+-        for (unsigned x = 0; x < wideW; x++)
++        for (unsigned x = 0; x < n; x++)
+           for (int j = 0; j < ws; j++)
+             row[x * ws + j] = xbgr_to565(src[x]);
+         for (int k = 1; k < ws; k++)
+-          memcpy(row + (size_t)k * CW, row, (size_t)wideW * ws * sizeof *row);
++          memcpy(row + (size_t)k * CW, row, (size_t)n * ws * sizeof *row);
+       }
+     }
+     return;

@@ -8,9 +8,12 @@ use std::time::{Duration, Instant};
 
 use crate::cable::{self, Cable};
 use crate::link_kind::LinkKind;
+use crate::link_balance::{self, Balance};
+use crate::link_lane::{self, Lane};
 use crate::link_state;
 use crate::link_sync::{self, Sync};
 use crate::multiplayer::Role;
+use crate::rollback::Rollback;
 
 const MAX_RECEIVE_PER_FRAME: usize = 256;
 /// Internet links send a round-trip PING every this many frames.
@@ -34,6 +37,8 @@ fn valid_cable_packet_shape(packet: &[u8]) -> bool {
         Some(0) => cable::decode(packet).is_some(),
         Some(1 | 2) => (2..=MAX_STATE_CHUNK_PACKET).contains(&packet.len()),
         Some(3) => packet.len() == 1,
+        Some(&link_lane::KIND_LANE) => packet.len() == link_lane::LANE_PACKET_LEN,
+        Some(&link_balance::KIND_BALANCE) => packet.len() == link_balance::BALANCE_PACKET_LEN,
         _ => false,
     }
 }
@@ -56,6 +61,7 @@ pub fn set_internet_profile(internet: bool) {
 fn internet_profile() -> bool {
     INTERNET_PROFILE.load(std::sync::atomic::Ordering::Acquire)
 }
+
 // A delayed Mac AVD can miss 60 GL callbacks in ~1 second while TCP is still
 // healthy. Use wall-clock time, NOT callback count; never invent peer input.
 const CABLE_INPUT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -143,15 +149,79 @@ pub struct LinkPlay {
     // and in an mGBA Cable pair with two different BIOS each GBA carries
     // its own player's.
     bios_checked: bool,
-    // mGBA pair: desync check every two seconds, resync from Host's pair.
+    // mGBA pair and home consoles: desync check every two seconds, resync
+    // from Host's state.
     sync: Option<Sync>,
+    /// Host gave up checking: three resyncs in a row (a core whose state
+    /// holds bytes that differ while the game is the same). The other's
+    /// hashes are then let go.
+    sync_off: bool,
+    /// The frame of the last resync and how many came close together.
+    last_resync: Option<u64>,
+    close_resyncs: u32,
     initial_state_timeout: Duration,
     /// Internet: measure the round trip (PING/PONG) to set the input delay.
     internet: bool,
     next_ping_frame: u64,
+    /// Home consoles, when chosen: frames run ahead with a guessed input.
+    rollback: Option<Rollback>,
+    /// An mGBA pair: two consoles' states joined in one (SLK1).
+    pair: bool,
+    /// Home consoles: inputs also over UDP, repeated (link_lane.rs).
+    lane: Option<Lane>,
+    lane_inputs: Vec<(u64, u16)>,
+    /// Home consoles: the console ahead waits a frame (link_balance.rs).
+    balance: Option<Balance>,
+    /// A frame just waited by `balance`: the runtime drops its time.
+    balance_waited: bool,
 }
 
 impl LinkPlay {
+    /// Home consoles: rollback instead of waiting at every frame. Not for
+    /// an mGBA pair, whose two consoles' states are joined.
+    pub fn with_rollback(mut self, on: bool) -> Self {
+        if on && !self.pair {
+            if let Some(cable) = self.cable.as_mut() {
+                cable.use_rollback();
+                self.rollback = Some(Rollback::new(cable));
+                report("Link rollback: on, the other player's input is guessed and corrected");
+            }
+        }
+        self
+    }
+
+    pub fn rollback_on(&self) -> bool { self.rollback.is_some() }
+
+    /// Home consoles and an mGBA pair: both kept at the same frame at the
+    /// same moment (link_balance.rs).
+    pub fn with_balance(mut self) -> Self {
+        if let Some(cable) = self.cable.as_ref() { self.balance = Some(Balance::new(cable.frame())); }
+        self
+    }
+
+    /// True once after a frame waited to fall back in step with the other
+    /// console: that frame's time is given up, not caught up.
+    pub fn take_balance_wait(&mut self) -> bool {
+        std::mem::take(&mut self.balance_waited)
+    }
+
+    /// Home consoles: open the fast lane (UDP) next to the TCP link and tell
+    /// the other console its port. Without a socket address, or when the
+    /// lane cannot open, TCP carries everything as before.
+    pub fn with_fast_lane(mut self) -> Self {
+        if self.pair || self.cable.is_none() { return self; }
+        let Some(peer) = self.wire.peer_addr() else { return self };
+        let host = self.cable.as_ref().is_some_and(|cable| cable.player() == 0);
+        match Lane::open(host, peer, self.internet) {
+            Ok((lane, packet)) => {
+                self.wire.send(NETPACKET_RELIABLE, &packet);
+                self.lane = Some(lane);
+            }
+            Err(error) => report(&format!("Link fast lane: not opened ({error}); TCP only")),
+        }
+        self
+    }
+
     /// For a console whose state has no GBA BIOS checksum to compare, or an
     /// mGBA Cable pair whose two GBAs each keep their own player's BIOS.
     pub fn without_bios_check(mut self) -> Self {
@@ -186,6 +256,7 @@ impl LinkPlay {
         // Keep the original Cable simulation only for upstream mock tests;
         // GameSession rejects any unsupported real core before reaching here.
         let mut awaiting_join_seed = false;
+        let mut pair = false;
         let mut sync = None;
         let cable = match mode {
             LinkKind::Cable if !core.supports_netpacket() => {
@@ -202,6 +273,7 @@ impl LinkPlay {
                     return Err("Link state exceeds the safe transport limit".into());
                 }
                 if link_state::is_pair(&state) {
+                    pair = true;
                     sync = Some(Sync::new(role == Role::Host));
                     if role == Role::Host {
                         if link_state::local(&state, 0).is_none() {
@@ -218,7 +290,12 @@ impl LinkPlay {
                             wire.send(NETPACKET_RELIABLE, &packet);
                         }
                     }
-                } else if role == Role::Host {
+                } else {
+                    // Home consoles (3.2.3): the same desync check as an
+                    // mGBA pair, over the whole state, as RetroArch's CRC.
+                    sync = Some(Sync::new(role == Role::Host));
+                }
+                if !link_state::is_pair(&state) && role == Role::Host {
                     // Host starts from a load of what it sends, as Join does:
                     // a load also resets what a state leaves out, such as
                     // Genesis Plus GX's pads, on both consoles alike.
@@ -246,16 +323,31 @@ impl LinkPlay {
             stalled_for_input: false,
             bios_checked: true,
             sync,
+            sync_off: false,
+            last_resync: None,
+            close_resyncs: 0,
             initial_state_timeout: if internet_profile() {
                 INTERNET_INITIAL_STATE_TIMEOUT
             } else { INITIAL_STATE_TIMEOUT },
             internet: internet_profile(),
             next_ping_frame: 0,
+            rollback: None,
+            pair,
+            lane: None,
+            lane_inputs: Vec::new(),
+            balance: None,
+            balance_waited: false,
         })
     }
 
     #[cfg(test)]
     pub fn mode(&self) -> LinkKind { self.mode }
+
+    /// Cable lockstep: the input delay in frames, and the last round trip
+    /// (Internet only), for the player to see.
+    pub fn net_status(&self) -> Option<(u64, Option<f64>)> {
+        self.cable.as_ref().map(|cable| (cable.delay(), cable.last_rtt_ms()))
+    }
 
     /// The overlay does not advance libretro frames, so the UI must be able
     /// to observe a remote END or TCP loss without calling frame().
@@ -350,6 +442,29 @@ impl LinkPlay {
                 avg_core_us, pacing.core_max_us, pacing.max_call_us,
                 pacing.long_calls_16ms, pacing.long_calls_33ms,
                 pacing.delay_min.unwrap_or(0), pacing.delay_max, pacing.delay_changes);
+            let report = match self.lane.as_mut() {
+                Some(lane) => {
+                    let line = format!("{report} lane={:?} lane_datagrams={} lane_first={}",
+                        lane.route(), lane.datagrams, lane.first);
+                    lane.datagrams = 0;
+                    lane.first = 0;
+                    line
+                }
+                None => report,
+            };
+            let report = match self.balance.as_mut() {
+                Some(balance) => {
+                    let line = format!("{report} balance_waits={}", balance.waits);
+                    balance.waits = 0;
+                    line
+                }
+                None => report,
+            };
+            let report = match self.rollback.as_mut().map(Rollback::take_counts) {
+                Some((rollbacks, replayed, ahead_max)) => format!(
+                    "{report} rollbacks={rollbacks} replayed={replayed} ahead_max={ahead_max}"),
+                None => report,
+            };
             #[cfg(target_os = "android")]
             crate::game::log_launch_timing(&report);
             #[cfg(not(target_os = "android"))]
@@ -389,6 +504,17 @@ impl LinkPlay {
                                 rtt.as_millis()));
                         }
                     }
+                    continue;
+                }
+                if let Some((port, token)) = link_lane::read_lane_packet(&packet) {
+                    if let Some(lane) = self.lane.as_mut() { lane.peer_said(port, token); }
+                    continue;
+                }
+                if let Some((theirs, their_delay)) = link_balance::read_balance_packet(&packet) {
+                    if let Some(balance) = self.balance.as_mut() { balance.heard(theirs, their_delay); }
+                    continue;
+                }
+                if link_sync::is_sync_packet(&packet) && self.sync_off {
                     continue;
                 }
                 if link_sync::is_sync_packet(&packet) {
@@ -433,6 +559,17 @@ impl LinkPlay {
                 }
             } else {
                 self.net.push_inbound(packet);
+            }
+        }
+        if let (Some(cable), Some(lane)) = (self.cable.as_mut(), self.lane.as_mut()) {
+            lane.tick();
+            self.lane_inputs.clear();
+            lane.receive(&mut self.lane_inputs);
+            let limit = cable.frame().saturating_add(MAX_FUTURE_FRAMES);
+            for &(frame, mask) in &self.lane_inputs {
+                if frame <= limit && cable.armed() && cable.accept_remote(frame, ButtonMask(mask)) {
+                    lane.first += 1;
+                }
             }
         }
         if let Some(cable) = self.cable.as_mut() {
@@ -500,11 +637,36 @@ impl LinkPlay {
                 }
                 if self.wire.is_closed() { return self.fail(LinkError::Disconnected); }
             }
+            if let Some(lane) = self.lane.as_mut() {
+                // The last inputs again by UDP: once per new frame, and
+                // every 20 ms while this console waits (one may be lost).
+                if !packets.is_empty() || lane.resend_due() {
+                    if let Some((first, masks)) = cable.sent_tail(link_lane::REPEAT) {
+                        lane.send(first, &masks);
+                    }
+                }
+            }
             if self.internet && cable.frame() >= self.next_ping_frame {
                 // Twice a second: the stamp is this side's link clock.
                 self.next_ping_frame = cable.frame() + PING_EVERY_FRAMES;
                 let stamp = self.started.elapsed().as_micros().min(u64::MAX as u128) as u64;
                 self.wire.send(NETPACKET_RELIABLE, &cable::ping_packet(stamp));
+            }
+            if let Some(balance) = self.balance.as_mut() {
+                let frame = cable.frame();
+                balance.observe(frame, cable.newest_remote(), cable.delay());
+                if let Some(packet) = balance.report(frame) {
+                    self.wire.send(NETPACKET_RELIABLE, &packet);
+                }
+                if let Some(ahead_q) = balance.should_wait(frame) {
+                    self.balance_waited = true;
+                    report(&format!("Link balance: one frame waited, {:.2} frames ahead of the other console",
+                        f64::from(ahead_q) / 4.0));
+                    return Frame::Waiting;
+                }
+            }
+            if self.rollback.is_some() {
+                return self.rollback_frame(core);
             }
             if let Some(sync) = self.sync.as_mut() {
                 let frame = cable.frame();
@@ -517,13 +679,15 @@ impl LinkPlay {
                             self.wire.send(NETPACKET_RELIABLE, &packet);
                         }
                         sync.resynced(frame);
-                        report(&format!("Link resync: sent the pair at frame {frame} ({} bytes)", state.len()));
+                        self.last_resync = Some(frame);
+                        report(&format!("Link resync: sent the state at frame {frame} ({} bytes)", state.len()));
                     } else if let Some(state) = sync.take_state() {
                         if core.unserialize(&state).is_err() {
                             return self.fail(LinkError::InvalidState);
                         }
                         sync.resynced(frame);
-                        report(&format!("Link resync: took Host's pair at frame {frame}"));
+                        self.last_resync = Some(frame);
+                        report(&format!("Link resync: took Host's state at frame {frame}"));
                     } else {
                         // Wait at this frame until Host's whole pair is here.
                         let since = *self.waiting_for_input_since.get_or_insert_with(Instant::now);
@@ -554,21 +718,13 @@ impl LinkPlay {
                 self.pacing.core_max_us = self.pacing.core_max_us.max(us);
                 cable.advance_adaptive(std::mem::take(&mut self.stalled_for_input));
                 let frame = cable.frame();
-                if let Some(sync) = self.sync.as_mut() {
-                    if sync.due(frame) {
-                        if let Ok(state) = core.serialize() {
-                            let packet = sync.record(frame, link_sync::pair_hash(&state));
-                            self.wire.send(NETPACKET_RELIABLE, &packet);
-                        }
-                    }
-                    if let Some(at) = sync.mismatch() {
-                        report(&format!("Link desync: the two consoles' pairs differ at frame {at} (resyncs before: {})",
-                            sync.resyncs()));
-                        if let Some(packet) = sync.plan(frame) {
-                            self.wire.send(NETPACKET_RELIABLE, &packet);
-                        }
+                let mut hashes = Vec::new();
+                if self.sync.as_ref().is_some_and(|sync| sync.due(frame)) {
+                    if let Ok(state) = core.serialize() {
+                        hashes.push((frame, link_sync::pair_hash(&state)));
                     }
                 }
+                self.check_sync(&hashes, frame);
                 Frame::Advanced
             } else {
                 self.stalled_for_input = true;
@@ -591,6 +747,104 @@ impl LinkPlay {
             core.pump_link();
             self.flush();
             Frame::Advanced
+        }
+    }
+
+    /// Sends this console's hashes, and when the two consoles' hashes
+    /// differ, Host plans a resync (or stops checking a core whose states
+    /// never compare). `frame` is the current one.
+    fn check_sync(&mut self, hashes: &[(u64, u64)], frame: u64) {
+        let Some(sync) = self.sync.as_mut() else { return };
+        for &(at, hash) in hashes {
+            let packet = sync.record(at, hash);
+            self.wire.send(NETPACKET_RELIABLE, &packet);
+        }
+        if let Some(at) = sync.mismatch() {
+            report(&format!("Link desync: the two consoles' states differ at frame {at} (resyncs before: {})",
+                sync.resyncs()));
+            // Again within two checks of the last resync: the
+            // states may never match byte for byte (not the game).
+            let close = self.last_resync.is_some_and(|last| at <= last + 2 * link_sync::CHECK_EVERY);
+            self.close_resyncs = if close { self.close_resyncs + 1 } else { 0 };
+            if sync.host() && self.close_resyncs >= 3 {
+                report("Link desync check stopped: this core's states differ even right after a resync");
+                self.sync = None;
+                self.sync_off = true;
+            } else if let Some(packet) = sync.plan(frame) {
+                self.wire.send(NETPACKET_RELIABLE, &packet);
+            }
+        }
+    }
+
+    /// Waiting for the other console: its input, or Host's state.
+    fn wait_for_peer(&mut self) -> Frame {
+        self.stalled_for_input = true;
+        let since = *self.waiting_for_input_since.get_or_insert_with(Instant::now);
+        if since.elapsed() >= CABLE_INPUT_TIMEOUT {
+            self.fail(LinkError::Timeout)
+        } else {
+            Frame::Waiting
+        }
+    }
+
+    /// Rollback (home consoles): take the inputs that arrived, run again
+    /// what was guessed wrong, then run this frame ahead if the window allows.
+    fn rollback_frame(&mut self, core: &mut dyn RetroCore) -> Frame {
+        let (Some(cable), Some(rollback)) = (self.cable.as_mut(), self.rollback.as_mut()) else {
+            return self.fail(LinkError::InvalidState);
+        };
+        let sync = self.sync.as_ref();
+        let due = |frame: u64| sync.is_some_and(|sync| sync.due(frame));
+        let mut hashes = Vec::new();
+        let core_started = Instant::now();
+        if rollback.settle(cable, core, &due, &mut hashes).is_err() {
+            return self.fail(LinkError::InvalidState);
+        }
+        let current = cable.frame();
+        let confirmed = rollback.confirmed();
+        self.check_sync(&hashes, current);
+        hashes.clear();
+        // A resync frame: both consoles stop there until every input before
+        // it is known, so Host's state there is final; Join then takes it.
+        if self.sync.as_ref().is_some_and(|sync| sync.resync_now(current)) {
+            if confirmed < current { return self.wait_for_peer(); }
+            let Some(sync) = self.sync.as_mut() else { return self.fail(LinkError::InvalidState) };
+            if sync.host() {
+                let Ok(state) = core.serialize() else { return self.fail(LinkError::InvalidState) };
+                for packet in link_sync::resync_packets(&state) {
+                    self.wire.send(NETPACKET_RELIABLE, &packet);
+                }
+                sync.resynced(current);
+                report(&format!("Link resync: sent the state at frame {current} ({} bytes)", state.len()));
+            } else if let Some(state) = sync.take_state() {
+                if core.unserialize(&state).is_err() { return self.fail(LinkError::InvalidState); }
+                sync.resynced(current);
+                if let Some(rollback) = self.rollback.as_mut() { rollback.restart_at(current); }
+                report(&format!("Link resync: took Host's state at frame {current}"));
+            } else {
+                return self.wait_for_peer();
+            }
+            self.last_resync = Some(current);
+        }
+        let (Some(cable), Some(rollback)) = (self.cable.as_mut(), self.rollback.as_mut()) else {
+            return self.fail(LinkError::InvalidState);
+        };
+        let sync = self.sync.as_ref();
+        let due = |frame: u64| sync.is_some_and(|sync| sync.due(frame));
+        match rollback.run(cable, core, &due, &mut hashes) {
+            Err(_) => self.fail(LinkError::InvalidState),
+            Ok(false) => self.wait_for_peer(),
+            Ok(true) => {
+                self.waiting_for_input_since = None;
+                let us = core_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+                self.pacing.core_calls += 1;
+                self.pacing.core_total_us = self.pacing.core_total_us.saturating_add(us);
+                self.pacing.core_max_us = self.pacing.core_max_us.max(us);
+                cable.advance_adaptive(std::mem::take(&mut self.stalled_for_input));
+                let frame = cable.frame();
+                self.check_sync(&hashes, frame);
+                Frame::Advanced
+            }
         }
     }
 
@@ -887,6 +1141,316 @@ mod tests {
         fn av_info(&self) -> slot_retro::AvInfo {
             slot_retro::AvInfo { fps: 60.0, sample_rate: 32768.0 }
         }
+    }
+
+    // A home console: one state, the frame count, plus `noise` bytes that
+    // differ between two consoles playing the same game (none for a core
+    // whose states compare).
+    struct HomeCore { frame: u64, noise: Vec<u8> }
+    impl RetroCore for HomeCore {
+        fn load(&mut self, _: &std::path::Path) -> Result<(), slot_retro::CoreError> { Ok(()) }
+        fn run_frame(&mut self, _: ButtonMask) { self.frame += 1; }
+        fn run_frame_linked(&mut self, _: ButtonMask, _: ButtonMask) { self.frame += 1; }
+        fn video_xrgb8888(&self) -> &[u8] { &[] }
+        fn take_audio(&mut self) -> Vec<i16> { Vec::new() }
+        fn serialize(&mut self) -> Result<Vec<u8>, slot_retro::CoreError> {
+            let mut out = self.frame.to_le_bytes().to_vec();
+            out.extend_from_slice(&self.noise);
+            Ok(out)
+        }
+        fn unserialize(&mut self, state: &[u8]) -> Result<(), slot_retro::CoreError> {
+            let bytes: [u8; 8] = state.get(..8).and_then(|b| b.try_into().ok())
+                .ok_or_else(|| slot_retro::CoreError::State("short".into()))?;
+            self.frame = u64::from_le_bytes(bytes);
+            Ok(())
+        }
+        fn save_ram(&self) -> Option<Vec<u8>> { None }
+        fn load_save_ram(&mut self, _: &[u8]) -> Result<(), slot_retro::CoreError> { Ok(()) }
+        fn av_info(&self) -> slot_retro::AvInfo {
+            slot_retro::AvInfo { fps: 60.0, sample_rate: 32768.0 }
+        }
+    }
+
+    #[test]
+    fn a_home_console_that_drifts_apart_is_brought_back_to_hosts_state() {
+        let (host_wire, guest_wire) = pair();
+        let (mut host, mut guest) = (HomeCore { frame: 0, noise: vec![] }, HomeCore { frame: 0, noise: vec![] });
+        let mut h = LinkPlay::begin(&mut host, Role::Host, LinkKind::Cable, host_wire).unwrap();
+        let mut g = LinkPlay::begin(&mut guest, Role::Join, LinkKind::Cable, guest_wire).unwrap();
+        let mut drifted = false;
+        for _ in 0..4000 {
+            assert!(!matches!(h.frame(&mut host, ButtonMask(1)), Frame::Failed(_)));
+            assert!(!matches!(g.frame(&mut guest, ButtonMask(2)), Frame::Failed(_)));
+            if !drifted && guest.frame == 50 { guest.frame += 1000; drifted = true; }
+            if g.sync.as_ref().unwrap().resyncs() == 1 { break; }
+        }
+        assert!(drifted);
+        assert_eq!(h.sync.as_ref().unwrap().resyncs(), 1);
+        for _ in 0..600 {
+            h.frame(&mut host, ButtonMask(1));
+            g.frame(&mut guest, ButtonMask(2));
+        }
+        assert_eq!(g.sync.as_ref().unwrap().resyncs(), 1, "no second resync once together");
+        assert!(host.frame.abs_diff(guest.frame) <= crate::cable::MAX_DELAY + 1);
+    }
+
+    #[test]
+    fn states_that_never_compare_stop_the_check_and_the_game_goes_on() {
+        let (host_wire, guest_wire) = pair();
+        let (mut host, mut guest) = (HomeCore { frame: 0, noise: vec![1] }, HomeCore { frame: 0, noise: vec![2] });
+        let mut h = LinkPlay::begin(&mut host, Role::Host, LinkKind::Cable, host_wire).unwrap();
+        let mut g = LinkPlay::begin(&mut guest, Role::Join, LinkKind::Cable, guest_wire).unwrap();
+        for _ in 0..3000 {
+            assert!(!matches!(h.frame(&mut host, ButtonMask(1)), Frame::Failed(_)), "Host failed");
+            assert!(!matches!(g.frame(&mut guest, ButtonMask(2)), Frame::Failed(_)), "Join failed");
+        }
+        assert!(h.sync_off && h.sync.is_none(), "Host stopped checking");
+        assert!(host.frame > 2000 && guest.frame > 2000, "the game went on");
+    }
+
+    /// A console whose state is every input it was given: two consoles end
+    /// on the same history only when both ran the same inputs.
+    struct InputCore {
+        frame: u64,
+        acc: u64,
+        history: std::collections::BTreeMap<u64, u64>,
+        audio: usize,
+        /// This console goes its own way at this frame, every time it runs it.
+        drift_at: Option<u64>,
+    }
+    impl InputCore {
+        fn new() -> Self { InputCore { frame: 0, acc: 1, history: Default::default(), audio: 0, drift_at: None } }
+    }
+    impl RetroCore for InputCore {
+        fn load(&mut self, _: &std::path::Path) -> Result<(), slot_retro::CoreError> { Ok(()) }
+        fn run_frame(&mut self, input: ButtonMask) { self.run_frame_linked(input, ButtonMask(0)); }
+        fn run_frame_linked(&mut self, p0: ButtonMask, p1: ButtonMask) {
+            self.acc = self.acc.wrapping_mul(0x100_0000_01b3) ^ (u64::from(p0.0) << 16 | u64::from(p1.0));
+            self.frame += 1;
+            if self.drift_at == Some(self.frame) { self.acc ^= 0xdead; }
+            self.history.insert(self.frame, self.acc);
+            self.audio += 1;
+        }
+        fn video_xrgb8888(&self) -> &[u8] { &[] }
+        fn take_audio(&mut self) -> Vec<i16> { let n = std::mem::take(&mut self.audio); vec![0; n] }
+        fn serialize(&mut self) -> Result<Vec<u8>, slot_retro::CoreError> {
+            let mut out = self.frame.to_le_bytes().to_vec();
+            out.extend_from_slice(&self.acc.to_le_bytes());
+            Ok(out)
+        }
+        fn unserialize(&mut self, state: &[u8]) -> Result<(), slot_retro::CoreError> {
+            if state.len() != 16 { return Err(slot_retro::CoreError::State("size".into())); }
+            self.frame = u64::from_le_bytes(state[..8].try_into().unwrap());
+            self.acc = u64::from_le_bytes(state[8..].try_into().unwrap());
+            Ok(())
+        }
+        fn save_ram(&self) -> Option<Vec<u8>> { None }
+        fn load_save_ram(&mut self, _: &[u8]) -> Result<(), slot_retro::CoreError> { Ok(()) }
+        fn av_info(&self) -> slot_retro::AvInfo {
+            slot_retro::AvInfo { fps: 60.0, sample_rate: 32768.0 }
+        }
+    }
+
+    /// A link whose packets arrive `lag` turns after they were sent.
+    struct LateWire {
+        recv: Arc<Mutex<VecDeque<(u64, Vec<u8>)>>>,
+        send: Arc<Mutex<VecDeque<(u64, Vec<u8>)>>>,
+        clock: Arc<std::sync::atomic::AtomicU64>,
+        lag: Arc<std::sync::atomic::AtomicU64>,
+        addr: Option<std::net::SocketAddr>,
+    }
+    impl LinkChannel for LateWire {
+        fn peer_addr(&self) -> Option<std::net::SocketAddr> { self.addr }
+        fn send(&mut self, _flags: i32, buf: &[u8]) {
+            let at = self.clock.load(Ordering::Relaxed) + self.lag.load(Ordering::Relaxed);
+            self.send.lock().unwrap().push_back((at, buf.to_vec()));
+        }
+        fn try_recv(&mut self) -> Option<Vec<u8>> {
+            let now = self.clock.load(Ordering::Relaxed);
+            let mut queue = self.recv.lock().unwrap();
+            if queue.front().is_some_and(|(at, _)| *at <= now) { queue.pop_front().map(|(_, p)| p) } else { None }
+        }
+    }
+    type Clock = Arc<std::sync::atomic::AtomicU64>;
+    fn late_pair(lag: u64) -> (Box<dyn LinkChannel>, Box<dyn LinkChannel>, Clock, Clock) {
+        let a = Arc::new(Mutex::new(VecDeque::new()));
+        let b = Arc::new(Mutex::new(VecDeque::new()));
+        let clock: Clock = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let lag: Clock = Arc::new(std::sync::atomic::AtomicU64::new(lag));
+        let addr = None;
+        (Box::new(LateWire { recv: a.clone(), send: b.clone(), clock: clock.clone(), lag: lag.clone(), addr }),
+         Box::new(LateWire { recv: b, send: a, clock: clock.clone(), lag: lag.clone(), addr }), clock, lag)
+    }
+
+    /// The same, with a socket address: the fast lane opens on loopback.
+    fn late_pair_on_loopback(lag: u64) -> (Box<dyn LinkChannel>, Box<dyn LinkChannel>, Clock) {
+        let a = Arc::new(Mutex::new(VecDeque::new()));
+        let b = Arc::new(Mutex::new(VecDeque::new()));
+        let clock: Clock = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let lag: Clock = Arc::new(std::sync::atomic::AtomicU64::new(lag));
+        let addr = Some("127.0.0.1:9".parse().unwrap());
+        (Box::new(LateWire { recv: a.clone(), send: b.clone(), clock: clock.clone(), lag: lag.clone(), addr }),
+         Box::new(LateWire { recv: b, send: a, clock: clock.clone(), lag, addr }), clock)
+    }
+
+    fn host_press(turn: u64) -> ButtonMask { ButtonMask(((turn / 7) % 5) as u16) }
+    fn guest_press(turn: u64) -> ButtonMask { ButtonMask((((turn / 11) % 3) as u16) << 4) }
+
+    /// Both histories agree on every frame both consoles have confirmed.
+    fn same_history(host: &InputCore, guest: &InputCore, upto: u64) {
+        assert!(upto > 100, "the game went on ({upto} frames confirmed)");
+        for frame in 1..=upto {
+            assert_eq!(host.history.get(&frame), guest.history.get(&frame), "frame {frame}");
+        }
+    }
+
+    fn play(h: &mut LinkPlay, host: &mut InputCore, g: &mut LinkPlay, guest: &mut InputCore,
+            clock: &Clock, turns: std::ops::Range<u64>) -> (u64, u64) {
+        let (mut ran_h, mut ran_g) = (0, 0);
+        for turn in turns {
+            clock.fetch_add(1, Ordering::Relaxed);
+            match h.frame(host, host_press(turn)) {
+                Frame::Failed(e) => panic!("Host failed {e:?}"),
+                Frame::Advanced => ran_h += 1,
+                Frame::Waiting => {}
+            }
+            match g.frame(guest, guest_press(turn)) {
+                Frame::Failed(e) => panic!("Join failed {e:?}"),
+                Frame::Advanced => ran_g += 1,
+                Frame::Waiting => {}
+            }
+        }
+        (ran_h, ran_g)
+    }
+
+    fn confirmed(link: &LinkPlay) -> u64 {
+        link.rollback.as_ref().map_or_else(|| link.cable.as_ref().unwrap().frame(), Rollback::confirmed)
+    }
+
+    #[test]
+    fn rollback_runs_on_through_a_slow_link_and_both_consoles_play_the_same_game() {
+        let (host_wire, guest_wire, clock, _) = late_pair(6);
+        let (mut host, mut guest) = (InputCore::new(), InputCore::new());
+        let mut h = LinkPlay::begin(&mut host, Role::Host, LinkKind::Cable, host_wire).unwrap().with_rollback(true);
+        let mut g = LinkPlay::begin(&mut guest, Role::Join, LinkKind::Cable, guest_wire).unwrap().with_rollback(true);
+        assert!(h.rollback_on() && g.rollback_on());
+        let (ran_h, ran_g) = play(&mut h, &mut host, &mut g, &mut guest, &clock, 0..1500);
+        let (rollbacks, replayed, ahead) = h.rollback.as_mut().unwrap().take_counts();
+        assert!(rollbacks > 0 && replayed > 0 && ahead > 1, "guesses were corrected ({rollbacks}, {replayed}, {ahead})");
+        // Six turns each way: step by step would wait most turns.
+        assert!(ran_h > 1300 && ran_g > 1300, "ran {ran_h} and {ran_g} of 1500");
+        same_history(&host, &guest, confirmed(&h).min(confirmed(&g)));
+        assert_eq!(h.sync.as_ref().unwrap().resyncs(), 0, "no desync found");
+        assert_eq!(g.sync.as_ref().unwrap().resyncs(), 0);
+    }
+
+    /// Join runs `head` frames while Host does not (it started later), then
+    /// both play on; Join's rollbacks over the last 600 turns.
+    fn join_ahead_rollbacks(balance: bool, head: u64) -> (u64, u64) {
+        let (host_wire, guest_wire, clock, _) = late_pair(1);
+        let (mut host, mut guest) = (InputCore::new(), InputCore::new());
+        let mut h = LinkPlay::begin(&mut host, Role::Host, LinkKind::Cable, host_wire).unwrap().with_rollback(true);
+        let mut g = LinkPlay::begin(&mut guest, Role::Join, LinkKind::Cable, guest_wire).unwrap().with_rollback(true);
+        if balance { h = h.with_balance(); g = g.with_balance(); }
+        play(&mut h, &mut host, &mut g, &mut guest, &clock, 0..200);
+        for turn in 200..200 + head {
+            clock.fetch_add(1, Ordering::Relaxed);
+            assert!(!matches!(g.frame(&mut guest, guest_press(turn)), Frame::Failed(_)));
+        }
+        play(&mut h, &mut host, &mut g, &mut guest, &clock, 200 + head..800);
+        g.rollback.as_mut().unwrap().take_counts();
+        play(&mut h, &mut host, &mut g, &mut guest, &clock, 800..1400);
+        same_history(&host, &guest, confirmed(&h).min(confirmed(&g)));
+        assert_eq!(h.sync.as_ref().unwrap().resyncs(), 0, "no desync found");
+        let (rollbacks, _, _) = g.rollback.as_mut().unwrap().take_counts();
+        let waits = g.balance.as_ref().map_or(0, |b| b.waits) + h.balance.as_ref().map_or(0, |b| b.waits);
+        (rollbacks, waits)
+    }
+
+    #[test]
+    fn the_console_that_started_first_falls_back_in_step() {
+        let (without, _) = join_ahead_rollbacks(false, 3);
+        let (with, waits) = join_ahead_rollbacks(true, 3);
+        assert!(without > 50, "Join ahead corrects Host's input all along ({without})");
+        assert!(waits >= 1, "a frame was waited");
+        assert!(with * 4 < without, "in step, far fewer rollbacks ({with} vs {without})");
+        let (_, waits) = join_ahead_rollbacks(true, 0);
+        assert!(waits <= 1, "consoles in step hardly ever wait ({waits})");
+    }
+
+    #[test]
+    fn step_by_step_waits_on_the_same_slow_link_and_plays_the_same_game() {
+        let (host_wire, guest_wire, clock, _) = late_pair(6);
+        let (mut host, mut guest) = (InputCore::new(), InputCore::new());
+        let mut h = LinkPlay::begin(&mut host, Role::Host, LinkKind::Cable, host_wire).unwrap().with_rollback(false);
+        let mut g = LinkPlay::begin(&mut guest, Role::Join, LinkKind::Cable, guest_wire).unwrap();
+        assert!(!h.rollback_on());
+        let (ran_h, _) = play(&mut h, &mut host, &mut g, &mut guest, &clock, 0..1500);
+        assert!(ran_h < 1300, "step by step had to wait ({ran_h})");
+        same_history(&host, &guest, confirmed(&h).min(confirmed(&g)));
+    }
+
+    #[test]
+    fn a_rollback_console_and_a_step_by_step_one_play_together() {
+        let (host_wire, guest_wire, clock, _) = late_pair(3);
+        let (mut host, mut guest) = (InputCore::new(), InputCore::new());
+        let mut h = LinkPlay::begin(&mut host, Role::Host, LinkKind::Cable, host_wire).unwrap().with_rollback(true);
+        let mut g = LinkPlay::begin(&mut guest, Role::Join, LinkKind::Cable, guest_wire).unwrap();
+        play(&mut h, &mut host, &mut g, &mut guest, &clock, 0..1200);
+        same_history(&host, &guest, confirmed(&h).min(confirmed(&g)));
+        assert_eq!(h.sync.as_ref().unwrap().resyncs(), 0);
+    }
+
+    #[test]
+    fn with_rollback_a_drift_is_still_found_and_brought_back_to_hosts_state() {
+        let (host_wire, guest_wire, clock, _) = late_pair(4);
+        let (mut host, mut guest) = (InputCore::new(), InputCore::new());
+        let mut h = LinkPlay::begin(&mut host, Role::Host, LinkKind::Cable, host_wire).unwrap().with_rollback(true);
+        let mut g = LinkPlay::begin(&mut guest, Role::Join, LinkKind::Cable, guest_wire).unwrap().with_rollback(true);
+        // Join's console goes its own way (a core that is not deterministic).
+        guest.drift_at = Some(150);
+        let mut turn = 0;
+        while g.sync.as_ref().unwrap().resyncs() == 0 {
+            play(&mut h, &mut host, &mut g, &mut guest, &clock, turn..turn + 1);
+            turn += 1;
+            assert!(turn < 2000, "the drift was found");
+        }
+        let from = g.last_resync.unwrap();
+        play(&mut h, &mut host, &mut g, &mut guest, &clock, turn..turn + 800);
+        assert_eq!(g.sync.as_ref().unwrap().resyncs(), 1, "no second resync once together");
+        let upto = confirmed(&h).min(confirmed(&g));
+        for frame in from + 1..=upto {
+            assert_eq!(host.history.get(&frame), guest.history.get(&frame), "frame {frame}");
+        }
+    }
+
+    #[test]
+    fn the_fast_lane_brings_inputs_before_a_slow_tcp_and_both_play_the_same_game() {
+        // TCP holds every packet 20 turns (a lost segment sent again).
+        let (host_wire, guest_wire, clock) = late_pair_on_loopback(20);
+        let (mut host, mut guest) = (InputCore::new(), InputCore::new());
+        let mut h = LinkPlay::begin(&mut host, Role::Host, LinkKind::Cable, host_wire).unwrap().with_fast_lane();
+        let mut g = LinkPlay::begin(&mut guest, Role::Join, LinkKind::Cable, guest_wire).unwrap().with_fast_lane();
+        assert!(h.lane.is_some() && g.lane.is_some());
+        let mut ran_h = 0;
+        for turn in 0..1500 {
+            // Loopback datagrams are there at once; give the kernel a moment.
+            if turn % 50 == 0 { std::thread::sleep(Duration::from_millis(1)); }
+            ran_h += play(&mut h, &mut host, &mut g, &mut guest, &clock, turn..turn + 1).0;
+        }
+        let (h_first, g_first) = (h.lane.as_ref().unwrap().first, g.lane.as_ref().unwrap().first);
+        assert!(h_first > 500 && g_first > 500, "inputs came first by the lane ({h_first}, {g_first})");
+        assert!(ran_h > 1300, "step by step did not wait for TCP ({ran_h} of 1500)");
+        same_history(&host, &guest, confirmed(&h).min(confirmed(&g)));
+        assert_eq!(h.sync.as_ref().unwrap().resyncs(), 0);
+    }
+
+    #[test]
+    fn rollback_is_not_for_an_mgba_pair() {
+        let (host_wire, _guest_wire) = pair();
+        let mut host = PairedCore::new(0x11, 0xBAAE187F);
+        let h = LinkPlay::begin(&mut host, Role::Host, LinkKind::Cable, host_wire).unwrap().with_rollback(true);
+        assert!(!h.rollback_on());
     }
 
     #[test]

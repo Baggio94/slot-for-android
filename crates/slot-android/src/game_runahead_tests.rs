@@ -98,6 +98,16 @@ impl RetroCore for CoreFixture {
         self.mixer = self.captured_mixer;
         Ok(())
     }
+    // As gpSP's ring: the mixer kept beside each Preemptive Frames state.
+    fn capture_audio_sidecar(&mut self, out: &mut Vec<u8>) -> Result<bool, CoreError> {
+        out.clear();
+        out.extend_from_slice(&self.mixer.to_le_bytes());
+        Ok(true)
+    }
+    fn restore_audio_sidecar(&mut self, from: &[u8]) -> Result<(), CoreError> {
+        self.mixer = i16::from_le_bytes(from.try_into().unwrap());
+        Ok(())
+    }
     fn save_ram(&self) -> Option<Vec<u8>> {
         panic!("must use verified battery accessor")
     }
@@ -182,7 +192,7 @@ fn session(root: &Path, failure: Failure) -> (GameSession, Arc<Mutex<Calls>>) {
         sun_luminance: None,
         sun_auto_minutes: None,
         palette_live: false,
-        core_kind: Core::Mgba,
+        core_kind: Core::Mgba, core_runahead: 0,
         pending_undo: None, cheat_file: None, cheats: Vec::new(),
         last_sram: Instant::now(),
         battery_writer: None,
@@ -436,9 +446,10 @@ fn preemptive_frames_replay_the_window_only_when_the_buttons_change() {
     assert_eq!(calls.lock().unwrap().predicted, vec![ButtonMask::A; 2]);
     assert_eq!(game.core.serialize().unwrap(), 11u32.to_le_bytes());
     assert_eq!(game.frame(), 11u32.to_le_bytes(), "the real picture is shown");
-    // Only the real frame's audio comes out, from the new timeline's mixer
-    // (frames 9 and 10 replayed): never the old timeline's sound state.
-    assert_eq!(game.take_audio(), vec![13; 2], "replayed audio is dropped");
+    // Only the real frame's audio comes out, from the new timeline's mixer:
+    // the one kept with frame 9's state, then frames 9 and 10 replayed. The
+    // sound goes on where it was (gpSP lost its ring here: a cut).
+    assert_eq!(game.take_audio(), vec![11; 2], "replayed audio is dropped, the mixer goes on");
     for _ in 0..5 {
         assert!(game.advance(ButtonMask::A, false, false));
         game.take_audio();

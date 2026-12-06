@@ -266,6 +266,38 @@ fn fbneo_resume_size_matches(fresh: &[u8], incoming: &[u8]) -> bool {
     !fresh.is_empty() && fresh.len() == incoming.len()
 }
 
+/// The game being played's Polaroids and where Android stages RetroArch's
+/// manual states for it.
+static MANUAL_ADOPT: std::sync::Mutex<Option<(PathBuf, Platform, Core, String, PathBuf)>> = std::sync::Mutex::new(None);
+static ADOPTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ADOPT_AGAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Staged RetroArch manual states become Polaroids on a thread of the
+/// lowest priority, so neither the launch nor the game waits for them.
+pub fn adopt_manual_states_later() {
+    use std::sync::atomic::Ordering;
+    let Some((root, platform, core, id, staged)) = MANUAL_ADOPT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        else { return };
+    let waiting = std::fs::read_dir(&staged).is_ok_and(|mut dir| dir.any(|e| e.is_ok_and(|e|
+        e.file_name().to_str().is_some_and(|n| n.ends_with(".rastate")))));
+    if !waiting { return; }
+    if ADOPTING.swap(true, Ordering::AcqRel) {
+        ADOPT_AGAIN.store(true, Ordering::Release);
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("slot-polaroids".into()).spawn(move || {
+        // This thread only (Linux: 0 is the calling thread).
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 19); }
+        loop {
+            let ring = StateRing::new(&root, platform, core, &id);
+            adopt_retroarch_manual_states(&ring, &staged);
+            if !ADOPT_AGAIN.swap(false, Ordering::AcqRel) { break; }
+        }
+        ADOPTING.store(false, Ordering::Release);
+    });
+    if spawned.is_err() { ADOPTING.store(false, Ordering::Release); }
+}
+
 /// RetroArch's own manual states, staged by Android as <stamp>.rastate and
 /// <stamp>.png, become Polaroids. One that is already a Polaroid (a copy slot.
 /// sent to RetroArch before the two were linked) takes the new stamp rather
@@ -285,7 +317,10 @@ fn adopt_retroarch_manual_states(ring: &StateRing, staged: &Path) {
                 if state.is_empty() { return Err("empty state".into()); }
                 let mut thumb = std::fs::read(&thumb_path).unwrap_or_default();
                 for twin in ring.list().map_err(|e| e.to_string())? {
-                    if std::fs::read(&twin.state).is_ok_and(|b| b == state) {
+                    // Only a state of the same size can be its twin: no
+                    // 33 MB read for every other one.
+                    let same_size = std::fs::metadata(&twin.state).is_ok_and(|m| m.len() == state.len() as u64);
+                    if same_size && std::fs::read(&twin.state).is_ok_and(|b| b == state) {
                         if thumb.is_empty() {
                             thumb = std::fs::read(&twin.thumb).unwrap_or_default();
                         }
@@ -422,6 +457,9 @@ pub struct GameSession {
     sun_auto_minutes: Option<u32>,
     palette_live: bool,
     core_kind: Core,
+    /// bsnes's own Run-Ahead frames (its `bsnes_run_ahead_frames`), the one
+    /// it runs inside the core: slot.'s Run-Ahead cannot rewind bsnes.
+    core_runahead: u8,
     /// SNES / Mega Drive: every face button goes to the core as is.
     full_pad: bool,
     /// A WonderSwan game held upright: its Controls are "wsv"'s.
@@ -849,9 +887,15 @@ impl GameSession {
         let ring = StateRing::new(
             if linked_boot.is_some() { core_root.as_path() } else { storage },
             platform, which, id);
-        if linked_boot.is_none() {
-            adopt_retroarch_manual_states(&ring,
-                &root.join("ManualImports").join(format!("{id}.{}", which.as_str())));
+        // RetroArch's manual states become Polaroids off the launch, on a
+        // low-priority thread (beta17.1: four PICO-8 states held Splore
+        // back 6 s); Android hands over the ones it brings in afterwards.
+        {
+            let staged = root.join("ManualImports").join(format!("{id}.{}", which.as_str()));
+            let ring_root = if linked_boot.is_some() { core_root.clone() } else { storage.to_path_buf() };
+            *MANUAL_ADOPT.lock().unwrap_or_else(|e| e.into_inner()) = linked_boot.is_none()
+                .then(|| (ring_root, platform, which, id.to_string(), staged));
+            adopt_manual_states_later();
         }
         // mGBA's libretro core looks for gba_bios.bin / gb_bios.bin /
         // gbc_bios.bin in RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY.
@@ -1022,7 +1066,17 @@ impl GameSession {
                     core.set_option(&format!("{key}_overscan_v_bottom"), lines);
                 }
             }
-            Core::Snes9x | Core::Bsnes => {}
+            Core::Snes9x => {}
+            Core::Bsnes => {
+                // States made before 3.2.3 ran the DSP chips at low level (the
+                // core's own fallback): keep it, so they still load. RetroArch's
+                // default (HLE) is lighter but not state-compatible.
+                core.set_option("bsnes_coprocessor_prefer_hle", "OFF");
+                // RetroArch's defaults: the core's own fallback blurs the
+                // picture (hi-res blending) and applies its hotfixes.
+                core.set_option("bsnes_blur_emulation", "OFF");
+                core.set_option("bsnes_hotfixes", "OFF");
+            }
             Core::GenesisPlusGx => {
                 // Sega CD and the lock-on adapters are not carts slot. shows.
                 core.set_option("genesis_plus_gx_lock_on", "disabled");
@@ -1042,7 +1096,10 @@ impl GameSession {
                 core.set_option("gearsystem_bios_gg", "Disabled");
                 core.set_option("gearsystem_bios_sms", "Disabled");
             }
-            Core::Neopop | Core::Race => {}
+            Core::Neopop => {}
+            // RetroArch's "auto" gives 48 kHz on this output; slot. answers no
+            // target rate, so the core fell back to 44.1 kHz.
+            Core::Race => core.set_option("race_audio_samplerate", "48000"),
             // A game held upright is turned on screen, its buttons with it
             // (Beetle Cygne's own Auto mapping); never SELECT to rotate.
             Core::BeetleCygne => {
@@ -1104,6 +1161,13 @@ impl GameSession {
             Core::BeetlePce => {
                 core.set_option("pce_initial_scanline", "11");
                 core.set_option("pce_last_scanline", "234");
+                // No side overscan (the core's own fallback; "auto" would
+                // change the frame's width under the PC Engine overlays).
+                core.set_option("pce_h_overscan", "disabled");
+                // RetroArch's defaults for its sound: the CoreGrafx PSG and
+                // the lightest resampler (the core's fallbacks: auto and 3).
+                core.set_option("pce_psgrevision", "HuC6280A");
+                core.set_option("pce_resamp_quality", "0");
             }
             Core::PokeMini => {
                 let scale = crate::video_mode::pokemini_scale(crate::runtime::panel_size());
@@ -1528,7 +1592,7 @@ impl GameSession {
             save, rtc, manual_export_prefix, state, retroarch_export,
             gambatte_legacy_export, ring,
             rewind: RewindThread::spawn(REWIND_BYTES), rewind_frames: 0,
-            frame_count: 0, palette_live, core_kind: which,
+            frame_count: 0, palette_live, core_kind: which, core_runahead: 0,
             full_pad: matches!(platform, Platform::Snes | Platform::Md | Platform::Ws | Platform::NeoGeo),
             upright: which == Core::BeetleCygne && ws_upright(rom),
             square_listed: crate::square_games::listed(platform, rom),
@@ -1785,6 +1849,10 @@ impl GameSession {
         }
         let mut link = LinkPlay::begin(self.core.as_mut(), role, mode, transport)?;
         if self.link_peer_bios { link = link.without_bios_check(); }
+        // mGBA's Cable lockstep: the console ahead waits a frame once, rather
+        // than the other one waiting at every frame (Mario Kart: 202 waits
+        // in two minutes on one side).
+        if self.core_kind == Core::Mgba { link = link.with_balance(); }
         self.link = Some(link);
         self.link_touched = true;
         self.runahead_video.clear();
@@ -1831,7 +1899,12 @@ impl GameSession {
         };
         let link = LinkPlay::begin(self.core.as_mut(), role, LinkKind::Cable, transport)?
             .without_bios_check()
-            .with_home_lan_policy();
+            .with_home_lan_policy()
+            // Always on since 3.3.0 (Siham 2026-12-06): run ahead of the
+            // other player's input and correct, as RetroArch's netplay.
+            .with_rollback(true)
+            .with_fast_lane()
+            .with_balance();
         self.link = Some(link);
         self.home_netplay = Some(HomeNetplay { own });
         if !self.cheats.is_empty() { self.apply_cheats(); }
@@ -1875,6 +1948,17 @@ impl GameSession {
     }
 
     pub fn linked(&self) -> bool { self.link.is_some() || self.game_link.is_some() }
+
+    /// Multiplayer: true once after a frame waited to fall back in step
+    /// with the other console (its time is given up, not caught up).
+    pub fn take_link_balance_wait(&mut self) -> bool {
+        self.link.as_mut().is_some_and(|link| link.take_balance_wait())
+    }
+
+    /// Multiplayer: the input delay (frames) and last round trip (ms).
+    pub fn link_net_status(&self) -> Option<(u64, Option<f64>)> {
+        self.link.as_ref().and_then(|link| link.net_status())
+    }
 
     /// Keep the connected gameplay session alive while a native overlay
     /// is open. The peer stops at its next emulation callback without
@@ -2156,6 +2240,19 @@ impl GameSession {
         else { self.runahead_discard_confirm = true; false }
     }
 
+    /// bsnes: slot.'s Run-Ahead setting given to the core's own Run-Ahead,
+    /// never while two play together. Called once a frame; the core reads
+    /// it at its next frame.
+    pub fn drive_core_runahead(&mut self, frames: u8) {
+        if self.core_kind != Core::Bsnes { return; }
+        let frames = if self.in_multiplayer() || self.link.is_some() { 0 } else { frames.min(4) };
+        if frames == self.core_runahead { return; }
+        self.core_runahead = frames;
+        let value = if frames == 0 { "OFF".to_owned() } else { frames.to_string() };
+        self.core.set_option("bsnes_run_ahead_frames", &value);
+        log_launch_timing(&format!("bsnes Run-Ahead (in the core): {value}"));
+    }
+
     pub fn runahead_supported(&self) -> bool {
         // PokeDaisy rebuilds its map past the screen's edges after every
         // state load: never a speculative frame (its redraw is held_redraw).
@@ -2349,12 +2446,20 @@ impl GameSession {
             // silence a sound the new buttons just started (a GB jump sound
             // heard frames late). After the replay the core's audio already
             // belongs to the new timeline, as in RetroArch.
+            // gpSP zeroes its mixer ring on every load: the sound already
+            // mixed for the coming frames was lost at each button change (a
+            // cut while playing). The ring kept with the window's first
+            // state goes back right after that state, before the replay.
             let pressed = ButtonMask(buttons);
             let first = self.frame_count.wrapping_sub(n as u32);
-            let mut replayed = self.core.restore_speculative_state(self.preempt.state(0));
+            let mut replayed = self.core.restore_speculative_state(self.preempt.state(0))
+                .and_then(|_| self.core.restore_audio_sidecar(self.preempt.audio(0)));
             for k in 0..n {
                 if replayed.is_err() { break; }
-                if k > 0 { replayed = self.core.serialize_into(self.preempt.state_mut(k)); }
+                if k > 0 {
+                    replayed = self.core.serialize_into(self.preempt.state_mut(k))
+                        .and_then(|_| self.core.capture_audio_sidecar(self.preempt.audio_mut(k)).map(|_| ()));
+                }
                 if replayed.is_err() { break; }
                 let frame = first.wrapping_add(k as u32);
                 let port2 = self.port2_at(turbo, frame);
@@ -2381,7 +2486,9 @@ impl GameSession {
             }
         }
         let started = Instant::now();
-        if let Err(error) = self.core.serialize_into(self.preempt.push(input)) {
+        let kept = self.core.serialize_into(self.preempt.push(input))
+            .and_then(|_| self.core.capture_audio_sidecar(self.preempt.last_audio_mut()).map(|_| ()));
+        if let Err(error) = kept {
             self.runahead_probe.failures += 1;
             self.runahead_unavailable = true;
             self.preempt.set_frames(0);
@@ -2916,8 +3023,16 @@ impl GameSession {
             return Ok(battery);
         }
         let capture_at = Instant::now();
-        let data = self.core.serialize()
-            .map_err(|e| format!("Auto state capture: {e}"))?;
+        let data = match self.core.serialize() {
+            // A core with nothing to keep (a game that failed to load sits
+            // on its error page) leaves the older state as it was, and the
+            // cart comes out (beta18.1: Save and Eject could never end).
+            Err(error) if error.to_string().contains("core reports no state") => {
+                log_launch_timing(&format!("Eject without a state: {error}; the older state kept"));
+                return Ok(battery);
+            }
+            other => other.map_err(|e| format!("Auto state capture: {e}"))?,
+        };
         let capture_ms = capture_at.elapsed().as_millis();
         // Its picture beside it, for Sync States with RomM (3.0): what the
         // state shows in RomM. Only with the sync on; never fails the save.

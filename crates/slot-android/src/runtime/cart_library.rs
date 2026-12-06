@@ -47,6 +47,10 @@ pub(super) struct CartLibrary {
     grown_at: Option<Instant>,
     /// SELECT: the size step, one for every system (kept in the settings).
     size: u8,
+    reflow: Option<(Instant,HashMap<usize,GridPose>)>,
+    tab_slide: Option<(Instant,f32)>,
+    /// START: only the carts without a label (beta17, Siham 2026-12-03).
+    no_label: bool,
 }
 
 /// The chosen cart 5% over its room, growing upward into the margin above
@@ -77,6 +81,55 @@ fn name_place(g: &Grid, cy: f32, shown: &Cart) -> (f32, f32) {
     // all, rather than on the bottom (Siham 2026-11-09).
     name_y -= ((room_h - bh as f32 * fit) / 2.0).max(0.0);
     (name_y, cy + g.cell_h - name_y)
+}
+
+/// The same geometry for the grid and the Studio flight, including the
+/// live selection growth and custom moulds.
+fn library_cart_rect(g:&Grid, cx:f32, cy:f32, shown:&Cart, size:f32)->[f32;4] {
+    let (name_y,_) = name_place(g,cy,shown);
+    let room_h=cy+g.cell_h-NAME_H-4.0-NAME_GAP-(cy+4.0);
+    let (bw,bh)=slot_ui::cart_box_for(shown);
+    let fit=((g.cell_w-12.0)/bw as f32).min(room_h/bh as f32);
+    let (w,h)=(bw as f32*fit*size,bh as f32*fit*size);
+    [cx+(g.cell_w-w)/2.0,name_y-NAME_GAP-h,w,h]
+}
+
+/// The animated layout stores positions only, never stale GPU handles.
+#[derive(Clone,Copy,Debug,PartialEq)]
+struct GridPose { rect:[f32;4],cell:[f32;4],name_y:f32 }
+
+impl GridPose {
+    fn blend(self,to:Self,t:f32)->Self {
+        let lerp=|a:f32,b:f32|a+(b-a)*t;
+        Self{rect:std::array::from_fn(|i|lerp(self.rect[i],to.rect[i])),
+            cell:std::array::from_fn(|i|lerp(self.cell[i],to.cell[i])),
+            name_y:lerp(self.name_y,to.name_y)}
+    }
+}
+
+/// Incoming tab direction; use a short travel so the selection remains
+/// readable and immediately usable even on square screens.
+pub(super) fn tab_motion(slide:Option<(Instant,f32)>)->(f32,f32) {
+    let Some((at,direction))=slide else {return (0.0,1.0);};
+    let t=slot_ui::ease((at.elapsed().as_secs_f32()/0.20).clamp(0.0,1.0));
+    (out_w() as f32*0.20*direction*(1.0-t),t)
+}
+
+fn grid_pose(l:&CartLibrary,g:&Grid,i:usize,shown:&Cart)->(GridPose,f32) {
+    let cell=i-l.first_row*g.cols;
+    let (cx,cy)=(g.x+(cell%g.cols) as f32*g.cell_w,GRID_TOP+(cell/g.cols) as f32*g.cell_h);
+    let name_y=name_place(g,cy,shown).0;
+    let mut pose=GridPose{rect:library_cart_rect(g,cx,cy,shown,cart_size(l,i)),
+        cell:[cx,cy,g.cell_w,g.cell_h],name_y};
+    let mut opacity=1.0;
+    if let Some((at,old))=&l.reflow {
+        let t=slot_ui::ease((at.elapsed().as_secs_f32()/0.24).clamp(0.0,1.0));
+        if let Some(from)=old.get(&i) {pose=from.blend(pose,t);}
+        else {opacity=t;}
+    }
+    let (dx,fade)=tab_motion(l.tab_slide);
+    pose.rect[0]+=dx;pose.cell[0]+=dx;
+    (pose,opacity*fade)
 }
 
 /// A game's name under its cart, at the RomM page's size.
@@ -200,6 +253,7 @@ impl Engine {
             drafts: HashMap::new(), confirm: false, letter: None, letter_at: None,
             grown: (system, cursor), shrinking: None, grown_at: None,
             size: self.settings.cart_studio_size,
+            reflow:None,tab_slide:None,no_label:false,
         });
         self.keep_library_cursor_visible();
         self.overlay = ShelfOverlay::CartLibrary;
@@ -243,7 +297,14 @@ impl Engine {
                     || root.as_deref().is_some_and(|r| label_file(r, cart).is_file())
             })
             .collect();
-        library.cursor = library.cursor.min(carts.len().saturating_sub(1));
+        // START's filter: the carts still without a label, nothing else.
+        if library.no_label {
+            let (view, labelled): (Vec<_>, Vec<_>) = library.view.iter().copied().zip(library.labelled.iter().copied())
+                .filter(|&(_, has)| !has).unzip();
+            library.view = view;
+            library.labelled = labelled;
+        }
+        library.cursor = library.cursor.min(library.view.len().saturating_sub(1));
         library.flags_stale = false;
     }
 
@@ -257,13 +318,32 @@ impl Engine {
 
     /// The carts the page shows, for the face loader to bring first.
     pub(super) fn cart_library_cells(&self) -> Vec<(usize, usize)> {
-        if !matches!(self.overlay, ShelfOverlay::CartLibrary) { return Vec::new(); }
+        if !matches!(self.overlay, ShelfOverlay::CartLibrary)
+            && !self.studio_flight.is_some_and(|f| f.from_library && f.flying()) { return Vec::new(); }
         let Some(library) = self.cart_library.as_ref() else { return Vec::new() };
         let g = library.grid();
         let n = library.view.len();
         let first = library.first_row * g.cols;
         // The page, then the next row down.
         (first..(first + g.cols * (g.rows + 1)).min(n)).map(|i| library.view[i]).collect()
+    }
+
+    /// Current grid endpoint. Resolve by the editor's URI rather than
+    /// borrowing the active carousel cart or a different draft.
+    pub(super) fn library_flight_endpoint(&self,uri:&str)->Option<([f32;4],slot_gfx::TexId,Option<slot_ui::cartridge_shadow::CastShadow>)> {
+        let l=self.cart_library.as_ref()?;
+        let i=l.cursor;
+        let &(rack,index)=l.view.get(i)?;
+        let shelf=self.shelves.get(rack)?;
+        let cart=shelf.carts.get(index)?;
+        if cart.rom.to_string_lossy()!=uri {return None;}
+        let draft=l.drafts.get(uri);
+        let shown=draft.map_or(cart,|d|&d.cart);
+        let tex=draft.map(|d|d.face).or_else(||shelf.face(index))?;
+        let g=l.grid();let first=l.first_row*g.cols;
+        let cell=i.checked_sub(first)?;
+        if cell>=g.cols*g.rows {return None;}
+        Some((grid_pose(l,&g,i,shown).0.rect,tex,self.cached_cart_shadow(shown)))
     }
 
     /// Y: every change of the session saved, the carts redrawn in place.
@@ -295,6 +375,11 @@ impl Engine {
     }
 
     pub(super) fn cart_library_key(&mut self, code: i32) {
+        // Navigation or leaving during a return lands the cart first; A
+        // reverses the flight directly from its current interpolated pose.
+        if code!=96 && self.studio_flight.is_some_and(|f|f.from_library&&!f.opening) {
+            self.studio_flight=None;
+        }
         let Some(library) = self.cart_library.as_mut() else {
             self.overlay = ShelfOverlay::None;
             return;
@@ -326,6 +411,8 @@ impl Engine {
                     if count_in(&self.shelves, next) > 0 { break; }
                 }
                 if next != library.system {
+                    library.reflow=None;
+                    library.tab_slide=Some((Instant::now(),if code==103 {1.0}else{-1.0}));
                     library.view = view_in(&self.shelves, next);
                     library.system = next;
                     library.cursor = 0;
@@ -349,6 +436,18 @@ impl Engine {
                 // The next size step, back to two big carts after the last.
                 let count = size_steps(Platform::ALL[library.system]).len();
                 let next = (library.step() + 1) % count;
+                // Capture the current displayed geometry even on a rapid
+                // second SELECT; interpolate from it rather than snapping.
+                let g=library.grid();
+                let first=library.first_row*g.cols;
+                let old=(first..(first+g.cols*g.rows).min(library.view.len())).filter_map(|i| {
+                    let (rack,index)=library.view[i];
+                    let cart=self.shelves.get(rack)?.carts.get(index)?;
+                    let shown=library.drafts.get(cart.rom.to_string_lossy().as_ref()).map_or(cart,|d|&d.cart);
+                    Some((i,grid_pose(library,&g,i,shown).0))
+                }).collect();
+                library.reflow=Some((Instant::now(),old));
+                library.tab_slide=None;
                 // Every system moves to it together (Siham 2026-11-10).
                 library.size = next as u8;
                 library.first_row = 0;
@@ -364,12 +463,25 @@ impl Engine {
                     Some(draft) => (draft.cart.clone(), draft.outcome.label.clone()),
                     None => (saved.clone(), None),
                 };
-                self.open_cart_studio_on(cart, pending, true);
+                self.open_cart_studio_from_library(cart, pending);
                 return;
             }
-            97 | 108 if !library.drafts.is_empty() => library.confirm = true,
+            97 if !library.drafts.is_empty() => library.confirm = true,
             97 => self.leave_cart_library(ShelfOverlay::Menu { row: 1 }),
-            108 => self.leave_cart_library(ShelfOverlay::None),
+            // START: only the carts without a label, or all again (beta17).
+            108 => {
+                let missing = library.labelled.iter().any(|has| !has);
+                if library.no_label || missing {
+                    library.no_label = !library.no_label;
+                    library.flags_stale = true;
+                    library.cursor = 0;
+                    library.first_row = 0;
+                    library.tab_slide = None;
+                    library.reflow = None;
+                } else {
+                    set_message("Every cartridge here has a label".into());
+                }
+            }
             _ => {}
         }
         self.keep_library_cursor_visible();
@@ -394,6 +506,8 @@ impl Engine {
         if !matches!(self.overlay, ShelfOverlay::CartLibrary) { return; }
         if self.cart_library.as_ref().is_some_and(|l| l.flags_stale) { self.refresh_library_flags(); }
         if let Some(library) = self.cart_library.as_mut() {
+            if library.reflow.as_ref().is_some_and(|(at,_)|at.elapsed().as_secs_f32()>=0.24) {library.reflow=None;}
+            if library.tab_slide.is_some_and(|(at,_)|at.elapsed().as_secs_f32()>=0.20) {library.tab_slide=None;}
             let now = (library.system, library.cursor);
             if library.grown != now {
                 // A new system's first cart is simply big; within one, the
@@ -428,7 +542,8 @@ impl Engine {
         }
         for (text, lit) in texts { self.controls_face(&text, lit); }
         for (key, label) in [("B", "BACK"), ("L2 R2", "LETTER"), ("SELECT", "SIZE"), ("Y", "SAVE"), ("A", "EDIT"),
-                             ("B", "DISCARD"), ("A", "KEEP EDITING"), ("L1", ""), ("R1", "")] {
+                             ("B", "DISCARD"), ("A", "KEEP EDITING"), ("L1", ""), ("R1", ""),
+                             ("START", "NO LABEL"), ("START", "ALL")] {
             self.controls_hint(key, label);
         }
     }
@@ -443,11 +558,17 @@ impl Engine {
         super::romm::caption_lines(&slot_ui::label_text(cart), g.cell_w - 14.0, LIB_NAME_SCALE, most, chosen)
     }
 
-    pub(super) fn draw_cart_library(&self, out: &mut Vec<Draw>) {
+    pub(super) fn draw_cart_library(&self,out:&mut Vec<Draw>) {
+        let returning=self.studio_flight.is_some_and(|f|f.from_library&&!f.opening&&f.flying());
+        self.draw_cart_library_inner(out,returning,returning);
+        if returning {self.draw_library_studio_return(out);}
+    }
+
+    pub(super) fn draw_cart_library_inner(&self,out:&mut Vec<Draw>,hide_selected:bool,steady:bool) {
         let Some(library) = self.cart_library.as_ref() else { return };
         self.draw_menu_ground(0.0, out);
         let width = out_w() as f32;
-        let fade = slot_ui::ease((self.menu_opened.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0));
+        let fade = if steady {1.0} else {slot_ui::ease((self.menu_opened.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0))};
         let face = |text: &str, lit: bool| self.controls_faces.get(&Self::face_key(text, lit)).copied();
         let tint = |a: f32| { let mut c = menu_style::highlight(); c[3] *= a * fade; c };
         self.draw_page_title(out, "CART STUDIO", fade);
@@ -478,17 +599,20 @@ impl Engine {
             let cart = &shelf.carts[index];
             let draft = library.drafts.get(cart.rom.to_string_lossy().as_ref());
             let shown = draft.map_or(cart, |d| &d.cart);
-            let (col, row) = ((i - first) % g.cols, (i - first) / g.cols);
-            let (cx, cy) = (g.x + col as f32 * g.cell_w, GRID_TOP + row as f32 * g.cell_h);
-            let (name_y, _) = name_place(&g, cy, shown);
-            let room_h = cy + g.cell_h - NAME_H - 4.0 - NAME_GAP - (cy + 4.0);
-            let (bw, bh) = slot_ui::cart_box_for(shown);
-            let fit = ((g.cell_w - 12.0) / bw as f32).min(room_h / bh as f32);
-            let s = fit * cart_size(library, i);
-            let (dw, dh) = (bw as f32 * s, bh as f32 * s);
-            let (ix, iy) = (cx + (g.cell_w - dw) / 2.0, name_y - NAME_GAP - dh);
+            let final_cy=GRID_TOP+((i-first)/g.cols) as f32*g.cell_h;
+            if hide_selected && i==library.cursor {continue;}
+            let (pose,opacity)=grid_pose(library,&g,i,shown);
+            let [cx,cy,cell_w,_]=pose.cell;
+            let name_y=pose.name_y;
+            let [ix,iy,dw,dh]=pose.rect;
+            let fade=fade*opacity;
             match draft.map(|d| d.face).or_else(|| shelf.face(index)) {
-                Some(tex) => self.without_ink(out, |out| out.push(Draw::Tex { x: ix, y: iy, w: dw, h: dh, tex, alpha: fade })),
+                Some(tex) => self.without_ink(out, |out| {
+                    if let Some(shadow) = self.cached_cart_shadow(shown) {
+                        out.push(shadow.draw(ix, iy, dw, dh, fade));
+                    }
+                    out.push(Draw::Tex { x: ix, y: iy, w: dw, h: dh, tex, alpha: fade });
+                }),
                 None => out.push(Draw::Rect { x: ix, y: iy, w: dw, h: dh, colour: tint(0.5) }),
             }
             let badge = if draft.is_some() { Some("EDITED") }
@@ -504,8 +628,13 @@ impl Engine {
                 });
             }
             let chosen = i == library.cursor;
-            let (lines, scale) = self.library_name_lines(&g, cy, shown, cart, chosen);
-            self.draw_caption(out, &lines, cx + g.cell_w / 2.0, g.cell_w - 14.0, name_y, scale,
+            if !library.confirm {
+                let t=library.grown_at.map_or(1.0,|at|slot_ui::ease((at.elapsed().as_secs_f32()/GROW_S).clamp(0.0,1.0)));
+                let focus=grid_focus_weight(chosen,library.shrinking==Some((library.system,i)),t);
+                self.draw_grid_focus(out,[ix,iy,dw,dh],[cx,cy,cell_w,name_y-cy],focus*fade);
+            }
+            let (lines, scale) = self.library_name_lines(&g, final_cy, shown, cart, chosen);
+            self.draw_caption(out, &lines, cx + cell_w / 2.0, cell_w - 14.0, name_y, scale,
                 if chosen { fade } else { 0.7 * fade }, (usize::MAX - 4, i));
         }
         // B with changes not saved: the question over the grid.
@@ -537,9 +666,11 @@ impl Engine {
         let mut keys: Vec<(&str, &str)> = if library.confirm {
             vec![("B", "DISCARD"), ("A", "KEEP EDITING"), ("Y", "SAVE")]
         } else if library.drafts.is_empty() {
-            vec![("B", "BACK"), ("L2 R2", "LETTER"), ("SELECT", "SIZE"), ("A", "EDIT")]
+            vec![("B", "BACK"), ("L2 R2", "LETTER"), ("SELECT", "SIZE"),
+                ("START", if library.no_label { "ALL" } else { "NO LABEL" }), ("A", "EDIT")]
         } else {
-            vec![("B", "BACK"), ("L2 R2", "LETTER"), ("SELECT", "SIZE"), ("A", "EDIT"), ("Y", "SAVE")]
+            vec![("B", "BACK"), ("L2 R2", "LETTER"), ("SELECT", "SIZE"),
+                ("START", if library.no_label { "ALL" } else { "NO LABEL" }), ("A", "EDIT"), ("Y", "SAVE")]
         };
         // A narrow screen drops the obvious hints, never the spacing: A then B
         // work the same everywhere; SELECT goes last, seen before any edit
@@ -547,7 +678,7 @@ impl Engine {
         let hints_of = |keys: &[(&str, &str)]| -> Vec<(slot_gfx::TexId, u32)> {
             keys.iter().filter_map(|key| self.controls_hint_faces.get(key).copied()).collect()
         };
-        for dropped in ["A", "B", "SELECT"] {
+        for dropped in ["A", "B", "SELECT", "START"] {
             if !legend_too_wide(&hints_of(&keys)) { break; }
             keys.retain(|(key, _)| *key != dropped);
         }
@@ -563,28 +694,22 @@ const TAB_GAP: f32 = 6.0;
 const TAB_PAD: f32 = 14.0;
 const KEY_GAP: f32 = 10.0;
 
-/// The tabs shown when they don't all fit: the chosen one and as many of
-/// its neighbours as `room` holds, both sides in turn. `start..end`.
-pub(super) fn tab_window(cells: &[f32], chosen: usize, room: f32) -> (usize, usize) {
+/// Like slot.'s menus: the tabs shown stay put while the choice moves
+/// among them; the strip moves only when the choice passes its first or
+/// last tab. `start`: the first tab shown last time.
+pub(super) fn edge_tab_window(cells: &[f32], chosen: usize, room: f32, start: usize) -> (usize, usize) {
     let n = cells.len();
     if n == 0 { return (0, 0); }
     let chosen = chosen.min(n - 1);
-    let (mut start, mut end, mut used) = (chosen, chosen + 1, cells[chosen]);
-    loop {
-        let mut grew = false;
-        if end < n && used + TAB_GAP + cells[end] <= room {
-            used += TAB_GAP + cells[end];
-            end += 1;
-            grew = true;
-        }
-        if start > 0 && used + TAB_GAP + cells[start - 1] <= room {
-            start -= 1;
-            used += TAB_GAP + cells[start];
-            grew = true;
-        }
-        if !grew { break; }
-    }
-    (start, end)
+    let span = |a: usize, b: usize| cells[a..b].iter().sum::<f32>() + TAB_GAP * (b - a).saturating_sub(1) as f32;
+    let mut start = start.min(chosen);
+    // Moved right past the last tab shown: the strip follows by as little as it can.
+    while start < chosen && span(start, chosen + 1) > room { start += 1; }
+    let mut end = start + 1;
+    while end < n && span(start, end + 1) <= room { end += 1; }
+    // At the far end, show as many tabs as fit rather than an empty strip.
+    while start > 0 && span(start - 1, end) <= room { start -= 1; }
+    (start, end.max(chosen + 1))
 }
 
 impl Engine {
@@ -601,7 +726,8 @@ impl Engine {
         let room = width - 64.0 - key_w(l1) - key_w(r1);
         let cells: Vec<f32> = tabs.iter().map(|t| t.2 + TAB_PAD * 2.0).collect();
         let chosen = tabs.iter().position(|t| t.0).unwrap_or(0);
-        let (start, end) = tab_window(&cells, chosen, room);
+        let (start, end) = edge_tab_window(&cells, chosen, room, self.tab_strip_start.get());
+        self.tab_strip_start.set(start);
         let strip = cells[start..end].iter().sum::<f32>() + TAB_GAP * (end - start).saturating_sub(1) as f32;
         let mut x = ((width - strip - key_w(l1) - key_w(r1)) / 2.0).max(32.0);
         let mid = y + 14.0;
@@ -707,5 +833,88 @@ mod tests {
         // One letter only: nowhere to go.
         let one = shelf(&["Alpha", "Asteroids"]);
         assert_eq!(letter_target(&one.iter().collect::<Vec<_>>(), 1, 1), 1);
+    }
+}
+
+
+/// The same unobtrusive animated four-corner cursor in both libraries.
+pub(super) fn grid_focus_weight(chosen:bool,shrinking:bool,t:f32)->f32 {
+    if chosen {0.35+0.65*t.clamp(0.0,1.0)}
+    else if shrinking {(1.0-t.clamp(0.0,1.0))*0.65}
+    else {0.0}
+}
+
+fn focus_segments(cart:[f32;4],cell:[f32;4])->[[f32;4];8] {
+    let [x,y,w,h]=cart;
+    let [cx,cy,cw,ch]=cell;
+    let l=(x-4.0).max(cx+1.0);
+    let r=(x+w+4.0).min(cx+cw-1.0).max(l+1.0);
+    let t=(y-4.0).max(cy-2.0);
+    let b=(y+h+4.0).min(cy+ch-1.0).max(t+1.0);
+    let len=((r-l).min(b-t)*0.13).clamp(3.0,11.0);
+    let stroke=1.5;
+    [[l,t,len,stroke],[l,t,stroke,len],
+     [r-len,t,len,stroke],[r-stroke,t,stroke,len],
+     [l,b-stroke,len,stroke],[l,b-len,stroke,len],
+     [r-len,b-stroke,len,stroke],[r-stroke,b-len,stroke,len]]
+}
+
+impl Engine {
+    pub(super) fn draw_grid_focus(&self,out:&mut Vec<Draw>,cart:[f32;4],cell:[f32;4],alpha:f32) {
+        if alpha<=0.001{return;}
+        let rgb=self.menu_ink().map_or([0.95,0.95,0.97],|ink|ink.ink);
+        self.without_ink(out,|out| {
+            for [x,y,w,h] in focus_segments(cart,cell) {
+                out.push(Draw::Rect{x,y,w,h,colour:[rgb[0],rgb[1],rgb[2],0.92*alpha]});
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+    #[test]
+    fn cursor_corners_stay_inside_the_cell_and_crossfade() {
+        for [x,y,w,h] in focus_segments([1.0,5.0,100.0,90.0],[0.0,0.0,100.0,100.0]) {
+            assert!(x>=0.0 && y>=-2.0 && x+w<=100.0 && y+h<=100.0);
+        }
+        assert_eq!(grid_focus_weight(true,false,1.0),1.0);
+        assert_eq!(grid_focus_weight(false,true,1.0),0.0);
+        assert_eq!(grid_focus_weight(false,false,0.0),0.0);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn reflow_interpolates_real_rectangles_and_caption_positions() {
+    let a=GridPose{rect:[20.,80.,90.,60.],cell:[0.,40.,110.,150.],name_y:150.};
+    let b=GridPose{rect:[200.,160.,40.,30.],cell:[180.,140.,60.,90.],name_y:210.};
+    assert_eq!(a.blend(b,0.),a);
+    assert_eq!(a.blend(b,1.),b);
+    assert_eq!(a.blend(b,0.5).rect,[110.,120.,65.,45.]);
+    assert_eq!(tab_motion(None),(0.0,1.0));
+}
+
+#[cfg(test)]
+mod tab_strip_tests {
+    use super::*;
+    #[test]
+    fn the_strip_moves_only_when_the_choice_passes_its_edge() {
+        let cells = [60.0; 10];
+        let room = 60.0 * 4.0 + TAB_GAP * 3.0; // four tabs
+        assert_eq!(edge_tab_window(&cells, 0, room, 0), (0, 4));
+        // Inside the strip: nothing moves.
+        assert_eq!(edge_tab_window(&cells, 3, room, 0), (0, 4));
+        // One past the last: one step.
+        assert_eq!(edge_tab_window(&cells, 4, room, 0), (1, 5));
+        // Back left inside: stays.
+        assert_eq!(edge_tab_window(&cells, 2, room, 1), (1, 5));
+        // Past the first: one step back.
+        assert_eq!(edge_tab_window(&cells, 0, room, 1), (0, 4));
+        // At the end, the strip stays full.
+        assert_eq!(edge_tab_window(&cells, 9, room, 0), (6, 10));
+        // Everything fits: all shown.
+        assert_eq!(edge_tab_window(&cells[..3], 2, room, 0), (0, 3));
     }
 }

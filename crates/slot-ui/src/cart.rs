@@ -197,14 +197,22 @@ pub fn cart_box_for(cart: &Cart) -> (u32, u32) {
 
 /// How much larger than its own box a cart is shown on the shelf and as it
 /// travels to the slot: Super Nintendo and Mega Drive carts are drawn 20%
-/// bigger (Siham 2026-11-02), every other cart at its own size.
+/// bigger (Siham 2026-11-02). NES-family and Neo Geo shelf sizes are
+/// calibrated separately from their seated sizes.
 /// EA's tall Mega Drive carts are drawn 20% smaller than that (Siham
 /// 2026-11-04): at full size they ran off the top of the screen. The other
 /// tall Mega Drive moulds (Accolade, Codemasters, Virtua Racing) are held
 /// to the height the EA cart is shown at, the tall 3.0 moulds to the Game
 /// Gear cart's.
 pub fn shelf_grow(body: Body) -> f32 {
-    match body {
+    // Relative to the approved beta6 shelf, never the inserted geometry.
+    let previous = match body {
+        // Keep all NES-family moulds at the same relative scale so their
+        // shared shelf baseline remains valid. Do not change their recess.
+        Body::Home(m) if m.system() == home::HomeSystem::Nes => 0.90,
+        // AES/MVS visual family: give Neo Geo its own larger shelf scale,
+        // independently of the Neo Geo Pocket and the seated geometry.
+        Body::Home(HomeMould::NeoGeo) => 1.15,
         Body::Home(m) if m.system() == home::HomeSystem::Md => {
             let tallest = HomeMould::MegaDriveEa.size().1 as f32 * 1.2 * 0.8;
             seat_grow(body).min(tallest / m.size().1 as f32)
@@ -219,6 +227,11 @@ pub fn shelf_grow(body: Body) -> f32 {
         // The upright PICO-8 cart stands as tall as an NES cart.
         Body::Home(HomeMould::Pico8) => HomeMould::Nes.size().1 as f32 / HomeMould::Pico8.size().1 as f32,
         _ => seat_grow(body),
+    };
+    previous * match body {
+        Body::Home(m) if matches!(m.platform(), Platform::Nes | Platform::Sms | Platform::Ws) => 1.05,
+        Body::Home(HomeMould::Pico8) => 0.95,
+        _ => 1.0,
     }
 }
 
@@ -416,6 +429,12 @@ fn see_through(finish: Finish, home: bool) -> bool {
 /// the game's colour blended onto it by the same overlay as the shells; a pak
 /// gets its drawn back shell, the same one the core picker opens onto.
 pub fn cart_interior(cart: &Cart) -> CartFace {
+    let mut face = cart_interior_raw(cart);
+    finish_material_edge(cart,&mut face);
+    face
+}
+
+fn cart_interior_raw(cart: &Cart) -> CartFace {
     if let Body::Home(_) = body_of(cart) {
         return crate::board::home_shell_face(cart, CLEAR_ALPHA);
     }
@@ -440,6 +459,12 @@ pub fn cart_interior(cart: &Cart) -> CartFace {
 /// shells: the same drawn board the core picker opens onto, so a clear cart
 /// shows on the shelf what it shows when it opens.
 pub fn cart_backing(cart: &Cart) -> CartFace {
+    let mut face = cart_backing_raw(cart);
+    finish_material_edge(cart,&mut face);
+    face
+}
+
+fn cart_backing_raw(cart: &Cart) -> CartFace {
     if let Body::Home(_) = body_of(cart) {
         return crate::board::home_shelf_board(cart);
     }
@@ -512,7 +537,11 @@ fn cart_face_and_layers(cart: &Cart, art: Option<Vec<u8>>) -> (CartFace, Option<
         frost_well(&spec(shape_of(cart)), &mut pixels, &plastic.rgba);
     }
     blend_over(&mut pixels, &plastic.rgba);
-    let face = CartFace { rgba: pixels, w: plastic.w, h: plastic.h };
+    let mut face = CartFace { rgba: pixels, w: plastic.w, h: plastic.h };
+    // Source-over can add coverage at an antialiased edge even when every
+    // individual layer was clipped. Cap the final silhouette once, not
+    // multiply it again, so the intended plastic transparency is preserved.
+    finish_material_edge(cart,&mut face);
     (face, Some([interior, backing, plastic]))
 }
 
@@ -674,6 +703,60 @@ pub fn handwritten_label_art(cart: &Cart) -> (Vec<u8>, u32, u32) {
     (rgba, tw, th)
 }
 
+/// The cart with no label at all, its bare plastic (slot. original's
+/// bare_face): under a label as it peels off and is put on (beta21).
+pub fn bare_face(cart: &Cart) -> CartFace {
+    // A clear cart stays clear (Siham 2026-12-04: it turned solid as its
+    // label came off): its board and backing under the plastic, the well
+    // frosted as under a title by hand.
+    if is_clear(cart) {
+        let (w, h) = label_size(cart);
+        return cart_face_with_material(cart, Some(vec![0u8; (px(w) * px(h) * 4) as usize]));
+    }
+    let s = spec(shape_of(cart));
+    let mut face = shell_face_of(&s, &shell_for(cart), true);
+    if let Body::Home(_) = s.body {
+        shade_label_well(&s, &mut face);
+    }
+    clip_to_silhouette(&s, &mut face);
+    face
+}
+
+/// The label's well on the face, in the face's own pixels: x, y, w, h.
+pub fn label_well(cart: &Cart) -> [u32; 4] {
+    let (lx, ly, lw, lh) = spec(shape_of(cart)).label;
+    [px(lx), px(ly), px(lw), px(lh)]
+}
+
+/// The title written by hand step by step (slot. original's hand_reveal):
+/// the bare cart it is written on, the ink, and each step's writing (well
+/// texels, straight RGBA) with where the marker's nib is.
+pub struct HandReveal {
+    pub blank: CartFace,
+    pub ink: [u8; 3],
+    pub frames: Vec<(Vec<u8>, [f32; 2])>,
+    pub w: u32,
+    pub h: u32,
+}
+
+pub fn hand_reveal(cart: &Cart, frames: u32) -> Option<HandReveal> {
+    let s = spec(shape_of(cart));
+    let font = crate::hand::hand_font()?;
+    let (lx, ly, lw, lh) = s.label;
+    let (tx, ty, tw, th) = (px(lx), px(ly), px(lw), px(lh));
+    let blank = bare_face(cart);
+    let face = shell_face_of(&s, &shell_for(cart), true);
+    let fw = px(s.w);
+    let c = (((ty + th / 2) * fw + tx + tw / 2) * 4) as usize;
+    let recess = [face.rgba[c], face.rgba[c + 1], face.rgba[c + 2]];
+    let written = font.write(&label_text(cart), &cart.stem, tw, th, recess);
+    let colour = written.colour;
+    let frames = crate::hand::reveal(&written, frames).into_iter()
+        .map(|(cov, pen)| (cov.iter().flat_map(|a| [colour[0], colour[1], colour[2], *a]).collect(), pen))
+        .collect();
+    Some(HandReveal { blank, ink: colour, frames, w: written.w, h: written.h })
+}
+
 /// A home cart's label sits in a well: the well's top and left edges shade
 /// it, as on the support-2D captures.
 fn shade_label_well(s: &Spec, face: &mut CartFace) {
@@ -781,6 +864,22 @@ fn clip_to_silhouette(s: &Spec, face: &mut CartFace) {
     for (px, cover) in face.rgba.chunks_exact_mut(4).zip(mask_of(s).iter()) {
         px[3] = ((px[3] as u32 * *cover as u32 + 127) / 255) as u8;
     }
+    // Clipping may create new zero-alpha pixels with the old white RGB.
+    // Re-bleed after tinting/clipping, not only when reading the source PNG.
+    let (w,h) = density::texels(face.w,face.h,face.rgba.len());
+    bitmaps::bleed(&mut face.rgba,w,h);
+}
+
+fn finish_material_edge(cart: &Cart, face: &mut CartFace) {
+    let s = spec(body_of(cart));
+    let coverage = mask_of(&s);
+    let (w,h) = density::texels(face.w,face.h,face.rgba.len());
+    if coverage.len() == (w*h) as usize {
+        for (p,&a) in face.rgba.chunks_exact_mut(4).zip(coverage.iter()) {
+            p[3] = p[3].min(a);
+        }
+    }
+    bitmaps::bleed(&mut face.rgba,w,h);
 }
 
 pub fn label_colour(title: &str) -> [u8; 3] {
@@ -1148,6 +1247,31 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [u8; 3] {
 #[cfg(test)]
 mod dense_tests {
     use super::*;
+
+    #[test]
+    fn nes_and_neo_geo_shelf_sizes_leave_seated_geometry_intact() {
+        for (m, factor) in [(HomeMould::Nes, 0.90*1.05), (HomeMould::Famicom, 0.90*1.05),
+                            (HomeMould::NeoGeo, 1.15), (HomeMould::NeoGeoPocket, 1.0)] {
+            let body = Body::Home(m);
+            let (w, h) = body_box(body);
+            assert_eq!(shelf_box(body), (w as f32 * factor, h as f32 * factor));
+            assert_eq!(body_seated_box(body), (SEATED_W, (SEATED_W * h + w / 2) / w));
+        }
+        // All variants retain their previous relative geometry.
+        for mould in [HomeMould::MasterSystem,HomeMould::MasterSystemJp,HomeMould::MasterSystemCard,
+            HomeMould::WonderSwan,HomeMould::WonderSwanColor] {
+            let previous=match mould {
+                HomeMould::MasterSystemJp|HomeMould::MasterSystemCard =>
+                    (HomeMould::GameGear.size().1 as f32/mould.size().1 as f32).min(1.0),
+                _=>1.0,
+            };
+            assert_eq!(shelf_grow(Body::Home(mould)),previous*1.05);
+            assert_eq!(body_seated_box(Body::Home(mould)).0,SEATED_W);
+        }
+        // Independent of the NES scale, PICO-8 shrinks by 5%.
+        assert_eq!(shelf_grow(Body::Home(HomeMould::Pico8)),
+            (HomeMould::Nes.size().1 as f32 / HomeMould::Pico8.size().1 as f32)*0.95);
+    }
 
     /// Every shell is coloured at the panel's own density, from its master.
     #[test]

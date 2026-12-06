@@ -8,6 +8,8 @@ use crate::power::{screen_brightness, screen_rect_in};
 use crate::quad::Quad;
 use crate::shaders::{GAME_FRAG, RECT_VERT};
 use crate::royale::Royale;
+use crate::user_shader::{UserChain, UserShader};
+use std::sync::Arc;
 use crate::upscale::{Chain, Support, Upscaler};
 use std::cell::Cell;
 use crate::surface::{GfxError, OUT_H, out_w};
@@ -202,6 +204,45 @@ pub fn fit_window(fit: Fit, tex: (u32, u32), out: (f32, f32)) -> [f32; 4] {
     [(1.0 - w) / 2.0, (1.0 - h) / 2.0, w, h]
 }
 
+/// Where a picture sits up and down in a player's overlay hole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align { Top, Middle, Bottom }
+
+/// The texture window that shows a `tex`-sized frame at `fit` inside
+/// `bounds` (a share of the `out`-sized screen: x, y, w, h), placed by
+/// `align` and centred across. A whole multiple too big for the hole
+/// falls back to the largest picture at its shape.
+pub fn fit_window_in(fit: Fit, tex: (u32, u32), out: (f32, f32), bounds: [f32; 4], align: Align)
+    -> [f32; 4]
+{
+    let [bx, by, bw, bh] = bounds;
+    if bw <= 0.0 || bh <= 0.0 { return fit_window(fit, tex, out); }
+    let inner_out = (out.0 * bw, out.1 * bh);
+    let mut inner = fit_window(fit, tex, inner_out);
+    // Integer-type fits may cut the frame: inside a hole, never.
+    if inner[2] < 1.0 - 1e-4 || inner[3] < 1.0 - 1e-4 {
+        if !matches!(fit, Fit::Stretch | Fit::Canvas | Fit::Aspect(_)) {
+            let (tw, th) = (tex.0.max(1) as f32, tex.1.max(1) as f32);
+            let aspect = match fit {
+                Fit::Integer(a) | Fit::Overscale(a) | Fit::SmartInteger(a, _, _) | Fit::Aspect(a) => a,
+                _ => tw / th,
+            };
+            inner = fit_window(Fit::Aspect(aspect), tex, inner_out);
+        }
+    }
+    // The picture's share of the hole.
+    let (pw, ph) = (1.0 / inner[2], 1.0 / inner[3]);
+    let px = (1.0 - pw) / 2.0;
+    let py = match align {
+        Align::Top => 0.0,
+        Align::Middle => (1.0 - ph) / 2.0,
+        Align::Bottom => 1.0 - ph,
+    };
+    // Its share of the screen, then the window that shows it there.
+    let (sx, sy, sw, sh) = (bx + px * bw, by + py * bh, pw * bw, ph * bh);
+    [-sx / sw, -sy / sh, 1.0 / sw, 1.0 / sh]
+}
+
 /// What crt-royale ran on: the frame's serial, its size, the picture size.
 type RoyaleKey = (u64, (u32, u32), (u32, u32));
 
@@ -257,10 +298,21 @@ pub struct GamePass {
     royale_pic: Cell<(gl::types::GLuint, (u32, u32))>,
     royale_key: Cell<Option<RoyaleKey>>,
     royale_failed: Cell<bool>,
+    /// A player's own shader (3.2.3): what was asked, its passes once
+    /// built, the picture they made for this frame (texture, size, drawn
+    /// at its own size), what they last ran on, and why it can't run.
+    user_shader: Option<Arc<UserShader>>,
+    user: RefCell<Option<UserChain>>,
+    user_pic: Cell<(gl::types::GLuint, (u32, u32), bool)>,
+    user_key: Cell<Option<RoyaleKey>>,
+    user_error: RefCell<Option<String>>,
     fit: Fit,
     /// A home console picture at the top of the screen, not centred (a
     /// Watomsk logo sits in the band under it).
     top: bool,
+    /// A player's own overlay (3.2.3): the hole the picture goes in, as a
+    /// share of the canvas (x, y, w, h), and where it sits in it.
+    bounds: Option<([f32; 4], Align)>,
     /// Vignette and Curvature over the picture, 0 (off) to 1.
     crt: [f32; 2],
 }
@@ -270,6 +322,7 @@ impl GamePass {
         self.context_lost = true;
         self.caches.get_mut().abandon_context();
         self.drop_royale();
+        self.drop_user();
     }
 
     #[cfg(feature = "test-support")]
@@ -304,6 +357,7 @@ impl GamePass {
             target.set_paper(*size, rgba);
         }
         target.set_upscaler(self.upscaler);
+        let _ = target.set_user_shader(self.user_shader.clone());
     }
 
     pub fn new() -> Result<Self, GfxError> {
@@ -354,8 +408,14 @@ impl GamePass {
             royale_pic: Cell::new((0, (1, 1))),
             royale_key: Cell::new(None),
             royale_failed: Cell::new(false),
+            user_shader: None,
+            user: RefCell::new(None),
+            user_pic: Cell::new((0, (1, 1), false)),
+            user_key: Cell::new(None),
+            user_error: RefCell::new(None),
             fit: Fit::Canvas,
             top: false,
+            bounds: None,
             crt: [0.0, 0.0],
         })
     }
@@ -402,10 +462,109 @@ impl GamePass {
         self.royale_failed.set(false);
     }
 
+    /// A player's own shader over the game, or none. Built at once: an
+    /// error (a pass that doesn't compile, no OpenGL ES 3) leaves the game
+    /// with its own shader, and says why.
+    pub fn set_user_shader(&mut self, shader: Option<Arc<UserShader>>) -> Result<(), String> {
+        let same = match (&shader, &self.user_shader) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+            (None, None) => true,
+            _ => false,
+        };
+        if same && (self.user.get_mut().is_some() || self.user_error.get_mut().is_some() || shader.is_none()) {
+            return match self.user_error.get_mut() { Some(e) => Err(e.clone()), None => Ok(()) };
+        }
+        self.drop_user();
+        self.user_shader = shader;
+        let Some(shader) = self.user_shader.clone() else { return Ok(()) };
+        if self.context_lost { return Ok(()); }
+        let support = *self.support.get_or_insert_with(crate::upscale::probe);
+        let made = if !support.passes {
+            Err("this screen needs OpenGL ES 3 for it".to_owned())
+        } else if !self.build(ScreenEffect::None, self.lcd, false) {
+            Err("no picture program".to_owned())
+        } else {
+            UserChain::new(&shader)
+        };
+        match made {
+            Ok(chain) => { *self.user.get_mut() = Some(chain); Ok(()) }
+            Err(e) => { *self.user_error.get_mut() = Some(e.clone()); Err(e) }
+        }
+    }
+
+    /// Why the player's shader isn't running, if it isn't.
+    pub fn user_shader_error(&self) -> Option<String> {
+        self.user_error.borrow().clone()
+    }
+
+    /// Whether a player's shader made this frame's picture.
+    pub fn user_shader_running(&self) -> bool {
+        self.user_pic.get().0 != 0
+    }
+
+    fn drop_user(&mut self) {
+        if let Some(mut chain) = self.user.get_mut().take() {
+            if self.context_lost { chain.forget() } else { chain.release() }
+        }
+        self.user_pic.set((0, (1, 1), false));
+        self.user_key.set(None);
+        *self.user_error.get_mut() = None;
+    }
+
+    /// The picture's share of the game texture (`pic` holds its corners).
+    fn picture_crop(pic: [f32; 4]) -> [f32; 4] {
+        [pic[0], pic[1], (pic[2] - pic[0]).max(1e-6), (pic[3] - pic[1]).max(1e-6)]
+    }
+
+    /// The texture window `src` over the picture alone.
+    fn window_on_picture(src: [f32; 4], crop: [f32; 4]) -> [f32; 4] {
+        [(src[0] - crop[0]) / crop[2], (src[1] - crop[1]) / crop[3], src[2] / crop[2], src[3] / crop[3]]
+    }
+
+    /// Runs the player's shader on the frame when it changed, at the size
+    /// the picture takes on screen, before the frame's target is bound.
+    fn run_user(&self, quad: &Quad, src: [f32; 4], size: (u32, u32), pic: [f32; 4], area: [f32; 4]) {
+        if self.context_lost || self.user_error.borrow().is_some() {
+            self.user_pic.set((0, (1, 1), false));
+            return;
+        }
+        let mut chain = self.user.borrow_mut();
+        let Some(user) = chain.as_mut() else {
+            self.user_pic.set((0, (1, 1), false));
+            return;
+        };
+        let crop = Self::picture_crop(pic);
+        let picture = (((crop[2] * size.0 as f32).round() as u32).max(1),
+                       ((crop[3] * size.1 as f32).round() as u32).max(1));
+        let (_, _, w, h) = screen_rect_in(area, 1.0);
+        let window = Self::window_on_picture(src, crop);
+        let view = crate::royale::view_size(window, (w * self.fbo_scale[0], h * self.fbo_scale[1]));
+        if !user.size_for(picture, view) {
+            if let Some(mut broken) = chain.take() { broken.release(); }
+            *self.user_error.borrow_mut() = Some("its picture is too big for this screen".into());
+            self.user_pic.set((0, (1, 1), false));
+            return;
+        }
+        let key = (self.serial, picture, view);
+        if self.user_key.get() != Some(key) || self.user_pic.get().0 == 0 {
+            let aspect = if self.fit == Fit::Canvas { picture.0 as f32 / picture.1 as f32 } else {
+                let [_, _, ww, wh] = window;
+                (w * self.fbo_scale[0] / ww) / (h * self.fbo_scale[1] / wh).max(1.0)
+            };
+            let tex = user.run(self.game, crop, self.serial, aspect, quad);
+            let drawn = user.output_size();
+            self.user_pic.set((tex, drawn, drawn != view));
+            self.user_key.set(Some(key));
+        }
+    }
+
     /// The shader the game pass draws: crt-royale's finished picture shown
     /// as it is (None), or zfast-crt where crt-royale can't run (and for a
     /// still).
     fn shown(&self, still: bool) -> ScreenEffect {
+        if !still && self.user_pic.get().0 != 0 {
+            return ScreenEffect::None;
+        }
         match self.effect {
             ScreenEffect::CrtRoyale if !still && self.royale_pic.get().0 != 0 => ScreenEffect::None,
             ScreenEffect::CrtRoyale => ScreenEffect::ZfastCrt,
@@ -596,6 +755,12 @@ impl GamePass {
         self.top = top;
     }
 
+    /// The picture inside a player's overlay hole (see Bounds), or the
+    /// whole canvas again with None.
+    pub fn set_bounds(&mut self, bounds: Option<([f32; 4], Align)>) {
+        self.bounds = bounds;
+    }
+
     /// Reallocate the game texture when a frame arrives at another size
     /// (a home console, SNES hi-res, a Mega Drive mode switch).
     fn resize(&mut self, w: u32, h: u32) {
@@ -683,6 +848,15 @@ impl GamePass {
         Some([-wx / ww * cw, -wy / wh * ch, cw / ww, ch / wh])
     }
 
+    /// Picture rectangle for UI placement, also for the handheld canvas.
+    /// Keep the older game_rect contract unchanged for PokeDaisy.
+    pub fn hud_game_rect(&self) -> Option<[f32; 4]> {
+        self.game_rect().or_else(|| {
+            let [x,y,w,h] = self.area;
+            (w > 0.0 && h > 0.0).then_some([x,y,w,h])
+        })
+    }
+
     /// What the live game draws with: source rect, texture size, picture
     /// and canvas rects.
     fn live(&self) -> ([f32; 4], (u32, u32), [f32; 4], [f32; 4]) {
@@ -690,8 +864,14 @@ impl GamePass {
             // A home console frame fills the whole canvas through its fit window.
             let canvas = [0.0, 0.0, out_w() as f32, OUT_H as f32];
             let out = (canvas[2] * self.fbo_scale[0], canvas[3] * self.fbo_scale[1]);
-            let mut window = fit_window(self.fit, self.size, out);
-            if self.top && window[3] >= 1.0 { window[1] = 0.0; }
+            let window = match self.bounds {
+                Some((bounds, align)) => fit_window_in(self.fit, self.size, out, bounds, align),
+                None => {
+                    let mut window = fit_window(self.fit, self.size, out);
+                    if self.top && window[3] >= 1.0 { window[1] = 0.0; }
+                    window
+                }
+            };
             return (window, self.size, WHOLE_TEXTURE, canvas);
         }
         let src = match self.effect {
@@ -707,6 +887,7 @@ impl GamePass {
     pub fn prepare(&self, quad: &Quad) {
         let (src, size, pic, area) = self.live();
         self.run_royale(quad, src, size, area);
+        self.run_user(quad, src, size, pic, area);
         self.update_caches(quad, self.shown(false), self.game, src, size, pic, area, false);
     }
 
@@ -732,6 +913,18 @@ impl GamePass {
     pub fn draw(&self, quad: &Quad) {
         let (src, size, pic, area) = self.live();
         let effect = self.shown(false);
+        let (user, drawn, own_size) = self.user_pic.get();
+        if user != 0 {
+            let readout = self.update_caches(quad, effect, self.game, src, size, pic, area, false);
+            let (_, _, w, h) = screen_rect_in(area, self.power);
+            let shown = (w * self.fbo_scale[0], h * self.fbo_scale[1]);
+            let window = Self::window_on_picture(src, Self::picture_crop(pic));
+            // At the size it takes on screen: one texel per pixel. At its
+            // own size: stretched, as the preset says.
+            let window = if own_size { window } else { crate::royale::pixel_window(window, shown, drawn) };
+            self.draw_program(effect, false, user, quad, window, drawn, WHOLE_TEXTURE, area, readout);
+            return;
+        }
         let (royale, view) = self.royale_pic.get();
         if self.effect == ScreenEffect::CrtRoyale && royale != 0 {
             let readout = self.update_caches(quad, effect, self.game, src, size, pic, area, false);
@@ -819,9 +1012,11 @@ impl GamePass {
             gl::Uniform4f(p.u_rect, x, y, w, h);
             gl::Uniform4f(p.u_uv, src[0], src[1], src[2], src[3]);
             gl::Uniform1f(p.u_bright, screen_brightness(self.power));
+            // A player's shader drew the picture: its colours stay.
+            let user = tex != 0 && tex == self.user_pic.get().0;
             gl::Uniform1f(
                 p.u_colour_correct,
-                if self.colour_correct { 1.0 } else { 0.0 },
+                if self.colour_correct && !user { 1.0 } else { 0.0 },
             );
             gl::Uniform1f(p.u_paper_size, self.paper_size);
             gl::Uniform2f(p.u_fbo, self.fbo_scale[0], self.fbo_scale[1]);
@@ -832,8 +1027,10 @@ impl GamePass {
             gl::Uniform3f(p.u_dm_bgc, bg[0], bg[1], bg[2]);
             gl::Uniform2f(p.u_dm_lum, luma(light), luma(dark));
             gl::Uniform1f(p.u_cached, if cache.cached { 1.0 } else { 0.0 });
-            gl::Uniform1f(p.u_vignette, self.crt[0]);
-            gl::Uniform1f(p.u_curve, self.crt[1]);
+            // Vignette and Curvature stay out of a player's shader.
+            let crt = if user { [0.0, 0.0] } else { self.crt };
+            gl::Uniform1f(p.u_vignette, crt[0]);
+            gl::Uniform1f(p.u_curve, crt[1]);
             self.caches.borrow().bind(effect);
             gl::ActiveTexture(gl::TEXTURE2);
             gl::BindTexture(gl::TEXTURE_2D, self.dot_bg);
@@ -877,10 +1074,12 @@ impl Drop for GamePass {
         if self.context_lost {
             if let Some(chain) = self.chain.as_mut() { chain.forget(); }
             if let Some(royale) = self.royale.get_mut() { royale.forget(); }
+            if let Some(user) = self.user.get_mut() { user.forget(); }
             return;
         }
         if let Some(chain) = self.chain.as_mut() { chain.release(); }
         if let Some(royale) = self.royale.get_mut() { royale.release(); }
+        if let Some(user) = self.user.get_mut() { user.release(); }
         unsafe {
             gl::DeleteTextures(1, &self.game);
             gl::DeleteTextures(1, &self.paper);
@@ -969,5 +1168,35 @@ mod tests {
     fn stretch_and_canvas_show_the_whole_texture() {
         assert_eq!(fit_window(Fit::Stretch, (320, 224), (960.0, 640.0)), WHOLE_TEXTURE);
         assert_eq!(fit_window(Fit::Canvas, (240, 160), (960.0, 640.0)), WHOLE_TEXTURE);
+    }
+
+    /// The picture's screen rect (share of the screen) a window shows.
+    fn shown(window: [f32; 4]) -> [f32; 4] {
+        let [x, y, w, h] = window;
+        [-x / w, -y / h, 1.0 / w, 1.0 / h]
+    }
+
+    #[test]
+    fn a_picture_goes_in_its_overlay_hole() {
+        let close = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4);
+        // A 4:3 hole in the top three quarters of a 3:2 screen.
+        let hole = [1.0 / 6.0, 0.0, 2.0 / 3.0, 0.75];
+        let out = (960.0, 640.0);
+        let got = shown(fit_window_in(Fit::Aspect(4.0 / 3.0), (256, 224), out, hole, Align::Top));
+        assert!(close(got, hole), "{got:?}");
+        // Stretch fills the hole whatever its shape.
+        let got = shown(fit_window_in(Fit::Stretch, (256, 224), out, [0.1, 0.2, 0.5, 0.3], Align::Middle));
+        assert!(close(got, [0.1, 0.2, 0.5, 0.3]), "{got:?}");
+        // A narrower picture is centred across; at the bottom when asked.
+        let got = shown(fit_window_in(Fit::Aspect(1.0), (256, 224), out, [0.0, 0.0, 1.0, 1.0], Align::Bottom));
+        assert!(close(got, [1.0 / 6.0, 0.0, 2.0 / 3.0, 1.0]), "{got:?}");
+        let got = shown(fit_window_in(Fit::Aspect(2.0), (256, 224), out, [0.0, 0.0, 1.0, 1.0], Align::Bottom));
+        assert!(close(got, [0.0, 0.25, 1.0, 0.75]), "{got:?}");
+        // Integer: whole multiples of 224 lines in a 480-pixel hole -> 2x.
+        let got = shown(fit_window_in(Fit::Integer(8.0 / 7.0), (256, 224), out, [0.0, 0.0, 1.0, 0.75], Align::Top));
+        assert!((got[3] * 640.0 - 448.0).abs() < 0.01, "{got:?}");
+        // Never cut inside a hole: an overscale too big falls back to the shape.
+        let got = shown(fit_window_in(Fit::Overscale(8.0 / 7.0), (256, 224), out, [0.0, 0.0, 1.0, 0.5], Align::Middle));
+        assert!(got[3] <= 0.5 + 1e-4 && got[1] >= -1e-4, "{got:?}");
     }
 }

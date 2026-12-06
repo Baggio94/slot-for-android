@@ -10,12 +10,11 @@ next map mixes in once the game fades it in: going in, the room is read on
 the first white frame (never a FADE scene) and its dark outside, which
 doesn't fade with the game's colours, darkened the window's edges. Game
 Boy games keep their doors as they were (right in Pokemon Blue).
-
-diff --git a/app/src/main/cpp/pk_wide_gb.c b/app/src/main/cpp/pk_wide_gb.c
-index 4ee8baf..d0ae384 100644
---- a/app/src/main/cpp/pk_wide_gb.c
-+++ b/app/src/main/cpp/pk_wide_gb.c
-@@ -1291,8 +1291,13 @@ static void gbBackgroundRows(const uint32_t* frame) {
+diff --git a/shared/src/commonMain/cpp/pk_wide_gb.c b/shared/src/commonMain/cpp/pk_wide_gb.c
+index e7d0aa6..20e4ca8 100644
+--- a/shared/src/commonMain/cpp/pk_wide_gb.c
++++ b/shared/src/commonMain/cpp/pk_wide_gb.c
+@@ -1350,8 +1350,13 @@ static void gbBackgroundRows(const uint32_t* frame) {
  static int32_t gbEdgeAccH[2][GBH][3], gbEdgeAccV[2][GBW][3];   // the edge bands' colour per row / column, x16, smoothed over frames
  static int32_t gbPreH[2][GBH + 1][3], gbPreV[2][GBW + 1][3];   // their running sums (a blur is a difference)
  static bool gbEdgeAccOk;
@@ -29,7 +28,7 @@ index 4ee8baf..d0ae384 100644
      for (int side = 0; side < 2; side++) {
          int x0 = side ? GBW - GB_AMBIENT_BAND : 0, y0 = side ? GBH - GB_AMBIENT_BAND : 0;
          for (int c = 0; c < 3; c++) gbPreH[side][0][c] = gbPreV[side][0][c] = 0;
-@@ -1339,6 +1344,7 @@ static uint32_t gbGlowAt(const uint32_t* frame, int X, int Y, const int reach[4]
+@@ -1398,6 +1403,7 @@ static uint32_t gbGlowAt(const uint32_t* frame, int X, int Y, const int reach[4]
      int r = 2 + d * 3 / 4;                                            // the glow spreads as it goes out
      int bright = 256 - 136 * (d - 1) / (far > 1 ? far - 1 : 1);       // 1.0 at the game's edge -> ~0.47 at the window's
      if (bright < 120) bright = 120;
@@ -37,7 +36,7 @@ index 4ee8baf..d0ae384 100644
      int seam = d >= 4 ? 256 : d * 64;                                 // the first pixels lean on the edge itself
      int lo = at - r < 0 ? 0 : at - r, hi = at + r >= len ? len - 1 : at + r;
      uint32_t v = 0;
-@@ -1691,6 +1697,13 @@ int pk_wide_gb_view(struct mCore* core, const uint32_t* frame, uint32_t* out, st
+@@ -2508,6 +2514,13 @@ int pk_wide_gb_view(struct mCore* core, const uint32_t* frame, uint32_t* out, st
                  : !valid ? PK_WIDE_SCENE_MENU
                  : match->text ? PK_WIDE_SCENE_TEXT : PK_WIDE_SCENE_FIELD;
      gbLastClose = gbLastScene != PK_WIDE_SCENE_FIELD;
@@ -51,10 +50,10 @@ index 4ee8baf..d0ae384 100644
  
      if (valid) {
          const struct GbSnap* s = match;
-@@ -1717,10 +1730,17 @@ int pk_wide_gb_view(struct mCore* core, const uint32_t* frame, uint32_t* out, st
-             gbDraw(s, ox, oy, 0, 0, GBW, GBH, centre, GBW, alpha, true);
+@@ -2552,10 +2565,17 @@ int pk_wide_gb_view(struct mCore* core, const uint32_t* frame, uint32_t* out, st
              gbNObjs = n;
          }
+         gbBgPal7 = false;
 -        gbMix = gbMixSnap || gbMix + GB_MIX_STEP > 256 ? 256 : gbMix + GB_MIX_STEP;
 +        // slot.: a Game Boy Color door's next map, read while the screen is still white (or black): the glow alone until the
 +        // game fades it in. The rebuilt scene's surroundings (a room's dark outside) don't fade with the game's colours:
@@ -68,6 +67,6 @@ index 4ee8baf..d0ae384 100644
 -        gbMix = gbMix - GB_MIX_STEP < 0 ? 0 : gbMix - GB_MIX_STEP;   // the last scene, frozen, dissolves into the glow
 +        const int step = gbFading ? 4 * GB_MIX_STEP : GB_MIX_STEP;
 +        gbMix = gbMix - step < 0 ? 0 : gbMix - step;   // the last scene, frozen, dissolves into the glow
+         gbPrevStartRows = 0;
          gbMixSnap = false; // pk_wide_jump's cut is the frame after it, as pk_wide.c's mixSnap
      }
-     if (!gbRawView.w) gbMix = 0;

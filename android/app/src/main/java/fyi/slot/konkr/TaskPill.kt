@@ -107,10 +107,10 @@ internal object TaskPill {
     /** Something done the player is glad to see ("SAVED TO ROMM"), even
      *  when it took no time: 1.5 s, not twice in 10 s. */
     @Synchronized
-    fun confirm(words: String) {
+    fun confirm(words: String, repeat: Boolean = false) {
         val now = SystemClock.uptimeMillis()
         val key = words.uppercase(Locale.ROOT)
-        if (now - (doneLast[key] ?: Long.MIN_VALUE / 2) < DONE_AGAIN_MS) return
+        if (!repeat && now - (doneLast[key] ?: Long.MIN_VALUE / 2) < DONE_AGAIN_MS) return
         doneLast[key] = now
         done = key
         doneUntil = now + DONE_MS

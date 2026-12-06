@@ -629,4 +629,30 @@ class FolderSyncTest {
         }
         assertEquals("a9993e364706816aba3e25717850c26c9cd0d89d", FolderSync.sha1("abc".toByteArray()))
     }
+
+    @Test fun thePlayersOverlaysTravel() {
+        assertTrue(FolderSync.travels("Overlays/GB/Frame.png"))
+        assertTrue(FolderSync.travels("Overlays/NES/Super Game.cfg"))
+        assertFalse(FolderSync.forLaunch("Overlays/NES/Super Game.cfg"))
+        assertTrue(FolderSync.Scope.REST.includes("Overlays/NES/Frame.png"))
+    }
+
+    @Test fun thePlayersShadersTravelNotTheirCrashMarks() {
+        assertTrue(FolderSync.travels("Shaders/CRT/crt-guest.glslp"))
+        assertTrue(FolderSync.travels("Shaders/LCD/shaders/lcd-grid.glsl"))
+        assertTrue(FolderSync.travels("Shaders/CRT/list.txt"))
+        assertFalse(FolderSync.travels("Config/shader-trying.txt"))
+        assertFalse(FolderSync.travels("Config/shaders-broken.txt"))
+    }
+
+    @Test fun refreshLibraryBringsOnlyTheOverlaysAndShaders() {
+        val looks = FolderSync.Scope.LOOKS
+        assertTrue(looks.includes("Overlays/GB/Frame.png"))
+        assertTrue(looks.includes("Shaders/CRT/crt/shaders/crt-pi.glsl"))
+        assertTrue(looks.descends("Shaders/CRT/crt"))
+        assertFalse(looks.includes("Saves/Gambatte/Tetris.srm"))
+        assertFalse(looks.includes("Labels/x.png"))
+        assertFalse(looks.includes("Config/shader-trying.txt"))
+        assertFalse(looks.descends("States"))
+    }
 }

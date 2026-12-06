@@ -1,0 +1,30 @@
+slot. for Android: no THEME row for a Game Boy game.
+A Game Boy or Game Boy Color game's companion keeps the game's own windows'
+colours (pd_look_apply: Red and Blue's Super Game Boy ones, Yellow's,
+Gen 2's) and only DARK MODE changes them: THEME did nothing there, so its
+row shows only for a GBA game (Siham 2026-12-05).
+
+diff --git a/3ds/core/pd_ui_settings.c b/3ds/core/pd_ui_settings.c
+index 897f3bd..83a7d5a 100644
+--- a/3ds/core/pd_ui_settings.c
++++ b/3ds/core/pd_ui_settings.c
+@@ -350,7 +350,8 @@ static void compact_rows(struct pd_ui* ui, struct pd_canvas* c, int ix, int* yp,
+         const char* themeName = pd_themes[0].label;
+         for (int i = 0; i < pd_theme_count; i++)
+             if (pd_themes[i].id == st->theme) themeName = pd_themes[i].label;
+-        setting(ui, c, ix, yp, iw, SETTING_THEME, "THEME", themeName);
++        if (!pd_gb_look) // slot.: a Game Boy game keeps its own windows' colours (pd_look_apply): THEME does nothing there
++            setting(ui, c, ix, yp, iw, SETTING_THEME, "THEME", themeName);
+         font_type_row(ui, c, ix, yp, iw, st);
+     } else if (host && host->hasFontType)
+         font_type_row(ui, c, ix, yp, iw, st);
+@@ -628,7 +629,8 @@ void ui_settings_tab(struct pd_ui* ui, struct pd_canvas* c, const struct pd_game
+             const char* themeName = pd_themes[0].label;
+             for (int i = 0; i < pd_theme_count; i++)
+                 if (pd_themes[i].id == st->theme) themeName = pd_themes[i].label;
+-            setting(ui, c, ix, &y, iw, SETTING_THEME, "THEME", themeName);
++            if (!pd_gb_look) // slot.: as above, THEME only where it changes something
++                setting(ui, c, ix, &y, iw, SETTING_THEME, "THEME", themeName);
+             if (host->hasFontType) font_type_row(ui, c, ix, &y, iw, st);
+             // The host's own SCREEN rows (LCD FILTER, FULLSCREEN). Its FF / SPEED ones are the core's FF SPEED and REWIND
+             // above when the host takes PD_ENV_SET_PLAYBACK (which a full page means), so only these two groups get them.

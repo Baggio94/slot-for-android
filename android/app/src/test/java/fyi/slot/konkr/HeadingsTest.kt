@@ -22,7 +22,25 @@ class HeadingsTest {
             .filter { it.name.endsWith(".kt") }.joinToString("\n") { it.readText() }
         val titles = Regex("""SlotModalDialog\(\s*(?:this|activity),\s*"([^"$]+)"""")
             .findAll(sources).map { it.groupValues[1] }.toSet() +
-            listOf("APPS", "SAVES ALREADY IN THIS FOLDER", "STATES ALREADY IN THIS FOLDER")
+            listOf("APPS", "SAVES ALREADY IN THIS FOLDER", "STATES ALREADY IN THIS FOLDER",
+                // Conditional dialog titles and fixed organizer page headings
+                // do not all match the literal SlotModalDialog regex.
+                "NEW COLLECTION",
+                "RENAME COLLECTION",
+                "DELETE COLLECTION",
+                "CHANGE STORAGE",
+                "COLLECTIONS",
+                "COLLECTION",
+                "ADD TO COLLECTION",
+                "HIDE GAME",
+                "HIDDEN GAMES",
+                "HIDDEN SYSTEMS",
+                "HIDDEN COLLECTIONS",
+                "LIBRARY PREFERENCES",
+                "COLLECTION WALLPAPER",
+                "COLLECTION GAMES",
+                "HIDE GAMES",
+                "COLLECTIONS & VISIBILITY")
         for (title in titles) {
             val asset = Headings.asset(title)
             assertTrue("$title: $asset is not exported", exported.contains("\"$asset\""))

@@ -6,7 +6,7 @@
 # Only retro_* is exported, so it sits beside slot.'s own mGBA.
 # No BIOS or ROMs. Requires git, cmake and Android NDK 27+.
 #
-# Based on PokeDaisy by Lidor Itzhari - https://github.com/lidor30/pokedaisy
+# Based on PokeDaisy by Lidor Itzhari - https://pokedaisy.com
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NDK="${ANDROID_NDK_HOME:-${ANDROID_SDK_ROOT:?Set ANDROID_NDK_HOME or ANDROID_SDK_ROOT}/ndk/27.2.12479018}"
@@ -17,17 +17,18 @@ case "$(uname -s)" in
   *) echo "Unsupported build host: $(uname -s)" >&2; exit 1 ;;
 esac
 LLVM="$NDK/toolchains/llvm/prebuilt/$NDK_HOST/bin"
-# PokeDaisy 1.6.2.1 (2026-11-24) and the mGBA it pins (0.10.5).
-PIN=717f4f49979f4aa5c4c8f4cd64638a0fa935d844
+# PokeDaisy 1.7.0 (2026-12-02, "Merge 1.7.0's beta fixes") and the mGBA it
+# pins (0.10.5, the same as 1.6.2.1's: saves and states carry over).
+PIN=aa150a548c4b6f5217c5f7969a4f2e19beb0cc35
 MGBA_PIN=26b7884bc25a5933960f3cdcd98bac1ae14d42e2
 OUT="$ROOT/.build/pokedaisy"
 SRC="$OUT/source"
 BUILD="$OUT/android-arm64"
 # The source: kept by slot. as a tarball of exactly what this core builds
-# from (PIN with its mGBA), checked by its SHA-256, since lidor30/pokedaisy
-# left GitHub (26 Nov 2026). POKEDAISY_SOURCE names it; without it, the
-# upstream repository at PIN, if it can be reached.
-SOURCE_SHA256=aff1ddcd60720b1eda59bd11a5d744de3f5f267bff878aae59580cd0839cfc73
+# from (PIN with its mGBA), checked by its SHA-256 (PokeDaisy moved to
+# gitlab.com/pokedaisy/pokedaisy and rewrote its history). POKEDAISY_SOURCE
+# names it; without it, the upstream repository at PIN, if it can be reached.
+SOURCE_SHA256=5d4a19885a7b24fe5ef5f7f414b686c4fd8a008e23ebcb11e115f01693cd0029
 mkdir -p "$OUT"
 if [ -n "${POKEDAISY_SOURCE:-}" ]; then
   [ "$(shasum -a 256 "$POKEDAISY_SOURCE" | cut -d' ' -f1)" = "$SOURCE_SHA256" ] || {
@@ -39,7 +40,7 @@ if [ -n "${POKEDAISY_SOURCE:-}" ]; then
 else
   if [ ! -d "$SRC/.git" ]; then
     git init -q "$SRC"
-    git -C "$SRC" remote add origin https://github.com/lidor30/pokedaisy.git
+    git -C "$SRC" remote add origin https://gitlab.com/pokedaisy/pokedaisy.git
   fi
   if [ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null || true)" != "$PIN" ]; then
     git -C "$SRC" fetch --depth=1 origin "$PIN"

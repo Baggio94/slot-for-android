@@ -45,13 +45,16 @@ internal object FolderSync {
     /** One side: the private files or the folder. Paths are relative,
      *  with '/' (`Saves/mGBA/Pokemon.srm`). */
     enum class Scope {
-        ALL, ARTWORK, SAVES, LAUNCH, REST;
+        ALL, ARTWORK, SAVES, LAUNCH, REST,
+        /** The player's overlays and shaders (Refresh Library). */
+        LOOKS;
         fun includes(path: String): Boolean = travels(path) && when (this) {
             ALL -> true
             ARTWORK -> path.startsWith("Labels/") || path.startsWith("ArtNames/") || PortableArtwork.travels(path)
             SAVES -> path.startsWith("Saves/") || path.startsWith("States/")
             LAUNCH -> forLaunch(path)
             REST -> !forLaunch(path)
+            LOOKS -> path.substringBefore('/') in LOOK_DIRS
         }
         fun descends(path: String): Boolean = when (this) {
             ALL -> path.substringBefore('/') in WALKED_DIRS
@@ -59,6 +62,7 @@ internal object FolderSync {
             SAVES -> path.substringBefore('/') in SAVE_DIRS
             LAUNCH -> path.substringBefore('/') in LAUNCH_DIRS
             REST -> path.substringBefore('/') in WALKED_DIRS && path.substringBefore('/') !in LAUNCH_DIRS
+            LOOKS -> path.substringBefore('/') in LOOK_DIRS
         }
     }
 
@@ -196,6 +200,10 @@ internal object FolderSync {
     }
 
     private val LAUNCH_ONLY = listOf("Saves/", "States/", "Cheats/", "CustomCheats/", "GameEmulation/")
+    /** Files the shelves take in place, without a rebuild (beta19). */
+    private val LABEL_DIRS = listOf("Labels/", "ArtNames/", "ArtworkHistory/", "home-real-labels/")
+    private val SHELF_FILES = setOf("library-organizer.json", "library-organizer-local.json",
+        "konkr-favorites.json", "konkr-recents.json")
 
     /** How the first copy into a folder decides. */
     enum class Start {
@@ -235,6 +243,12 @@ internal object FolderSync {
         val changedShelf: Boolean get() = (pulled + deletedHere).any { path ->
             LAUNCH_ONLY.none { path.startsWith(it) }
         }
+        /** Only labels, favourites, recents or collections came: the
+         *  shelves take them in place, every face kept (no flash, beta19). */
+        val shelfOnly: Boolean get() = (pulled + deletedHere)
+            .filter { path -> LAUNCH_ONLY.none { path.startsWith(it) } }
+            .all { path -> LABEL_DIRS.any { path.startsWith(it) } || path.substringAfterLast('/') in SHELF_FILES }
+        val labelsChanged: Boolean get() = (pulled + deletedHere).any { path -> LABEL_DIRS.any { path.startsWith(it) } }
     }
 
     /** A game's own files (save, states, settings, cheats), asked for first
@@ -558,15 +572,16 @@ internal object FolderSync {
 
     /** Folders that travel whole. */
     private val TRAVELLING_DIRS = listOf("Saves", "States", "Labels", "Studio", "GameEmulation",
-        "Cheats", "CustomCheats", "Wallpapers", "ArtNames")
+        "Cheats", "CustomCheats", "Wallpapers", "ArtNames", "Overlays", "Shaders")
     private val ARTWORK_DIRS = setOf("Labels", "ArtNames", "ArtworkHistory", "home-real-labels")
     private val SAVE_DIRS = setOf("Saves", "States")
+    private val LOOK_DIRS = setOf("Overlays", "Shaders")
     private val LAUNCH_DIRS = LAUNCH_ONLY.map { it.trimEnd('/') }.toSet()
     private val WALKED_DIRS = TRAVELLING_DIRS.toSet() + ARTWORK_DIRS + setOf("Config")
     /** Single files that travel. */
     private val TRAVELLING_FILES = setOf("slot-konkr-settings.json", "slot-konkr-controls.json",
         "konkr-favorites.json", "konkr-recents.json", "Config/cart_shell.ini",
-        "Config/default_core.ini", "Config/selected_core.ini", "Config/theme.txt")
+        "Config/default_core.ini", "Config/selected_core.ini", "Config/theme.txt", "Config/library-organizer.json")
     // Not Config/video_mode.ini: Screen Size depends on each screen's shape,
     // so every handheld keeps its own (Siham 2026-11-16).
 

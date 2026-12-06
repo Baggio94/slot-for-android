@@ -19,6 +19,7 @@ mod royale;
 mod shaders;
 mod surface;
 mod upscale;
+mod user_shader;
 
 pub use bezel::{framed, lifted_rect, screen_rect};
 pub use draw::{Draw, InkMap, Span, TexId};
@@ -31,7 +32,8 @@ pub use headless::HeadlessSurface;
 pub use host::HostSurface;
 pub use lcd3x::{lcd3x_factors, lcd3x_mask, LcdEffect, ScreenEffect};
 pub use upscale::Upscaler;
-pub use pipeline::{fit_window, smart_integer_size, Fit, SCALE, SRC_H, SRC_W, WHOLE_TEXTURE, default_area};
+pub use user_shader::{pragma_parameters, Scale, ScaleKind, UserLut, UserPass, UserShader, Wrap};
+pub use pipeline::{fit_window, fit_window_in, smart_integer_size, Align, Fit, SCALE, SRC_H, SRC_W, WHOLE_TEXTURE, default_area};
 pub use program_cache::set_dir as set_program_cache;
 pub use power::{screen_brightness, screen_scale, screen_width};
 pub use surface::{blit_rect, blit_rect_fit, fit_rect, fit_scale, GfxError, Surface, OUT_H, out_w, canvas_w_for, set_canvas_for_panel, BASE_W};
