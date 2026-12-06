@@ -167,23 +167,31 @@ pub fn rate_control_adjust(queued: usize, capacity: usize) -> f64 {
     1.0 + RATE_CONTROL_DELTA * direction
 }
 
+/// Home netplay's output reserve. 45ms since 3.3.0 (it was 30): with
+/// rollback always on, a frame that runs others again can take 25ms
+/// (Snes9x on the KPA), and 30ms left the track empty a few times.
+pub const HOME_NETPLAY_RESERVE_MS: usize = 45;
+
 /// Home netplay keeps the core's native clock and sample rate. Target only
-/// a small output reserve (30ms, or half the actual track if smaller), with
-/// the same bounded +/-0.5% correction. This never changes input scheduling
-/// or the emulated timeline, and does not increase AudioTrack capacity.
+/// a small output reserve (HOME_NETPLAY_RESERVE_MS, or half the actual
+/// track if smaller), with the same bounded +/-0.5% correction. This never
+/// changes input scheduling or the emulated timeline, and does not increase
+/// AudioTrack capacity.
 pub fn home_netplay_audio_adjust(queued: usize, capacity: usize, rate: i32) -> f64 {
-    let desired_capacity = (rate.max(0) as usize).saturating_mul(60) / 1000;
+    let desired_capacity = (rate.max(0) as usize).saturating_mul(2 * HOME_NETPLAY_RESERVE_MS) / 1000;
     rate_control_adjust(queued, capacity.min(desired_capacity))
 }
 
 #[cfg(test)]
 #[test]
-fn home_netplay_audio_control_is_bounded_and_targets_30ms() {
+fn home_netplay_audio_control_is_bounded_and_targets_45ms() {
     assert!((home_netplay_audio_adjust(0, 4096, 48000) - 1.005).abs() < 1e-9);
-    assert!((home_netplay_audio_adjust(1440, 4096, 48000) - 1.0).abs() < 1e-9);
+    assert!((home_netplay_audio_adjust(2160, 8192, 48000) - 1.0).abs() < 1e-9);
     assert!((home_netplay_audio_adjust(4096, 4096, 48000) - 0.995).abs() < 1e-9);
     assert_eq!(home_netplay_audio_adjust(0, 0, 48000), 1.0);
     assert_eq!(home_netplay_audio_adjust(512, 1024, 48000), 1.0);
+    // Snes9x's 32040Hz on the KPA's 4096-frame track: 1442 frames kept.
+    assert!((home_netplay_audio_adjust(1441, 4096, 32040) - 1.0).abs() < 1e-3);
 }
 
 /// Windowed-sinc taps per output sample, as original Slot 1.8.

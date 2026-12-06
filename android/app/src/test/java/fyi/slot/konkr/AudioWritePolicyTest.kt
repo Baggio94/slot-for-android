@@ -5,7 +5,8 @@ import org.junit.Test
 
 class AudioWritePolicyTest {
     @Test fun homePreloadIsBoundedByActualTrackAndPreservesTheTail() {
-        assertEquals(1440, AudioWritePolicy.homePreloadFrames(48000, 4096))
+        assertEquals(2048, AudioWritePolicy.homePreloadFrames(48000, 4096))
+        assertEquals(1441, AudioWritePolicy.homePreloadFrames(32040, 4096))
         assertEquals(512, AudioWritePolicy.homePreloadFrames(48000, 1024))
         assertEquals(0, AudioWritePolicy.homePreloadFrames(48000, 0))
         assertEquals(1600, AudioWritePolicy.homePreloadShorts(1600, 0, 1440))
