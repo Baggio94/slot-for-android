@@ -2497,7 +2497,23 @@ class MainActivity : Activity() {
             uiHandler.removeCallbacks(rotateMiddleHold)
             if (!rotateMiddleHeld) nativeSlotButtonReleased(true)
             rotateMiddleHeld = false
+        } else if (home && !RgRotate.device && retroidController() && nativeGameUnpaused()) {
+            // Retroid: the firmware turns a double press of the round centre
+            // key into Android's Home (one press is BACK, the slot. button).
+            // With slot. as the home app that Home comes back here while a
+            // game plays: it is the slot. button's double press, Save States
+            // (measured on the Retroid Pocket Classic, 2026-12-06).
+            SlotLog.i(TAG, "Retroid: centre key double press (Home), Save States")
+            for (pressed in booleanArrayOf(true, false, true, false)) {
+                nativeKey(KeyEvent.KEYCODE_BUTTON_MODE, pressed)
+            }
+            wakeCarouselRender()
         }
+    }
+
+    /** A Retroid's built-in controller is connected (its centre key). */
+    private fun retroidController(): Boolean = InputDevice.getDeviceIds().any { id ->
+        InputDevice.getDevice(id)?.let { !it.isVirtual && it.name.contains("Retroid", ignoreCase = true) } == true
     }
 
     /** What a failed copy to the save folders says: which copy (Daniel

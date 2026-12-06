@@ -301,14 +301,21 @@ fn default_frame_for(platform: Platform, square: bool, nes_bars_hidden: bool) ->
 /// then every game played 320x224 at 2x (Siham 2026-11-25). Its width comes
 /// from the list of 256-wide games, its height from its region. The Super
 /// Nintendo's height too comes from its region, its width is always 256
-/// (hi-res games start at 256 and logical_frame halves 512).
+/// (hi-res games start at 256 and logical_frame halves 512). The PC
+/// Engine's height is the 224 lines slot. asks its cores for (scanlines 11
+/// to 234), not the 243 they announce before their first frame: Settings >
+/// Systems' Integer then is the game's (EmxPop on the RPC, 2026-12-06).
 pub fn launch_frame(platform: Platform, frame: (u32, u32), square: bool, pal: bool) -> (u32, u32) {
     match platform {
         Platform::Md => (if square { 256 } else { 320 }, if pal { 240 } else { 224 }),
         Platform::Snes => (256, if pal { 239 } else { 224 }),
+        Platform::Pce => (frame.0, PCE_LINES),
         _ => frame,
     }
 }
+
+/// The PC Engine's lines, as game.rs asks Beetle PCE (Fast) for them.
+pub const PCE_LINES: u32 = 224;
 
 /// Where a game's Screen Size comes from, for the launch's log line.
 pub fn video_mode_source(root: &Path, stem: &str, platform: Platform) -> &'static str {
@@ -1545,6 +1552,23 @@ mod watomsk_preview {
                     std::fs::write(name, rgba).unwrap();
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_pc_engine_game_starts_at_what_settings_systems_shows() {
+    // Beetle PCE Fast announces 256x243 before its first frame; slot. asks
+    // for 224 lines. Integer shown by Settings > Systems is the game's.
+    for panel in [(1240, 1080), (960, 640), (1920, 1080), (720, 720), (1280, 960), (1600, 720)] {
+        let square = square_game(Platform::Pce, panel, false);
+        let shown = default_mode(Platform::Pce, panel).on(Platform::Pce, panel);
+        for core in [(256, 243), (512, 243), (256, 224)] {
+            let frame = launch_frame(Platform::Pce, core, square, false);
+            assert_eq!(frame.1, PCE_LINES);
+            assert_eq!(game_default_mode(Platform::Pce, panel, square, frame).at_launch(Platform::Pce, panel),
+                shown, "{panel:?} {core:?}");
         }
     }
 }

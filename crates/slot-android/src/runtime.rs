@@ -1634,8 +1634,9 @@ fn settings_rows() -> &'static [usize] {
 /// Settings > Interface: Theme, Wallpaper (its page), Recents, Game Titles,
 /// Shelves (Scroll, Grid or Off), Status Bar (its page).
 /// 3.0 Test Shelf (156) left it in 3.0.0-lynxmini1: no test cart is left.
-const INTERFACE_PAGE_ROWS: [usize; 7] = [85, 83, 86, 87, 189, 177, 58];
-const INTERFACE_PAGE_KEYS: [usize; 7] = [18, usize::MAX, 19, 20, CART_SHADOW_KEY, SHELVES_LAYOUT_KEY, usize::MAX];
+/// Cart Shadow (189) left it in 3.3.0: always SOFT (Siham 2026-12-06).
+const INTERFACE_PAGE_ROWS: [usize; 6] = [85, 83, 86, 87, 177, 58];
+const INTERFACE_PAGE_KEYS: [usize; 6] = [18, usize::MAX, 19, 20, SHELVES_LAYOUT_KEY, usize::MAX];
 /// Interface > Cart Shadow's value.
 const CART_SHADOW_KEY: usize = 177;
 /// Interface > Shelves' value.
@@ -1644,7 +1645,7 @@ const SHELVES_LAYOUT_KEY: usize = 160;
 /// Interface > 3.0 Test Shelf's value (3.0.0-cartes1).
 const TEST_SHELF_KEY: usize = 107;
 const INTERFACE_WALLPAPER_ROW: usize = 1;
-const INTERFACE_STATUS_ROW: usize = 6;
+const INTERFACE_STATUS_ROW: usize = 5;
 /// Settings > Interface > Wallpaper (Engine::wallpaper_rows): Shelf
 /// (General or a shelf), its Wallpaper, Blur, then Halo with Default or
 /// Tint (idle but for an image), Import, Delete.
@@ -8175,7 +8176,9 @@ impl Engine {
         let at=platform as usize;
         let now=self.system_video_modes[at];
         let mode=if right { now.bigger_on(platform,panel_size()) } else { now.smaller_on(platform,panel_size()) };
-        if mode==now { return; }
+        // At either end the value shown is saved all the same: until then
+        // it is only the system's automatic size, and a player who chose
+        // it expects every game to start there (EmxPop, 2026-12-06).
         let paths=PATHS.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let Some((root,_))=paths else { return };
         match video_mode::write_system_mode(&root,platform,mode) {

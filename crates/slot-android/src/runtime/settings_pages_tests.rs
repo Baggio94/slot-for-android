@@ -90,9 +90,10 @@ fn a_paused_game_offers_only_what_its_core_does() {
 }
 
 #[test]
-fn interface_offers_cart_shadow_as_a_four_level_row() {
-    let at = INTERFACE_PAGE_ROWS.iter().position(|&r| MENU_TEXT[r] == "Cart Shadow").expect("row");
-    assert_eq!(INTERFACE_PAGE_KEYS[at], CART_SHADOW_KEY);
+fn interface_has_no_cart_shadow_row_and_its_value_still_names_the_levels() {
+    // Always SOFT since 3.3.0 (Siham 2026-12-06): no row.
+    assert!(!INTERFACE_PAGE_ROWS.iter().any(|&r| MENU_TEXT[r] == "Cart Shadow"));
+    assert!(!INTERFACE_PAGE_KEYS.contains(&CART_SHADOW_KEY));
     // Status Bar stays the page's last row, where B on its page returns.
     assert_eq!(MENU_TEXT[INTERFACE_PAGE_ROWS[INTERFACE_STATUS_ROW]], "Status Bar");
     assert_eq!(INTERFACE_STATUS_ROW, INTERFACE_PAGE_ROWS.len() - 1);

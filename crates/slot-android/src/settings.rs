@@ -1,4 +1,4 @@
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use std::{fs, io, path::Path};
 use slot_gfx::ScreenEffect;
 use slot_store::GbPalette;
@@ -10,17 +10,6 @@ const CART_SHADOW_STRENGTH: [f32; CART_SHADOW_LEVELS as usize] = [0.0, 0.5, 0.75
 
 /// SOFT, for a settings file that has no Cart Shadow yet.
 fn default_cart_shadow() -> u8 { 1 }
-
-/// A level in range; an earlier ON/OFF file's true is SOFT and false is OFF.
-fn cart_shadow_level<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Raw { Level(u8), Flag(bool) }
-    Ok(match Raw::deserialize(d)? {
-        Raw::Level(n) => n.min(CART_SHADOW_LEVELS - 1),
-        Raw::Flag(on) => u8::from(on),
-    })
-}
 
 /// Matches Slot v1.7.0's canonical WallpaperPick semantics, while storing
 /// the user's choice in the existing Android JSON settings file.
@@ -893,9 +882,11 @@ pub struct Settings {
     /// on a shelf of their own, to put in and take out without a game.
     #[serde(default)]
     pub test_shelf: bool,
-    /// Interface > Cart Shadow: how strong the soft shadow under each cart
-    /// is, 0 (OFF), 1 (SOFT, the default), 2 (MEDIUM) or 3 (STRONG).
-    #[serde(default = "default_cart_shadow", deserialize_with = "cart_shadow_level")]
+    /// The soft shadow under each cart: always 1 (SOFT) since 3.3.0, its
+    /// Interface row removed (Siham 2026-12-06). Levels 0 (OFF), 2
+    /// (MEDIUM) and 3 (STRONG) are kept for the renderer and its tests; a
+    /// settings file's old choice is read past.
+    #[serde(skip, default = "default_cart_shadow")]
     pub cart_shadow: u8,
     /// Touch on the shelf (runtime/touch.rs): on by default (Siham 2026-11-17).
     pub touchscreen: bool,
@@ -2608,20 +2599,15 @@ mod tests {
     }
 
     #[test]
-    fn cart_shadow_defaults_to_soft_persists_and_old_files_still_load() {
+    fn cart_shadow_is_always_soft_whatever_an_old_file_chose() {
         assert_eq!(Settings::default().cart_shadow, 1, "SOFT");
-        let mut s = Settings::default();
-        s.cart_shadow = 3;
-        let copy: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
-        assert_eq!(copy.cart_shadow, 3);
-        // A settings file from before Cart Shadow keeps everything else and
-        // gets the default; one from its ON/OFF days maps to SOFT / OFF.
         let old: Settings = serde_json::from_str(r#"{"ff_speed":4,"show_titles":true}"#).unwrap();
         assert!(old.cart_shadow == 1 && old.show_titles);
-        for (json, level) in [("true", 1), ("false", 0), ("2", 2), ("9", 3)] {
-            let s: Settings = serde_json::from_str(&format!(r#"{{"cart_shadow":{json}}}"#)).unwrap();
-            assert_eq!(s.cart_shadow, level, "{json}");
+        for json in ["true", "false", "0", "2", "9"] {
+            let s: Settings = serde_json::from_str(&format!(r#"{{"cart_shadow":{json},"show_titles":true}}"#)).unwrap();
+            assert!(s.cart_shadow == 1 && s.show_titles, "{json}");
         }
+        assert!(!serde_json::to_string(&Settings::default()).unwrap().contains("cart_shadow"));
         let strengths: Vec<f32> = (0..4).map(|n| Settings { cart_shadow: n, ..Settings::default() }.cart_shadow_strength()).collect();
         assert_eq!(strengths, [0.0, 0.5, 0.75, 1.0]);
     }
