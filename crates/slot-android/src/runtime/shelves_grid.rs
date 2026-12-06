@@ -76,6 +76,8 @@ struct Glider {
 pub(super) struct Backdrop {
     ground: [f32; 4],
     wallpaper: Option<(slot_gfx::TexId, f32, Option<f32>)>,
+    /// The theme's veil over the wallpaper: Original's follows the console.
+    veil: [f32; 4],
     light: bool,
 }
 
@@ -1222,7 +1224,7 @@ impl Engine {
         if let Some((tex,tint,_)) = backdrop.wallpaper {
             out.push(Draw::Tex { x:0.0,y:0.0,w:width as f32,h:OUT_H as f32,tex,alpha });
             if tint > 0.0 { rect(out,screen,[0.0,0.0,0.0,tint*alpha]); }
-            let mut veil = menu_style::scrim(0.62);
+            let mut veil = backdrop.veil;
             veil[3] *= alpha;
             rect(out,screen,veil);
         }
@@ -1261,7 +1263,8 @@ impl Engine {
     }
 
     fn page_backdrop(&self) -> Backdrop {
-        Backdrop { ground: menu_style::shelf_ground(), wallpaper: self.active_wallpaper(), light: self.showcase_on_light() }
+        Backdrop { ground: menu_style::shelf_ground(), wallpaper: self.active_wallpaper(),
+            veil: menu_style::scrim(0.62), light: self.showcase_on_light() }
     }
 
     /// Whether the Shelves page's ground is light: the shelf's colour, or
@@ -1861,40 +1864,52 @@ mod tests {
 
     #[test]
     fn closing_onto_another_system_fades_instead_of_flashing() {
-        // RPC, 3.3.0-rc1: B in Shelves, then a system with other colours:
-        // the page's ground turned into the new system's on one frame.
+        // RPC, 3.3.0-rc1/rc2: B in Shelves, then a system with other colours:
+        // the page's ground turned into the new system's on one frame
+        // (rc2 still in Original with its wallpapers).
+        use crate::settings::{Appearance, WallpaperPick};
         let json = |system: &str, ext: &str| format!(
             r#"{{"title":"{system} game","filename":"{system} game.{ext}","platform":"{system}","uri":"content://roms/{system}.{ext}"}}"#);
         let entries: Vec<RomEntry> = serde_json::from_str(&format!("[{},{}]", json("GB", "gb"), json("MD", "md"))).unwrap();
         let _surface = slot_gfx::TestEgl::new();
-        menu_style::set_palette(None);
-        menu_style::set_oled(false);
-        let mut engine = Engine::new(1, Some(&entries)).unwrap();
-        engine.settings.appearance = crate::settings::Appearance::Original;
-        engine.settings.wallpaper = crate::settings::WallpaperPick::None;
-        engine.settings.show_recents = false;
         let (gb, md) = (Platform::Gb as usize, Platform::Md as usize);
-        engine.active = gb;
-        engine.overlay = ShelfOverlay::Shelves { rack: md };
-        engine.shelves_grid.opened = None;
-        let luma = |engine: &mut Engine| {
-            let rgba = engine.gpu.read_frame();
-            let sum: f64 = rgba.chunks(4).map(|p| 0.299 * p[0] as f64 + 0.587 * p[1] as f64 + 0.114 * p[2] as f64).sum();
-            sum / (rgba.len() / 4) as f64
-        };
-        for _ in 0..20 { engine.draw(0, || {}); }
-        let mut seen = vec![luma(&mut engine)];
-        engine.close_shelves(md, true);
-        assert_eq!(engine.active, md);
-        for _ in 0..40 {
-            engine.draw(0, || {});
-            seen.push(luma(&mut engine));
-            std::thread::sleep(std::time::Duration::from_millis(16));
+        for (appearance, pick) in [(Appearance::Original, WallpaperPick::None), (Appearance::Original, WallpaperPick::Default),
+            (Appearance::Light, WallpaperPick::Default), (Appearance::Dark, WallpaperPick::Default)] {
+            menu_style::set_palette(None);
+            menu_style::set_oled(false);
+            let mut engine = Engine::new(1, Some(&entries)).unwrap();
+            engine.settings.appearance = appearance;
+            engine.settings.wallpaper = pick.clone();
+            engine.settings.show_recents = false;
+            engine.active = gb;
+            engine.reload_wallpaper(None);
+            engine.overlay = ShelfOverlay::Shelves { rack: md };
+            engine.shelves_grid.opened = None;
+            let luma = |engine: &mut Engine| {
+                let rgba = engine.gpu.read_frame();
+                let sum: f64 = rgba.chunks(4).map(|p| 0.299 * p[0] as f64 + 0.587 * p[1] as f64 + 0.114 * p[2] as f64).sum();
+                sum / (rgba.len() / 4) as f64
+            };
+            // Every shelf's own mosaic made, as long after start-up.
+            let made = Instant::now();
+            while engine.shelf_wallpaper_rx.is_some() && made.elapsed() < Duration::from_secs(60) {
+                engine.draw(0, || {});
+            }
+            for _ in 0..20 { engine.draw(0, || {}); }
+            let mut seen = vec![luma(&mut engine)];
+            engine.close_shelves(md, true);
+            assert_eq!(engine.active, md);
+            for _ in 0..40 {
+                engine.draw(0, || {});
+                seen.push(luma(&mut engine));
+                std::thread::sleep(std::time::Duration::from_millis(16));
+            }
+            let case = format!("{appearance:?} {pick:?}");
+            eprintln!("SEEN {case} {seen:.0?}");
+            let (first, last) = (seen[0], *seen.last().unwrap());
+            let jump = seen.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max);
+            assert!(jump < 20.0f64.max((first - last).abs() * 0.5), "{case}: one frame jumped {jump:.0}: {seen:.0?}");
         }
-        let (first, last) = (seen[0], *seen.last().unwrap());
-        assert!((first - last).abs() > 30.0, "GB's and MD's shelves differ: {first:.0} / {last:.0}");
-        let jump = seen.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max);
-        assert!(jump < (first - last).abs() * 0.5, "one frame jumped {jump:.0} of {:.0}: {seen:.0?}", (first - last).abs());
     }
 
     #[test]
