@@ -1131,6 +1131,12 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeGameUnpaused(
     _env: *mut c_void, _this: *mut c_void,
 ) -> jboolean { GAME_UNPAUSED.load(Ordering::Acquire) as jboolean }
 
+/// slot.'s own volume (#157), 0..=100 %.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeVolumePercent(
+    _env: *mut c_void, _this: *mut c_void,
+) -> jint { VOLUME_PERCENT.load(Ordering::Acquire) }
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeAudioSpeedPermille(
     _env: *mut c_void, _this: *mut c_void,

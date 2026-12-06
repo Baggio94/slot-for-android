@@ -48,7 +48,8 @@ internal class CartSounds(context: Context) {
         }
     }
 
-    fun play(kind: Int) {
+    /** `gain`: slot.'s own volume (#157), 0..1. */
+    fun play(kind: Int, gain: Float = 1f) {
         if (closed || kind !in INSERT..EJECT) return
         val id = samples[kind]
         if (id == 0 || !synchronized(loaded) { loaded.contains(id) }) {
@@ -59,7 +60,8 @@ internal class CartSounds(context: Context) {
         playerHandler.post {
             if (closed) return@post
             val started = android.os.SystemClock.uptimeMillis()
-            soundPool.play(id, CART_SFX_VOLUME, CART_SFX_VOLUME, 1, 0, 1f)
+            val volume = CART_SFX_VOLUME * gain.coerceIn(0f, 1f)
+            soundPool.play(id, volume, volume, 1, 0, 1f)
             // How late the click went out (beta37): its wait, then Android's.
             SlotLog.i("SlotKonkr", "Cart sound ${if (kind == INSERT) "insert" else "eject"}: " +
                 "${started - queued}ms waiting, ${android.os.SystemClock.uptimeMillis() - started}ms to play")

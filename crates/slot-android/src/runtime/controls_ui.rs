@@ -312,6 +312,7 @@ impl Engine {
             Action::RunAheadDown => self.shortcut(21),
             Action::RunAheadUp => self.shortcut(22),
             Action::Screenshot => self.screenshot_requested = true,
+            Action::VolumeDown | Action::VolumeUp => self.step_volume(action == Action::VolumeUp),
             Action::SunDown | Action::SunUp => {
                 if !linked && self.game.as_ref().is_some_and(GameSession::solar) {
                     self.nudge_sun(action == Action::SunUp);

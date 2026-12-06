@@ -849,7 +849,7 @@ impl GamePass {
     }
 
     /// Picture rectangle for UI placement, also for the handheld canvas.
-    /// Keep the older game_rect contract unchanged for PokéDaisy.
+    /// Keep the older game_rect contract unchanged for PokeDaisy.
     pub fn hud_game_rect(&self) -> Option<[f32; 4]> {
         self.game_rect().or_else(|| {
             let [x,y,w,h] = self.area;

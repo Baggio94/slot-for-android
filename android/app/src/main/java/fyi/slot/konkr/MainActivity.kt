@@ -304,6 +304,8 @@ class MainActivity : Activity() {
     // Frame Pacing NATIVE: the game wants the swap-paced loop (RetroArch's own).
     external fun nativeRaSwapLoop(): Boolean
     external fun nativeAudioSpeedPermille(): Int
+    /** slot.'s own volume (#157), 0..100 %, from the Volume hotkeys. */
+    external fun nativeVolumePercent(): Int
     external fun nativeFastAudioSupported(supported: Boolean)
     external fun nativeReadAudioInto(samples: ShortArray): Int
     external fun nativePollMessage(): String?
@@ -2024,7 +2026,7 @@ class MainActivity : Activity() {
                     // Drain on the render thread for frame-accurate insert/eject clicks.
                     var kind = nativePollCartSfx()
                     while (kind != 0) {
-                        cartSounds.play(kind)
+                        cartSounds.play(kind, nativeVolumePercent().coerceIn(0, 100) / 100f)
                         kind = nativePollCartSfx()
                     }
                 } else {
@@ -3590,6 +3592,8 @@ class MainActivity : Activity() {
             var playerLowLatency = false
             var playerHomeNetplay = false
             var preloadTargetFrames = 0
+            // slot.'s own volume (#157) on this track: -1 = not set yet.
+            var trackVolume = -1
             // 3.2.3: the part of a low-latency track used, grown on underruns.
             var bufferTuner: AudioBufferTuner? = null
             // The Fast Forward speed the track's buffer was sized for.
@@ -3627,6 +3631,7 @@ class MainActivity : Activity() {
                         homeNetplay != playerHomeNetplay ||
                         (!lowLatency && speedNow > playerSpeedRoom)) {
                         player?.release()
+                        trackVolume = -1
                         val minBytes = AudioTrack.getMinBufferSize(
                             wanted, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT
                         )
@@ -3764,6 +3769,13 @@ class MainActivity : Activity() {
                     // Immutable reference for the inlined PCM writer. Avoid
                     // capturing a mutable nullable AudioTrack in hot-path lambdas.
                     val track = player ?: continue
+                    // Volume - / Volume + (#157): a gain on the track, never
+                    // on the samples or Android's own volume.
+                    val volume = nativeVolumePercent().coerceIn(0, 100)
+                    if (volume != trackVolume) {
+                        track.setVolume(volume / 100f)
+                        trackVolume = volume
+                    }
                     // A link (mGBA's Cable) began on a solo track: the whole
                     // track again, as before 3.2.3. A frame waited for the
                     // other console must not empty a 43 ms buffer.

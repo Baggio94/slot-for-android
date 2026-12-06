@@ -383,6 +383,8 @@ static MGBA_CABLE_RECOVERY: AtomicBool = AtomicBool::new(true);
 // Android AudioTrack time-stretches 2x game audio while preserving pitch.
 // Expose the current transport speed separately from libretro's sample rate.
 static AUDIO_SPEED_PERMILLE: AtomicI32 = AtomicI32::new(1000);
+/// slot.'s own volume (#157), 0..=100 %: Kotlin's game track and cart sounds.
+pub(super) static VOLUME_PERCENT: AtomicI32 = AtomicI32::new(100);
 /// Fast Forward MAX: at most this many frames, for at most this long, in
 /// one refresh (about two thirds of a 60 Hz one).
 const FF_MAX_FRAMES: usize = 120;
@@ -1272,7 +1274,9 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         15 => match (settings.show_integrations, settings.apps_running_only) {
             (false, _) => 5, (true, false) => 103, (true, true) => 104,
         },
+        32 if settings.clock_hidden => OFF_VALUE,
         32 => if settings.clock_on_top { 99 } else { 98 },
+        33 if settings.icons_hidden => OFF_VALUE,
         33 => if settings.icons_on_bottom { 98 } else { 99 },
         16 => match &settings.wallpaper {
             crate::settings::WallpaperPick::None => 17,
@@ -8661,6 +8665,18 @@ impl Engine {
         self.reset_time_controls();
         AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
+    /// Volume - / Volume + (#157): slot.'s own volume, 5 % a step, kept
+    /// between sessions, shown as a pill at the top like the shaders'.
+    pub(super) fn step_volume(&mut self, up: bool) {
+        let now = self.settings.volume.min(100) / 5 * 5;
+        let next = if up { (now + 5).min(100) } else { now.saturating_sub(5) };
+        self.settings.volume = next;
+        VOLUME_PERCENT.store(i32::from(next), Ordering::Release);
+        self.persist_settings();
+        let time = self.born.elapsed().as_millis() as u64;
+        self.hud.toast(Toast::Volume(next / 5), time);
+    }
+
     fn persist_settings(&self) {
         crate::settings::CoreExtras::store(&self.settings);
         if let Some((root, _)) = PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -11519,6 +11535,7 @@ impl Engine {
         let home_link = self.game.as_ref().is_some_and(|game|
             game.linked() && game.home_netplay());
         HOME_NETPLAY_ACTIVE.store(home_link, Ordering::Release);
+        VOLUME_PERCENT.store(i32::from(self.settings.volume.min(100)), Ordering::Release);
         let home_pcm = unpaused && home_link;
         if self.home_pcm_active != home_pcm {
             self.home_pcm_resampler.reset();
@@ -13004,9 +13021,11 @@ impl Engine {
         let mut indicator_flags = 0;
         if chrome {
             indicator_flags |= 1; // show upper indicators
-            if self.settings.show_wifi { indicator_flags |= 2; }
-            if self.settings.show_bluetooth { indicator_flags |= 4; }
-            if self.settings.show_integrations { indicator_flags |= 8; }
+            // Icons OFF (#154): Android draws none of them.
+            let shown = !self.settings.icons_hidden;
+            if shown && self.settings.show_wifi { indicator_flags |= 2; }
+            if shown && self.settings.show_bluetooth { indicator_flags |= 4; }
+            if shown && self.settings.show_integrations { indicator_flags |= 8; }
             let light=self.settings.appearance==crate::settings::Appearance::Light;
             if light { indicator_flags |= 16; } // theme ink for Android Wi-Fi/task glyphs
             // Settings > Status Bar: where the icons and the clock go. On
@@ -13014,9 +13033,11 @@ impl Engine {
             let near_square = near_square_panel();
             let clock_top = self.settings.clock_on_top || near_square;
             let icons_bottom = self.settings.icons_on_bottom && !near_square;
-            let icons = self.settings.show_wifi || self.settings.show_bluetooth
-                || self.settings.show_integrations;
-            let grouped = icons && clock_top != icons_bottom;
+            let icons = !self.settings.icons_hidden && (self.settings.show_wifi
+                || self.settings.show_bluetooth || self.settings.show_integrations);
+            // Clock & Battery OFF (#154): the icons have their line alone.
+            let clock_shown = !self.settings.clock_hidden;
+            let grouped = icons && clock_shown && clock_top != icons_bottom;
             if icons_bottom { indicator_flags |= 32; }
             if grouped { indicator_flags |= 64; }
             if self.settings.apps_running_only { indicator_flags |= 128; }
@@ -13036,6 +13057,8 @@ impl Engine {
                     let ink_dark = dark_ink && self.settings.rotate_shelf_cover == 0;
                     self.push_lid_status(ink_dark, 1.0, &mut commands);
                 }
+                (0.0, 0.0)
+            } else if !clock_shown {
                 (0.0, 0.0)
             } else {
                 slot_ui::draw_status_clock(clock_top,

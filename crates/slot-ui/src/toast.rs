@@ -67,7 +67,17 @@ pub enum Toast {
     RunAheadOff,
     RunAhead1,
     RunAhead2,
+    /// slot.'s volume from Volume - / Volume + (#157), in 5 % steps: 0..=20.
+    Volume(u8),
 }
+
+const VOLUME_TEXT: [&str; 21] = [
+    "Volume: Muted", "Volume: 5%", "Volume: 10%", "Volume: 15%", "Volume: 20%",
+    "Volume: 25%", "Volume: 30%", "Volume: 35%", "Volume: 40%", "Volume: 45%",
+    "Volume: 50%", "Volume: 55%", "Volume: 60%", "Volume: 65%", "Volume: 70%",
+    "Volume: 75%", "Volume: 80%", "Volume: 85%", "Volume: 90%", "Volume: 95%",
+    "Volume: 100%",
+];
 
 const SUN_TEXT: [&str; 11] = [
     "Sun: 0", "Sun: 1", "Sun: 2", "Sun: 3", "Sun: 4", "Sun: 5",
@@ -149,6 +159,7 @@ impl Toast {
             .chain((1..=MOTION_TEXT.len() as u8).map(Toast::Motion))
             .chain((0..OWN_PALETTE_TEXT.len() as u8).map(Toast::OwnPalette))
             .chain((1..=ZOOM_TEXT.len() as u8).map(Toast::ScreenZoom))
+            .chain((0..VOLUME_TEXT.len() as u8).map(Toast::Volume))
             .collect()
     }
 
@@ -163,6 +174,9 @@ impl Toast {
                 + MOTION_TEXT.len() + usize::from(at).min(OWN_PALETTE_TEXT.len() - 1),
             Toast::ScreenZoom(step) => Self::FIXED.len() + GbPalette::COUNT + SUN_TEXT.len()
                 + MOTION_TEXT.len() + OWN_PALETTE_TEXT.len() + usize::from(step.clamp(1, 5) - 1),
+            Toast::Volume(step) => Self::FIXED.len() + GbPalette::COUNT + SUN_TEXT.len()
+                + MOTION_TEXT.len() + OWN_PALETTE_TEXT.len() + ZOOM_TEXT.len()
+                + usize::from(step.min(20)),
             fixed => Self::FIXED.iter().position(|t| *t == fixed).unwrap_or(0),
         }
     }
@@ -221,6 +235,7 @@ impl Toast {
             Toast::RunAheadOff => "Run-Ahead: Off",
             Toast::RunAhead1 => "Run-Ahead: 1 Frame",
             Toast::RunAhead2 => "Run-Ahead: 2 Frames",
+            Toast::Volume(step) => VOLUME_TEXT[usize::from(step.min(20))],
         }
     }
 }
@@ -270,6 +285,8 @@ fn glyph(toast: Toast) -> FeedbackGlyph {
         Toast::Palette(_) | Toast::OwnPalette(_) | Toast::ColourOn | Toast::ColourOff => FeedbackGlyph::Palette,
         Toast::Sun(_) | Toast::SunSensor | Toast::SunAuto => FeedbackGlyph::Sun,
         Toast::Motion(_) | Toast::RunAheadOff | Toast::RunAhead1 | Toast::RunAhead2 => FeedbackGlyph::Speed,
+        Toast::Volume(0) => FeedbackGlyph::Muted,
+        Toast::Volume(_) => FeedbackGlyph::Volume,
         _ if name.starts_with("Shader:") => FeedbackGlyph::Grid,
         _ if name.starts_with("Screen:") => FeedbackGlyph::Screen,
         _ => FeedbackGlyph::Info,

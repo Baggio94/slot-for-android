@@ -121,7 +121,7 @@ fn lay(rgba: &mut [u8], tw: u32, th: u32, layout: &text::Layout, lw: u32, at: u3
 
 /// Small monochrome pictograms; no new font or asset dependencies.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum FeedbackGlyph { Info, Check, Warning, Grid, Screen, Palette, Sun, Speed, Link, Star, Hidden, Add, Remove, Move, Save, Load, Trophy }
+pub enum FeedbackGlyph { Info, Check, Warning, Grid, Screen, Palette, Sun, Speed, Link, Star, Hidden, Add, Remove, Move, Save, Load, Trophy, Volume, Muted }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FeedbackTone { Game, ShelfLight, ShelfDark }
@@ -192,6 +192,19 @@ fn draw_glyph(c: &mut Canvas, glyph: FeedbackGlyph, cx: f32, colour: [u8; 3]) {
                     .min(seg([-3.8, -4.6], [-2.6, 0.2])).min(seg([-2.6, 0.2], [0.0, 1.6]))
                     .min(seg([3.8, -4.6], [2.6, 0.2])).min(seg([2.6, 0.2], [0.0, 1.6]))
                     .min(seg([0.0, 1.6], [0.0, 3.8])).min(seg([-2.8, 4.6], [2.8, 4.6])),
+                // A speaker and two waves; Muted: the speaker crossed out (#157).
+                FeedbackGlyph::Volume => {
+                    let body = seg([-5.2, -1.6], [-5.2, 1.6]).min(seg([-5.2, -1.6], [-3.0, -1.6]))
+                        .min(seg([-5.2, 1.6], [-3.0, 1.6])).min(seg([-3.0, -1.6], [0.0, -4.4]))
+                        .min(seg([-3.0, 1.6], [0.0, 4.4])).min(seg([0.0, -4.4], [0.0, 4.4]));
+                    let arc = |r: f32| if px > 0.6 && (py / (px - 0.6).max(0.01)).abs() < 1.2 {
+                        ((px - 0.6).hypot(py) - r).abs() } else { f32::MAX };
+                    body.min(arc(2.6)).min(arc(5.2))
+                }
+                FeedbackGlyph::Muted => seg([-5.2, -1.6], [-5.2, 1.6]).min(seg([-5.2, -1.6], [-3.0, -1.6]))
+                    .min(seg([-5.2, 1.6], [-3.0, 1.6])).min(seg([-3.0, -1.6], [0.0, -4.4]))
+                    .min(seg([-3.0, 1.6], [0.0, 4.4])).min(seg([0.0, -4.4], [0.0, 4.4]))
+                    .min(seg([2.0, -2.2], [5.6, 2.2])).min(seg([2.0, 2.2], [5.6, -2.2])),
             };
             let a = ((0.8 - distance) * s + 0.5).clamp(0.0, 1.0);
             over(&mut c.rgba, c.tw, x, y, colour, a);

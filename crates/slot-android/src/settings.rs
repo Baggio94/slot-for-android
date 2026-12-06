@@ -8,6 +8,9 @@ pub const CART_SHADOW_LEVELS: u8 = 4;
 /// The menu's historical intensity values. SOFT uses the V6.5 cast instead.
 const CART_SHADOW_STRENGTH: [f32; CART_SHADOW_LEVELS as usize] = [0.0, 0.5, 0.75, 1.0];
 
+/// Full volume (#157), for a settings file from before the Volume hotkeys.
+fn full_volume() -> u8 { 100 }
+
 /// SOFT, for a settings file that has no Cart Shadow yet.
 fn default_cart_shadow() -> u8 { 1 }
 
@@ -824,6 +827,13 @@ pub struct Settings {
     /// Wi-Fi, Bluetooth and app icons on the bar instead of at the top.
     #[serde(default)]
     pub icons_on_bottom: bool,
+    /// Status Bar > Clock & Battery OFF (#154): not shown on the shelf.
+    /// The game's blinking low battery sign stays (#87).
+    #[serde(default)]
+    pub clock_hidden: bool,
+    /// Status Bar > Icons OFF (#154): no Wi-Fi, Bluetooth or app icons.
+    #[serde(default)]
+    pub icons_hidden: bool,
     /// Apps: only the running ones, instead of the stopped ones dimmed.
     #[serde(default)]
     pub apps_running_only: bool,
@@ -870,6 +880,10 @@ pub struct Settings {
     /// Slot v1.7 GENERAL: Recents is off by default; persist its list regardless.
     pub show_recents: bool,
     pub show_titles: bool,
+    /// slot.'s own volume (#157), 0 to 100 % in 5 % steps, from the
+    /// Volume - / Volume + hotkeys: a gain on slot.'s sound, not Android's.
+    #[serde(default = "full_volume")]
+    pub volume: u8,
     /// Interface > Shelves (3.0.1-beta12): the shelves page scrolls
     /// sideways (Scroll, the default) or down as a grid.
     #[serde(default)]
@@ -1111,7 +1125,7 @@ impl Default for Settings {
             run_ahead_frames: 0,
             show_wifi: false, show_bluetooth: false, show_integrations: false,
             time_format: TimeFormat::TwentyFourHour,
-            clock_on_top: false, icons_on_bottom: false, apps_running_only: false,
+            clock_on_top: false, icons_on_bottom: false, clock_hidden: false, icons_hidden: false, apps_running_only: false,
             rotate_game_cover: 1, rotate_shelf_cover: 0, rotate_dim: 2, rotate_sleep: 1,
             rotate_animations: true,
             rotate_game_info: 0,
@@ -1121,7 +1135,7 @@ impl Default for Settings {
             wallpaper_look: WallpaperLook::default(),
             wallpaper_shelf_looks: Default::default(),
             wallpaper_tint: WallpaperTint::Off, appearance: Appearance::Dark,
-            show_recents: false, show_titles: false, shelves_grid: false, shelves_off: false, test_shelf: false, cart_shadow: 1, touchscreen: true, home_bezel_three_two: false,
+            show_recents: false, show_titles: false, volume: 100, shelves_grid: false, shelves_off: false, test_shelf: false, cart_shadow: 1, touchscreen: true, home_bezel_three_two: false,
             pokemini_lcd_filter: 0,
             no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
             ws_palette: 0, pokemini_palette: 0, pokemini_lcd_mode: 0,
@@ -2012,8 +2026,19 @@ impl Settings {
                 (self.show_integrations, self.apps_running_only) =
                     APPS[if right { (at + 1) % 3 } else { (at + 2) % 3 }];
             }
-            32 => self.clock_on_top = !self.clock_on_top,
-            33 => self.icons_on_bottom = !self.icons_on_bottom,
+            // TOP > BOTTOM > OFF, the other way on Left (#154).
+            32 => {
+                let at = if self.clock_hidden { 2 } else if self.clock_on_top { 0 } else { 1 };
+                let next = if right { (at + 1) % 3 } else { (at + 2) % 3 };
+                self.clock_hidden = next == 2;
+                if next != 2 { self.clock_on_top = next == 0; }
+            }
+            33 => {
+                let at = if self.icons_hidden { 2 } else if self.icons_on_bottom { 1 } else { 0 };
+                let next = if right { (at + 1) % 3 } else { (at + 2) % 3 };
+                self.icons_hidden = next == 2;
+                if next != 2 { self.icons_on_bottom = next == 1; }
+            }
             28 => self.time_format = self.time_format.toggle(),
             _ => return false,
         }
@@ -2596,6 +2621,16 @@ mod tests {
             let s: Settings = serde_json::from_str(old).unwrap();
             assert!(!s.eject_save);
         }
+    }
+
+    #[test]
+    fn volume_is_full_until_changed_and_kept() {
+        assert_eq!(Settings::default().volume, 100);
+        let old: Settings = serde_json::from_str(r#"{"show_titles":true}"#).unwrap();
+        assert_eq!(old.volume, 100);
+        let s = Settings { volume: 40, ..Settings::default() };
+        let copy: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(copy.volume, 40);
     }
 
     #[test]
@@ -3419,12 +3454,19 @@ mod tests {
         assert!(s.show_integrations && s.apps_running_only);
         s.change(15, true);
         assert!(!s.show_integrations && !s.apps_running_only);
-        // Clock & Battery and Icons swap places.
-        assert!(!s.clock_on_top && !s.icons_on_bottom);
-        assert!(s.change(32, true) && s.clock_on_top);
-        assert!(s.change(33, true) && s.icons_on_bottom);
+        // Clock & Battery and Icons: TOP > BOTTOM > OFF (#154).
+        assert!(!s.clock_on_top && !s.icons_on_bottom && !s.clock_hidden && !s.icons_hidden);
+        assert!(s.change(32, true) && s.clock_hidden, "BOTTOM > OFF");
+        assert!(s.change(32, true) && s.clock_on_top && !s.clock_hidden, "OFF > TOP");
+        assert!(s.change(32, true) && !s.clock_on_top && !s.clock_hidden, "TOP > BOTTOM");
+        assert!(s.change(32, false) && s.clock_on_top, "Left: BOTTOM > TOP");
+        assert!(s.change(32, false) && s.clock_hidden, "Left: TOP > OFF");
+        assert!(s.change(33, true) && s.icons_on_bottom && !s.icons_hidden, "TOP > BOTTOM");
+        assert!(s.change(33, true) && s.icons_hidden, "BOTTOM > OFF");
         let restored: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(restored, s);
+        let old: Settings = serde_json::from_str(r#"{"clock_on_top":true}"#).unwrap();
+        assert!(old.clock_on_top && !old.clock_hidden && !old.icons_hidden);
     }
     #[test]
     fn old_status_defaults_are_migrated_without_resurrecting_permission_prompts() {
