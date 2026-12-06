@@ -114,6 +114,21 @@ impl StudioFlight {
     fn draw(&self, rect: [f32; 4], out: &mut Vec<Draw>) {
         out.push(Draw::Tex { x: rect[0], y: rect[1], w: rect[2], h: rect[3], tex: self.tex, alpha: 1.0 });
     }
+
+    /// How much of the cart's shelf shadow shows (Interface > Cart Shadow):
+    /// a long press has already taken it to half; it goes on fading as the
+    /// cart lifts and flies to Cart Studio, until none is left there, and
+    /// fades back in as the cart lands on the shelf.
+    pub(super) fn shadow_shown(&self) -> f32 {
+        if !self.opening {
+            return self.eased();
+        }
+        if self.lead > 0.0 && self.elapsed() < self.lead {
+            let t = (self.elapsed() / self.lead).clamp(0.0, 1.0);
+            return 1.0 - 0.5 * t * t * (3.0 - 2.0 * t);
+        }
+        0.5 * (1.0 - self.eased())
+    }
 }
 
 /// Where Cart Studio draws a cart of this size (its preview's).
@@ -831,7 +846,10 @@ impl Engine {
         let mut ground = menu_ground();
         ground[3] *= 1.0 - flight.eased();
         out.push(Draw::Rect { x: 0.0, y: 0.0, w: out_w() as f32, h: OUT_H as f32, colour: ground });
-        self.with_cart_ink(out, |out| flight.draw(flight.at(), out));
+        self.with_cart_ink(out, |out| {
+            self.shelves[self.active].draw_selected_shadow(flight.at(), flight.shadow_shown(), 1.0, out);
+            flight.draw(flight.at(), out);
+        });
     }
 
     /// Cart Studio on `cart`; `pending` is a label the library session chose
@@ -1263,7 +1281,10 @@ impl Engine {
         if let Some(flight) = opening.filter(|_| flying.is_some() || studio.preview.is_none()) {
             // In flight, then in its place until the page's preview is ready.
             let rect = flight.at();
-            self.with_cart_ink(out, |out| flight.draw(rect, out));
+            self.with_cart_ink(out, |out| {
+                self.shelves[self.active].draw_selected_shadow(rect, flight.shadow_shown(), 1.0, out);
+                flight.draw(rect, out);
+            });
             cart_top = rect[1];
             below = rect[1] + rect[3] + 12.0;
         } else if let Some((tex, _, _)) = studio.preview {
@@ -1661,5 +1682,38 @@ mod layout_tests {
                 assert!(((l.x1 - l.x0) - (c1 - c0)).abs() < 0.01);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod shadow_fade_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn flight(opening: bool, lead: f32, age: f32) -> StudioFlight {
+        StudioFlight {
+            opening,
+            started: Instant::now() - Duration::from_secs_f32(age),
+            from: [0.0; 4],
+            lifted: [0.0; 4],
+            lead,
+            to: [0.0; 4],
+            tex: slot_gfx::TexId::from_raw(1),
+        }
+    }
+
+    #[test]
+    fn the_shelf_shadow_fades_out_on_the_way_to_cart_studio_and_back_in_on_the_way_home() {
+        // From a long press (already half faded): half, then none by the studio.
+        let (start, end) = (flight(true, 0.0, 0.0).shadow_shown(), flight(true, 0.0, 1.0).shadow_shown());
+        assert!((start - 0.5).abs() < 0.01 && end.abs() < 1e-4, "{start} {end}");
+        // From X: whole, lifted to half over the lead, then none.
+        assert!((flight(true, LEAD_S, 0.0).shadow_shown() - 1.0).abs() < 0.01);
+        assert!((flight(true, LEAD_S, LEAD_S + 0.001).shadow_shown() - 0.5).abs() < 0.02);
+        let steps: Vec<f32> = (0..=10).map(|i| flight(true, LEAD_S, i as f32 * (LEAD_S + FLIGHT_S) / 10.0).shadow_shown()).collect();
+        assert!(steps.windows(2).all(|w| w[1] <= w[0] + 1e-4), "never comes back: {steps:?}");
+        // Home: none, then all of it as it lands, where the shelf's own takes over.
+        assert!(flight(false, 0.0, 0.0).shadow_shown() < 0.01);
+        assert!((flight(false, 0.0, 1.0).shadow_shown() - 1.0).abs() < 1e-4);
     }
 }

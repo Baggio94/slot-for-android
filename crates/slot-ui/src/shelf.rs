@@ -2,6 +2,7 @@ use slot_gfx::{Draw, TexId, OUT_H, out_w};
 use slot_store::{Cart, Platform};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::drop_shadow::DropShadow;
 use crate::cart::{body_of, label_rect, shelf_box, shelf_box_for, shelf_grow, Body, CART_H, CART_W};
 use crate::home::HomeMould;
 use crate::hud::Millis;
@@ -12,6 +13,14 @@ const SIDE_SCALE: f32 = 0.78;
 // slot. v1.7 keeps the adjacent cart opaque while browsing.
 const SIDE_ALPHA: f32 = 1.0;
 const STAR_INSET: f32 = 5.0;
+
+// Interface > Cart Shadow: the shadow is the cart's own outline, blurred,
+// drawn a little lower and wider than the cart. How far it drops, as a share
+// of the cart's height; how strong it is comes from the setting.
+pub const DROP_DY: f32 = 0.025;
+/// How much further it falls, as a share of the cart's height, once the cart
+/// has left the shelf altogether (see `draw_selected_shadow`).
+const LIFT_DROP: f32 = 0.08;
 
 static SLACK: AtomicU32 = AtomicU32::new(0);
 
@@ -106,6 +115,10 @@ pub struct Shelf {
     gb_shadow: Option<TexId>,
     gbc_shadow: Option<TexId>,
     home_shadows: [Option<TexId>; HomeMould::ALL.len()],
+    /// Interface > Cart Shadow: on or off, and the shadow of each body
+    /// built so far (a shelf has few bodies: a short list beats a map).
+    drop_shadow: f32,
+    drop_shadows: Vec<(Body, DropShadow)>,
     shells: Vec<Body>,
     starred: Vec<bool>,
     star: Option<(TexId, f32, f32)>,
@@ -134,6 +147,8 @@ impl Shelf {
             star: None,
             shells: carts.iter().map(body_of).collect(),
             home_shadows: [None; HomeMould::ALL.len()],
+            drop_shadow: 0.0,
+            drop_shadows: Vec::new(),
             faces: vec![None; carts.len()],
             carts,
             index: 0,
@@ -251,6 +266,56 @@ impl Shelf {
 
     pub fn set_shadow(&mut self, face: TexId) {
         self.shadow = Some(face);
+    }
+
+    /// Interface > Cart Shadow's strength: 0.0 is off, 1.0 the strongest.
+    pub fn set_drop_shadow(&mut self, strength: f32) {
+        self.drop_shadow = strength.clamp(0.0, 1.0);
+    }
+
+    /// The shadow for carts of `body`, once built.
+    pub fn add_drop_shadow(&mut self, body: Body, shadow: DropShadow) {
+        match self.drop_shadows.iter_mut().find(|(b, _)| *b == body) {
+            Some(entry) => entry.1 = shadow,
+            None => self.drop_shadows.push((body, shadow)),
+        }
+    }
+
+    /// With Cart Shadow on, a body of a cart in view that has no shadow yet:
+    /// the caller builds it, so only the shapes on screen are ever made.
+    pub fn lacking_drop_shadow(&self) -> Option<Body> {
+        if self.drop_shadow <= 0.0 {
+            return None;
+        }
+        (-SLOTS..=SLOTS)
+            .filter_map(|slot| self.cart_at_offset(slot))
+            .map(|i| self.body_at(i))
+            .find(|body| !self.drop_shadows.iter().any(|(b, _)| b == body))
+    }
+
+    /// The selected cart's shadow while the cart is away from its place on
+    /// the shelf: lifted by a long press, or flying to or from Cart Studio.
+    /// `shown` is 1.0 for the shelf's own shadow down to 0.0 for none, and the
+    /// shadow falls further the less of it shows, as the cart rises.
+    pub fn draw_selected_shadow(&self, rect: [f32; 4], shown: f32, alpha: f32, out: &mut Vec<Draw>) {
+        let shown = shown.clamp(0.0, 1.0);
+        let Some(shadow) = self.selected_drop_shadow().filter(|_| shown > 0.0) else { return };
+        out.push(shadow.draw(rect[0], rect[1], rect[2], rect[3],
+            DROP_DY + LIFT_DROP * (1.0 - shown), alpha * shown * self.drop_shadow));
+    }
+
+    /// The shadow of the selected cart's shape, if Cart Shadow is on and it
+    /// has been built.
+    pub fn selected_drop_shadow(&self) -> Option<DropShadow> {
+        if self.drop_shadow <= 0.0 || self.index >= self.carts.len() {
+            return None;
+        }
+        let body = self.body_at(self.index);
+        self.drop_shadows.iter().find(|(b, _)| *b == body).map(|(_, d)| *d)
+    }
+
+    fn body_at(&self, i: usize) -> Body {
+        self.shells.get(i).copied().unwrap_or_else(|| body_of(&self.carts[i]))
     }
 
     pub fn set_gb_shadow(&mut self, shell: GbShell, face: TexId) {
@@ -796,6 +861,11 @@ impl Shelf {
         // hidden cart not in the middle is looked for by its name.
         let middle = self.cart_at_offset(0)
             .is_some_and(|i| hidden == Some(self.carts[i].stem.as_str()));
+        // Shadows go under every cart: gathered here (no allocation), then
+        // put in front of the row's draws.
+        let row_start = out.len();
+        let mut shadows = [Draw::Game; (2 * SLOTS + 1) as usize];
+        let mut shadow_count = 0;
         for slot in -SLOTS..=SLOTS {
             let Some(i) = self.cart_at_offset(slot) else {
                 continue;
@@ -830,6 +900,13 @@ impl Shelf {
             let x = x + shake;
             let body = self.shells.get(i).copied().unwrap_or_else(|| body_of(cart));
             let y = body_foot_y(body) - h;
+            if self.drop_shadow > 0.0 {
+                if let Some((_, shadow)) = self.drop_shadows.iter().find(|(b, _)| *b == body) {
+                    shadows[shadow_count] =
+                        shadow.draw(x, y, w, h, DROP_DY, alpha * dim * self.drop_shadow);
+                    shadow_count += 1;
+                }
+            }
             let backing = match body {
                 Body::Gba => self.shadow,
                 Body::Gb(GbShell::Notched) => self.gb_shadow,
@@ -869,6 +946,9 @@ impl Shelf {
                     w: sw, h: sh, tex, alpha: alpha * dim,
                 });
             }
+        }
+        if shadow_count > 0 {
+            out.splice(row_start..row_start, shadows[..shadow_count].iter().copied());
         }
     }
 }

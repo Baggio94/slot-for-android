@@ -267,6 +267,13 @@ fn shadow(s: Spec) -> CartFace {
 }
 
 /// The outline at the current density.
+/// A body's outline: one coverage byte per texel, and its size in texels.
+pub(crate) fn body_outline(body: Body) -> (std::borrow::Cow<'static, [u8]>, u32, u32) {
+    let s = spec(body);
+    let (tw, th) = if density::is_dense() { (px(s.w), px(s.h)) } else { (s.w, s.h) };
+    (mask_of(&s), tw, th)
+}
+
 fn mask_of(s: &Spec) -> std::borrow::Cow<'static, [u8]> {
     if density::is_dense() {
         std::borrow::Cow::Owned(match s.body {
