@@ -121,8 +121,10 @@ pub fn scan(dir: &Path) -> Vec<Entry> {
     let mut out = Vec::new();
     let entry = |path: PathBuf, folder: Option<&str>| -> Option<Entry> {
         let file = path.file_name()?.to_str()?.to_owned();
-        let label = path.file_stem()?.to_str()?.to_owned();
+        let stem = path.file_stem()?.to_str()?.to_owned();
         let name = match folder { Some(f) => format!("{f}/{file}"), None => file };
+        // With its folder, as the SELECT pill: crt/crt-pi beside slot.'s crt-pi.
+        let label = match folder { Some(f) => format!("{f}/{stem}"), None => stem };
         Some(Entry { name, label, path })
     };
     for path in read.flatten().map(|e| e.path()) {
@@ -570,7 +572,7 @@ mod tests {
         assert_eq!(entries(LCD).iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
             ["handheld/dot.glslp", "my-lcd.glslp"]);
         let dot = find(Platform::Gb, "handheld/dot.glslp").unwrap();
-        assert_eq!(dot.label, "dot");
+        assert_eq!(dot.label, "handheld/dot");
         assert!(load(root, &dot).is_ok());
         // The Game Boy shows its own and the player's; not the GBA's own.
         let gb = ordered(Platform::Gb, Shader::list_for(Platform::Gb));
