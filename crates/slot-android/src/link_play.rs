@@ -62,18 +62,6 @@ fn internet_profile() -> bool {
     INTERNET_PROFILE.load(std::sync::atomic::Ordering::Acquire)
 }
 
-/// Settings > Multiplayer > Rollback, read when a home-console session
-/// begins: run ahead of the other player's input and correct, as RetroArch.
-static ROLLBACK_WANTED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-pub fn set_rollback_wanted(on: bool) {
-    ROLLBACK_WANTED.store(on, std::sync::atomic::Ordering::Release);
-}
-
-pub fn rollback_wanted() -> bool {
-    ROLLBACK_WANTED.load(std::sync::atomic::Ordering::Acquire)
-}
 // A delayed Mac AVD can miss 60 GL callbacks in ~1 second while TCP is still
 // healthy. Use wall-clock time, NOT callback count; never invent peer input.
 const CABLE_INPUT_TIMEOUT: Duration = Duration::from_secs(10);
