@@ -897,10 +897,6 @@ pub struct Settings {
     /// is, 0 (OFF), 1 (SOFT, the default), 2 (MEDIUM) or 3 (STRONG).
     #[serde(default = "default_cart_shadow", deserialize_with = "cart_shadow_level")]
     pub cart_shadow: u8,
-    /// Gameplay > Multiplayer Rollback (3.2.3): home consoles run ahead of
-    /// the other player's input and correct a wrong guess, as RetroArch's
-    /// netplay. Off: step by step, each frame waits for both inputs.
-    pub multiplayer_rollback: bool,
     /// Touch on the shelf (runtime/touch.rs): on by default (Siham 2026-11-17).
     pub touchscreen: bool,
     /// Pokemon mini's LCD Filter, PokeMini's own: Dot Matrix, Scanlines,
@@ -1134,7 +1130,7 @@ impl Default for Settings {
             wallpaper_look: WallpaperLook::default(),
             wallpaper_shelf_looks: Default::default(),
             wallpaper_tint: WallpaperTint::Off, appearance: Appearance::Dark,
-            show_recents: false, show_titles: false, shelves_grid: false, shelves_off: false, test_shelf: false, cart_shadow: 1, multiplayer_rollback: false, touchscreen: true, home_bezel_three_two: false,
+            show_recents: false, show_titles: false, shelves_grid: false, shelves_off: false, test_shelf: false, cart_shadow: 1, touchscreen: true, home_bezel_three_two: false,
             pokemini_lcd_filter: 0,
             no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
             ws_palette: 0, pokemini_palette: 0, pokemini_lcd_mode: 0,
@@ -2007,7 +2003,6 @@ impl Settings {
                 if next != 0 { self.rumble_level = next; }
             },
             9 => self.eject_save = !self.eject_save,
-            MULTIPLAYER_ROLLBACK_KEY => self.multiplayer_rollback = !self.multiplayer_rollback,
             10 => self.show_fps = !self.show_fps,
             11 => self.responsive_loop = !self.responsive_loop,
             12 => self.run_ahead_frames = cycle_u8(self.run_ahead_frames, 2, right),
@@ -2117,8 +2112,6 @@ pub const NEOGEO_BIOS_KEY: usize = 162;
 /// The Neo Geo's Region and the PC Engine's Pad (3.2.0).
 pub const NEOGEO_REGION_KEY: usize = 163;
 pub const PCE_PAD_KEY: usize = 164;
-/// Gameplay > Multiplayer Rollback.
-pub const MULTIPLAYER_ROLLBACK_KEY: usize = 190;
 /// Vignette of NES, SNES, Mega Drive, Master System, Neo Geo, PC Engine
 /// (CRT_PLATFORMS order), then their Curvature.
 pub const VIGNETTE_NES_KEY: usize = 165;
@@ -2604,14 +2597,14 @@ mod tests {
     }
 
     #[test]
-    fn multiplayer_rollback_is_off_until_chosen_and_old_files_still_load() {
-        assert!(!Settings::default().multiplayer_rollback, "step by step stays the default");
-        let mut s = Settings::default();
-        assert!(s.change(MULTIPLAYER_ROLLBACK_KEY, true) && s.multiplayer_rollback);
-        let copy: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
-        assert!(copy.multiplayer_rollback);
-        let old: Settings = serde_json::from_str(r#"{"eject_save":true}"#).unwrap();
-        assert!(!old.multiplayer_rollback);
+    fn files_from_the_multiplayer_rollback_row_still_load() {
+        // Multiplayer Rollback is always on since 3.3.0 (Siham 2026-12-06):
+        // the old row's value, either way, is read past.
+        for old in [r#"{"eject_save":false,"multiplayer_rollback":false}"#,
+                    r#"{"eject_save":false,"multiplayer_rollback":true}"#] {
+            let s: Settings = serde_json::from_str(old).unwrap();
+            assert!(!s.eject_save);
+        }
     }
 
     #[test]

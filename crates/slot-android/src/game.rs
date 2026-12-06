@@ -1900,7 +1900,9 @@ impl GameSession {
         let link = LinkPlay::begin(self.core.as_mut(), role, LinkKind::Cable, transport)?
             .without_bios_check()
             .with_home_lan_policy()
-            .with_rollback(crate::link_play::rollback_wanted())
+            // Always on since 3.3.0 (Siham 2026-12-06): run ahead of the
+            // other player's input and correct, as RetroArch's netplay.
+            .with_rollback(true)
             .with_fast_lane()
             .with_balance();
         self.link = Some(link);
