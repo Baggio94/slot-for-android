@@ -3,7 +3,9 @@
 //! at its own pixels, and never through the game's shader. Its parts stay
 //! where PokeDaisy's touch looks for them (the same box). Its quick menu
 //! comes the same way (3.2.1): at the companion's size on the panel, sharp
-//! over the paused game, which keeps its shader.
+//! over the paused game, which keeps its shader. With SCREEN EFFECTS ON the
+//! HUD is in the picture (under the shader) and only its party icons come
+//! here, at their own 32x32 art (cores/pokedaisy/18).
 //!
 //! Based on PokeDaisy by Lidor Itzhari - https://pokedaisy.com
 use super::*;
