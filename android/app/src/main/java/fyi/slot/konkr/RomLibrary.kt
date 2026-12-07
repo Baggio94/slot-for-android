@@ -417,6 +417,12 @@ internal object RomLibrary {
                 else -> "GB"
             }
         }
+        // A cart with no region in its name or header: the region of the dump
+        // the label search recognised it as (a Famicom cart for Argus.nes).
+        if (home && homeHeader.region.isEmpty()) {
+            DumpRegions.of(context, uriText, size, modified).takeIf { it.isNotEmpty() }
+                ?.let { homeHeader = homeHeader.copy(region = it) }
+        }
         val game = JSONObject()
             .put("title", title)
             .put("filename", name)

@@ -48,8 +48,18 @@ internal object PortableArtwork {
         !labelExists || (cut != null && cut != shell)
     const val MISS_TTL_MS = 7L * 24 * 60 * 60 * 1000
     private const val REFRESH_PREFS = "artwork-refresh"
-    fun refreshEpoch(context: Context): Long =
-        context.getSharedPreferences(REFRESH_PREFS, Context.MODE_PRIVATE).getLong("at", 0L)
+    /** Misses recorded before the app was installed or updated are asked
+     *  again once: an update can find labels an older search missed
+     *  (3.3.1's loose names and dump regions, Siham 2026-12-07). */
+    @Volatile private var installedAt = -1L
+    private fun installedAt(context: Context): Long {
+        if (installedAt < 0) installedAt = try {
+            context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        } catch (_: Exception) { 0L }
+        return installedAt
+    }
+    fun refreshEpoch(context: Context): Long = maxOf(installedAt(context),
+        context.getSharedPreferences(REFRESH_PREFS, Context.MODE_PRIVATE).getLong("at", 0L))
     fun beginRefresh(context: Context) {
         // Older portable negatives may be pulled again from the slot folder.
         context.getSharedPreferences(REFRESH_PREFS, Context.MODE_PRIVATE).edit()

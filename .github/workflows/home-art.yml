@@ -33,6 +33,10 @@ on:
       match:
         description: Only dat names matching this regex (empty for all)
         default: ''
+      titles:
+        description: Also ask again for labelled dumps whose other titles are not known yet
+        type: boolean
+        default: false
       manual_only:
         description: Import contributed labels only (no ScreenScraper lookup)
         type: boolean
@@ -99,6 +103,7 @@ jobs:
           [ "${{ github.event_name }}" = schedule ] && args+=(--retry-after 30)
           [ -n "$LIMIT" ] && args+=(--limit "$LIMIT")
           [ -n "$MATCH" ] && args+=(--match "$MATCH")
+          [ "${{ inputs.titles || false }}" = true ] && args+=(--titles)
           python3 tools/home-art/harvest.py "${args[@]}"
       - name: Import contributed labels
         id: manual_labels

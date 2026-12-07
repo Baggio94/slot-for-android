@@ -592,6 +592,16 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Carts took the region of their dump: a quiet scan (headers reused)
+     *  hands the shelf their new home_region. */
+    private fun rescanForRegions() {
+        val saved = getSharedPreferences(PREFS, MODE_PRIVATE).getString(ROM_ROOT, null) ?: return
+        val uri = Uri.parse(saved)
+        if (contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }) {
+            scanFolder(uri, quiet = true, shown = false)
+        }
+    }
+
     /** Games came from RomM: the shelf learns them once the page is left,
      *  quietly (no scan bar, no toast: RomM said how many it saved). */
     internal fun refreshLibraryAfterDownloads() {
@@ -4124,6 +4134,9 @@ class MainActivity : Activity() {
                     anotherBatch = AutoCartLabels.fill(applicationContext, keepGoing, savedLabel)
                     anotherBatch = HomeCartLabels.fill(applicationContext, keepGoing, savedLabel) || anotherBatch
                     passesFinished = keepGoing()
+                    // Carts whose region the label search learnt (DumpRegions):
+                    // the library is read again so the shelf draws their shell.
+                    if (DumpRegions.takeChanged()) uiHandler.post { if (!isDestroyed) rescanForRegions() }
                 } catch (error: Exception) {
                     Log.w("SlotAutoLabels", "Automatic artwork deferred", error)
                 } finally {

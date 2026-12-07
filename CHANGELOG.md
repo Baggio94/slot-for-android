@@ -2,6 +2,12 @@
 
 This changelog covers the public releases of slot. for Android, an Android port born on the KONKR Pocket Advance (formerly slot. for KONKR Pocket Advance). Earlier development experiments are preserved in Git history.
 
+## v3.3.1 — 7 December 2026
+
+- Labels: loose name match in the art set (articles, spaces, hyphens, apostrophes, & and Roman numerals ignored; a console prefix or subtitle more or less, closest names only, one game only) and ScreenScraper's other titles (<PLATFORM>.titles.json, harvest.py --titles).
+- A cart with no region in its name or header takes its dump's region (Famicom cart and Japanese label for a Japanese NES game); another region's label scan as a last resort; misses recorded before an update are searched again.
+- Stable Android 3.3.1, versionCode 757. Signed ARM64 upgrade retaining existing package, signature and user data.
+
 ## v3.3.0 — 6 December 2026
 
 - Collections (up to 12, any system) and Visibility (hidden games, systems and collections), with Shared or Local lists in the slot. folder (#145); Y held adds to a collection, L2 / R2 switch systems and collections.

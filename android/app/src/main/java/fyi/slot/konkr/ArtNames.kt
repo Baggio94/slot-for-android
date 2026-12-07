@@ -15,7 +15,12 @@ import java.util.Locale
  *  4. a hack named by its game's usual short name (SMW - …, SMB3 - …);
  *  5. a hack whose name starts with a game's (two words at least):
  *     "Castlevania - Aria of Sorrow Reprise" wears Aria of Sorrow's label;
- *  6. last, the same game's label from another region.
+ *  6. the same game's label from another region;
+ *  7. last, the name read loosely (LooseNames: articles, spaces, hyphens,
+ *     "&", Roman numerals, a console prefix or a subtitle more or less),
+ *     also against the other titles ScreenScraper gives a dump
+ *     (<PLATFORM>.titles.json: "Antarctic Adventure" for "Kekkyoku Nankyoku
+ *     Daibouken"), when it answers one game only (Siham 2026-12-07).
  * Only dumps the set has a label for are matched.
  */
 internal object ArtNames {
@@ -27,6 +32,9 @@ internal object ArtNames {
         val catalog: OfficialArtMatcher.Catalog,
         /** Title keys of two words or more, longest first, for prefixes. */
         val keys: List<String>,
+        /** Every dump's name, labelled or not, by CRC. */
+        val all: Map<String, String>,
+        val loose: LooseNames.Index,
     )
 
     private val loaded = HashMap<String, Names>()
@@ -113,7 +121,9 @@ internal object ArtNames {
             labelled.entries.associate { it.value.lowercase(Locale.ROOT) to it.key },
             catalog,
             catalog.entries.map { it.titleKey }.filter { it.split(' ').size >= 2 }
-                .distinct().sortedByDescending { it.length })
+                .distinct().sortedByDescending { it.length },
+            all,
+            looseIndex(catalog, readTitles(File(context.filesDir, "ArtNames/$platform.titles.tsv"))))
         loaded[platform] = names
         return names
     }
@@ -121,7 +131,29 @@ internal object ArtNames {
     /** The CRC of the set's dump whose label this cart wears, or null. */
     fun crcFor(context: Context, platform: String, name: String): String? {
         val set = names(context, platform) ?: return null
-        return match(platform, stem(name), set.byName, set.catalog, set.keys)
+        return match(platform, stem(name), set.byName, set.catalog, set.keys, set.loose)
+    }
+
+    /** The No-Intro name of one of the set's dumps (labelled or not), or null. */
+    fun nameOf(context: Context, platform: String, crc: String): String? =
+        names(context, platform)?.all?.get(crc.uppercase(Locale.ROOT))
+
+    /** Other titles of the set's dumps (ScreenScraper's), CRC -> titles. */
+    internal fun readTitles(tsv: File): Map<String, List<String>> = if (!tsv.isFile) emptyMap() else try {
+        tsv.readLines().mapNotNull { line ->
+            if (line.indexOf('\t') != 8) null else line.substring(0, 8).uppercase(Locale.ROOT) to line.substring(9)
+        }.groupBy({ it.first }, { it.second })
+    } catch (_: Exception) { emptyMap() }
+
+    /** Every name the set knows a labelled dump by, to that dump's game. */
+    internal fun looseIndex(catalog: OfficialArtMatcher.Catalog,
+                            titles: Map<String, List<String>> = emptyMap()): LooseNames.Index {
+        val games = HashMap<String, String>()
+        for (entry in catalog.entries) {
+            games[entry.name] = entry.titleKey
+            titles[entry.crc]?.forEach { title -> games.putIfAbsent(title, entry.titleKey) }
+        }
+        return LooseNames.Index(games)
     }
 
     /** Cross-system fallback accepts a full title, never a prefix or short name. */
@@ -133,7 +165,8 @@ internal object ArtNames {
     }
 
     internal fun match(platform: String, title: String, byName: Map<String, String>,
-                       catalog: OfficialArtMatcher.Catalog, keys: List<String>): String? {
+                       catalog: OfficialArtMatcher.Catalog, keys: List<String>,
+                       loose: LooseNames.Index? = null): String? {
         byName[title.lowercase(Locale.ROOT)]?.let { return it }
         OfficialArtMatcher.inArtSet(platform, title, catalog, relaxed = false)?.let { return it }
         OfficialArtMatcher.inArtSet(platform, title, catalog, relaxed = true)?.let { return it }
@@ -150,6 +183,10 @@ internal object ArtNames {
             OfficialArtMatcher.inArtSet(platform, game + tags, catalog, relaxed = true)?.let { return it }
             OfficialArtMatcher.inArtSet(platform, game, catalog, relaxed = true)?.let { return it }
         }
-        return OfficialArtMatcher.inArtSet(platform, title, catalog, relaxed = true, anyRegion = true)
+        OfficialArtMatcher.inArtSet(platform, title, catalog, relaxed = true, anyRegion = true)?.let { return it }
+        val game = (loose ?: looseIndex(catalog)).game(title) ?: return null
+        return OfficialArtMatcher.inArtSet(platform, game + tags, catalog, relaxed = true)
+            ?: OfficialArtMatcher.inArtSet(platform, game + tags, catalog, relaxed = true, anyRegion = true)
+            ?: OfficialArtMatcher.inArtSet(platform, game, catalog, relaxed = true, anyRegion = true)
     }
 }

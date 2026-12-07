@@ -213,6 +213,28 @@ internal object SlotArtSet {
                     if (name.isNotBlank()) text.append(crc).append('\t').append(name).append('\n')
                 }
             }
+            // The other titles ScreenScraper gives the dumps (ArtNames' loose
+            // match): optional, a set published before them has none.
+            val titles = StringBuilder()
+            for (key in Systems.artKeys(platform)) {
+                val bytes = try { get("$key.titles.json", MAX_INDEX) } catch (error: Exception) {
+                    Log.w(TAG, "Art set titles unavailable: $key", error); null
+                } ?: continue
+                val json = JSONObject(String(bytes, Charsets.UTF_8))
+                for (crc in json.keys()) {
+                    val list = json.optJSONArray(crc) ?: continue
+                    for (i in 0 until list.length()) {
+                        val title = list.optString(i).replace('\t', ' ').replace('\n', ' ')
+                        if (title.isNotBlank()) titles.append(crc).append('\t').append(title).append('\n')
+                    }
+                }
+            }
+            val titleFile = File(out.parentFile, "$platform.titles.tsv")
+            val titleBytes = titles.toString().toByteArray(Charsets.UTF_8)
+            if (!titleFile.isFile || !titleFile.readBytes().contentEquals(titleBytes)) {
+                write(titleFile, titleBytes)
+                PortableArtwork.noteChange()
+            }
             val bytes = text.toString().toByteArray(Charsets.UTF_8)
             if (!out.isFile || !out.readBytes().contentEquals(bytes)) {
                 write(out, bytes)

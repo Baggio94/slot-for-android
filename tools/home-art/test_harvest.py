@@ -348,7 +348,7 @@ game (
         self.downloads = []
         self.quota_after = None
         self.missing = {'00000004'}
-        game = {'medias': [
+        self.game = game = {'medias': [
             {'type': 'support-texture', 'region': 'us', 'url': 'https://ss/m?devid=x&media=tex-us'},
             {'type': 'support-texture', 'region': 'jp', 'url': 'https://ss/m?devid=x&media=tex-jp'},
             {'type': 'wheel', 'region': 'us', 'url': 'https://ss/m?devid=x&media=wheel'},
@@ -430,6 +430,31 @@ game (
             self.assertEqual([], self.lookups)
             self.run_harvest(out, dat, '--retry-missing')
             self.assertEqual(['00000004'], self.lookups)
+
+    def test_other_titles_are_kept_and_asked_for_once(self):
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            out, dat = Path(d) / 'set', Path(d) / 'snes.dat'
+            dat.write_text(self.DAT)
+            self.run_harvest(out, dat)
+            titles = json.loads((out / 'SNES.titles.json').read_text())
+            self.assertEqual({}, titles, 'the stand-in game has no other title yet')
+            self.game['noms'] = [{'region': 'us', 'text': 'Alpha'}, {'region': 'jp', 'text': 'Alpha Daisakusen'},
+                                 {'region': 'wor', 'text': 'Alpha  Daisakusen'}]
+            self.lookups.clear()
+            self.run_harvest(out, dat)
+            self.assertEqual([], self.lookups, 'titles are asked for on request only')
+            (out / '.state' / 'SNES.titles.json').write_text('{}')
+            self.missing.add('00000001')  # ScreenScraper has nothing this time
+            self.run_harvest(out, dat, '--titles')
+            self.assertEqual(['00000001', '00000002', '00000003'], self.lookups, 'labelled dumps only')
+            titles = json.loads((out / 'SNES.titles.json').read_text())
+            self.assertEqual(['Alpha Daisakusen'], titles['00000002'])
+            index = json.loads((out / 'SNES.json').read_text())
+            self.assertTrue(index['00000001'], 'a label stays when only the titles were asked')
+            self.lookups.clear()
+            self.run_harvest(out, dat, '--titles')
+            self.assertEqual([], self.lookups)
 
     def test_a_dump_without_a_label_wears_its_games(self):
         import json

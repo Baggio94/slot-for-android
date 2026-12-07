@@ -189,6 +189,34 @@ internal object HomeCartLabels {
         }
     }
 
+    /** The systems whose shell follows the cart's region. */
+    private val REGION_SHELLS = setOf(Systems.NES, Systems.SNES, Systems.MD, Systems.SMS)
+
+    /**
+     * A cart whose file name and header give no region takes the region of
+     * the dump it is (by its CRC, else by its name), remembered for the
+     * library (DumpRegions), so its shell and label agree: "Argus.nes" is
+     * Argus (Japan), a Famicom cart with its Japanese label (Siham 2026-12-07).
+     */
+    internal fun withDumpRegion(context: Context, rom: Rom, crcs: List<String>): Rom {
+        if (rom.platform !in REGION_SHELLS || rom.region.isNotEmpty() ||
+            nameRegions(rom.filename.ifBlank { rom.title }) != null) return rom
+        val dump = crcs.firstNotNullOfOrNull { ArtNames.nameOf(context, rom.platform, it) }
+            ?: ArtNames.crcFor(context, rom.platform, rom.filename.ifBlank { rom.title })
+                ?.let { ArtNames.nameOf(context, rom.platform, it) }
+            ?: return rom
+        val region = dumpRegion(dump) ?: return rom
+        DumpRegions.remember(context, rom.uri, rom.size, rom.modified, region)
+        return rom.copy(region = region)
+    }
+
+    /** The region letter a dump's No-Intro name gives its cart (the
+     *  library's home_region): USA first, as the shells read it. */
+    internal fun dumpRegion(name: String): String? {
+        val (j, u, e) = nameRegions(name) ?: return null
+        return when { u -> "U"; e -> "E"; j -> "J"; else -> null }
+    }
+
     /** ScreenScraper media regions whose labels fit the shell, best first. */
     internal fun labelRegions(rom: Rom): List<String> {
         val europe = listOf("eu", "fr", "de", "uk", "sp", "it", "nl", "se", "au")
@@ -263,8 +291,15 @@ internal object HomeCartLabels {
             "md_vr", "gg_codemasters" -> best("support-2D")
             "md_sk" -> best("support-texture")
             else -> best("support-texture") ?: best("support-2D")?.takeIf { shell in WINDOWS }
+                // Last, another region's scan rather than no label at all
+                // (Siham 2026-12-07: never leave a cart bare when we have one).
+                ?: ANY_REGION.firstNotNullOfOrNull { region ->
+                    medias.firstOrNull { it.type == "support-texture" && it.region == region }
+                } ?: medias.firstOrNull { it.type == "support-texture" }
         }
     }
+
+    private val ANY_REGION = listOf("us", "wor", "eu", "jp", "ss", "fr", "de", "uk", "sp", "it", "asi", "kr")
 
     internal fun medias(json: JSONObject): List<Media> {
         val list = json.optJSONObject("response")?.optJSONObject("jeu")
@@ -520,10 +555,11 @@ internal object HomeCartLabels {
      *  ScreenScraper second) and the art set's logo. Null when none. */
     internal fun studioArt(context: Context, uri: String): Pair<ByteArray?, ByteArray?> {
         loadShells(context)
-        val rom = games(context).firstOrNull { it.uri == uri } ?: return null to null
-        val (whole, bare) = try { fingerprints(context, rom) } catch (_: Exception) { return null to null }
+        val listed = games(context).firstOrNull { it.uri == uri } ?: return null to null
+        val (whole, bare) = try { fingerprints(context, listed) } catch (_: Exception) { return null to null }
         try { HomeFingerprintCache.flush(context) } catch (_: Exception) { }
         val crcs = listOfNotNull(whole, bare).distinct()
+        val rom = try { withDumpRegion(context, listed, crcs) } catch (_: Exception) { listed }
         var real: ByteArray? = try {
             ownLabel(context, rom, crcs)?.let { (media, bytes) -> labelPng(bytes, media, rom) }
         } catch (error: Exception) {
@@ -616,7 +652,8 @@ internal object HomeCartLabels {
 
     /** Returns true while carts are left for a later pass. */
     /** A cart's checksums and its label from our own set, worked out ahead. */
-    private class Prefetched(val whole: String, val bare: String?, val own: Pair<Media, ByteArray>?)
+    private class Prefetched(val whole: String, val bare: String?, val own: Pair<Media, ByteArray>?,
+                             val region: String)
 
     /** Four low-priority threads: our own set has no quota, and the carousel
      *  keeps the device's attention. */
@@ -658,19 +695,21 @@ internal object HomeCartLabels {
 
     private fun prefetch(context: Context, roms: List<Rom>,
                          shouldContinue: () -> Boolean, ownOnly: Boolean): Map<String, java.util.concurrent.Future<Prefetched?>> {
-        return roms.associate { rom ->
-            rom.uri to workers.submit<Prefetched?> {
+        return roms.associate { listed ->
+            listed.uri to workers.submit<Prefetched?> {
                 if (!shouldContinue()) return@submit null
                 try {
-                    val (whole, bare) = fingerprints(context, rom)
+                    val (whole, bare) = fingerprints(context, listed)
+                    val rom = try { withDumpRegion(context, listed, listOfNotNull(whole, bare).distinct()) }
+                        catch (error: Exception) { Log.w(TAG, "Dump region unknown", error); listed }
                     val own = try {
-                        if (!ownOnly && rom in ownMisses && SlotArtSet.hasFreshIndexes(context, listOf(rom.platform))) null
+                        if (!ownOnly && listed in ownMisses && SlotArtSet.hasFreshIndexes(context, listOf(rom.platform))) null
                         else ownLabel(context, rom, listOfNotNull(whole, bare).distinct()).also {
-                            if (ownOnly && it == null && shouldContinue() && SlotArtSet.hasFreshIndexes(context, listOf(rom.platform))) ownMisses.add(rom)
+                            if (ownOnly && it == null && shouldContinue() && SlotArtSet.hasFreshIndexes(context, listOf(rom.platform))) ownMisses.add(listed)
                         }
                     }
                         catch (error: Exception) { Log.w(TAG, "Own art set lookup failed", error); null }
-                    Prefetched(whole, bare, own)
+                    Prefetched(whole, bare, own, rom.region)
                 } catch (error: Exception) {
                     null // The pass itself tries again and reports it.
                 }
@@ -747,7 +786,8 @@ internal object HomeCartLabels {
         val pre = HashMap<String, java.util.concurrent.Future<Prefetched?>>()
         var prefetchedUntil = 0
         try {
-        for ((i, rom) in ready.withIndex()) {
+        for ((i, listed) in ready.withIndex()) {
+            var rom = listed
             if (!shouldContinue() || (!ownOnly && asks >= MAX_ATTEMPTS)) break
             val end = minOf(ready.size, i + 8)
             if (end > prefetchedUntil) {
@@ -759,7 +799,12 @@ internal object HomeCartLabels {
             var asked = false
             var outcome = "NOT_FOUND"
             try {
-                 val (whole, bare) = early?.let { it.whole to it.bare } ?: fingerprints(context, rom)
+                val (whole, bare) = early?.let { it.whole to it.bare } ?: fingerprints(context, rom)
+                // A cart whose name and header give no region is drawn as
+                // the dump it is (a Japanese game in a Famicom cart).
+                rom = if (early != null) rom.copy(region = early.region)
+                    else try { withDumpRegion(context, rom, listOfNotNull(whole, bare).distinct()) }
+                    catch (error: Exception) { Log.w(TAG, "Dump region unknown", error); rom }
                 // slot. for Android's own art set first (art.slot-android.app),
                 // then ScreenScraper for the dumps it doesn't hold.
                 val own = if (early != null) early.own

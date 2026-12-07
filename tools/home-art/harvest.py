@@ -18,8 +18,10 @@ against a port of the Kotlin pick.
 
 Files are named by their SHA-1, so the revisions and alternate dumps of one game share them.
 Each platform gets an index, <out>/<PLATFORM>.json: CRC32 -> [[type, region, file], ...],
-an empty list for a dump ScreenScraper has no label for, and <PLATFORM>.names.json: CRC32 -> dat
-name for every dump with art, which Cart Studio searches (Another game…).
+an empty list for a dump ScreenScraper has no label for, <PLATFORM>.names.json: CRC32 -> dat
+name for every dump with art, which Cart Studio searches (Another game…), and
+<PLATFORM>.titles.json: CRC32 -> the game's other titles on ScreenScraper ("Antarctic Adventure"
+for "Kekkyoku Nankyoku Daibouken"), which the app's name match also reads.
 
 ScreenScraper's quota is per account, per minute and per day. This reads the account's own
 limits, paces to them and stops when the day's allowance is spent; a later run skips every
@@ -545,6 +547,18 @@ def game_names(jeu):
     return [str(n.get('text', '')) for n in names if isinstance(n, dict)]
 
 
+def other_titles(dat_name, names):
+    """A game's ScreenScraper titles that aren't its dat name's title, each once."""
+    own = dat_name.split(' (')[0].strip().lower()
+    out, seen = [], {own}
+    for n in names:
+        n = ' '.join(n.split())
+        if n and n.lower() not in seen and len(n) <= 200:
+            seen.add(n.lower())
+            out.append(n)
+    return out
+
+
 def game_roms(jeu):
     roms = jeu.get('roms') or []
     if isinstance(roms, dict):
@@ -704,6 +718,8 @@ def main():
                     help='ask again for dumps recorded with no label')
     ap.add_argument('--retry-after', type=float, metavar='DAYS',
                     help='ask again for dumps last answered with no label more than DAYS ago')
+    ap.add_argument('--titles', action='store_true',
+                    help='ask again for labelled dumps whose other titles are not known yet')
     args = ap.parse_args()
 
     chosen = GROUPS.get(args.platform, [args.platform])
@@ -748,7 +764,7 @@ def main():
                 urls[key] = rel
         return rel
 
-    def work(platform, index, asked, crc, name, size, extra):
+    def work(platform, index, asked, titles, crc, name, size, extra):
         with lock:
             if stop.is_set():
                 return
@@ -769,7 +785,9 @@ def main():
             params['romtaille'] = str(size)
         try:
             data = call('jeuInfos.php', params)
-            medias = ((data or {}).get('response', {}).get('jeu') or {}).get('medias') or []
+            jeu = (data or {}).get('response', {}).get('jeu') or {}
+            medias = jeu.get('medias') or []
+            others = other_titles(name, game_names(jeu))
             entry = []
             for m in select(platform, name, medias):
                 rel = media_file(m)
@@ -785,7 +803,12 @@ def main():
             print(f'  {name}: {type(e).__name__}: {e}', flush=True)
             return
         with lock:
-            index[crc] = entry
+            # Asked again for its titles only: a label it had stays if none comes back.
+            if entry or not index.get(crc):
+                index[crc] = entry
+            else:
+                entry = index[crc]
+            titles[crc] = others
             if entry:
                 asked.pop(crc, None)
             else:
@@ -836,11 +859,17 @@ def main():
             for crc, entry in index.items():
                 if not entry:
                     asked.setdefault(crc, today)
+            # The other titles of every dump asked (published for those with art).
+            titles_path = out / '.state' / f'{platform}.titles.json'
+            titles = load(titles_path, {})
+            derived_before = load(derived_path, {})
             jobs = []
             for crc, (name, size) in sorted(entries.items(), key=lambda kv: kv[1][0]):
                 if match and not match.search(name):
                     continue
-                if crc in index and (index[crc] or not (
+                untitled = (args.titles and platform not in BY_SET and crc in index and index[crc]
+                            and crc not in titles and crc not in derived_before)
+                if crc in index and not untitled and (index[crc] or not (
                         args.retry_missing or (cutoff and asked.get(crc, today) < cutoff))):
                     n['skipped'] += 1
                     continue
@@ -854,7 +883,7 @@ def main():
                     for job in jobs:
                         if stop.is_set():
                             break
-                        pool.submit(work, platform, index, asked, *job, extra)
+                        pool.submit(work, platform, index, asked, titles, *job, extra)
             finally:
                 derived = derive(index, entries, stems)
                 for crc, parent in derived.items():
@@ -868,6 +897,13 @@ def main():
                 # The names Cart Studio searches: every dump the set has art for.
                 write_json(out / f'{platform}.names.json',
                            {crc: entries[crc][0] for crc in index if index[crc] and crc in entries})
+                write_json(titles_path, titles)
+                # A dump that wears its game's label also has its game's titles.
+                for crc, parent in derived.items():
+                    if parent in titles and crc not in titles:
+                        titles[crc] = titles[parent]
+                write_json(out / f'{platform}.titles.json',
+                           {crc: t for crc, t in sorted(titles.items()) if t and index.get(crc)})
     except KeyboardInterrupt:
         stop.set()
         print('\nstopped by hand')
