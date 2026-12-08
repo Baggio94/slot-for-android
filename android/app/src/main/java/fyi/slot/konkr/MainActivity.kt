@@ -147,6 +147,8 @@ class MainActivity : Activity() {
     external fun nativeSetHasTouchscreen(has: Boolean)
     /** Wi-Fi and Bluetooth's width on the status line, in canvas pixels. */
     external fun nativeSetStatusIconsWidth(width: Int)
+    /** What the status icons show, for the Pixel Bar to draw (see the engine's PIXEL_ICONS). */
+    external fun nativeSetPixelIcons(state: Int)
     external fun nativeLaunchAsked(ms: Long)
     external fun nativeFrameWatchFlush()
     external fun nativeJournal(): String

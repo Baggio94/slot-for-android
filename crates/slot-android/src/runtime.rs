@@ -4,7 +4,7 @@ use std::ffi::{c_char, c_void, CString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, AtomicU64, Ordering};
 use crate::game::GameSession;
-use crate::settings::Settings;
+use crate::settings::{Settings, InfoBar, INFO_BAR_KEY, PIXEL_CLOCK_KEY, PIXEL_POSITION_KEY};
 use crate::emulation::EmulationProfile;
 use std::time::Duration;
 use crate::video_mode::{self, VideoMode};
@@ -414,6 +414,18 @@ static EMULATION_DIAGNOSTICS: Mutex<Option<String>> = Mutex::new(None);
 // Read-only status bar snapshot for Android's upper shelf overlays.
 // Updated on the GL thread alongside the *existing* Slot footer gate.
 static SHELF_INDICATOR_FLAGS: AtomicI32 = AtomicI32::new(0);
+/// What Android's status icons show, for the Pixel Bar to draw itself (it asks
+/// Android to hide its own): bit 0 Wi-Fi shown, bits 1-2 its signal 0..=3,
+/// bit 3 Bluetooth, bits 4-5 SleepManager (shown, working), 6-7 BasicSync
+/// (shown, up), 8-9 Syncthing (shown, up), bit 10 RetroAchievements.
+static PIXEL_ICONS: AtomicI32 = AtomicI32::new(0);
+/// Asks Android to report its icons' state and draw none (the Pixel Bar is on).
+const INDICATOR_PIXEL_BAR: i32 = 1 << 26;
+/// How long a status message holds the Pixel Bar's left before the title or
+/// the clock comes back.
+const PIXEL_MESSAGE_MS: u64 = 4000;
+/// How long a changed selection holds the bar's left for the new title.
+const PIXEL_GAME_MS: u64 = 2000;
 // Read-only lifecycle bit polled by Kotlin; never touch WifiManager on GL.
 static LINK_NEEDS_MULTICAST: AtomicBool = AtomicBool::new(false);
 // Set while a Link session plays, so Kotlin holds Wi-Fi out of power save.
@@ -423,6 +435,67 @@ static HOME_NETPLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LINK_PEER_LABEL: Mutex<Option<String>> = Mutex::new(None);
 // Internet Multiplayer: the message Kotlin's share sheet sends (UI action 23).
 static LINK_SHARE_TEXT: Mutex<Option<String>> = Mutex::new(None);
+
+/// The icons the Pixel Bar draws, from what Android reported (see PIXEL_ICONS).
+fn pixel_icons(state: i32) -> Vec<slot_ui::pixel_bar::Icon> {
+    use slot_ui::pixel_bar::Icon;
+    let bit = |n: u32| state >> n & 1 == 1;
+    let mut icons = Vec::new();
+    if bit(10) { icons.push(Icon::Trophy); }
+    if bit(4) { icons.push(Icon::Moon(bit(5))); }
+    if bit(6) { icons.push(Icon::Sync(bit(7))); }
+    if bit(8) { icons.push(Icon::Syncthing(bit(9))); }
+    if bit(0) { icons.push(Icon::Wifi((state >> 1 & 3) as u8)); }
+    if bit(3) { icons.push(Icon::Bluetooth); }
+    icons
+}
+
+/// The shelf scene moved up by `dy` canvas units (the Pixel Bar at the bottom
+/// takes that much of the screen). Only what has a place on screen moves.
+fn lifted_by(draw: Draw, dy: f32) -> Draw {
+    match draw {
+        Draw::Rect { x, y, w, h, colour } => Draw::Rect { x, y: y - dy, w, h, colour },
+        Draw::Tex { x, y, w, h, tex, alpha } => Draw::Tex { x, y: y - dy, w, h, tex, alpha },
+        Draw::Turned { x, y, w, h, tex, alpha, turn } => Draw::Turned { x, y: y - dy, w, h, tex, alpha, turn },
+        other => other,
+    }
+}
+
+/// What the Pixel Bar has made and shown so far.
+struct PixelBarState {
+    /// The bar's texture (the right side and the LED grid), what it was made
+    /// from, and the first column of the right side.
+    base: Option<(slot_gfx::TexId, slot_ui::pixel_bar::Matrix, slot_ui::pixel_bar::Right, i32)>,
+    /// The left text's texture, its spans of text (each with its colour), and
+    /// its width in columns.
+    strip: Option<(slot_gfx::TexId, slot_ui::pixel_bar::Matrix, Vec<(String, slot_ui::pixel_bar::Rgb)>, i32)>,
+    /// When the text now shown began, for its scrolling.
+    scroll_since: Instant,
+    /// The status message last seen, and when it began to show.
+    message: Option<(String, u8, Instant)>,
+    /// The selected cart's title: (shelf, cart, carts on the shelf) and the text.
+    title: ((usize, usize, usize), String),
+    /// When the selection last changed (a game, a letter, a console).
+    game_since: Option<Instant>,
+    /// The letter of a jump now sliding out before the title, and when it began.
+    letter: Option<(char, Instant)>,
+    /// The jump's time (`letter_shown_at`) last taken in, so each is taken once.
+    letter_seen: Option<Instant>,
+    /// The soft shadow under a bar at the top.
+    shadow: Option<slot_gfx::TexId>,
+    /// Something moves (a scroll, a message about to end): no idle dozing.
+    animating: bool,
+}
+
+impl PixelBarState {
+    fn new() -> PixelBarState {
+        PixelBarState {
+            base: None, strip: None, scroll_since: Instant::now(), message: None,
+            title: ((usize::MAX, 0, 0), String::new()), game_since: None,
+            letter: None, letter_seen: None, shadow: None, animating: false,
+        }
+    }
+}
 
 #[derive(Clone)]
 struct SystemStatus {
@@ -660,7 +733,7 @@ enum ShelfOverlay {
     Organizer { row: usize },
 }
 
-const MENU_TEXT: [&str; 194] = [
+const MENU_TEXT: [&str; 198] = [
     "MENU",                             // 0
     "Library",                          // 1
     "Cart Studio",                      // 2
@@ -860,6 +933,10 @@ const MENU_TEXT: [&str; 194] = [
     "ALL GAMES HIDDEN",                    // 191, reversible library filter
     "Collections",                        // 192, Wallpapers: each collection's own (beta16)
     "Multiplayer Rollback",               // 193, unused since 3.3.0 (always on)
+    "Status Bar",                         // 194, Interface: which bar tops the shelf (Classic, Pixel, OFF)
+    "Customize Status Bar",               // 195, Interface: opens the chosen bar's page
+    "Clock",                              // 196, Pixel bar page: the time on or off
+    "Position",                           // 197, Pixel bar page: top or bottom
 ];
 
 /// Settings > Systems, top to bottom.
@@ -906,7 +983,7 @@ fn test_carts() -> Vec<slot_store::Cart> {
 /// SETTING_VALUE_NAMES' "OFF".
 const OFF_VALUE: usize = 5;
 /// Every Settings value face, by index: setting_face gives these indices.
-const SETTING_VALUE_NAMES: [&str; 241] = ["2×", "3×", "4×", "6×", "ON", "OFF",
+const SETTING_VALUE_NAMES: [&str; 245] = ["2×", "3×", "4×", "6×", "ON", "OFF",
                               "LCD3x", "Grid", "Dot", "Simpletex",
                               "STANDARD", "RESPONSIVE", "1 FRAME", "2 FRAMES",
                               "DISPLAY SYNC", "TURBO A/B", "A/B",
@@ -995,6 +1072,9 @@ const SETTING_VALUE_NAMES: [&str; 241] = ["2×", "3×", "4×", "6×", "ON", "OFF
                                "PALETTE",
                                // CART_SHADOW_VALUES: Interface > Cart Shadow's levels after OFF.
                                "SOFT", "MEDIUM", "STRONG",
+                               // INFO_BAR_VALUES: Status Bar's CLASSIC and PIXEL (OFF is 5),
+                               // then the Pixel page's Position values.
+                               "CLASSIC", "PIXEL", "TOP", "BOTTOM",
                                // RG Rotate (ROTATE_VALUES on): keep these 21 last.
                                "INSERTED CART", "FULL CART", "LAST FRAME",
                                "DRIFTING SHELF", "LAST PLAYED", "RANDOM CART", "BLACK",
@@ -1061,7 +1141,9 @@ const LID_DROP: f32 = 0.10;
 const LID_SHADOW: f32 = 0.5;
 /// Interface > Cart Shadow's SOFT, MEDIUM and STRONG in SETTING_VALUE_NAMES, just
 /// before the RG Rotate values.
-const CART_SHADOW_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 3;
+const CART_SHADOW_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 7;
+/// Status Bar's value names, just after Cart Shadow's: CLASSIC, PIXEL, TOP, BOTTOM.
+const INFO_BAR_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 4;
 /// The first RG Rotate value in SETTING_VALUE_NAMES.
 const ROTATE_VALUES: usize = SETTING_VALUE_NAMES.len() - 21;
 /// Library's values (2.5): where the slot. folder is, and RomM's sync
@@ -1199,8 +1281,14 @@ fn lid_place(draw: Draw, cx: f32, cy: f32, k: f32, dy: f32, fade: f32) -> Draw {
     }
 }
 
-fn interface_rows() -> (&'static [usize], &'static [usize]) {
-    (&INTERFACE_ROWS, &INTERFACE_KEYS)
+fn interface_rows(settings: &Settings) -> (Vec<usize>, Vec<usize>) {
+    if settings.info_bar_mode() == InfoBar::Pixel {
+        // Pixel: where it sits, its clock, then the Status Bar's radios, apps and
+        // time format.
+        return (vec![197, 196, 129, 130, 116],
+                vec![PIXEL_POSITION_KEY, PIXEL_CLOCK_KEY, 13, 15, 28]);
+    }
+    (INTERFACE_ROWS.to_vec(), INTERFACE_KEYS.to_vec())
 }
 
 /// Whether the Neo Geo BIOS `name` (aes.zip, neogeo.zip) is among the BIOS
@@ -1306,6 +1394,13 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         },
         19 => if settings.show_recents {4}else{5},
         20 => if settings.show_titles {4}else{5},
+        INFO_BAR_KEY => match settings.info_bar_mode() {
+            InfoBar::Status => INFO_BAR_VALUES,
+            InfoBar::Pixel => INFO_BAR_VALUES + 1,
+            InfoBar::Off => OFF_VALUE,
+        },
+        PIXEL_CLOCK_KEY => if settings.pixel_clock { 4 } else { 5 },
+        PIXEL_POSITION_KEY => INFO_BAR_VALUES + 2 + usize::from(settings.pixel_bottom),
         CART_SHADOW_KEY if settings.cart_shadow == 0 => OFF_VALUE,
         CART_SHADOW_KEY => CART_SHADOW_VALUES + usize::from(settings.cart_shadow) - 1,
         SHELVES_LAYOUT_KEY if settings.shelves_off => OFF_VALUE,
@@ -1642,8 +1737,17 @@ fn settings_rows() -> &'static [usize] {
 /// Shelves (Scroll, Grid or Off), Status Bar (its page).
 /// 3.0 Test Shelf (156) left it in 3.0.0-lynxmini1: no test cart is left.
 /// Cart Shadow (189) left it in 3.3.0: always SOFT (Siham 2026-12-06).
-const INTERFACE_PAGE_ROWS: [usize; 6] = [85, 83, 86, 87, 177, 58];
-const INTERFACE_PAGE_KEYS: [usize; 6] = [18, usize::MAX, 19, 20, SHELVES_LAYOUT_KEY, usize::MAX];
+/// Settings > Interface's rows and their values: Status Bar (Classic, Pixel or
+/// OFF) is followed by Customize Status Bar, or by nothing with OFF.
+fn interface_page(settings: &Settings) -> (Vec<usize>, Vec<usize>) {
+    let mut rows = vec![85, 83, 86, 87, 177, 194];
+    let mut keys = vec![18, usize::MAX, 19, 20, SHELVES_LAYOUT_KEY, INFO_BAR_KEY];
+    if settings.info_bar_mode() != InfoBar::Off {
+        rows.push(195);
+        keys.push(usize::MAX);
+    }
+    (rows, keys)
+}
 /// Interface > Cart Shadow's value.
 const CART_SHADOW_KEY: usize = 177;
 /// Interface > Shelves' value.
@@ -1652,7 +1756,6 @@ const SHELVES_LAYOUT_KEY: usize = 160;
 /// Interface > 3.0 Test Shelf's value (3.0.0-cartes1).
 const TEST_SHELF_KEY: usize = 107;
 const INTERFACE_WALLPAPER_ROW: usize = 1;
-const INTERFACE_STATUS_ROW: usize = 5;
 /// Settings > Interface > Wallpaper (Engine::wallpaper_rows): Shelf
 /// (General or a shelf), its Wallpaper, Blur, then Halo with Default or
 /// Tint (idle but for an image), Import, Delete.
@@ -2296,6 +2399,9 @@ struct Engine {
     menu_repeat_dispatch: bool,
     platform_shown_at: Option<Instant>,
     selected_title_name: String,
+    pixel_bar: PixelBarState,
+    /// Each slot bar's housing colour and bevel (for the Pixel Bar's frame).
+    slot_edges: Vec<(slot_gfx::TexId, slot_ui::SlotEdge)>,
     selected_title_face: Printed,
     selected_title_texture: Option<slot_gfx::TexId>,
 }
@@ -2478,9 +2584,25 @@ impl Engine {
             crate::log_warn("start pictures decoded on the GL thread (a worker failed)");
             StartJob::all().iter().map(StartJob::make).collect()
         }).into_iter();
-        let mut upload = |gpu: &mut Compositor| match pixels.next().expect("every start picture decoded") {
-            StartPicture::Texture(rgba, w, h) => gpu.create_texture(w, h, &rgba),
-            StartPicture::Face(face) => gpu.create_face(&face),
+        // The slot bars are twelve times wider than tall: their housing colour and
+        // bevel are kept for the Pixel Bar's frame to match.
+        let mut slot_edges: Vec<(slot_gfx::TexId, slot_ui::SlotEdge)> = Vec::new();
+        let mut upload = |gpu: &mut Compositor| {
+            let picture = pixels.next().expect("every start picture decoded");
+            let edge = match &picture {
+                StartPicture::Texture(rgba, w, h) if *w >= *h * 11 => Some(slot_ui::slot_edge(rgba, *w, *h)),
+                StartPicture::Face(face) => {
+                    let (w, h) = slot_ui::Face::texels(face);
+                    (w >= h * 11).then(|| slot_ui::slot_edge(slot_ui::Face::rgba(face), w, h))
+                }
+                _ => None,
+            };
+            let tex = match picture {
+                StartPicture::Texture(rgba, w, h) => gpu.create_texture(w, h, &rgba),
+                StartPicture::Face(face) => gpu.create_face(&face),
+            };
+            if let Some(edge) = edge { slot_edges.push((tex, edge)); }
+            tex
         };
         // Both official themes are cached once. Toggling doesn't allocate
         // textures on the GL thread or shift the original Slot animation.
@@ -3203,6 +3325,8 @@ impl Engine {
             menu_repeat_dispatch: false,
             platform_shown_at: has_multiple_systems.then_some(now),
             selected_title_name: String::new(),
+            pixel_bar: PixelBarState::new(),
+            slot_edges,
             selected_title_face: Printed::default(),
             selected_title_texture: None,
         }.with_shelf_wallpapers(visuals_root.as_deref()))
@@ -3498,9 +3622,240 @@ impl Engine {
         room
     }
 
+    /// A first run shows its sentence alone: nothing above it until the first
+    /// scan starts (Siham 2026-11-09).
+    fn shelf_first_run(&self) -> bool {
+        self.shelf_status == 0 && self.shelves.iter().all(|s| s.carts.is_empty())
+    }
+
+    /// Is the Pixel Bar on the shelf now?
+    fn pixel_bar_on(&self) -> bool {
+        self.settings.info_bar_mode() == InfoBar::Pixel
+            && self.game.is_none() && !self.shelf_first_run()
+    }
+
+    /// The name a shelf is called when it comes on screen (L1/R1).
+    fn rack_name(index: usize) -> &'static str {
+        match index {
+            RECENTS_RACK => "RECENTS",
+            FAVORITES_RACK => "FAVORITES",
+            VIDEO_RACK => "Game Boy Advance Video",
+            TEST_RACK => "3.0 TEST",
+            i => Platform::ALL.get(i).map_or("", |p| p.name()),
+        }
+    }
+
+    /// Where a notice can go in the bar: over the shelf or the open cart. Over a
+    /// menu or the shelves page the notice stays where it is.
+    fn pixel_notice_place(&self) -> bool {
+        matches!(self.overlay, ShelfOverlay::None | ShelfOverlay::Core) && !self.footer_feedback_menu()
+    }
+
+    /// The shelf's notice ("Added to Favorites", ...) as the Pixel Bar shows it.
+    fn pixel_notice(&self) -> Option<String> {
+        if !self.pixel_bar_on() || !self.pixel_notice_place() { return None; }
+        self.shelf_toast.as_ref().map(|(words, ..)| words.clone())
+    }
+
+    /// The housing colour and bevel of the slot under the selected cart, for the
+    /// Pixel Bar's frame; the theme's plain housing when there is no picture.
+    fn slot_edge(&self) -> slot_ui::SlotEdge {
+        let shelf = &self.shelves[self.active];
+        pick_slot_faces(self.slot_faces, self.home_slot_faces, shelf.carts.get(shelf.index))
+            .and_then(|(_, front)| self.slot_edges.iter().find(|(tex, _)| *tex == front).map(|(_, e)| *e))
+            .unwrap_or(slot_ui::SlotEdge { tint: slot_ui::housing(), bevel: 0.0 })
+    }
+
+    /// Settings > Interface > Status Bar > Pixel: an LED matrix display in a
+    /// straight frame the colour of the console's slot, across the top of the
+    /// screen or joined to the slot at the bottom. At its left, in order: the
+    /// console's name when it changes, the title (with the letter, in red,
+    /// when a letter jump brought it) for a moment after the selection
+    /// changes, a status message, and then the title or the clock. At its
+    /// right the time (when the title has the left), the icons and the battery.
+    fn pixel_bar_draws(&mut self, bottom: bool, out: &mut Vec<Draw>) {
+        use slot_ui::pixel_bar::{self as bar, Matrix, Right};
+        let m = Matrix::new(out_w());
+        let (w, y0) = (out_w() as f32, if bottom { OUT_H as f32 - bar::BAR_H } else { 0.0 });
+        let names = self.settings.show_titles;
+        let now = Instant::now();
+        let since = |t: Instant| now.duration_since(t).as_millis() as u64;
+        let clock = self.settings.pixel_clock.then(|| self.clock_text.clone()).filter(|c| !c.is_empty());
+
+        // The right side.
+        let right = Right {
+            clock: if names { clock.clone() } else { None },
+            icons: pixel_icons(PIXEL_ICONS.load(Ordering::Acquire)),
+            battery: self.battery.map(|b| (b.percent, b.charge == slot_power::Charge::Charging)),
+        };
+        // Made again only when what it shows changes (a minute, an icon).
+        let stale = !matches!(&self.pixel_bar.base, Some((_, bm, br, _)) if *bm == m && *br == right);
+        if stale {
+            let (leds, first) = bar::draw_right(m, &right);
+            let face = bar::led_face(&leds, true);
+            let tex = match self.pixel_bar.base {
+                Some((tex, ..)) => { self.gpu.update_texture(tex, face.w, face.h, &face.rgba); tex }
+                None => self.gpu.create_texture(face.w, face.h, &face.rgba),
+            };
+            self.pixel_bar.base = Some((tex, m, right, first));
+        }
+        let Some((base_tex, _, _, first)) = self.pixel_bar.base else { return };
+
+        // What the shelf just did: the title of a new selection (a game, or a
+        // letter jump) and a new console's name.
+        let key = (self.active, self.shelves.get(self.active).map_or(0, |s| s.index),
+                   self.shelves.get(self.active).map_or(0, |s| s.carts.len()));
+        if self.pixel_bar.title.0 != key {
+            let title = self.shelves.get(self.active)
+                .and_then(|s| s.carts.get(s.index)).map(slot_ui::label_text).unwrap_or_default();
+            // Another game on the same shelf ends the console's name at once, and
+            // any letter still sliding out.
+            if self.pixel_bar.title.0.0 == key.0 { self.platform_shown_at = None; }
+            self.pixel_bar.letter = None;
+            self.pixel_bar.title = (key, title);
+            self.pixel_bar.game_since = Some(now);
+        }
+        // A letter jump: its letter goes before the title, then slides out with it.
+        if self.letter_shown_at != self.pixel_bar.letter_seen {
+            self.pixel_bar.letter_seen = self.letter_shown_at;
+            if let Some(began) = self.letter_shown_at {
+                self.pixel_bar.letter = self.shelves.get(self.active).and_then(Shelf::selected_letter).map(|c| (c, began));
+            }
+        }
+        let letter_text = |c: char| format!("[{c}] ");
+        // With the names on it slides out with the title; without, it just waits.
+        let letter_slid = match self.pixel_bar.letter {
+            Some((c, began)) if names => bar::letter_slide(since(began), bar::letter_cols(&letter_text(c))),
+            Some((_, began)) => (since(began) < bar::START_HOLD_MS).then_some(0),
+            None => None,
+        };
+        if letter_slid.is_none() { self.pixel_bar.letter = None; }
+        let letter = self.pixel_bar.letter.map(|(c, _)| c);
+        let console = self.platform_shown_at.filter(|t| platform_name_running(since(*t))).map(|_| Self::rack_name(self.active));
+        let notice = self.pixel_notice();
+        let game_event = self.pixel_bar.game_since.is_some_and(|t| since(t) < PIXEL_GAME_MS);
+        let event = console.is_some() || notice.is_some() || game_event || letter.is_some();
+
+        // A status message holds the left for a while; events come first, and it
+        // comes back after them.
+        self.refresh_task_pill();
+        match self.task_pill_now() {
+            Some((kind, _, words, more)) => {
+                let text = if more > 0 { format!("{words} +{more}") } else { words };
+                match &mut self.pixel_bar.message {
+                    Some((t, _, began)) if *t == text => { if event { *began = now; } }
+                    other => *other = Some((text, kind, now)),
+                }
+            }
+            None => self.pixel_bar.message = None,
+        }
+        let message = self.pixel_bar.message.as_ref()
+            .filter(|(_, _, began)| since(*began) < PIXEL_MESSAGE_MS)
+            .map(|(text, kind, _)| (text.clone(), if *kind == TASK_PROBLEM { [255, 60, 50] } else { bar::AMBER }));
+
+        let title = self.pixel_bar.title.1.clone();
+        let mut spans: Vec<(String, bar::Rgb)> = Vec::new();
+        if let Some(name) = console {
+            spans.push((name.to_string(), bar::AMBER));
+        } else if let Some(words) = notice {
+            spans.push((words, bar::AMBER));
+        } else if event && (names || letter.is_some()) {
+            if let Some(letter) = letter { spans.push((letter_text(letter), bar::LETTER)); }
+            if names && !title.is_empty() { spans.push((title, bar::TEXT)); }
+        } else if let Some((text, colour)) = message {
+            spans.push((text, colour));
+        } else if names {
+            if !title.is_empty() { spans.push((title, bar::TEXT)); }
+        } else if let Some(c) = clock {
+            spans.push((c, bar::TEXT));
+        }
+        let mut animating = self.pixel_bar.message.as_ref().is_some_and(|(_, _, began)| since(*began) < PIXEL_MESSAGE_MS)
+            || event || self.pixel_bar.game_since.is_some_and(|t| since(t) < PIXEL_GAME_MS + 100);
+
+        let mut strip_draw = None;
+        if !spans.is_empty() {
+            let changed = !matches!(&self.pixel_bar.strip, Some((_, sm, old, _)) if *sm == m && *old == spans);
+            if changed {
+                let parts: Vec<(&str, bar::Rgb)> = spans.iter().map(|(t, c)| (t.as_str(), *c)).collect();
+                let strip = bar::draw_strip(m, &parts);
+                let face = bar::led_face(&strip, false);
+                let tex = match self.pixel_bar.strip {
+                    Some((tex, ..)) => { self.gpu.update_texture(tex, face.w, face.h, &face.rgba); tex }
+                    None => self.gpu.create_texture(face.w, face.h, &face.rgba),
+                };
+                // The letter going away leaves the title to slide on at once.
+                let letter_left = matches!(&self.pixel_bar.strip, Some((_, _, old, _)) if old.len() == 2 && old[1..] == spans[..]);
+                self.pixel_bar.scroll_since = if letter_left {
+                    now.checked_sub(Duration::from_millis(bar::START_HOLD_MS)).unwrap_or(now)
+                } else { now };
+                self.pixel_bar.strip = Some((tex, m, spans, strip.cols as i32));
+            }
+            if let Some((tex, _, _, cols)) = self.pixel_bar.strip {
+                // From a gap before the text to the right side's first column.
+                let from = m.margin() - 1;
+                let window = (first - from).max(1);
+                let (slid, alpha, moving) = match (letter_slid, self.pixel_bar.letter) {
+                    // The letter and the title slide together until the letter is out.
+                    (Some(slid), Some(_)) if names => (slid, 1.0, true),
+                    _ => bar::marquee(since(self.pixel_bar.scroll_since), cols, window),
+                };
+                animating |= moving;
+                strip_draw = Some((tex, cols, from, window, slid, alpha));
+            }
+        }
+        self.pixel_bar.animating = animating;
+
+        // The frame is the colour of the slot's housing, and at the bottom reaches up
+        // over the slot's dark bottom bevel so the two are one piece.
+        let slot = self.slot_edge();
+        let tint = slot.tint;
+        let ring = [tint[0] * 0.5, tint[1] * 0.5, tint[2] * 0.5, 1.0];
+        let up = if bottom { slot.bevel.ceil() + 1.0 } else { 0.0 };
+        let (f, panel_y) = (bar::FRAME, y0 + bar::FRAME);
+        let (panel_x, panel_w, panel_h) = (f, w - 2.0 * f, Matrix::panel_h());
+        out.push(Draw::Ink(None));
+        out.push(Draw::Rect { x: 0.0, y: y0 - up, w, h: bar::BAR_H + up, colour: tint });
+        // A thin shaded ring where the frame meets the panel.
+        out.push(Draw::Rect { x: panel_x - 1.0, y: panel_y - 1.0, w: panel_w + 2.0, h: panel_h + 2.0, colour: ring });
+        out.push(Draw::Tex { x: panel_x, y: panel_y, w: panel_w, h: panel_h, tex: base_tex, alpha: 1.0 });
+        if let Some((tex, cols, from, window, slid, alpha)) = strip_draw {
+            let cell = m.cell_w();
+            out.push(Draw::Span(Some(slot_gfx::Span {
+                left: panel_x + from as f32 * cell, right: panel_x + (from + window) as f32 * cell,
+                feather_left: 0.0, feather_right: 0.0,
+            })));
+            out.push(Draw::Tex {
+                x: panel_x + (from - slid) as f32 * cell, y: panel_y, w: cols as f32 * cell, h: panel_h, tex, alpha,
+            });
+            out.push(Draw::Span(None));
+        }
+        if !bottom {
+            // The bar casts a soft shadow on the screen below it: a one-texel-wide
+            // ramp stretched across, which the GPU filters smooth.
+            const RAMP: usize = 32;
+            let shadow = match self.pixel_bar.shadow {
+                Some(tex) => tex,
+                None => {
+                    let mut rgba = Vec::with_capacity(RAMP * 4);
+                    for i in 0..RAMP {
+                        let t = (i as f32 + 0.5) / RAMP as f32;
+                        rgba.extend_from_slice(&[0, 0, 0, (0.36 * (1.0 - t).powi(2) * 255.0).round() as u8]);
+                    }
+                    let tex = self.gpu.create_texture(1, RAMP as u32, &rgba);
+                    self.pixel_bar.shadow = Some(tex);
+                    tex
+                }
+            };
+            out.push(Draw::Tex { x: 0.0, y: y0 + bar::BAR_H, w, h: 9.0, tex: shadow, alpha: 1.0 });
+        }
+    }
+
     /// Over a menu page: at the top right, in the page's colours.
     fn draw_menu_task_pill(&mut self, out: &mut Vec<Draw>) {
         if self.game.is_some() || self.progress > 0.0
+            // Only the Status Bar has the sync and task states: not the Pixel
+            // Bar (they are in its text) nor OFF.
+            || self.settings.info_bar_mode() != InfoBar::Status
             // About: it would cover the version's label (Siham 2026-11-25).
             || matches!(self.overlay, ShelfOverlay::None | ShelfOverlay::CartStudio | ShelfOverlay::Shelves { .. }
                 | ShelfOverlay::About { .. }) { return; }
@@ -5989,14 +6344,14 @@ impl Engine {
                             },
                             ShelfOverlay::InterfaceSettings { row } => match code {
                                 19 | 20 | 102 | 103 => self.overlay = ShelfOverlay::InterfaceSettings {
-                                    row: move_menu_row(row, code, interface_rows().0.len(), self.menu_repeat_dispatch),
+                                    row: move_menu_row(row, code, interface_rows(&self.settings).0.len(), self.menu_repeat_dispatch),
                                 },
                                 21 | 22 | 96 => {
-                                    if let Some(&key) = interface_rows().1.get(row) {
+                                    if let Some(key) = interface_rows(&self.settings).1.get(row).copied() {
                                         self.change_setting(key, code != 21);
                                     }
                                 },
-                                97 => self.overlay = ShelfOverlay::GeneralSettings { row: INTERFACE_STATUS_ROW },
+                                97 => self.overlay = ShelfOverlay::GeneralSettings { row: interface_page(&self.settings).0.len() - 1 },
                                 108 => self.overlay = ShelfOverlay::None,
                                 _ => {}
                             },
@@ -9343,7 +9698,7 @@ impl Engine {
         }
     }
     /// Settings > Interface's rows.
-    fn general_rows(&self) -> Vec<usize> { INTERFACE_PAGE_ROWS.to_vec() }
+    fn general_rows(&self) -> Vec<usize> { interface_page(&self.settings).0 }
     /// Interface > Wallpaper's rows shown but idle (Siham 2026-11-09):
     /// Blur over None, a shelf's looks while it shows General's (they are
     /// General's), Delete Wallpaper with nothing to delete.
@@ -9490,7 +9845,12 @@ impl Engine {
                 self.rebuild_test_shelf();
                 self.persist_settings();
             }
-            58 if confirm => self.overlay = ShelfOverlay::InterfaceSettings { row: 0 },
+            58 | 195 if confirm => self.overlay = ShelfOverlay::InterfaceSettings { row: 0 },
+            194 => {
+                // CLASSIC -> PIXEL -> OFF (the other way on Left).
+                self.settings.change(INFO_BAR_KEY, right);
+                self.persist_settings();
+            }
             _ => {}
         }
     }
@@ -9686,6 +10046,33 @@ impl Engine {
         }
     }
 
+    /// What Android is asked while the Pixel Bar is on: report the icons, draw none.
+    fn pixel_flags(&self) -> i32 {
+        let mut flags = 1 | INDICATOR_PIXEL_BAR;
+        if self.settings.show_wifi { flags |= 2; }
+        if self.settings.show_bluetooth { flags |= 4; }
+        if self.settings.show_integrations { flags |= 8; }
+        if self.settings.apps_running_only { flags |= 128; }
+        flags
+    }
+
+    /// The closed Rotate's status, where the Status Bar grows its clock and
+    /// battery: the Pixel Bar shows itself instead, at its own size and with no
+    /// zoom, fading in with the cover (`alpha`); with OFF there is none.
+    fn push_lid_status_bar(&mut self, dark: bool, alpha: f32, commands: &mut Vec<Draw>) {
+        match self.settings.info_bar_mode() {
+            InfoBar::Status => self.push_lid_status(dark, alpha, commands),
+            InfoBar::Pixel => {
+                SHELF_INDICATOR_FLAGS.store(self.pixel_flags(), Ordering::Release);
+                let bottom = self.settings.pixel_bottom;
+                let mut bar = Vec::new();
+                self.pixel_bar_draws(bottom, &mut bar);
+                commands.extend(bar.into_iter().map(|d| lid_place(d, 0.0, 0.0, 1.0, 0.0, alpha)));
+            }
+            InfoBar::Off => {}
+        }
+    }
+
     /// The closed Rotate's clock and battery, grown from their corners
     /// on the top line as the lid closes (`t` 0..1).
     fn push_lid_status(&mut self, dark: bool, alpha: f32, commands: &mut Vec<Draw>) {
@@ -9854,7 +10241,7 @@ impl Engine {
             commands.push(Draw::Game);
             commands.push(Draw::Rect { x: 0.0, y: 0.0, w: out_w() as f32, h: OUT_H as f32,
                 colour: [0.0, 0.0, 0.0, 0.62 * t] });
-            self.push_lid_status(false, t, &mut commands);
+            self.push_lid_status_bar(false, t, &mut commands);
         } else {
             let screen = (1.0 - t * 2.0).clamp(0.0, 1.0);
             let cover = ((t - 0.5) * 2.0).clamp(0.0, 1.0);
@@ -9890,7 +10277,12 @@ impl Engine {
             // Drawn whole, then faded from the switched-off screen's black:
             // fading each layer let the cart show through the slot's front,
             // label and all (Siham 2026-11-14).
-            commands.extend(scene.into_iter().map(|d| lid_place(d, cx, cy, k, 0.0, 1.0)));
+            // Full Cart with the Pixel Bar at the bottom: the cart and what is under
+            // it move up, so the bar does not cover them.
+            let up = if mode != 0 && self.settings.info_bar_mode() == InfoBar::Pixel && self.settings.pixel_bottom {
+                slot_ui::pixel_bar::BAR_H
+            } else { 0.0 };
+            commands.extend(scene.into_iter().map(|d| lifted_by(lid_place(d, cx, cy, k, 0.0, 1.0), up)));
             if cover < 1.0 {
                 commands.push(Draw::Rect { x: 0.0, y: 0.0, w: out_w() as f32, h: OUT_H as f32,
                     colour: [0.0, 0.0, 0.0, 1.0 - cover] });
@@ -9905,7 +10297,7 @@ impl Engine {
                 // system and time on one line.
                 self.push_game_info(cx, OUT_H as f32 - MOUTH_H - 132.0, None, cover, &mut commands);
             } else {
-                self.push_lid_status(false, cover, &mut commands);
+                self.push_lid_status_bar(false, cover, &mut commands);
                 // Full Cart: NOW PLAYING over the cart, the title, system
                 // and time under it, like a music player's (Siham 2026-11-15).
                 let cart = self.shelves.get(self.active).and_then(|shelf| shelf.selected_centred_box(
@@ -9913,7 +10305,7 @@ impl Engine {
                 if let Some((_, y, _, h)) = cart {
                     // As lid_place puts it: k times as far from the middle.
                     let (top, bottom) = (cy + (y - cy) * k, cy + (y + h - cy) * k);
-                    self.push_game_info(cx, top - 36.0, Some(bottom + 14.0), cover, &mut commands);
+                    self.push_game_info(cx, top - 36.0 - up, Some(bottom + 14.0 - up), cover, &mut commands);
                 }
             }
         }
@@ -11070,15 +11462,16 @@ impl Engine {
                 self.draw_original_style_menu(26, settings_rows(), row, out);
             }
             ShelfOverlay::GeneralSettings { row } => {
-                self.draw_settings_menu(82, &INTERFACE_PAGE_ROWS, row, &INTERFACE_PAGE_KEYS, out);
+                let (rows, keys) = interface_page(&self.settings);
+                self.draw_settings_menu(82, &rows, row.min(rows.len() - 1), &keys, out);
             }
             ShelfOverlay::WallpaperSettings { row } => {
                 let (rows, keys) = self.wallpaper_rows();
                 self.draw_settings_menu(148, &rows, row.min(rows.len() - 1), &keys, out);
             }
             ShelfOverlay::InterfaceSettings { row } => {
-                let (rows, keys) = interface_rows();
-                self.draw_settings_menu(59, rows, row, keys, out);
+                let (rows, keys) = interface_rows(&self.settings);
+                self.draw_settings_menu(59, &rows, row.min(rows.len() - 1), &keys, out);
             }
             ShelfOverlay::RotateSettings { row } => {
                 self.draw_settings_menu(147, &ROTATE_ROWS, row, &ROTATE_KEYS, out);
@@ -11229,7 +11622,14 @@ impl Engine {
             | ShelfOverlay::Organizer { .. } =>
                 self.draw_controls(out),
             ShelfOverlay::Core => {
+                let from = out.len();
                 self.draw_original_core_picker(out);
+                // It opens from the cart on the shelf, which the Pixel Bar at the
+                // bottom has lifted on screen.
+                let lift = self.pixel_bar_lift();
+                if lift > 0.0 {
+                    for draw in &mut out[from..] { *draw = lifted_by(*draw, lift); }
+                }
             }
             ShelfOverlay::States => {
                 // Rendered separately as full-screen original Slot Polaroids.
@@ -11870,7 +12270,7 @@ impl Engine {
             ShelfOverlay::GeneralSettings { row } =>
                 (12u8, row, self.general_rows().len()),
             ShelfOverlay::About { row } => (17u8, row, 2usize),
-            ShelfOverlay::InterfaceSettings { row } => (10u8, row, interface_rows().0.len()),
+            ShelfOverlay::InterfaceSettings { row } => (10u8, row, interface_rows(&self.settings).0.len()),
             ShelfOverlay::RotateSettings { row } => (18u8, row, ROTATE_ROWS.len()),
             ShelfOverlay::WallpaperSettings { row } => (19u8, row, self.wallpaper_rows().0.len()),
             ShelfOverlay::EmulationSettings { row } => (8u8, row, 3usize),
@@ -12746,8 +13146,14 @@ impl Engine {
         // The grey of carts whose card is out (beta39), read before the
         // shelf is borrowed.
         let (missing_ink, cart_ink) = (self.missing_ink(), self.cart_ink());
-        let (mut title_feedback_alpha, feedback_draw) = self.prepare_shelf_toast();
+        let (mut title_feedback_alpha, mut feedback_draw) = self.prepare_shelf_toast();
         if self.collection_edit.is_some(){title_feedback_alpha=0.0;}
+        // With the Pixel Bar the shelf's notices are in the bar (see
+        // `pixel_notice`), not under the cart.
+        if self.pixel_notice().is_some() {
+            title_feedback_alpha = 1.0;
+            feedback_draw = None;
+        }
         let menu_feedback=self.footer_feedback_menu();
         crate::frame_watch::span(crate::frame_watch::SPAN_STATE, state_at.elapsed());
         let shelf_at = Instant::now();
@@ -12763,6 +13169,7 @@ impl Engine {
             }
             slide_in = Some((side * GROUP_SLIDE_PX * (1.0 - e), e));
         }
+        let pixel_bar = self.pixel_bar_on();
         let shelf = &mut self.shelves[self.active];
 
         // Original Slot: 450ms seating + 280ms hold. Start the original
@@ -12901,7 +13308,8 @@ impl Engine {
                 // The words over a light Theme wallpaper turn dark.
                 let shelf_ink = self.shelf_ink();
                 if shelf_ink.is_some() { commands.push(Draw::Ink(shelf_ink)); }
-                if let Some((face,elapsed,is_platform))=name {
+                // With the Pixel Bar the console and letter are shown in the bar.
+                if let Some((face,elapsed,is_platform))=name.filter(|_| !pixel_bar) {
                     let alpha=slot_name_alpha(elapsed) * title_feedback_alpha;
                     if alpha>0.0 {
                         if is_platform {draw_platform_name(face,alpha,&mut commands);}
@@ -12909,7 +13317,8 @@ impl Engine {
                     }
                 }
                 // HOLD TO DELETE takes the title's place while L2 + R2 are held.
-                if self.settings.show_titles && self.triggers.hold.is_none() && self.triggers.ejecting.is_none()
+                // With the Pixel Bar the title is in the bar, not under the cart.
+                if self.settings.show_titles && !pixel_bar && self.triggers.hold.is_none() && self.triggers.ejecting.is_none()
                     && self.share_in.is_none() && self.share_out.is_none() {
                     let alpha=name.map_or(1.0,|(_,elapsed,_)|slot_title_alpha(elapsed)) * title_feedback_alpha;
                     slot_ui::draw_slot_title_scrolled(self.selected_title_face,alpha,title_shift,&mut commands);
@@ -13022,6 +13431,18 @@ impl Engine {
             }
         }
         crate::frame_watch::span(crate::frame_watch::SPAN_SHELF, shelf_at.elapsed());
+        // Interface > Status Bar > Pixel: set into the screen under the menus. At
+        // the bottom the whole shelf moves up to make room for it.
+        let first_run = self.shelf_first_run();
+        if pixel_bar {
+            let bottom = self.settings.pixel_bottom;
+            if bottom {
+                for draw in commands.iter_mut() { *draw = lifted_by(*draw, slot_ui::pixel_bar::BAR_H); }
+            }
+            self.pixel_bar_draws(bottom, &mut commands);
+        } else {
+            self.pixel_bar.animating = false;
+        }
         let overlay_at = Instant::now();
         self.draw_overlay_with_row(&mut commands,(self.lid_t==0.0 && self.progress==0.0 && self.picker.is_none()
             && press_lift==0.0 && !flight_hides && missing_mix==0.0
@@ -13055,11 +13476,15 @@ impl Engine {
         // as Slot's footer: only on an idle, menu-free cartridge carousel.
         // A first run shows its sentence alone: no clock, battery or icons
         // until the first scan starts (Siham 2026-11-09).
-        let first_run = self.shelf_status == 0 && self.shelves.iter().all(|s| s.carts.is_empty());
         // Not over the shelves page: its tiles take the screen (3.0.1-beta12).
-        let chrome = self.progress == 0.0 && matches!(self.overlay, ShelfOverlay::None)
+        let idle = self.progress == 0.0 && matches!(self.overlay, ShelfOverlay::None)
             && self.collection_picker.is_none() && self.collection_edit.is_none() && !first_run;
+        let chrome = idle && self.settings.info_bar_mode() == InfoBar::Status;
         let mut indicator_flags = 0;
+        if pixel_bar && idle {
+            // The Pixel Bar draws the icons: Android reports them and shows none.
+            indicator_flags |= self.pixel_flags();
+        }
         if chrome {
             indicator_flags |= 1; // show upper indicators
             // Icons OFF (#154): Android draws none of them.
@@ -13120,6 +13545,12 @@ impl Engine {
                 indicator_flags |= (battery_w.round().clamp(0.0, 255.0) as i32) << 18;
             }
         }
+        // The Pixel Bar drawn with the shelf is under the Last Played and Random Cart
+        // covers: it goes over them, at its own size.
+        if lid && pixel_bar && idle && matches!(self.settings.rotate_shelf_cover, 1 | 2) {
+            let bottom = self.settings.pixel_bottom;
+            self.pixel_bar_draws(bottom, &mut commands);
+        }
         SHELF_INDICATOR_FLAGS.store(indicator_flags, Ordering::Release);
         crate::frame_watch::span(crate::frame_watch::SPAN_CHROME, chrome_at.elapsed());
         self.draw_ra_popup(&mut commands);
@@ -13157,6 +13588,8 @@ impl Engine {
             // A long title scrolling its passes (#119).
             && !self.title_scroll().1
             && self.shelf_toast.is_none()
+            // The Pixel Bar's scrolling text and status messages.
+            && !self.pixel_bar.animating
             && self.missing_mix == if ROMS_MISSING.load(Ordering::Acquire) { 1.0 } else { 0.0 }
             && self.cart_render.is_idle();
         CAROUSEL_QUIET.store(quiet, Ordering::Release);
@@ -13814,6 +14247,8 @@ fn picker_span(shelf: &Shelf, progress: f32) -> [f32; 2] {
 mod ui_feedback_tests;
 #[cfg(test)]
 mod settings_pages_tests;
+#[cfg(test)]
+mod pixel_bar_tests;
 
 #[cfg(test)]
 mod link_hardware_tests;
@@ -14075,7 +14510,7 @@ mod settings_value_tests {
             for key in GAMEPLAY_KEYS {
                 keys.push(("Gameplay".into(), key, platform));
             }
-            for key in INTERFACE_KEYS.into_iter().chain([10, 11, 12]).chain(16..=20)
+            for key in INTERFACE_KEYS.into_iter().chain([INFO_BAR_KEY, PIXEL_CLOCK_KEY, PIXEL_POSITION_KEY]).chain([10, 11, 12]).chain(16..=20)
                 // 85 is Android's "Lock the screen" right, not a setting.
                 .chain(ROTATE_KEYS.into_iter().filter(|&key| key != 85)) {
                 keys.push(("Interface/Emulation/General".into(), key, platform));
