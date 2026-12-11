@@ -23,7 +23,13 @@ fn every_systems_page_has_a_value_per_row() {
         let (rows, keys) = Engine::look_rows(platform);
         assert_eq!(rows.len(), keys.len(), "{platform:?} look rows");
     }
-    assert_eq!(INTERFACE_PAGE_ROWS.len(), INTERFACE_PAGE_KEYS.len());
+    for mode in 0..3 {
+        let settings = Settings { info_bar: mode, ..Settings::default() };
+        let (rows, keys) = interface_page(&settings);
+        assert_eq!(rows.len(), keys.len(), "Interface rows, mode {mode}");
+        let (rows, keys) = interface_rows(&settings);
+        assert_eq!(rows.len(), keys.len(), "its bar page's rows, mode {mode}");
+    }
     assert_eq!(ROTATE_ROWS.len(), ROTATE_KEYS.len());
     assert_eq!(GAMEPLAY_ROWS.len(), GAMEPLAY_KEYS.len());
 }
@@ -92,15 +98,51 @@ fn a_paused_game_offers_only_what_its_core_does() {
 #[test]
 fn interface_has_no_cart_shadow_row_and_its_value_still_names_the_levels() {
     // Always SOFT since 3.3.0 (Siham 2026-12-06): no row.
-    assert!(!INTERFACE_PAGE_ROWS.iter().any(|&r| MENU_TEXT[r] == "Cart Shadow"));
-    assert!(!INTERFACE_PAGE_KEYS.contains(&CART_SHADOW_KEY));
-    // Status Bar stays the page's last row, where B on its page returns.
-    assert_eq!(MENU_TEXT[INTERFACE_PAGE_ROWS[INTERFACE_STATUS_ROW]], "Status Bar");
-    assert_eq!(INTERFACE_STATUS_ROW, INTERFACE_PAGE_ROWS.len() - 1);
+    let (rows, keys) = interface_page(&Settings::default());
+    assert!(!rows.iter().any(|&r| MENU_TEXT[r] == "Cart Shadow"));
+    assert!(!keys.contains(&CART_SHADOW_KEY));
     let mut s = Settings::default();
     let face = |s: &Settings| setting_face(CART_SHADOW_KEY, s, s, &Default::default(),
         Platform::Gba, VideoMode::Aspect, &[]).map(|i| SETTING_VALUE_NAMES[i]);
     // SOFT is what a fresh install shows, then MEDIUM, STRONG and OFF.
     let names: Vec<_> = (1..4).chain([0]).map(|n| { s.cart_shadow = n; face(&s) }).collect();
     assert_eq!(names, [Some("SOFT"), Some("MEDIUM"), Some("STRONG"), Some("OFF")]);
+}
+
+#[test]
+fn status_bar_row_is_followed_by_customize_and_off_hides_it() {
+    let mut s = Settings::default();
+    let names = |s: &Settings| interface_page(s).0.iter().map(|&r| MENU_TEXT[r]).collect::<Vec<_>>();
+    let tail = |s: &Settings| { let n = names(s); n[n.len().saturating_sub(2)..].to_vec() };
+    assert_eq!(tail(&s), ["Status Bar", "Customize Status Bar"], "Classic");
+    s.info_bar = 1;
+    assert_eq!(tail(&s), ["Status Bar", "Customize Status Bar"], "Pixel: the same row, opening its own page");
+    s.info_bar = 2;
+    assert_eq!(names(&s).last(), Some(&"Status Bar"), "OFF hides the Customize row");
+    for mode in 0..3 {
+        s.info_bar = mode;
+        let (rows, keys) = interface_page(&s);
+        assert_eq!(rows.len(), keys.len());
+        assert!(rows.iter().all(|&r| r < MENU_TEXT.len()));
+    }
+}
+
+#[test]
+fn the_pixel_bar_page_starts_with_position_then_the_status_bar_options() {
+    let mut s = Settings::default();
+    s.info_bar = 1;
+    let (rows, keys) = interface_rows(&s);
+    assert_eq!(rows.len(), keys.len());
+    let names: Vec<_> = rows.iter().map(|&r| MENU_TEXT[r]).collect();
+    assert_eq!(names, ["Position", "Clock", "Wi-Fi & Bluetooth", "Apps", "Time Format"]);
+    let face = |s: &Settings, key| setting_face(key, s, s, &Default::default(), Platform::Gba, VideoMode::Aspect, &[])
+        .map(|i| SETTING_VALUE_NAMES[i]);
+    assert_eq!(face(&s, INFO_BAR_KEY), Some("PIXEL"));
+    s.info_bar = 0;
+    assert_eq!(face(&s, INFO_BAR_KEY), Some("CLASSIC"));
+    s.info_bar = 2;
+    assert_eq!(face(&s, INFO_BAR_KEY), Some("OFF"));
+    assert_eq!((face(&s, PIXEL_POSITION_KEY), face(&s, PIXEL_CLOCK_KEY)), (Some("TOP"), Some("ON")));
+    s.pixel_bottom = true; s.pixel_clock = false;
+    assert_eq!((face(&s, PIXEL_POSITION_KEY), face(&s, PIXEL_CLOCK_KEY)), (Some("BOTTOM"), Some("OFF")));
 }

@@ -1,5 +1,8 @@
 mod art;
 mod drop_shadow;
+pub mod pixel_bar;
+mod slot_edge;
+pub use slot_edge::{slot_edge, SlotEdge};
 mod wallpaper_scale;
 pub mod bitmaps;
 pub mod fit_overlay;

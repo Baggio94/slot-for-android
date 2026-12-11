@@ -598,6 +598,6 @@ fn console_connector_and_role_follow_the_inserted_cart_and_actual_link_state() {
 fn the_3_0_test_shelf_is_empty_once_every_system_has_real_carts() {
     // Every 3.0 system plays its own carts since 3.0.0-lynxmini1.
     assert!(test_carts().is_empty());
-    assert!(!INTERFACE_PAGE_ROWS.contains(&156), "no 3.0 Test Shelf row");
+    assert!(!interface_page(&Settings::default()).0.contains(&156), "no 3.0 Test Shelf row");
     assert_eq!(TEST_RACK, romm::ROMM_RACK + 1);
 }

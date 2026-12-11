@@ -875,6 +875,10 @@ impl Engine {
         // The cart leaves the shelf from where it is drawn (lifted by a long
         // press) for its place on the page.
         let pressed = self.press_lift() > 0.0;
+        // The page is drawn over the shelf: where the shelf has the cart on
+        // screen is higher with the Pixel Bar at the bottom.
+        let lift = self.pixel_bar_lift();
+        let up = |r: [f32; 4]| [r[0], r[1] - lift, r[2], r[3]];
         let flight = shelf.selected_rect().zip(shelf.face(shelf.index)).map(|((x, y, w, h), tex)| {
             // The size the page's preview will have: the cart lands where
             // it stays (Siham 2026-11-22).
@@ -891,8 +895,8 @@ impl Engine {
                 from_library:false,
                 library_shadow:None,
                 started: Instant::now(),
-                from,
-                lifted,
+                from: up(from),
+                lifted: up(lifted),
                 lead,
                 to: studio_cart_rect(size),
                 tex,
@@ -955,21 +959,27 @@ impl Engine {
         let same = shelf.carts.get(shelf.index).zip(self.studio.as_ref())
             .is_some_and(|(cart, studio)| cart.rom.to_string_lossy() == studio.uri.as_str());
         let to = shelf.selected_rect().filter(|_| same);
+        // The landing is drawn with the shelf, which the Pixel Bar at the
+        // bottom lifts; the start is on the page, so it is lowered to meet it.
+        let lift = self.pixel_bar_lift();
         let shelf_face = shelf.face(shelf.index);
         let from = self.studio.as_ref().and_then(|studio| studio.preview)
             .map(|(tex, w, h)| (studio_cart_rect((w, h)), tex))
             .or_else(|| self.studio_flight.filter(|f| f.opening).map(|f| (f.to, f.tex)))
             .and_then(|(rect, preview)| if saved { Some((rect, preview)) } else { shelf_face.map(|f| (rect, f)) });
-        self.studio_flight = to.zip(from).map(|((x, y, w, h), (from, tex))| StudioFlight {
-            opening: false,
-            from_library:false,
-            library_shadow:None,
-            started: Instant::now(),
-            from,
-            lifted: from,
-            lead: 0.0,
-            to: [x, y, w, h],
-            tex,
+        self.studio_flight = to.zip(from).map(|((x, y, w, h), (from, tex))| {
+            let from = [from[0], from[1] + lift, from[2], from[3]];
+            StudioFlight {
+                opening: false,
+                from_library: false,
+                library_shadow: None,
+                started: Instant::now(),
+                from,
+                lifted: from,
+                lead: 0.0,
+                to: [x, y, w, h],
+                tex,
+            }
         });
     }
 

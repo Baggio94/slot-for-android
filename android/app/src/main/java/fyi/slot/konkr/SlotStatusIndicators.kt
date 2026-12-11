@@ -511,10 +511,42 @@ internal class SlotStatusIndicators(
             group.visibility = if ((0 until group.childCount)
                     .any { group.getChildAt(it).visibility == View.VISIBLE }) View.VISIBLE else View.GONE
         }
+        if (flags and PIXEL_BAR != 0) {
+            // The Pixel Bar draws these icons itself: tell it what they show,
+            // and show none here.
+            val state = pixelState()
+            if (state != pixelSent) {
+                pixelSent = state
+                (host as? MainActivity)?.nativeSetPixelIcons(state)
+            }
+            left.visibility = View.GONE
+            right.visibility = View.GONE
+        }
         reportIconsWidth()
     }
 
+    private var pixelSent = -1
+
+    /**
+     * What the icons show, for the Pixel Bar: bit 0 Wi-Fi, bits 1-2 its signal
+     * (0..3), bit 3 Bluetooth, bits 4-5 SleepManager (shown, working), 6-7
+     * BasicSync (shown, up), 8-9 Syncthing (shown, up), bit 10 RetroAchievements.
+     */
+    private fun pixelState(): Int {
+        fun shown(view: View) = view.visibility == View.VISIBLE
+        var state = 0
+        if (shown(wifi)) state = state or 1 or (((wifi.level.coerceIn(0, StatusGlyph.MAX_LEVEL) * 3 + 2) / 4) shl 1)
+        if (shown(bluetooth)) state = state or (1 shl 3)
+        if (shown(sleep)) state = state or (1 shl 4) or (if (observedSleepRunning) 1 shl 5 else 0)
+        if (shown(basicsync)) state = state or (1 shl 6) or (if (basicsync.alpha >= 1f) 1 shl 7 else 0)
+        if (shown(syncthing)) state = state or (1 shl 8) or (if (syncthing.alpha >= 1f) 1 shl 9 else 0)
+        if (shown(ra)) state = state or (1 shl 10)
+        return state
+    }
+
     private companion object {
+        /** Flag from the engine: the Pixel Bar is on, so draw no icons here. */
+        const val PIXEL_BAR = 1 shl 26
         const val STOPPED_ALPHA = 0.4f
         /** Between the icons and the clock or battery sharing their line: 12
          * screen pixels of ink to ink on both sides on the KPA (Siham

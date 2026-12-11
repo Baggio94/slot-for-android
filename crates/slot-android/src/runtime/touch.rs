@@ -134,6 +134,11 @@ impl Engine {
             && self.shelves.get(self.active).is_some_and(|s| !s.carts.is_empty())
     }
 
+    /// How far the shelf scene is lifted on screen for the Pixel Bar at the bottom.
+    pub(super) fn pixel_bar_lift(&self) -> f32 {
+        if self.pixel_bar_on() && self.settings.pixel_bottom { slot_ui::pixel_bar::BAR_H } else { 0.0 }
+    }
+
     /// `x` and `y` are 0 to 1 across the screen; `ms` is Android's event
     /// time.
     pub(super) fn touch(&mut self, action: u8, x: f32, y: f32, ms: i64) {
@@ -151,6 +156,9 @@ impl Engine {
             if self.settings.touchscreen { self.studio_touch(action, x, y, ms); }
             return;
         }
+        // The Pixel Bar at the bottom lifts the shelf scene: the carts are that
+        // much higher on screen than where the shelf places them.
+        let y = y + self.pixel_bar_lift();
         if action == DOWN {
             self.touch = None;
             if self.picker_touchable() {
