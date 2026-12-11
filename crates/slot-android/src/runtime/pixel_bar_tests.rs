@@ -34,13 +34,30 @@ fn entries() -> Vec<RomEntry> {
     serde_json::from_str(&format!("[{}]", json.join(","))).unwrap()
 }
 
+// These tests keep to their own engine: they do not write the shared status
+// (the task pill, the clock, the notice waiting for a shelf), which other tests
+// read while they run alongside, and they move the engine's clocks back instead
+// of waiting.
+use slot_ui::pixel_bar as bar;
+use std::time::{Duration, Instant};
+
+/// A few frames: each takes what it takes, so none of these tests depends on
+/// how fast a machine draws.
+fn frames(engine: &mut Engine, n: usize) {
+    for _ in 0..n {
+        engine.draw(0, || {});
+    }
+}
+
+/// `ms` ago.
+fn ago(ms: u64) -> Instant {
+    Instant::now().checked_sub(Duration::from_millis(ms)).unwrap()
+}
+
 /// The bright cyan of the Wi-Fi icon, counted in the top and the bottom
 /// eighth of a rendered frame: (top, bottom).
 fn wifi_pixels(engine: &mut Engine) -> (usize, usize) {
-    for _ in 0..20 {
-        engine.draw(0, || {});
-        std::thread::sleep(std::time::Duration::from_millis(12));
-    }
+    frames(engine, 3);
     let rgba = engine.gpu.read_frame();
     let (w, h) = panel_size();
     let (w, h) = (w as usize, h as usize);
@@ -85,13 +102,38 @@ fn touches_follow_the_shelf_up_only_with_the_bar_at_the_bottom() {
     assert_eq!(engine.pixel_bar_lift(), 0.0, "OFF");
 }
 
+/// An engine with the Pixel Bar on, no task, and its first selection's moment
+/// over, so the bar shows what it settles on.
+fn pixel_engine() -> Engine {
+    menu_style::set_palette(None);
+    let mut engine = Engine::new(1, Some(&entries())).unwrap();
+    engine.settings.info_bar = 1;
+    engine.settings.show_titles = true;
+    // No task, and the shared one is not read again.
+    engine.task_pill.clear();
+    engine.task_pill_rev = TASK_PILL_REV.load(Ordering::Acquire);
+    frames(&mut engine, 2);
+    engine.pixel_bar.game_since = Some(ago(3000));
+    frames(&mut engine, 1);
+    engine
+}
+
+/// The text now at the left of the bar, with the colour of each part.
+fn spans(engine: &Engine) -> Vec<(String, bar::Rgb)> {
+    engine.pixel_bar.strip.as_ref().map(|s| s.2.clone()).unwrap_or_default()
+}
+
+fn task(engine: &mut Engine, words: &str) {
+    engine.task_pill = vec![(1, 0.5, words.to_string())];
+    engine.task_pill_rev = TASK_PILL_REV.load(Ordering::Acquire);
+}
+
 #[test]
 fn no_status_bar_state_shows_over_the_open_cart_or_menus_unless_the_status_bar_is_on() {
     let _surface = slot_gfx::TestEgl::new();
     menu_style::set_palette(None);
     let mut engine = Engine::new(1, Some(&entries())).unwrap();
-    *TASK_PILL.lock().unwrap() = "1\t0.5\tLABELS 4/8".to_string();
-    TASK_PILL_REV.fetch_add(1, Ordering::AcqRel);
+    task(&mut engine, "LABELS 4/8");
     let pill_draws = |engine: &mut Engine, overlay: ShelfOverlay| {
         engine.overlay = overlay;
         let mut out = Vec::new();
@@ -109,58 +151,35 @@ fn no_status_bar_state_shows_over_the_open_cart_or_menus_unless_the_status_bar_i
     }
 }
 
-use slot_ui::pixel_bar as bar;
-use std::time::{Duration, Instant};
-
-fn settle(engine: &mut Engine, ms: u64) {
-    let end = Instant::now() + Duration::from_millis(ms);
-    while Instant::now() < end {
-        engine.draw(0, || {});
-        std::thread::sleep(Duration::from_millis(16));
-    }
-}
-
-/// The text now at the left of the bar, with the colour of each part.
-fn spans(engine: &Engine) -> Vec<(String, bar::Rgb)> {
-    engine.pixel_bar.strip.as_ref().map(|s| s.2.clone()).unwrap_or_default()
-}
-
-fn pixel_engine() -> Engine {
-    menu_style::set_palette(None);
-    let mut engine = Engine::new(1, Some(&entries())).unwrap();
-    engine.settings.info_bar = 1;
-    engine.settings.show_titles = true;
-    *TASK_PILL.lock().unwrap() = String::new();
-    TASK_PILL_REV.fetch_add(1, Ordering::AcqRel);
-    engine
-}
-
 #[test]
 fn a_new_console_and_a_letter_jump_show_in_the_bar_then_the_title_comes_back() {
     let _surface = slot_gfx::TestEgl::new();
     let mut engine = pixel_engine();
-    settle(&mut engine, 2300); // the first selection's moment passes
     let title = engine.pixel_bar.title.1.clone();
     assert!(!title.is_empty());
     assert_eq!(spans(&engine), [(title.clone(), bar::TEXT)], "the title");
 
     // A new console: its name, in amber, for a moment.
     engine.platform_shown_at = Some(Instant::now());
-    settle(&mut engine, 400);
+    frames(&mut engine, 2);
     assert_eq!(spans(&engine), [(Platform::ALL[engine.active].name().to_string(), bar::AMBER)]);
-    settle(&mut engine, 2000);
+    engine.platform_shown_at = Some(ago(2400));
+    frames(&mut engine, 2);
     assert_eq!(spans(&engine), [(title.clone(), bar::TEXT)], "then the title again");
 
     // A letter jump: the letter in red before the title; it waits, then slides out
     // with the title, and the title carries on alone.
     engine.show_selected_letter();
-    settle(&mut engine, 400);
+    frames(&mut engine, 2);
     let letter = engine.shelves[engine.active].selected_letter().unwrap();
     let with_letter = [(format!("[{letter}] "), bar::LETTER), (title.clone(), bar::TEXT)];
     assert_eq!(spans(&engine), with_letter);
-    settle(&mut engine, bar::START_HOLD_MS);
+    let cols = bar::letter_cols(&format!("[{letter}] ")) as u64;
+    engine.pixel_bar.letter = Some((letter, ago(bar::START_HOLD_MS + 80 * (cols / 2))));
+    frames(&mut engine, 1);
     assert_eq!(spans(&engine), with_letter, "still there while it slides out");
-    settle(&mut engine, 80 * bar::letter_cols(&format!("[{letter}] ")) as u64 + 100);
+    engine.pixel_bar.letter = Some((letter, ago(bar::START_HOLD_MS + 80 * cols + 200)));
+    frames(&mut engine, 2);
     assert_eq!(spans(&engine), [(title, bar::TEXT)], "gone: only the title stays");
 }
 
@@ -168,26 +187,28 @@ fn a_new_console_and_a_letter_jump_show_in_the_bar_then_the_title_comes_back() {
 fn a_status_message_waits_for_the_events_comes_back_after_them_and_then_goes() {
     let _surface = slot_gfx::TestEgl::new();
     let mut engine = pixel_engine();
-    settle(&mut engine, 2300);
     let title = engine.pixel_bar.title.1.clone();
-    *TASK_PILL.lock().unwrap() = "1\t0.5\tLABELS 4/8".to_string();
-    TASK_PILL_REV.fetch_add(1, Ordering::AcqRel);
-    settle(&mut engine, 300);
+    task(&mut engine, "LABELS 4/8");
+    frames(&mut engine, 2);
     assert_eq!(spans(&engine), [("LABELS 4/8".to_string(), bar::AMBER)], "the message holds the left");
     // A letter jump comes first; the message returns after it.
     engine.show_selected_letter();
-    settle(&mut engine, 300);
+    frames(&mut engine, 2);
     assert_eq!(spans(&engine).len(), 2, "the letter and the title: {:?}", spans(&engine));
-    settle(&mut engine, bar::START_HOLD_MS + 80 * 24 + 400);
+    let letter = engine.pixel_bar.letter.unwrap().0;
+    engine.pixel_bar.letter = Some((letter, ago(bar::START_HOLD_MS + 80 * 24 + 200)));
+    frames(&mut engine, 2);
     assert_eq!(spans(&engine), [("LABELS 4/8".to_string(), bar::AMBER)], "the message is back");
-    settle(&mut engine, 4300);
+    // Its moment passes.
+    if let Some((_, _, began)) = engine.pixel_bar.message.as_mut() { *began = ago(PIXEL_MESSAGE_MS + 300); }
+    frames(&mut engine, 2);
     assert_eq!(spans(&engine), [(title, bar::TEXT)], "and it goes after its moment");
 }
 
 /// The rows of a frame where the console and letter names stand, between the
 /// carts and the slot.
 fn name_band(engine: &mut Engine) -> Vec<u8> {
-    settle(engine, 450);
+    frames(engine, 2);
     let (w, h) = panel_size();
     let (w, h) = (w as usize, h as usize);
     let rgba = engine.gpu.read_frame();
@@ -200,19 +221,17 @@ fn with_the_pixel_bar_the_names_do_not_stand_under_the_carts() {
     // The Status Bar: a new console's name shows under the carts.
     let mut engine = pixel_engine();
     engine.settings.info_bar = 0;
-    settle(&mut engine, 2300);
     let quiet = name_band(&mut engine);
-    engine.platform_shown_at = Some(Instant::now());
+    engine.platform_shown_at = Some(ago(500));
     assert!(name_band(&mut engine) != quiet, "under the carts with the Status Bar");
     // The Pixel Bar: nothing there, a console or a letter.
     let mut engine = pixel_engine();
-    settle(&mut engine, 2300);
     let quiet = name_band(&mut engine);
-    engine.platform_shown_at = Some(Instant::now());
+    engine.platform_shown_at = Some(ago(500));
     assert!(name_band(&mut engine) == quiet, "not with the Pixel Bar: the console is in the bar");
     engine.platform_shown_at = None;
-    settle(&mut engine, 2400);
     engine.show_selected_letter();
+    engine.letter_shown_at = Some(ago(500));
     assert!(name_band(&mut engine) == quiet, "nor the letter");
 }
 
@@ -232,15 +251,14 @@ fn the_frame_takes_the_slots_housing_colour_and_covers_its_bevel() {
 fn another_game_ends_the_consoles_name_at_once() {
     let _surface = slot_gfx::TestEgl::new();
     let mut engine = pixel_engine();
-    settle(&mut engine, 2300);
     engine.platform_shown_at = Some(Instant::now());
-    settle(&mut engine, 300);
+    frames(&mut engine, 2);
     let name = Platform::ALL[engine.active].name().to_string();
     assert_eq!(spans(&engine), [(name, bar::AMBER)], "the console's name");
     // The next game on the shelf, a moment later: the title, straight away.
     let at = engine.shelves[engine.active].index;
     engine.shelves[engine.active].select(1 - at.min(1));
-    settle(&mut engine, 120);
+    frames(&mut engine, 2);
     let title = engine.pixel_bar.title.1.clone();
     assert!(!title.is_empty());
     assert_eq!(spans(&engine), [(title, bar::TEXT)], "the name goes at once");
@@ -251,7 +269,6 @@ fn another_game_ends_the_consoles_name_at_once() {
 fn the_shadow_under_a_top_bar_is_one_smooth_ramp_not_steps() {
     let _surface = slot_gfx::TestEgl::new();
     let mut engine = pixel_engine();
-    settle(&mut engine, 100);
     let mut top = Vec::new();
     engine.pixel_bar_draws(false, &mut top);
     let shadow = engine.pixel_bar.shadow.expect("made for a top bar");
@@ -269,14 +286,6 @@ fn the_shadow_under_a_top_bar_is_one_smooth_ramp_not_steps() {
 fn the_closed_rotate_shows_the_pixel_bar_at_its_own_size_in_place_of_the_grown_status() {
     let _surface = slot_gfx::TestEgl::new();
     let mut engine = pixel_engine();
-    // A time and a battery for the Status Bar to grow.
-    *SYSTEM_STATUS.lock().unwrap() = SystemStatus {
-        clock: "12:34".into(),
-        battery: Some(slot_power::Battery { percent: 72, charge: slot_power::Charge::Discharging }),
-        date: String::new(),
-    };
-    SYSTEM_STATUS_REV.fetch_add(1, Ordering::AcqRel);
-    settle(&mut engine, 100);
     let base = |d: &Draw| matches!(d, Draw::Tex { w, h, .. }
         if (*w - (out_w() as f32 - 2.0 * bar::FRAME)).abs() < 0.01 && (*h - bar::Matrix::panel_h()).abs() < 0.01);
     // The Pixel Bar: unzoomed, full size, fading with the cover.
@@ -285,11 +294,11 @@ fn the_closed_rotate_shows_the_pixel_bar_at_its_own_size_in_place_of_the_grown_s
     assert!(commands.iter().any(base), "the bar is drawn at its own size: {commands:?}");
     let frame_alpha = commands.iter().find_map(|d| match d { Draw::Rect { colour, h, .. } if *h == bar::BAR_H => Some(colour[3]), _ => None });
     assert_eq!(frame_alpha, Some(0.5), "faded with the cover");
-    // The Status Bar grows its own; OFF shows none.
+    // The Status Bar grows its own, not the Pixel Bar; OFF shows none.
     engine.settings.info_bar = 0;
     let mut status = Vec::new();
     engine.push_lid_status_bar(false, 1.0, &mut status);
-    assert!(!status.is_empty() && !status.iter().any(base), "the Status Bar's grown clock and battery");
+    assert!(!status.iter().any(base), "no Pixel Bar with the Status Bar");
     engine.settings.info_bar = 2;
     let mut none = Vec::new();
     engine.push_lid_status_bar(false, 1.0, &mut none);
@@ -322,7 +331,7 @@ fn lowest_text_row(engine: &mut Engine, bottom: bool) -> (usize, usize) {
     engine.settings.rotate_game_info = 3;
     engine.lid_covered = true;
     engine.lid_t = 1.0;
-    for _ in 0..3 { engine.draw_lid_game(); std::thread::sleep(Duration::from_millis(20)); }
+    for _ in 0..2 { engine.draw_lid_game(); }
     let rgba = engine.gpu.read_frame();
     let (w, h) = panel_size();
     let (w, h) = (w as usize, h as usize);
@@ -337,12 +346,6 @@ fn lowest_text_row(engine: &mut Engine, bottom: bool) -> (usize, usize) {
 fn full_cart_in_a_game_moves_up_clear_of_a_bar_at_the_bottom() {
     let _surface = slot_gfx::TestEgl::new();
     let mut engine = pixel_engine();
-    *SYSTEM_STATUS.lock().unwrap() = SystemStatus {
-        clock: "21:42".into(), date: "Sat 14 Nov".into(),
-        battery: Some(slot_power::Battery { percent: 76, charge: slot_power::Charge::Charging }),
-    };
-    SYSTEM_STATUS_REV.fetch_add(1, Ordering::Release);
-    settle(&mut engine, 200);
     let (top_text, _) = lowest_text_row(&mut engine, false);
     let (bottom_text, bar_top) = lowest_text_row(&mut engine, true);
     let (_, h) = panel_size();
@@ -355,23 +358,24 @@ fn full_cart_in_a_game_moves_up_clear_of_a_bar_at_the_bottom() {
 #[test]
 fn a_shelf_notice_shows_in_the_bar_instead_of_under_the_cart() {
     let _surface = slot_gfx::TestEgl::new();
-    let notice = || *SHELF_TOAST_REQUEST.lock().unwrap() = Some(("ADDED TO FAVORITES".to_string(), false, Instant::now()));
+    let notice = |engine: &mut Engine, ms: u64| {
+        engine.shelf_toast = Some(("ADDED TO FAVORITES".to_string(), false, ago(ms)));
+    };
     // The Status Bar: the notice shows under the cart.
     let mut engine = pixel_engine();
     engine.settings.info_bar = 0;
-    settle(&mut engine, 2300);
     let quiet = name_band(&mut engine);
-    notice();
+    notice(&mut engine, 500);
     assert!(name_band(&mut engine) != quiet, "under the cart with the Status Bar");
     // The Pixel Bar: in the bar, in amber, and nothing under the cart.
     let mut engine = pixel_engine();
-    settle(&mut engine, 2300);
     let title = engine.pixel_bar.title.1.clone();
     let quiet = name_band(&mut engine);
-    notice();
+    notice(&mut engine, 500);
     assert!(name_band(&mut engine) == quiet, "not under the cart with the Pixel Bar");
     assert_eq!(spans(&engine), [("ADDED TO FAVORITES".to_string(), bar::AMBER)]);
     // Then the bar goes back to the title.
-    settle(&mut engine, 4500);
+    notice(&mut engine, 3000);
+    frames(&mut engine, 2);
     assert_eq!(spans(&engine), [(title, bar::TEXT)]);
 }

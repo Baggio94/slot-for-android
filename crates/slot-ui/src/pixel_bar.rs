@@ -92,14 +92,6 @@ impl Leds {
     pub fn lit(&self) -> usize {
         self.px.iter().flatten().count()
     }
-    /// A `k` x `k` block of LEDs: one pixel of a font or icon.
-    fn block(&mut self, x: i32, y: i32, k: i32, colour: Rgb) {
-        for dy in 0..k {
-            for dx in 0..k {
-                self.set(x + dx, y + dy, colour);
-            }
-        }
-    }
 }
 
 /// 5x7 glyphs for ASCII 0x20..=0x5F, one byte a column, bit 0 the top row.
