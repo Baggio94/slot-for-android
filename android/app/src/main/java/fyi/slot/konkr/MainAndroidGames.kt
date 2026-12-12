@@ -71,19 +71,11 @@ internal fun MainActivity.modeServiceListed(): Boolean = try {
     false
 }
 
-/** Android's page of the slot. button's own service, its switch at once,
- *  where Android has it; its accessibility settings otherwise. */
+/** Android's accessibility settings, where Back to slot. is turned on.
+ *  (Android's page of one service, ACCESSIBILITY_DETAILS_SETTINGS, needs
+ *  OPEN_ACCESSIBILITY_DETAILS_SETTINGS, which only system apps get.) */
 internal fun MainActivity.startBackToSlotSettings() {
-    val details = Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
-        .putExtra(Intent.EXTRA_COMPONENT_NAME,
-            android.content.ComponentName(this, SlotModeService::class.java).flattenToString())
-    try {
-        startActivity(details)
-        SlotLog.i(TAG, "Back to slot.: service page opened")
-    } catch (error: android.content.ActivityNotFoundException) {
-        SlotLog.i(TAG, "Back to slot.: no service page, accessibility settings")
-        startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
-    }
+    startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
 }
 
 /** BACK TO SLOT., as ROMM SAVE asks: TURN ON (the default) opens Android's
