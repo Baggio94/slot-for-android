@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- No transition: an Android game takes the place of the seated cart's
+     screen, and slot. takes it back, as a game's picture would (3.5.0). -->
+<alpha xmlns:android="http://schemas.android.com/apk/res/android"
+    android:duration="0"
+    android:fromAlpha="1.0" android:toAlpha="1.0" />

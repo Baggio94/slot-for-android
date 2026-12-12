@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="slot_mode_service_label">slot. button</string>
+    <string name="slot_mode_service_description">While an Android game started from slot. plays, slot.\'s button (MODE, the centre button of an RG Rotate or a Retroid, or SELECT and START together) takes you back to slot. and ejects its cart. slot. shows the game\'s last picture as its screen goes off. slot. reads only these buttons, and only then.</string>
+</resources>

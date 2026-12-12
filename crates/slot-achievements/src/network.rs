@@ -447,7 +447,7 @@ pub(crate) fn run(
     let mut library_total = library.len();
     let mut library_failed = false;
     // The last pass failed only on one ROM of the library, not on the account.
-    let mut item_failed = false;
+    let mut item_failed;
     let mut rescanned = Instant::now();
     let mut badges = crate::badges::Queue::new(&dir);
     let mut smart_queue: VecDeque<(String, u32)> = VecDeque::new();
@@ -562,7 +562,6 @@ pub(crate) fn run(
         if Instant::now() < next_attempt {
             if !new_unlocks(&store.lock().unwrap().unlocks, &mut hurried) { continue; }
             crate::log("new unlock: sending it now");
-            next_attempt = Instant::now();
         }
         if rescanned.elapsed() >= Duration::from_secs(300) {
             library = crate::library::pending(&root, &dir, now());

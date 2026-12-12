@@ -10,17 +10,11 @@ pub(super) enum OrgPage {
     Home,
     Collections,
     Collection(String),
-    Wallpaper(String),
-    /// Settings > Interface > Wallpapers > Collections (beta16): each
-    /// collection and the wallpaper its shelf shows.
-    CollectionWallpapers,
     HiddenSystems,
     HiddenCollections,
     /// Library > slot. Folder (beta16): where it is, and which lists it
     /// keeps for every handheld (once Collections' Library Preferences).
     Folder,
-    /// A system's tile on Shelves (X).
-    System(String),
     /// Menu > RetroAchievements (beta15): the account, its notices and a
     /// way to its full dashboard.
     Ra,
@@ -119,7 +113,6 @@ impl Engine {
         let Some(root) = Self::org_root() else { return };
         match self.org_page {
             OrgPage::Folder => self.org_scopes = Some(crate::organizer::scopes(&root)),
-            OrgPage::Wallpaper(_) => self.org_wallpapers = crate::wallpaper::list(&root),
             _ => {}
         }
     }
@@ -151,12 +144,9 @@ impl Engine {
             OrgPage::Home => "COLLECTIONS & VISIBILITY".into(),
             OrgPage::Collections => "COLLECTIONS".into(),
             OrgPage::Collection(id) => self.org_collection(id).map_or("COLLECTION".into(), |c| c.name.to_uppercase()),
-            OrgPage::Wallpaper(_) => "COLLECTION WALLPAPER".into(),
             OrgPage::HiddenSystems => "HIDDEN SYSTEMS".into(),
             OrgPage::HiddenCollections => "HIDDEN COLLECTIONS".into(),
             OrgPage::Folder => "SLOT. FOLDER".into(),
-            OrgPage::CollectionWallpapers => "COLLECTIONS".into(),
-            OrgPage::System(key) => Platform::parse(key).map_or("SYSTEM".into(), |p| p.name().to_uppercase()),
             OrgPage::Ra => "RETROACHIEVEMENTS".into(),
             OrgPage::Confirm { title, .. } => title.clone(),
             OrgPage::ScopeChoice { name, .. } => name.to_uppercase(),
@@ -257,32 +247,6 @@ impl Engine {
                     notice: format!("{} deleted", c.name),
                 })));
             },
-            OrgPage::Wallpaper(id) => {
-                let current = self.org_collection(id).and_then(|c| c.wallpaper.clone());
-                use crate::settings::WallpaperPick as W;
-                let mut pick = |label: String, mode: &str, file: Option<&str>, on: bool| {
-                    let mut command = json!({"action":"wallpaper","id":id,"mode":mode});
-                    if let Some(file) = file { command["file"] = json!(file); }
-                    out.push(row(label, if on { "Selected" } else { "" }, Act::Command(command, "Wallpaper saved".into())));
-                };
-                pick("General".into(), "general", None, current.is_none());
-                pick("None".into(), "none", None, current == Some(W::None));
-                pick("slot.".into(), "slot", None, current == Some(W::Slot));
-                for file in &self.org_wallpapers {
-                    pick(file.clone(), "file", Some(file), current == Some(W::File(file.clone())));
-                }
-            }
-            OrgPage::CollectionWallpapers => {
-                if o.collections.is_empty() {
-                    let mut none = row("No collections yet.", "", Act::Nothing);
-                    none.lit = false;
-                    out.push(none);
-                }
-                for c in &o.collections {
-                    out.push(row(c.name.clone(), wallpaper_name(c.wallpaper.as_ref()),
-                        Act::Open(OrgPage::Wallpaper(c.id.clone()))));
-                }
-            }
             OrgPage::HiddenSystems => for p in Platform::ALL {
                 let key = p.dir_name().to_ascii_lowercase();
                 let hidden = o.hidden_systems.contains(&key);
@@ -305,14 +269,6 @@ impl Engine {
                 };
                 out.push(row("Location", value, Act::FolderPlace));
                 self.scope_rows(&mut out);
-            }
-            OrgPage::System(key) => {
-                let hidden = o.hidden_systems.contains(key);
-                let name = Platform::parse(key).map_or("System", |p| p.name());
-                out.push(row(if hidden { "Show System" } else { "Hide System" }, if hidden { "Hidden" } else { "Visible" },
-                    Act::Command(json!({"action":"hide_system","key":key,"enabled":!hidden}),
-                        if hidden { format!("{name} shown") } else { format!("{name} hidden") })));
-                out.push(row("Manage Library", "", Act::Open(OrgPage::Home)));
             }
             OrgPage::Ra => match RA_PAGE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
                 None => {
@@ -372,14 +328,19 @@ impl Engine {
         out
     }
 
-    pub(super) fn organizer_lines(&self, row: usize) -> (String, Vec<(String, String, bool)>, usize, Vec<(&'static str, &'static str)>) {
+    /// The page's rows as (label, value, lit, cycles): a row with two
+    /// values (Shared / Local, a notice ON / OFF) shows ◀▶ around its value
+    /// and changes with them too (Siham 2026-12-10).
+    pub(super) fn organizer_lines(&self, row: usize) -> (String, Vec<(String, String, bool, bool)>, usize, Vec<(&'static str, &'static str)>) {
         let rows = self.org_rows();
         let row = row.min(rows.len().saturating_sub(1));
         let actionable = rows.get(row).is_some_and(|r| !matches!(r.act, Act::Nothing));
+        let cycles = |act: &Act| matches!(act, Act::Scope(..) | Act::RaToggle(..));
         let mut hints = Vec::new();
-        if actionable { hints.push(("A", "Select")); }
+        if rows.get(row).is_some_and(|r| cycles(&r.act)) { hints.push(("SWAP", "Change")); }
+        else if actionable { hints.push(("A", "Select")); }
         hints.push(("B", "Back"));
-        (self.org_heading(), rows.into_iter().map(|r| (r.label, r.value, r.lit)).collect(), row, hints)
+        (self.org_heading(), rows.into_iter().map(|r| { let c = cycles(&r.act); (r.label, r.value, r.lit, c) }).collect(), row, hints)
     }
 
     pub(super) fn organizer_key(&mut self, code: i32) {
@@ -453,17 +414,6 @@ impl Engine {
     }
 }
 
-fn wallpaper_name(pick: Option<&crate::settings::WallpaperPick>) -> String {
-    use crate::settings::WallpaperPick as W;
-    match pick {
-        None => "General".into(),
-        Some(W::None) => "None".into(),
-        Some(W::Slot) => "slot.".into(),
-        Some(W::File(file)) => file.trim_end_matches(".png").trim_end_matches(".PNG").to_owned(),
-        Some(_) => "General".into(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,11 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn wallpaper_names_read_as_in_the_menu() {
-        use crate::settings::WallpaperPick as W;
-        assert_eq!(wallpaper_name(None), "General");
-        assert_eq!(wallpaper_name(Some(&W::None)), "None");
-        assert_eq!(wallpaper_name(Some(&W::File("Pokemon.png".into()))), "Pokemon");
+    fn games_read_as_in_the_menu() {
         assert_eq!(games(1), "1 game");
         assert_eq!(games(3), "3 games");
     }

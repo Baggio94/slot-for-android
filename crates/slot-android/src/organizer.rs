@@ -236,12 +236,23 @@ impl Collection {
     }
 }
 
+/// slot.'s own order of the systems (Siham 2026-12-10), the shelves' and
+/// Settings > Systems': each maker's newest first, Nintendo's Game Boys and
+/// home consoles, Sega's, SNK's, NEC's, then Atari, Bandai, the Pokemon
+/// mini, PICO-8, Android.
+pub const DEFAULT_SYSTEMS: [Platform; Platform::ALL.len()] = [
+    Platform::Gba, Platform::Gbc, Platform::Gb, Platform::Snes, Platform::Nes,
+    Platform::Md, Platform::Sms, Platform::Gg, Platform::Ngp, Platform::NeoGeo,
+    Platform::Pce, Platform::Lynx, Platform::Ws, Platform::Pokemini, Platform::Pico8,
+    Platform::Android,
+];
+
 /// Every system, saved order first then slot.'s own, with `shown` put in
 /// its new order on the places they held.
 pub fn reorder_systems(saved: &[String], shown: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut all: Vec<String> = saved.iter().filter(|k| Platform::parse(k).is_some())
-        .chain(Platform::ALL.iter().map(|p| p.dir_name().to_ascii_lowercase()).collect::<Vec<_>>().iter())
+        .chain(DEFAULT_SYSTEMS.iter().map(|p| p.dir_name().to_ascii_lowercase()).collect::<Vec<_>>().iter())
         .filter(|k| seen.insert((*k).clone())).cloned().collect();
     let wanted: HashSet<&str> = shown.iter().map(String::as_str).collect();
     let mut next = shown.iter().filter(|k| seen.contains(*k));

@@ -1,10 +1,8 @@
 mod atomic;
 pub mod cart_shell;
-mod config;
 mod core;
 pub mod gb;
 mod gb_palette;
-mod gba;
 pub mod ini;
 mod platform;
 pub mod pokedaisy;
@@ -16,17 +14,15 @@ mod systems;
 mod theme;
 
 pub use atomic::atomic_write;
-pub use cart_shell::{Outline, ShellChoice, ShellFinish, CART_SHELL_FILE, LABELS_SHELL_FILE};
-pub use config::{move_config, CONFIG_DIR};
+pub use cart_shell::{Outline, ShellChoice, ShellFinish};
 pub use core::{
     choose_core, core_for, core_for_platform, default_core, read_selected_cores, write_default_core,
     write_selected_core, Core, DEFAULT_CORE_FILE, SELECTED_CORE_FILE,
 };
 pub use gb_palette::{GbPalette, TWB64_GAME_COM};
-pub use gba::{header_clean, header_code, header_title};
 pub use platform::{cart_stem, neogeo_bios_name, Platform, NEOGEO_BIOS_SETS};
 pub use ring::{StateEntry, StateRing, RING_MAX};
-pub use scan::{initial, is_hidden, scan, sort_key, Cart, StoreError};
+pub use scan::{initial, is_hidden, sort_key, Cart};
 pub use slot_state::{
     read_slot_state, write_slot_state, Shader, SlotState, BLUE_LIGHT_MAX, BRIGHTNESS_MAX,
     FF_SPEEDS, FF_SPEED_DEFAULT, UTC_OFFSET_MAX, UTC_OFFSET_MIN, VOLUME_MAX,
@@ -35,4 +31,4 @@ pub use stamp::{
     civil_from_days, days_from_civil, days_in_month, format_stamp, parse_stamp, stamp_now,
 };
 pub use systems::{System, SYSTEMS};
-pub use theme::{Theme, THEME_FILE};
+pub use theme::Theme;

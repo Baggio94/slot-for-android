@@ -29,7 +29,7 @@ class EmulationLabReportTests(unittest.TestCase):
         self.assertEqual(result["gl_over25_total"], 3)
 
     def test_ignores_other_logs_and_tolerates_missing_fields(self):
-        text = ("I/SlotKonkr: A12 PCM pacing: rate=44100\n"
+        text = ("I/Slot: A12 PCM pacing: rate=44100\n"
                 "I/SlotEmuDiag: INPUT event=down key=KEYCODE_ENTER\n"
                 "I/SlotEmuDiag: SAMPLE span_ms=5010 core=gpsp emu_fps=59.71\n"
                 "W/Other: SAMPLE span_ms=5000 core=mgba emu_fps=5\n")

@@ -2,7 +2,7 @@ use crate::draw::{Draw, Sprites, TexId};
 use crate::grade::blue_light_gain;
 use crate::pipeline::GamePass;
 use crate::quad::Quad;
-use crate::shaders::{BEZEL_FRAG, BLIT_FRAG, BLIT_VERT};
+use crate::shaders::{BLIT_FRAG, BLIT_VERT};
 use crate::surface::{blit_rect, GfxError, Surface, OUT_H, out_w};
 use std::time::Instant;
 
@@ -20,8 +20,6 @@ pub struct EndFrameCpuPhases {
     pub state_us: u64,
     /// Wall time to submit the final framebuffer quad(s) through GLES.
     pub quad_us: u64,
-    /// Optional bezel GL submission wall time (zero without an active bezel).
-    pub bezel_us: u64,
 }
 
 pub const BACKDROP: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
@@ -34,19 +32,10 @@ pub struct Compositor {
     blit: gl::types::GLuint,
     u_gain: gl::types::GLint,
     u_blit_uv: gl::types::GLint,
-    split: Option<f32>,
     gain: [f32; 3],
-    shake: f32,
-    lift: f32,
-    screen: f32,
     quad: Quad,
     game: GamePass,
     sprites: Sprites,
-    bezel_prog: gl::types::GLuint,
-    u_bezel_gain: gl::types::GLint,
-    u_bezel_alpha: gl::types::GLint,
-    bezel: Option<gl::types::GLuint>,
-    bezel_pixels: Option<(u32, u32, Vec<u8>)>,
 }
 
 impl Compositor {
@@ -66,13 +55,6 @@ impl Compositor {
         let sprites = Sprites::new()?;
         let quad = Quad::new();
         let blit = crate::shaders::program(BLIT_VERT, BLIT_FRAG)?;
-        let bezel_prog = match crate::shaders::program(BLIT_VERT, BEZEL_FRAG) {
-            Ok(program) => program,
-            Err(error) => {
-                unsafe { gl::DeleteProgram(blit) };
-                return Err(error);
-            }
-        };
         let tex = crate::gl::texture(out_w(), OUT_H, gl::NEAREST, gl::CLAMP_TO_EDGE, gl::RGBA, None);
         unsafe {
             let mut fbo = 0;
@@ -91,7 +73,6 @@ impl Compositor {
                 gl::DeleteFramebuffers(1, &fbo);
                 gl::DeleteTextures(1, &tex);
                 gl::DeleteProgram(blit);
-                gl::DeleteProgram(bezel_prog);
                 return Err(GfxError::Framebuffer(status));
             }
             gl::UseProgram(blit);
@@ -99,17 +80,6 @@ impl Compositor {
             let u_gain = crate::gl::uniform_location(blit, "u_gain");
             let u_blit_uv = crate::gl::uniform_location(blit, "u_uv");
             gl::Uniform4f(u_blit_uv, 0.0, 0.0, 1.0, 1.0);
-            gl::UseProgram(bezel_prog);
-            gl::Uniform1i(crate::gl::uniform_location(bezel_prog, "u_tex"), 0);
-            let u_bezel_gain = crate::gl::uniform_location(bezel_prog, "u_gain");
-            let u_bezel_alpha = crate::gl::uniform_location(bezel_prog, "u_alpha");
-            gl::Uniform4f(
-                crate::gl::uniform_location(bezel_prog, "u_uv"),
-                0.0,
-                0.0,
-                1.0,
-                1.0,
-            );
 
             Ok(Compositor {
                 context_lost: false,
@@ -119,19 +89,10 @@ impl Compositor {
                 blit,
                 u_gain,
                 u_blit_uv,
-                split: None,
                 gain: blue_light_gain(0),
-                shake: 0.0,
-                lift: 1.0,
-                screen: 0.0,
                 quad,
                 game,
                 sprites,
-                bezel_prog,
-                u_bezel_gain,
-                u_bezel_alpha,
-                bezel: None,
-                bezel_pixels: None,
             })
         }
     }
@@ -150,16 +111,15 @@ impl Compositor {
     /// Physical memory usage may shrink while lossless compression completes.
     #[cfg(feature = "test-support")]
     pub fn recovery_fingerprint(&self) -> Result<u64, String> {
-        use std::hash::{Hash, Hasher};
+        use std::hash::Hasher;
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         self.sprites.hash_recovery(&mut hash)?;
         self.game.hash_recovery(&mut hash);
-        self.bezel_pixels.hash(&mut hash);
         Ok(hash.finish())
     }
 
     pub fn recovery_bytes(&self) -> usize {
-        self.sprites.recovery_bytes() + self.game.recovery_bytes() + self.bezel_pixels.as_ref().map_or(0, |p| p.2.len())
+        self.sprites.recovery_bytes() + self.game.recovery_bytes()
     }
 
     /// The old context MUST have been destroyed. Never deletes its GL names in
@@ -171,14 +131,7 @@ impl Compositor {
         self.sprites.restore_into(&mut fresh.sprites)?;
         self.game.restore_settings_into(&mut fresh.game);
         fresh.fit(self.size);
-        fresh.split = self.split;
         fresh.gain = self.gain;
-        fresh.shake = self.shake;
-        fresh.lift = self.lift;
-        fresh.screen = self.screen;
-        if let Some((w, h, rgba)) = &self.bezel_pixels {
-            fresh.set_bezel(*w, *h, rgba);
-        }
         // Check uploads as well as framebuffer/shader creation. A failed
         // allocation must not make the host resume a partially restored UI.
         let error = unsafe { gl::GetError() };
@@ -401,16 +354,7 @@ impl Compositor {
         self.size = size;
     }
 
-    pub fn set_frame_split(&mut self, canvas_y: Option<f32>) {
-        self.split = canvas_y;
-    }
-
-    pub fn set_frame_lift(&mut self, t: f32) {
-        self.lift = t;
-    }
-
     pub fn set_screen_power(&mut self, t: f32) {
-        self.screen = t;
         self.game.set_power(t);
     }
 
@@ -421,10 +365,6 @@ impl Compositor {
 
     pub fn set_game_source_rect(&mut self, rect: [f32; 4]) {
         self.game.set_source_rect(rect);
-    }
-
-    pub fn set_shake(&mut self, dx: f32) {
-        self.shake = dx;
     }
 
     pub fn read_frame(&self) -> Vec<u8> {
@@ -486,26 +426,6 @@ impl Compositor {
         }
     }
 
-    pub fn set_bezel(&mut self, w: u32, h: u32, rgba: &[u8]) {
-        self.bezel_pixels = Some((w, h, rgba.to_vec()));
-        let stride = w as usize * 4;
-        let mut bottom_up = Vec::with_capacity(rgba.len());
-        for row in rgba.chunks_exact(stride).rev() {
-            bottom_up.extend_from_slice(row);
-        }
-        let tex = crate::gl::texture(
-            w,
-            h,
-            gl::LINEAR,
-            gl::CLAMP_TO_EDGE,
-            gl::RGBA,
-            Some(&bottom_up),
-        );
-        if let Some(old) = self.bezel.replace(tex) {
-            unsafe { gl::DeleteTextures(1, &old) };
-        }
-    }
-
     pub fn end_frame(&mut self, window: (u32, u32)) {
         self.end_frame_inner(window, None);
     }
@@ -520,14 +440,7 @@ impl Compositor {
 
     fn end_frame_inner(&mut self, window: (u32, u32), mut profile: Option<&mut EndFrameCpuPhases>) {
         let setup_started = profile.is_some().then(Instant::now);
-        let framed = crate::bezel::framed(window);
-        let (x, mut y, w, h) = blit_rect(window, self.shake);
-        let drop = if framed {
-            crate::bezel::lifted_rect(window, self.lift).1
-        } else {
-            0
-        };
-        y -= drop;
+        let (x, y, w, h) = blit_rect(window, 0.0);
         if let (Some(started), Some(p)) = (setup_started, profile.as_deref_mut()) {
             p.geometry_us = started.elapsed().as_micros() as u64;
         }
@@ -567,52 +480,9 @@ impl Compositor {
             p.setup_us = started.elapsed().as_micros() as u64;
         }
         let quad_started = profile.is_some().then(Instant::now);
-        let cut = self
-            .split
-            .filter(|_| framed && drop == 0)
-            .map(|c| (c * h as f32 / OUT_H as f32).round() as i32)
-            .filter(|c| (1..h).contains(c));
-        match cut {
-            Some(cut) => {
-                let ch = h as f32;
-                let gap = window.1 as i32 - h;
-                let below = h - cut;
-                let top = window.1 as i32 - cut;
-                self.blit_part(
-                    x,
-                    top,
-                    w,
-                    cut,
-                    [0.0, below as f32 / ch, 1.0, cut as f32 / ch],
-                );
-                self.blit_part(x, 0, w, below, [0.0, 0.0, 1.0, below as f32 / ch]);
-                let row = (below as f32 + 0.5) / ch;
-                self.blit_part(x, below, w, gap, [0.0, row, 1.0, 0.0]);
-                unsafe { gl::Uniform4f(self.u_blit_uv, 0.0, 0.0, 1.0, 1.0) };
-            }
-            None => self.blit_part(x, y, w, h, [0.0, 0.0, 1.0, 1.0]),
-        }
+        self.blit_part(x, y, w, h, [0.0, 0.0, 1.0, 1.0]);
         if let (Some(started), Some(p)) = (quad_started, profile.as_deref_mut()) {
             p.quad_us = started.elapsed().as_micros() as u64;
-        }
-        let Some(bezel) = self.bezel.filter(|_| framed && self.screen > 0.0) else {
-            return;
-        };
-        let bezel_started = profile.is_some().then(Instant::now);
-        let alpha = self.screen.clamp(0.0, 1.0);
-        unsafe {
-            gl::Viewport(0, -drop, window.0 as i32, window.1 as i32);
-            gl::UseProgram(self.bezel_prog);
-            gl::Uniform3f(self.u_bezel_gain, self.gain[0], self.gain[1], self.gain[2]);
-            gl::Uniform1f(self.u_bezel_alpha, alpha);
-            gl::BindTexture(gl::TEXTURE_2D, bezel);
-            gl::Enable(gl::BLEND);
-            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
-        }
-        self.quad.draw();
-        unsafe { gl::Disable(gl::BLEND) };
-        if let (Some(started), Some(p)) = (bezel_started, profile) {
-            p.bezel_us = started.elapsed().as_micros() as u64;
         }
     }
 }
@@ -644,10 +514,6 @@ impl Drop for Compositor {
             gl::DeleteFramebuffers(1, &self.fbo);
             gl::DeleteTextures(1, &self.tex);
             gl::DeleteProgram(self.blit);
-            gl::DeleteProgram(self.bezel_prog);
-            if let Some(tex) = self.bezel {
-                gl::DeleteTextures(1, &tex);
-            }
         }
     }
 }

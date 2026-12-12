@@ -40,6 +40,7 @@ internal object RomLibrary {
         val code: String, val colorOnly: Boolean, val size: Long, val modified: Long,
         val gbTitle: String = "", val gbCode: String = "",
         val gbJapan: Boolean = false, val gbCgbFlag: Int = -1,
+        // Read by nothing but sameIndex: a change to them is a new index.
         val homeTitle: String = "", val homeRegion: String = "",
         val homeBattery: Boolean = false, val homeMaker: String = "",
         val displayTitle: String = "",
@@ -113,7 +114,7 @@ internal object RomLibrary {
         val rootName = rootId.substringAfterLast(':').substringAfterLast('/')
         pending.add(Directory(rootId, 0, "", neoGeoFolder(rootName) || arcadeFolder(rootName),
             arcadeFolder(rootName), superGrafxFolder(rootName)))
-        android.util.Log.i("SlotKonkr", "ROM scan scope: selected tree without other systems' folders")
+        android.util.Log.i("Slot", "ROM scan scope: selected tree without other systems' folders")
         val games = JSONArray()
         var directories = 0
         var truncated = false
@@ -187,9 +188,9 @@ internal object RomLibrary {
         for ((uri, name) in neoGeoBios) {
             try {
                 if (BiosLibrary.stageFromRomFolder(context, uri, name))
-                    android.util.Log.i("SlotKonkr", "Neo Geo BIOS staged from the ROM folder: $name")
+                    android.util.Log.i("Slot", "Neo Geo BIOS staged from the ROM folder: $name")
             } catch (error: Exception) {
-                android.util.Log.w("SlotKonkr", "Neo Geo BIOS $name not staged", error)
+                android.util.Log.w("Slot", "Neo Geo BIOS $name not staged", error)
             }
         }
         val listedAt = android.os.SystemClock.elapsedRealtime()
@@ -246,11 +247,11 @@ internal object RomLibrary {
                 kept++
             }
         }
-        android.util.Log.i("SlotKonkr", "ROM scan: $directories folders, ${games.length()} carts, " +
+        android.util.Log.i("Slot", "ROM scan: $directories folders, ${games.length()} carts, " +
             "headers read=$headersRead, reused=$headersReused" +
             (if (truncated) ", partial (limit reached; $kept earlier carts kept)" else ""))
         val json = games.toString()
-        android.util.Log.i("SlotKonkr", "ROM scan timings: listing/cache=${listedAt-started}ms, headers=${readAt-listedAt}ms, index=${android.os.SystemClock.elapsedRealtime()-readAt}ms")
+        android.util.Log.i("Slot", "ROM scan timings: listing/cache=${listedAt-started}ms, headers=${readAt-listedAt}ms, index=${android.os.SystemClock.elapsedRealtime()-readAt}ms")
         return ScanResult(json, games.length(), truncated)
     }
 
@@ -332,12 +333,12 @@ internal object RomLibrary {
                 neoGeoSet
             } catch (error: IllegalArgumentException) {
                 if (neoGeo) neoGeoSet else {
-                    android.util.Log.w("SlotKonkr",
+                    android.util.Log.w("Slot",
                         "Skipping unsupported/corrupt cartridge ZIP: " + name.take(80), error)
                     null
                 }
             } catch (error: Exception) {
-                android.util.Log.w("SlotKonkr",
+                android.util.Log.w("Slot",
                     "Skipping unsupported/corrupt cartridge ZIP: " +
                         name.take(80), error)
                 null

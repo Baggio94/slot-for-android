@@ -36,4 +36,4 @@ tasks:
   apk:
     desc: Build the native library, the cores if missing, and a debug APK (needs the NDK)
     cmds:
-      - bash scripts/build-konkr-android.sh
+      - bash scripts/build-android.sh

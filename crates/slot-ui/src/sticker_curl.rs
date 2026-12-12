@@ -14,13 +14,6 @@ pub struct Pose {
 }
 
 impl Pose {
-    pub const REST: Pose = Pose {
-        x: 0.0,
-        y: 0.0,
-        z: 0.0,
-        turn_deg: 0.0,
-        scale: 1.0,
-    };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

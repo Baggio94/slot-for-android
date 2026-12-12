@@ -3,7 +3,7 @@ use slot_store::Platform;
 #[test]
 fn every_platform_has_a_directory() {
     let names: Vec<&str> = Platform::ALL.iter().map(|p| p.dir_name()).collect();
-    assert_eq!(names, vec!["GBA", "GB", "GBC", "NES", "SNES", "MD", "SMS", "GG", "NGP", "WS", "LYNX", "POKEMINI", "PICO8", "NEOGEO", "PCE"]);
+    assert_eq!(names, vec!["GBA", "GB", "GBC", "NES", "SNES", "MD", "SMS", "GG", "NGP", "WS", "LYNX", "POKEMINI", "PICO8", "NEOGEO", "PCE", "ANDROID"]);
 }
 
 #[test]
@@ -11,7 +11,7 @@ fn every_platform_is_a_shelf_of_its_own() {
     assert_eq!(Platform::ALL, [Platform::Gba, Platform::Gb, Platform::Gbc,
         Platform::Nes, Platform::Snes, Platform::Md, Platform::Sms, Platform::Gg,
         Platform::Ngp, Platform::Ws, Platform::Lynx, Platform::Pokemini, Platform::Pico8,
-        Platform::NeoGeo, Platform::Pce]);
+        Platform::NeoGeo, Platform::Pce, Platform::Android]);
     for (i, p) in Platform::ALL.iter().enumerate() {
         assert!(
             !Platform::ALL[..i].contains(p),
@@ -69,4 +69,15 @@ fn only_the_game_boys_draw_into_the_canvas() {
     for p in Platform::ALL {
         assert_eq!(Platform::parse(p.dir_name()), Some(p));
     }
+}
+
+#[test]
+fn android_takes_no_file_and_is_its_apps_alone() {
+    for name in ["Game.apk", "Game.zip", "Game.gba", "android"] {
+        assert!(!Platform::Android.accepts(std::path::Path::new(name)), "{name}");
+    }
+    assert!(Platform::Android.external());
+    assert!(Platform::ALL.iter().filter(|p| p.external()).eq([Platform::Android].iter()));
+    assert_eq!(Platform::EMULATED.len() + 1, Platform::ALL.len());
+    assert!(!Platform::EMULATED.contains(&Platform::Android));
 }

@@ -111,6 +111,7 @@ fn modified_stamp(path: &Path) -> String {
 ///
 /// Returns true when a battery came across: the caller must not resume an
 /// older save state of `which`, or the progress would roll back.
+#[cfg(test)]
 pub fn carry_battery(saves: &Path, stem: &str, which: Core, platform: Platform)
     -> std::io::Result<bool>
 {

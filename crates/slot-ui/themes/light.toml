@@ -1,0 +1,30 @@
+# Light: light grey pages, a white bar and dark words.
+
+name = "Light"
+order = 3
+light = true
+bars = "light"
+pages = "colours"
+
+colours = { ground = "#eae9ec", pill = "#ffffff", ink = "#1c1c20", shelf = "#eee9de" }
+
+# Each shelf's Default wallpaper: its drawing's ground, and its lines.
+shelves.GBA = { ground = "#eee9de", line = "#b5ac9e" }
+shelves.GB = { ground = "#eee9de", line = "#b4ab9d" }
+shelves.GBC = { ground = "#eee9de", line = "#b5ac9e" }
+shelves.NES = { ground = "#eee9de", line = "#b5ac9e" }
+shelves.SNES = { ground = "#eee9de", line = "#b5ac9e" }
+shelves.MD = { ground = "#eee9de", line = "#b5ac9e" }
+shelves.SMS = { ground = "#eee9de", line = "#b7aea0" }
+shelves.GG = { ground = "#eee9de", line = "#b7aea0" }
+shelves.NGP = { ground = "#eee9de", line = "#b7aea0" }
+shelves.WS = { ground = "#eee9de", line = "#b7aea0" }
+shelves.LYNX = { ground = "#eee9de", line = "#b7aea0" }
+shelves.POKEMINI = { ground = "#eee9de", line = "#b7aea0" }
+shelves.PICO8 = { ground = "#eee9de", line = "#b7aea0" }
+shelves.NEOGEO = { ground = "#eee9de", line = "#b7aea0" }
+shelves.PCE = { ground = "#eee9de", line = "#b7aea0" }
+shelves.ANDROID = { ground = "#eee9de", line = "#b7aea0" }
+shelves.Recents = { ground = "#eee9de", line = "#b7aea0" }
+shelves.Favorites = { ground = "#eee9de", line = "#b7aea0" }
+shelves.GBAV = { ground = "#eee9de", line = "#b7aea0" }

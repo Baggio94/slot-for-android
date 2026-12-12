@@ -1,0 +1,22 @@
+diff --git a/libretro/libretro.cpp b/libretro/libretro.cpp
+index b7aaace..4e431b5 100644
+--- a/libretro/libretro.cpp
++++ b/libretro/libretro.cpp
+@@ -1238,13 +1238,14 @@ void retro_cheat_reset()
+ 
+ void retro_cheat_set(unsigned index, bool enabled, const char *codeline)
+ {
+-    char codeCopy[256];
+     char* code;
+ 
+     if (codeline == (char *)'\0') return;
+ 
+-    strcpy(codeCopy,codeline);
+-    code=strtok(codeCopy,"+,.; ");
++    // A cheat of many codes runs past 256 characters (602 in slot.'s
++    // cheats for Super Nintendo): copied whole, not over the stack.
++    std::vector<char> codeCopy(codeline, codeline + strlen(codeline) + 1);
++    code=strtok(codeCopy.data(),"+,.; ");
+     while (code != NULL) {
+         //Convert GH RAW to PAR
+         if (strlen(code)==9 && code[6]==':')

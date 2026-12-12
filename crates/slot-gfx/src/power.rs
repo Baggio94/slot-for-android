@@ -21,10 +21,6 @@ pub fn screen_brightness(t: f32) -> f32 {
     1.0 + OVERSHOOT * left * left
 }
 
-pub fn screen_rect(t: f32) -> (f32, f32, f32, f32) {
-    screen_rect_in([0.0, 0.0, out_w() as f32, OUT_H as f32], t)
-}
-
 /// The CRT power curve applied to the game picture's own `area`.
 pub fn screen_rect_in(area: [f32; 4], t: f32) -> (f32, f32, f32, f32) {
     let w = area[2] * screen_width(t);

@@ -1,40 +1,37 @@
-**Collections, Cart Share, custom shaders and overlays, smoother multiplayer, and many refinements.**
+**Android games arrive as a new system in slot., with their own cartridges and shelf.**
 
-### New in 3.3.0
+### New in 3.4.0
 
-- **Collections** — Games from any system can now be grouped on custom shelves, with up to 12 collections. Hold **Y** on a cartridge to add it to a collection, and use **L2 / R2** to switch between systems and collections ([#145](https://github.com/Baggio94/slot-for-android/issues/145)).
-- **Edit mode** — Hold **SELECT**, or hold a finger on a cartridge, to edit the shelf. Several games can be selected at once to hide them, move them within a collection or add them to a collection or favorites. The Shelves page has its own edit mode to hide and reorder systems and collections.
-- **Cart Share** — A game can be shared with another handheld on the same Wi-Fi by holding **X** or swiping up with two fingers. The cartridge is sent with its label and its save.
-- **Custom shaders and overlays** — RetroArch GLSL shaders and overlays placed in the slot. folder now appear in slot., and a `list.txt` file sets their order or hides them.
-- **Cartridge shadows** — Cartridges now cast a soft shadow on the shelf and in every other view ([#142](https://github.com/Baggio94/slot-for-android/issues/142)). Thanks to dontsnm.
-- **Label scenes** — As in the original slot., a new label is applied onto the cartridge while the old one peels off, and slot. labels are written by hand with a marker.
-- **RetroAchievements** — Achievements, progress and challenges are now drawn in the game, with a Game Completed screen. Achievements earned offline are sent once the network is back.
-- **Multiplayer** — Home consoles now use rollback, as in RetroArch's netplay, so inputs respond immediately, including over the Internet. Both handhelds stay in sync automatically, **Show Stats** shows the input delay and the ping, and Neo Geo games on Geolith now support multiplayer.
-- **Hotkey Button** — The Hotkey Button can now be set to almost any button ([#158](https://github.com/Baggio94/slot-for-android/issues/158)). Thanks to ridhoperdana.
-- **Volume** — New **Volume -** and **Volume +** hotkeys, unassigned by default, set slot.'s own volume in 5 % steps, below Android's lowest level ([#157](https://github.com/Baggio94/slot-for-android/issues/157)).
-- **Status Bar** — The clock and battery, and the status icons, can now be turned off ([#154](https://github.com/Baggio94/slot-for-android/issues/154)).
-- **PokeDaisy 1.7.0** — The PokeDaisy core is updated to 1.7.0. Existing saves and save states remain compatible.
-- **Audio latency** — Sound now starts with a shorter buffer, as in RetroArch, and the buffer only grows when the handheld needs it.
-- **Retroid Pocket Classic** — With slot. set as the home app, a double press on the centre button opens Save States during a game.
+- **Android games** — Android is now a system of its own in slot., with its own cartridge, slot bar and wallpaper ([#169](https://github.com/Baggio94/slot-for-android/issues/169)). Installed games are found automatically, or every app with **Show All Apps**, and each cartridge gets a label made from the game's sharpest icon. Inserting the cartridge starts the game; ejecting it brings slot. back, with the game's last picture on the cartridge's screen. Holding **A** while inserting starts the game afresh. Which apps appear on the Android shelf can also be chosen in **Menu → Apps**, now a native slot. page: **Y** on an app adds it to the shelf or removes it.
+- **Slot cap** — On the KONKR Pocket Advance, the RG Rotate and the Retroid Pocket Classic, **Slot Cap Press** and **Slot Cap Hold** set what the slot. button does over an Android game: keep it open, close it, or nothing. **SELECT + START** follows Slot Cap Hold. Other handhelds use **On Eject**.
+- **Settings > Systems > Android** — Auto Detection, Show All Apps, the slot cap's rows, In Recent Apps, and shortcuts to Android's own **Back to slot.** and **Home Screen** settings.
+- **Home app** — With slot. set as the Home app, slot. stays out of the recent apps, and Android games open and close without a transition.
+- **RG Rotate** — Closing the lid over an Android game shows the game's cover with NOW PLAYING; opening it returns to the game. Game Info shows ALL by default.
+- **Themes** — Each theme is now a file, and custom themes placed in the **Themes** folder of the slot. folder appear in slot.
+- **Wallpapers** — Collections are listed after the systems in the **Shelf** row, where their wallpaper is chosen.
+- **Systems** — New default order of the systems: each maker's newest console first.
+- **Six-button pads** — The Retroid Pocket Classic's six-button model is recognised, and Mega Drive buttons follow their names (A, B, C, X, Y, Z). The C and Z rows only appear for pads that have them.
+- **Labels** — PICO-8 games get their label from .p8 text cartridges and zipped cartridges, and Game Boy games on the Game Boy Color shelf find their label more often.
+- **Folder pickers** — The ROM, BIOS and slot. folder pickers open at Internal storage > ROMs, BIOS and slot., whatever the case of their names.
+- **Shelves** — The selected tile is ringed in the theme's colour, and switching systems no longer waits for the next shelf's cartridges.
+- **Menus** — Holding **B** goes back to the carousel.
 
-### Fixed in 3.3.1
+### Fixed in 3.4.0
 
-- **Labels** — More cartridges find their label, even when the file is named differently ("The Addams Family", "Arkanoid 2"). Japanese games without a region in their name get their Japanese cartridge and label.
-
-### Fixed in 3.3.0
-
-- **PokeDaisy** — The mini HUD's party icons are sharp with Screen Effects on ([#155](https://github.com/Baggio94/slot-for-android/issues/155)). Closing a game after choosing ORIGINAL no longer crashes, and Game Boy games keep their own window colours.
-- **Run-Ahead** — On gpSP with Preemptive Frames, the sound no longer cuts out on button presses.
-- **Atari Lynx** — Beetle Lynx games run at their full 75 frames per second, with clean sound.
-- **Screen** — NES sizes in Settings follow Hide Side Bars ([#156](https://github.com/Baggio94/slot-for-android/issues/156)), the PC Engine starts in the chosen Screen Ratio, and square screens show Game Boy and Game Boy Color borders or custom overlays ([#118](https://github.com/Baggio94/slot-for-android/issues/118)).
-- **SD card** — Games stored on a missing SD card now show **Insert the SD card**.
-- **Interface** — Switching systems from the Shelves page fades instead of flashing, and text fields follow the theme.
-- **Stability** — If a game stops on an error, slot. saves it first.
-- Smoother library updates, faster Cart Studio and RomM pages, and many other refinements.
+- **Cheats** — Long cheat codes no longer crash Snes9x, Nestopia, PicoDrive and Genesis Plus GX. Changing a game's cheats no longer freezes mGBA or PokeDaisy, turning cheats off no longer crashes mGBA, and Game Boy Game Genie codes stay in their bank.
+- **Save states** — Large save states are written in the background: ejecting a game or starting the next one no longer waits.
+- **Neo Geo** — The region is USA unless chosen otherwise, so RetroArch's Geolith save states load.
+- **Multiplayer** — Both handhelds now run Genesis Plus GX with the same sound chip and sprite limit.
+- **slot. folder** — Returns to slot. are lighter, and the folder is copied once at start.
+- **Stability** — The shelves open correctly after a pause or a sleep, and the RG Rotate's lid works over the Shelves page and the menus.
+- **Code** — Large internal cleanup: the code is reorganised and unused parts inherited from slot. are removed. Nothing changes in use.
 
 ### Good to know
 
-- Multiplayer requires slot. 3.3.0 on both handhelds.
-- Custom shaders and overlays require a slot. folder, set in **START → Library → slot. Folder**.
+- Returning from an Android game with the slot. button requires **Back to slot.** to be turned on (slot. offers it before the first Android game).
+- From Android 14, Android does not let one app close another: Android games stay open, and holding **A** while inserting starts one afresh.
+- On Android 14 and later, after the update, Android may ask once for the Home app: choosing **slot.** then **Always** keeps slot. as the Home app.
+- `Config/theme.txt` is no longer read: custom themes go in the **Themes** folder of the slot. folder.
+- The older Game Boy art set is no longer included.
 
 As always, thanks for playing slot.!

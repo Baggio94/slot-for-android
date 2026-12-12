@@ -4,70 +4,37 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
-import android.view.View
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 
 /**
- * Foreground-only, branded feedback for Slot's Android activities.
- *
- * Android 12's ordinary text Toast supplied a generic Android icon on KONKR,
- * despite the launcher having its own high-resolution adaptive icon. A small
- * custom foreground Toast consistently displays Slot's actual launcher art.
- * No overlay permission, no notification channel, and no background toasts.
- *
- * Exposes the same makeText(context, text, duration).show() interface so all
- * existing app feedback follows the same rendering and wording policy.
+ * The app's short messages, drawn like slot.'s own pills: a rounded charcoal
+ * plate with slot.'s font. On the shelf, MainActivity draws them itself
+ * (tryShelfToast); anywhere else they are an Android Toast at the bottom.
+ * Foreground only: no overlay permission and no notification channel.
  */
 internal object SlotToast {
-    fun makeText(context: Context, message: CharSequence, duration: Int): Toast =
-        makeBrandedToast(context, message, duration, raCompact = false)
-
-    /**
-     * RetroAchievements gameplay notices: original Slot palette + typography,
-     * but compact and pinned to the upper left instead of the normal footer.
-     * All other app toasts retain their existing position and sizing.
-     */
-    fun makeRaText(context: Context, message: CharSequence, duration: Int): Toast =
-        makeBrandedToast(context, message, duration, raCompact = true)
-
-    private fun makeBrandedToast(
-        context: Context, message: CharSequence, duration: Int, raCompact: Boolean
-    ): Toast {
+    fun makeText(context: Context, message: CharSequence, duration: Int): Toast {
         val friendly = userMessage(message.toString())
         // slot.'s canvas pixels (480 high), like its own pills (beta14).
         val unit = SlotUi.canvasScale(context)
         fun dp(value: Int) = (value * unit + 0.5f).toInt()
 
         return try {
-            // Mirror Slot's in-game SAVE STATE / STATE LOADED alerts:
-            // flat charcoal plate, quiet hairline, wide-tracked Open Sans.
             val background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 // The in-game pill's ground: fully rounded, no hairline.
-                setColor(android.graphics.Color.argb(224, 20, 22, 24))
+                setColor(Color.argb(224, 20, 22, 24))
                 cornerRadius = dp(40).toFloat()
             }
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                if (raCompact) setPadding(dp(8), dp(5), dp(14), dp(5))
-                else setPadding(dp(14), dp(5), dp(14), dp(5))
+                setPadding(dp(14), dp(5), dp(14), dp(5))
                 this.background = background
                 elevation = 0f
             }
-            val logo = ImageView(context).apply {
-                setImageResource(R.mipmap.ic_launcher)
-                contentDescription = "slot."
-                scaleType = ImageView.ScaleType.FIT_CENTER
-            }
-            val logoSize = if (raCompact) 18 else 24
-            // The compact carousel-style fallback needs no launcher logo.
-            if (raCompact) row.addView(logo, LinearLayout.LayoutParams(dp(logoSize), dp(logoSize)).apply {
-                rightMargin = dp(9)
-            })
             val text = TextView(context).apply {
                 // As written, like slot.'s pills, at their text size.
                 this.text = friendly
@@ -87,26 +54,41 @@ internal object SlotToast {
             ))
             @Suppress("DEPRECATION")
             object : Toast(context.applicationContext) {
-                fun showAndroid() = super.show()
-                override fun show() {
-                    if (!raCompact && context is MainActivity &&
-                        context.tryShelfToast(friendly, duration == LENGTH_LONG) { showAndroid() }) return
+                fun showAndroid() {
+                    // Over a game: it goes with the game (3.4.0-beta4).
+                    if (context is MainActivity && context.nativeIsPlaying()) {
+                        overGame = this
+                        overGameAt = android.os.SystemClock.uptimeMillis()
+                    }
                     super.show()
+                }
+                override fun show() {
+                    if (context is MainActivity &&
+                        context.tryShelfToast(friendly, duration == LENGTH_LONG) { showAndroid() }) return
+                    showAndroid()
                 }
             }.apply {
                 this.duration = duration
-                if (raCompact) {
-                    setGravity(Gravity.TOP or Gravity.START, dp(16), dp(16))
-                } else {
-                    setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0,
-                        (context.resources.displayMetrics.heightPixels * .085f).toInt().coerceAtLeast(dp(24)))
-                }
+                setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0,
+                    (context.resources.displayMetrics.heightPixels * .085f).toInt().coerceAtLeast(dp(24)))
                 view = row
             }
         } catch (_: Exception) {
             // A device-specific toast restriction must never break an action.
             Toast.makeText(context, friendly, duration)
         }
+    }
+
+    /** The message last shown over a game, by Android. */
+    @Volatile private var overGame: Toast? = null
+    @Volatile private var overGameAt = 0L
+
+    /** The game closed: its message doesn't stay over the shelf. One said
+     *  as it closed (a save kept, a state not written) stays. */
+    fun closeGameMessage() {
+        val toast = overGame ?: return
+        overGame = null
+        if (android.os.SystemClock.uptimeMillis() - overGameAt >= 150L) toast.cancel()
     }
 
     internal fun userMessage(raw: String): String {

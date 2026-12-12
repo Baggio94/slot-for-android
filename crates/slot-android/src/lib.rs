@@ -15,16 +15,14 @@ unsafe extern "C" {
 static JOURNAL: std::sync::Mutex<std::collections::VecDeque<String>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 
-#[allow(dead_code)]
 pub(crate) fn journal(level: char, message: &str) {
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
     let mut lines = JOURNAL.lock().unwrap_or_else(|e| e.into_inner());
     if lines.len() >= 400 { lines.pop_front(); }
-    lines.push_back(format!("{at}|{level} SlotKONKR: {message}"));
+    lines.push_back(format!("{at}|{level} Slot: {message}"));
 }
 
-#[allow(dead_code)]
 pub(crate) fn journal_text() -> String {
     JOURNAL.lock().unwrap_or_else(|e| e.into_inner()).iter()
         .map(String::as_str).collect::<Vec<_>>().join("\n")
@@ -33,30 +31,28 @@ pub(crate) fn journal_text() -> String {
 /// A save, a state or a file slot. could not use: a warning in Android's
 /// log, where the player's exported logs show it. stderr goes nowhere on
 /// Android, so these were lost before 2.5.0-beta37.
-#[allow(dead_code)]
 pub(crate) fn log_warn(message: &str) {
     journal('W', message);
     #[cfg(target_os = "android")]
     if let Ok(text) = std::ffi::CString::new(message) {
         unsafe {
-            __android_log_write(5, c"SlotKONKR".as_ptr(), text.as_ptr());
+            __android_log_write(5, c"Slot".as_ptr(), text.as_ptr());
         }
     }
     #[cfg(not(target_os = "android"))]
-    eprintln!("SlotKONKR: {message}");
+    eprintln!("Slot: {message}");
 }
 /// What slot. decided, for the exported logs (an Info line in Android's).
-#[allow(dead_code)]
 pub(crate) fn log_info(message: &str) {
     journal('I', message);
     #[cfg(target_os = "android")]
     if let Ok(text) = std::ffi::CString::new(message) {
         unsafe {
-            __android_log_write(4, c"SlotKONKR".as_ptr(), text.as_ptr());
+            __android_log_write(4, c"Slot".as_ptr(), text.as_ptr());
         }
     }
     #[cfg(not(target_os = "android"))]
-    eprintln!("SlotKONKR: {message}");
+    eprintln!("Slot: {message}");
 }
 mod library;
 mod cart_disk_cache;
@@ -69,13 +65,12 @@ mod gambatte_state;
 mod recents;
 mod favorites;
 mod organizer;
-#[allow(dead_code)] // Pure picker state will also drive the native collection overlay.
 mod collection_editing;
 mod selection;
 mod later_write;
 mod emulation;
-// VSync-clock experiment: host-tested, Android-only active mode.
-mod ra_clock_lab;
+// RETROARCH pacing: game time from VSync stamps, not the GL callback.
+mod ra_clock;
 // RETROARCH pacing: display-clocked core + dynamic audio rate control.
 mod ra_sync;
 // Run-Ahead second instance: predictions run on a private core copy.
@@ -96,11 +91,6 @@ mod audio_pcm;
 mod frame_phases;
 #[cfg(any(test, target_os = "android"))]
 mod presentation_probe;
-// Directly compile the original Cart Studio No-Intro DAT matching code and tests.
-// Pinned verbatim at third_party/slot-cart-studio, never reinterpret CRCs.
-#[allow(dead_code)]
-#[path = "../../../third_party/slot-cart-studio/src/dat.rs"]
-mod studio_dat;
 // Cheats: libretro-database's cheat files, packed in, per game.
 mod cheats;
 // Reuse the exact upstream Slot wallpaper ordering and filtering.
@@ -124,42 +114,16 @@ mod pico8;
 // GB/GBC chip swap between mGBA and Gambatte: palettes and battery carry.
 #[cfg(any(test, target_os = "android"))]
 mod gb_core_switch;
-mod gb_netlink;
 mod core_legend;
-// The original Slot TCP framing and cartridge-specific link selection are
-// shared directly; only the Linux Wi-Fi radio driver is replaced on Android.
-mod link_net;
-mod trusted_link;
-mod link_kind;
-// Fork's LAN/mDNS wire format remains interoperable across devices.
-mod link_mdns;
-mod link_lan;
-// Internet Multiplayer: both consoles dial slot.'s room-code relay.
-mod link_relay;
-mod link_internet;
-mod multiplayer;
-mod link_rom;
-mod link_compat;
+// Two players: link cable, netplay and their menus (link/mod.rs).
+mod link;
 // Cart share: one cart, its save and label, to a handheld on the same Wi-Fi.
 mod cart_share_net;
-// Every mGBA Link attempt gets a fresh session namespace, preserving historical
-// Host/Join progress and never writing into the solo/RetroArch save root.
-mod linked_storage;
-// Single-threaded libretro link session adapter: core never runs from a socket worker.
-mod link_play;
-// Desync check and resync for an mGBA pair in Cable lockstep.
-mod link_sync;
-mod rollback;
-mod link_balance;
-mod link_lane;
-// The native Link menu consumes the same transitions as discovery and gameplay.
-mod app;
-mod link_screen;
 
 #[cfg(test)]
 mod link_animation_tests {
-    use super::app::{GameMenu, LinkRow::Host, LinkStep::Waiting, LinkFail, ReleaseFrom};
-    use super::link_screen::{arc_alphas, clicks_alpha, travel};
+    use crate::link::menu::{GameMenu, LinkRow::Host, LinkStep::Waiting, LinkFail, ReleaseFrom};
+    use crate::link::screen::{arc_alphas, clicks_alpha, travel};
 
     #[test]
     fn only_an_established_link_shows_connection_marks_and_reopening_keeps_them() {
@@ -208,11 +172,6 @@ mod link_animation_tests {
     }
 }
 
-// Original Slot 3-frame cable input lockstep and paired savestate framing.
-// Keep these wire formats byte-compatible with the original Slot.
-#[allow(dead_code)]
-mod cable;
-mod link_state;
 #[cfg(any(target_os = "android", all(test, feature = "runtime-tests")))]
 mod game;
 #[cfg(any(target_os = "android", all(test, feature = "runtime-tests")))]
@@ -226,7 +185,6 @@ mod egl_presentation;
 
 // Reuse upstream Slot's unmodified mechanical core picker: 420ms open,
 // 180ms chip hop, 320ms close and refusal shake.
-#[allow(dead_code)]
 mod core_picker;
 
 #[cfg(test)]

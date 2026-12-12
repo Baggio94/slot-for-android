@@ -6,7 +6,6 @@ import android.media.SoundPool
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
-import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
 
@@ -31,21 +30,43 @@ internal class CartSounds(context: Context) {
         .apply { start() }
     private val playerHandler = Handler(player.looper)
     private val samples = IntArray(3)
+    /** Half a second of silence: wakes Android's audio output ahead of a
+     *  click (wakeOutput). */
+    private var silence = 0
     private val loaded = HashSet<Int>()
     @Volatile private var closed = false
 
     init {
         soundPool.setOnLoadCompleteListener { _, id, result ->
             if (result == 0) synchronized(loaded) { loaded.add(id) }
-            else SlotLog.w("SlotKonkr", "SoundPool loading failed: " + id + " (" + result + ")")
+            else SlotLog.w("Slot", "SoundPool loading failed: " + id + " (" + result + ")")
         }
         for ((kind, name) in arrayOf(INSERT to "insert", EJECT to "eject")) {
             try {
-                samples[kind] = soundPool.load(makeWav(context, name).absolutePath, 1)
+                val pcm = context.assets.open(name + ".pcm").use { it.readBytes() }
+                samples[kind] = soundPool.load(makeWav(context, name, pcm).absolutePath, 1)
             } catch (error: Exception) {
-                SlotLog.w("SlotKonkr", "Failed to load original Slot sound: " + name, error)
+                SlotLog.w("Slot", "Failed to load original Slot sound: " + name, error)
             }
         }
+        try {
+            silence = soundPool.load(makeWav(context, "silence", ByteArray(RATE)).absolutePath, 1)
+        } catch (error: Exception) {
+            SlotLog.w("Slot", "Silence for the audio output not made", error)
+        }
+    }
+
+    /** Android's audio output, off after a few silent seconds, wakes for
+     *  the next sound: its amplifier starts up through the first part of
+     *  it. The eject after an Android game the RG Rotate's lid had shut
+     *  came through muffled that way (Siham's log, 2026-12-11: a cold
+     *  output start then, a warm one after an ordinary game). Silence
+     *  first wakes it, so the click is whole. */
+    fun wakeOutput() {
+        if (closed) return
+        val id = silence
+        if (id == 0 || !synchronized(loaded) { loaded.contains(id) }) return
+        playerHandler.post { if (!closed) soundPool.play(id, 0f, 0f, 0, 0, 1f) }
     }
 
     /** `gain`: slot.'s own volume (#157), 0..1. */
@@ -53,7 +74,7 @@ internal class CartSounds(context: Context) {
         if (closed || kind !in INSERT..EJECT) return
         val id = samples[kind]
         if (id == 0 || !synchronized(loaded) { loaded.contains(id) }) {
-            SlotLog.w("SlotKonkr", "Cart sound $kind not ready: no click this time")
+            SlotLog.w("Slot", "Cart sound $kind not ready: no click this time")
             return
         }
         val queued = android.os.SystemClock.uptimeMillis()
@@ -63,7 +84,7 @@ internal class CartSounds(context: Context) {
             val volume = CART_SFX_VOLUME * gain.coerceIn(0f, 1f)
             soundPool.play(id, volume, volume, 1, 0, 1f)
             // How late the click went out (beta37): its wait, then Android's.
-            SlotLog.i("SlotKonkr", "Cart sound ${if (kind == INSERT) "insert" else "eject"}: " +
+            SlotLog.i("Slot", "Cart sound ${if (kind == INSERT) "insert" else "eject"}: " +
                 "${started - queued}ms waiting, ${android.os.SystemClock.uptimeMillis() - started}ms to play")
         }
     }
@@ -79,8 +100,7 @@ internal class CartSounds(context: Context) {
         synchronized(loaded) { loaded.clear() }
     }
 
-    private fun makeWav(context: Context, name: String): File {
-        val pcm = context.assets.open(name + ".pcm").use { it.readBytes() }
+    private fun makeWav(context: Context, name: String, pcm: ByteArray): File {
         require(pcm.isNotEmpty() && pcm.size % 2 == 0) { "Invalid Slot PCM asset" }
         val output = File(context.cacheDir, "original-slot-" + name + "-" + pcm.size + ".wav")
         if (output.isFile && output.length() == pcm.size.toLong() + 44L) return output

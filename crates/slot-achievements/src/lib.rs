@@ -67,7 +67,7 @@ pub fn journal_to(write: fn(&str)) {
     let _ = JOURNAL.set(write);
 }
 
-/// Diagnostics reach logcat on the device (tag SlotKONKR), stderr elsewhere.
+/// Diagnostics reach logcat on the device (tag Slot), stderr elsewhere.
 fn log(message: &str) {
     if let Some(write) = JOURNAL.get() {
         write(&format!("slot-ra: {message}"));
@@ -75,7 +75,7 @@ fn log(message: &str) {
     #[cfg(target_os = "android")]
     if let Ok(text) = std::ffi::CString::new(format!("slot-ra: {message}")) {
         unsafe {
-            __android_log_write(4, c"SlotKONKR".as_ptr(), text.as_ptr());
+            __android_log_write(4, c"Slot".as_ptr(), text.as_ptr());
         }
     }
     #[cfg(not(target_os = "android"))]

@@ -1,0 +1,37 @@
+slot. for Android: a Game Boy Game Genie code checked against a bank stays
+in that bank.
+
+mGBA set the bank of a checked ROM patch back to -1 at the next frame: it
+patched whichever bank was mapped then, and turning the cheats off went
+looking for what it had kept under another key, and crashed (Pokemon
+Crystal, its 496 cheats). The same patch as slot.'s own mGBA,
+cores/mgba/zzz-cheat-rom-patch-keeps-its-bank.patch.
+
+diff --git a/third_party/mgba/src/core/cheats.c b/third_party/mgba/src/core/cheats.c
+index fe34b03..0b6e8f4 100644
+--- a/third_party/mgba/src/core/cheats.c
++++ b/third_party/mgba/src/core/cheats.c
+@@ -105,7 +105,10 @@ static void _patchROM(struct mCheatDevice* device, struct mCheatSet* cheats) {
+ 	size_t i;
+ 	for (i = 0; i < mCheatPatchListSize(&cheats->romPatches); ++i) {
+ 		struct mCheatPatch* patch = mCheatPatchListGetPointer(&cheats->romPatches, i);
+-		int segment = -1;
++		// The bank a checked patch was found in stays its bank: set back to
++		// -1 at the next frame, it patched whichever bank was mapped then,
++		// and was looked for again in a bank it had itself changed.
++		int segment = patch->check ? patch->segment : -1;
+ 		if (patch->check && patch->segment < 0) {
+ 			const struct mCoreMemoryBlock* block = mCoreGetMemoryBlockInfo(device->p, patch->address);
+ 			if (!block) {
+@@ -154,6 +157,11 @@ static void _unpatchROM(struct mCheatDevice* device, struct mCheatSet* cheats) {
+ 		}
+ 		uint32_t patchKey = _patchMakeKey(patch);
+ 		struct mCheatPatchedMem* patchData = TableLookup(&device->unpatchedMemory, patchKey);
++		if (!patchData) {
++			// Nothing kept for it: nothing to put back.
++			patch->applied = false;
++			continue;
++		}
+ 		--patchData->refs;
+ 		patchData->dirty = true;
+ 		if (patchData->refs <= 0) {

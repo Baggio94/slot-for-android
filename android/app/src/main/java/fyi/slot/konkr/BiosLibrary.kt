@@ -217,7 +217,7 @@ internal object BiosLibrary {
         val pico8 = try {
             Pico8Install.importFrom(context, folder)
         } catch (error: Exception) {
-            android.util.Log.e("SlotKonkr", "PICO-8 staging failed", error)
+            android.util.Log.e("Slot", "PICO-8 staging failed", error)
             false
         }
         require(allowEmpty || found.isNotEmpty() || pico8) {

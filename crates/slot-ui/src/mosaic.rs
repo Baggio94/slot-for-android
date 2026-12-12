@@ -1,7 +1,7 @@
-//! slot.'s Default wallpapers (2.5): a mosaic for each shelf, drawn by Siham
-//! for the four themes. A theme only changes two colours, the ground and
-//! the line, so each shelf ships one 2048x2048 4-bit mask (how much of the
-//! line a pixel is) and the colours below; the panel's own size is cut from
+//! slot.'s Default wallpapers (2.5): a mosaic for each shelf, drawn by Siham.
+//! A theme only changes two colours, the ground and the line (its file's
+//! shelves table), so each shelf ships one 2048x2048 4-bit mask (how much
+//! of the line a pixel is); the panel's own size is cut from
 //! its centre, like any wallpaper, each panel pixel weighing the mask's
 //! pixels by how much of them it covers. Blur and Halo come after, at the
 //! panel's own pixels.
@@ -9,14 +9,15 @@
 use std::sync::Mutex;
 
 use crate::art;
+use crate::themes::{Mosaic, ThemeDef};
 use crate::wallpaper_scale::{self, Crop};
 
 /// The shelves' keys, in wallpaper::SHELF_KEYS's order.
-pub const MOSAIC_KEYS: [&str; 18] =
+pub const MOSAIC_KEYS: [&str; 19] =
     ["GBA", "GB", "GBC", "NES", "SNES", "MD", "SMS", "GG", "NGP", "WS", "LYNX", "POKEMINI", "PICO8",
-     "NEOGEO", "PCE", "Recents", "Favorites", "GBAV"];
+     "NEOGEO", "PCE", "ANDROID", "Recents", "Favorites", "GBAV"];
 
-const MASKS: [&[u8]; 18] = [
+const MASKS: [&[u8]; 19] = [
     include_bytes!("../../../assets/wallpapers/GBA.png"),
     include_bytes!("../../../assets/wallpapers/GB.png"),
     include_bytes!("../../../assets/wallpapers/GBC.png"),
@@ -36,54 +37,11 @@ const MASKS: [&[u8]; 18] = [
     // versions' lines.
     include_bytes!("../../../assets/wallpapers/NEOGEO.png"),
     include_bytes!("../../../assets/wallpapers/PCE.png"),
+    // The Android shelf's drawing (tools/android-mould/wallpaper.py, 3.5.0).
+    include_bytes!("../../../assets/wallpapers/ANDROID.png"),
     include_bytes!("../../../assets/wallpapers/Recents.png"),
     include_bytes!("../../../assets/wallpapers/Favorites.png"),
     include_bytes!("../../../assets/wallpapers/GBAV.png"),
-];
-
-/// The four themes a mosaic is coloured for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MosaicTheme { Original, Light, Dark, Oled }
-
-/// Ground, then line, for Original, Light, Dark and OLED, read off Siham's
-/// PNGs (each is exactly ground + mask x (line - ground)).
-const COLOURS: [[[[u8; 3]; 2]; 4]; 18] = [
-    // GBA
-    [[[196, 198, 228], [145, 147, 182]], [[238, 233, 222], [181, 172, 158]], [[22, 22, 24], [67, 67, 73]], [[0, 0, 0], [50, 50, 56]]],
-    // GB
-    [[[202, 211, 168], [149, 163, 112]], [[238, 233, 222], [180, 171, 157]], [[22, 22, 24], [67, 67, 73]], [[0, 0, 0], [50, 50, 57]]],
-    // GBC
-    [[[243, 227, 160], [191, 167, 99]], [[238, 233, 222], [181, 172, 158]], [[22, 22, 24], [66, 66, 73]], [[0, 0, 0], [50, 50, 56]]],
-    // NES
-    [[[228, 205, 203], [177, 152, 150]], [[238, 233, 222], [181, 172, 158]], [[22, 22, 24], [66, 66, 73]], [[0, 0, 0], [50, 50, 56]]],
-    // SNES
-    [[[205, 211, 222], [152, 161, 178]], [[238, 233, 222], [181, 172, 158]], [[22, 22, 24], [66, 66, 73]], [[0, 0, 0], [50, 50, 56]]],
-    // MD
-    [[[88, 90, 96], [134, 140, 152]], [[238, 233, 222], [181, 172, 158]], [[22, 22, 24], [66, 66, 73]], [[0, 0, 0], [50, 50, 56]]],
-    // SMS: Alex Kidd, Wonder Boy and Opa-Opa on pink.
-    [[[220, 196, 192], [169, 145, 141]], [[238, 233, 222], [183, 174, 160]], [[22, 22, 24], [65, 65, 71]], [[0, 0, 0], [48, 48, 54]]],
-    // GG: Tails, Arle and Carbuncle on sea green.
-    [[[196, 217, 213], [145, 170, 164]], [[238, 233, 222], [183, 174, 160]], [[22, 22, 24], [65, 65, 71]], [[0, 0, 0], [48, 48, 54]]],
-    // NGP: Terry, Nakoruru and Athena on pale blue.
-    [[[207, 219, 232], [155, 170, 190]], [[238, 233, 222], [183, 174, 160]], [[22, 22, 24], [65, 65, 71]], [[0, 0, 0], [48, 48, 54]]],
-    // WS: the WonderSwan's consoles, carts and origami swans on lilac.
-    [[[219, 209, 230], [167, 154, 183]], [[238, 233, 222], [183, 174, 160]], [[22, 22, 24], [65, 65, 71]], [[0, 0, 0], [48, 48, 54]]],
-    // LYNX: Toki, Chip and Louie on sand.
-    [[[232, 214, 182], [183, 161, 125]], [[238, 233, 222], [183, 174, 160]], [[22, 22, 24], [65, 65, 71]], [[0, 0, 0], [48, 48, 54]]],
-    // POKEMINI: the Pokémon mini's consoles, carts and balls on lime.
-    [[[215, 223, 175], [162, 175, 121]], [[238, 233, 222], [183, 174, 160]], [[22, 22, 24], [65, 65, 71]], [[0, 0, 0], [48, 48, 54]]],
-    // PICO8: its sprites on peach.
-    [[[236, 214, 200], [190, 160, 146]], [[238, 233, 222], [183, 174, 160]], [[22, 22, 24], [65, 65, 71]], [[0, 0, 0], [48, 48, 54]]],
-    // NEOGEO: Terry, Nakoruru, Marco and Fio in gold on charcoal.
-    [[[51, 50, 54], [185, 156, 113]], [[238, 233, 222], [183, 174, 160]], [[22, 22, 24], [65, 65, 71]], [[0, 0, 0], [48, 48, 54]]],
-    // PCE: Bonk, Bomberman and Air Zonk on warm ivory.
-    [[[242, 226, 202], [157, 123, 87]], [[238, 233, 222], [183, 174, 160]], [[22, 22, 24], [65, 65, 71]], [[0, 0, 0], [48, 48, 54]]],
-    // Recents
-    [[[211, 216, 223], [155, 164, 177]], [[238, 233, 222], [183, 174, 160]], [[22, 22, 24], [65, 65, 71]], [[0, 0, 0], [48, 48, 54]]],
-    // Favorites
-    [[[229, 215, 186], [180, 161, 125]], [[238, 233, 222], [183, 174, 160]], [[22, 22, 24], [65, 65, 71]], [[0, 0, 0], [48, 48, 54]]],
-    // GBAV
-    [[[216, 206, 231], [163, 151, 181]], [[238, 233, 222], [183, 174, 160]], [[22, 22, 24], [65, 65, 71]], [[0, 0, 0], [48, 48, 54]]],
 ];
 
 /// How soft Blur 30 % is (the Default Blur of 2.5's first betas): the
@@ -118,8 +76,8 @@ fn mask(shelf: usize, w: u32, h: u32) -> Option<Vec<u8>> {
 
 /// Shelf `shelf`'s ground colour in `theme`: the words over it turn dark
 /// when it is light.
-pub fn mosaic_ground(shelf: usize, theme: MosaicTheme) -> Option<[u8; 3]> {
-    COLOURS.get(shelf).map(|c| c[theme as usize][0])
+pub fn mosaic_ground(shelf: usize, theme: &ThemeDef) -> Option<[u8; 3]> {
+    theme.mosaic(shelf).map(|colours| colours.ground)
 }
 
 /// How a mosaic is drawn: its Halo and Blur, in percent (0 to 100).
@@ -138,9 +96,9 @@ const HALO_GLOW: f32 = 0.9;
 const HALO_AT: f32 = 70.0;
 
 /// Shelf `shelf`'s mosaic in `theme` at w x h, RGBA, as `look` draws it.
-pub fn mosaic(shelf: usize, theme: MosaicTheme, look: MosaicLook, w: u32, h: u32) -> Option<Vec<u8>> {
+pub fn mosaic(shelf: usize, theme: &ThemeDef, look: MosaicLook, w: u32, h: u32) -> Option<Vec<u8>> {
     let mut mask = mask(shelf, w, h)?;
-    let [ground, line] = COLOURS.get(shelf)?[theme as usize];
+    let Mosaic { ground, line } = theme.mosaic(shelf)?;
     if look.halo > 0 {
         let k = look.halo.min(100) as f32 / HALO_AT;
         let (line_part, glow_part) = (1.0 - (1.0 - HALO_LINE) * k, HALO_GLOW * k);
@@ -178,7 +136,7 @@ fn blur_radius(w: u32, percent: u8) -> Option<usize> {
 }
 
 /// At the panel's own size, for the carousel.
-pub fn mosaic_native(shelf: usize, theme: MosaicTheme, look: MosaicLook) -> Option<Vec<u8>> {
+pub fn mosaic_native(shelf: usize, theme: &ThemeDef, look: MosaicLook) -> Option<Vec<u8>> {
     mosaic(shelf, theme, look, crate::native_w(), crate::native_h())
 }
 
@@ -220,13 +178,15 @@ fn box_pass(rgba: &mut [u8], start: usize, step: usize, n: usize, r: usize, line
 
 #[cfg(test)]
 mod tests {
+    fn dark() -> &'static ThemeDef { crate::themes::named("dark").unwrap() }
+    fn light() -> &'static ThemeDef { crate::themes::named("light").unwrap() }
     use super::*;
 
     #[test]
     fn invalid_panels_and_shelves_are_rejected() {
-        assert!(mosaic(0, MosaicTheme::Dark, MosaicLook::SHARP, 0, 480).is_none());
-        assert!(mosaic(0, MosaicTheme::Dark, MosaicLook::SHARP, 480, 0).is_none());
-        assert!(mosaic(MOSAIC_KEYS.len(), MosaicTheme::Dark, MosaicLook::SHARP, 480, 320).is_none());
+        assert!(mosaic(0, dark(), MosaicLook::SHARP, 0, 480).is_none());
+        assert!(mosaic(0, dark(), MosaicLook::SHARP, 480, 0).is_none());
+        assert!(mosaic(MOSAIC_KEYS.len(), dark(), MosaicLook::SHARP, 480, 320).is_none());
     }
 
     #[test]
@@ -244,14 +204,14 @@ mod tests {
     #[test]
     fn every_shelf_has_its_mosaic_in_every_theme() {
         for shelf in 0..MOSAIC_KEYS.len() {
-            for theme in [MosaicTheme::Original, MosaicTheme::Light, MosaicTheme::Dark, MosaicTheme::Oled] {
+            for theme in crate::themes::all() {
                 let image = mosaic(shelf, theme, MosaicLook::SHARP, 480, 320).expect("mask decodes");
                 assert_eq!(image.len(), 480 * 320 * 4);
-                let [ground, line] = COLOURS[shelf][theme as usize];
+                let Mosaic { ground, line } = theme.mosaic(shelf).unwrap();
                 // Mostly ground, with some line drawn over it.
                 let near = |p: &[u8], c: [u8; 3]| p.iter().zip(c).all(|(a, b)| a.abs_diff(b) <= 2);
                 let grounds = image.chunks_exact(4).filter(|p| near(p, ground)).count();
-                assert!(grounds > 480 * 320 / 2, "{} {theme:?}", MOSAIC_KEYS[shelf]);
+                assert!(grounds > 480 * 320 / 2, "{} {}", MOSAIC_KEYS[shelf], theme.id);
                 assert!(image.chunks_exact(4).any(|p| !near(p, ground)), "{}", MOSAIC_KEYS[shelf]);
                 assert_ne!(ground, line);
             }
@@ -260,8 +220,8 @@ mod tests {
 
     #[test]
     fn the_blur_softens_and_keeps_the_colours() {
-        let sharp = mosaic(3, MosaicTheme::Light, MosaicLook::SHARP, 480, 320).unwrap();
-        let soft = mosaic(3, MosaicTheme::Light, MosaicLook { halo: 0, blur: 30 }, 480, 320).unwrap();
+        let sharp = mosaic(3, light(), MosaicLook::SHARP, 480, 320).unwrap();
+        let soft = mosaic(3, light(), MosaicLook { halo: 0, blur: 30 }, 480, 320).unwrap();
         let edges = |img: &[u8]| img.chunks_exact(4).collect::<Vec<_>>().windows(2)
             .map(|p| p[0][1].abs_diff(p[1][1]) as u64).sum::<u64>();
         assert!(edges(&soft) * 3 < edges(&sharp) * 2);
@@ -271,9 +231,9 @@ mod tests {
 
     #[test]
     fn the_halo_keeps_the_lines_and_glows_around_them() {
-        let sharp = mosaic(3, MosaicTheme::Dark, MosaicLook::SHARP, 480, 320).unwrap();
-        let halo = mosaic(3, MosaicTheme::Dark, MosaicLook { halo: 70, blur: 0 }, 480, 320).unwrap();
-        let ground = COLOURS[3][MosaicTheme::Dark as usize][0];
+        let sharp = mosaic(3, dark(), MosaicLook::SHARP, 480, 320).unwrap();
+        let halo = mosaic(3, dark(), MosaicLook { halo: 70, blur: 0 }, 480, 320).unwrap();
+        let ground = dark().mosaic(3).unwrap().ground;
         let lit = |img: &[u8]| img.chunks_exact(4).filter(|p| p[1].abs_diff(ground[1]) > 2).count();
         // The glow reaches past the lines...
         assert!(lit(&halo) > lit(&sharp) * 3 / 2);
@@ -285,7 +245,7 @@ mod tests {
     #[test]
     fn any_screen_shape_is_filled() {
         for (w, h) in [(720, 720), (960, 640), (1024, 768), (1920, 1080), (1080, 1920), (2560, 1600)] {
-            let image = mosaic(0, MosaicTheme::Dark, MosaicLook::SHARP, w, h).unwrap();
+            let image = mosaic(0, dark(), MosaicLook::SHARP, w, h).unwrap();
             assert_eq!(image.len(), (w * h * 4) as usize);
         }
     }
@@ -299,10 +259,10 @@ mod tests {
         assert!(blur_radius(720, 10).unwrap() <= blur_radius(720, 30).unwrap());
         let edges = |img: &[u8]| img.chunks_exact(4).collect::<Vec<_>>().windows(2)
             .map(|p| p[0][1].abs_diff(p[1][1]) as u64).sum::<u64>();
-        let at = |blur| mosaic(3, MosaicTheme::Light, MosaicLook { halo: 0, blur }, 480, 320).unwrap();
+        let at = |blur| mosaic(3, light(), MosaicLook { halo: 0, blur }, 480, 320).unwrap();
         assert!(edges(&at(100)) < edges(&at(50)) && edges(&at(50)) < edges(&at(10)));
-        let ground = COLOURS[3][MosaicTheme::Dark as usize][0];
-        let lit = |halo| mosaic(3, MosaicTheme::Dark, MosaicLook { halo, blur: 0 }, 480, 320).unwrap()
+        let ground = dark().mosaic(3).unwrap().ground;
+        let lit = |halo| mosaic(3, dark(), MosaicLook { halo, blur: 0 }, 480, 320).unwrap()
             .chunks_exact(4).filter(|p| p[1].abs_diff(ground[1]) > 2).count();
         assert!(lit(100) > lit(40) && lit(40) > lit(0));
         // Any wallpaper: a flat image keeps its colour.
@@ -310,4 +270,5 @@ mod tests {
         blur_wallpaper(&mut flat, 64, 48, 100);
         assert!(flat.iter().all(|v| *v == 90));
     }
+
 }

@@ -13,7 +13,7 @@ import android.os.Looper
  */
 internal class SlotBench(private val activity: MainActivity, private val canRun: () -> Boolean) {
     companion object {
-        private const val TAG = "SlotKonkr"
+        private const val TAG = "Slot"
         private const val PROPERTY = "debug.slot.bench"
         private const val RIGHT = 22
         private const val LEFT = 21

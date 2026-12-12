@@ -46,6 +46,8 @@ fn pack(platform: Platform) -> &'static [u8] {
         // FinalBurn Neo and Geolith apply no libretro cheats (FinalBurn Neo
         // reads its own cheat files as core options).
         Platform::NeoGeo => &[],
+        // An Android game is its own app: slot. has no cheats for it.
+        Platform::Android => &[],
     }
 }
 
@@ -269,6 +271,70 @@ pub fn saved_path(storage: &Path, platform: Platform, rom_stem: &str) -> PathBuf
     storage.join("Cheats").join(platform.dir_name()).join(format!("{rom_stem}.cht"))
 }
 
+/// Where new cheats wait to prove themselves, beside the game's saved ones:
+/// the set that worked before them. Still there when the game opens again,
+/// the game stopped with the new ones and slot. was closed (3.4.0-beta5: a
+/// cheat for 007 NightFire left mGBA looping in one frame, slot. frozen).
+/// Its ".tmp" keeps it out of the slot. folder's copies.
+pub fn trial_path(saved: &Path) -> PathBuf { saved.with_extension("cht.trial.tmp") }
+
+/// How long the game must run with new cheats before they are trusted.
+pub const TRIAL: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The marker, and since when the game has run with the new cheats.
+static TRIAL_OPEN: std::sync::Mutex<Option<(PathBuf, Option<std::time::Instant>)>> = std::sync::Mutex::new(None);
+static DROPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// New cheats are tried: [before] stays as the set to go back to.
+pub fn begin_trial(saved: &Path, before: &[Cheat]) {
+    let mut text = format!("cheats = {}\n", before.len());
+    for (i, cheat) in before.iter().enumerate() {
+        text.push_str(&format!("\ncheat{i}_desc = \"{}\"\ncheat{i}_code = \"{}\"\ncheat{i}_enable = true\n",
+            quoted(&cheat.desc), quoted(&cheat.code)));
+    }
+    let marker = trial_path(saved);
+    if let Some(dir) = marker.parent() { let _ = std::fs::create_dir_all(dir); }
+    if std::fs::write(&marker, text).is_ok() {
+        *TRIAL_OPEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((marker, None));
+    }
+}
+
+/// A frame ran with the new cheats, or [force]: the game closed as it
+/// should. Once the game has run TRIAL with them, they are kept.
+pub fn end_trial(force: bool) {
+    let mut open = TRIAL_OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((_, running)) = open.as_mut() else { return };
+    let since = *running.get_or_insert_with(std::time::Instant::now);
+    if force || since.elapsed() >= TRIAL {
+        if let Some((marker, _)) = open.take() { let _ = std::fs::remove_file(marker); }
+    }
+}
+
+/// Whether new cheats are being tried (checked each frame, cheaply).
+pub fn in_trial() -> bool {
+    TRIAL_OPEN.try_lock().map(|open| open.is_some()).unwrap_or(true)
+}
+
+/// The cheats to turn on as the game opens: the saved ones, or, when the
+/// game stopped with new ones last time, those before them.
+pub fn read_for_start(saved: &Path) -> Vec<Cheat> {
+    let marker = trial_path(saved);
+    if marker.is_file() {
+        let before = read_saved(&marker);
+        let _ = write_saved(saved, &before);
+        let _ = std::fs::remove_file(&marker);
+        DROPPED.store(true, std::sync::atomic::Ordering::Release);
+        crate::log_warn(&format!("Cheats: the game stopped with new ones; back to the {} before", before.len()));
+        return before;
+    }
+    read_saved(saved)
+}
+
+/// Once: the last cheats were turned back off as the game opened.
+pub fn take_dropped() -> bool {
+    DROPPED.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
+
 /// The cheats turned on for a game (a RetroArch .cht: only enabled ones).
 pub fn read_saved(path: &Path) -> Vec<Cheat> {
     let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
@@ -336,6 +402,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn new_cheats_the_game_stopped_with_are_turned_back() {
+        let dir = std::env::temp_dir().join(format!("slot-cheat-trial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let saved = dir.join("Cheats").join("GBA").join("Game.cht");
+        let good = vec![Cheat { desc: "Lives".into(), code: "02000000:09".into() }];
+        let bad = vec![good[0].clone(), Cheat { desc: "Freeze".into(), code: "03000000:FF".into() }];
+        write_saved(&saved, &good).unwrap();
+        // Turned on, then slot. closed before the game ran with them.
+        begin_trial(&saved, &good);
+        write_saved(&saved, &bad).unwrap();
+        *TRIAL_OPEN.lock().unwrap() = None;
+        assert_eq!(read_for_start(&saved), good);
+        assert_eq!(read_saved(&saved), good, "the good set is saved again");
+        assert!(!trial_path(&saved).exists());
+        assert!(take_dropped() && !take_dropped(), "said once");
+        // Tried, and the game closed as it should: kept.
+        begin_trial(&saved, &good);
+        write_saved(&saved, &bad).unwrap();
+        end_trial(true);
+        assert_eq!(read_for_start(&saved), bad);
+        assert!(!take_dropped());
+        // None before: the game opens with none.
+        let _ = std::fs::remove_file(&saved);
+        begin_trial(&saved, &[]);
+        write_saved(&saved, &bad).unwrap();
+        *TRIAL_OPEN.lock().unwrap() = None;
+        assert!(read_for_start(&saved).is_empty());
+        assert!(!saved.exists());
+        take_dropped();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn neo_geo_sets_have_final_burn_neos_own_cheats() {
         let ini = fbneo_ini("mslug").expect("mslug");
         assert!(ini.contains("cheat \"Infinite Time\""));
@@ -385,9 +484,11 @@ mod tests {
         assert!(pack(Platform::Ngp).is_empty());
         assert!(lookup(Platform::Ngp, &[0], "Metal Slug - 1st Mission (World)").is_empty());
         assert!(pack(Platform::Lynx).is_empty() && pack(Platform::Pokemini).is_empty());
+        // An Android game is no ROM: nothing to cheat with.
+        assert!(pack(Platform::Android).is_empty());
         for platform in Platform::ALL.into_iter()
             .filter(|p| !matches!(p, Platform::Ngp | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-                | Platform::NeoGeo)) {
+                | Platform::NeoGeo | Platform::Android)) {
             let mut text = String::new();
             flate2::read::ZlibDecoder::new(pack(platform)).read_to_string(&mut text).unwrap();
             assert!(text.starts_with("slot-cheats 1\n"), "{platform:?}");

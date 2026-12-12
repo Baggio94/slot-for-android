@@ -1,10 +1,3 @@
-use std::collections::HashMap;
-
-use unicode_normalization::UnicodeNormalization;
-
-pub const CART_SHELL_FILE: &str = "Config/cart_shell.ini";
-pub const LABELS_SHELL_FILE: &str = "Labels/cart_shell.ini";
-
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Outline {
     Auto,
@@ -43,10 +36,12 @@ pub enum Outline {
     /// The Neo Geo AES cart and the HuCard (3.2.0).
     NeoGeo,
     Pce,
+    /// slot.'s Android cart (3.5.0).
+    Android,
 }
 
 impl Outline {
-    pub const NAMES: [(Outline, &'static str); 29] = [
+    pub const NAMES: [(Outline, &'static str); 30] = [
         (Outline::Auto, "auto"),
         (Outline::Notched, "notched"),
         (Outline::Rounded, "rounded"),
@@ -76,6 +71,7 @@ impl Outline {
         (Outline::Pico8, "pico8"),
         (Outline::NeoGeo, "neogeo"),
         (Outline::Pce, "pce"),
+        (Outline::Android, "android"),
     ];
 
     pub fn name(self) -> &'static str {
@@ -112,6 +108,7 @@ impl Outline {
             Outline::Pico8 => Some(Platform::Pico8),
             Outline::NeoGeo => Some(Platform::NeoGeo),
             Outline::Pce => Some(Platform::Pce),
+            Outline::Android => Some(Platform::Android),
         }
     }
 }
@@ -172,27 +169,4 @@ impl ShellChoice {
         let [r, g, b] = self.colour;
         format!("{outline} {r:02x}{g:02x}{b:02x} {finish}")
     }
-}
-
-pub fn key(stem: &str) -> String {
-    stem.nfc().collect()
-}
-
-pub fn choices(text: &str) -> HashMap<String, ShellChoice> {
-    crate::ini::parse(text)
-        .into_iter()
-        .filter_map(|(stem, value)| Some((key(&stem), ShellChoice::parse(&value)?)))
-        .collect()
-}
-
-pub fn layered(system: &str, labels: &str) -> HashMap<String, ShellChoice> {
-    let mut out = choices(system);
-    for (stem, value) in crate::ini::parse(labels) {
-        if value.trim() == "auto" {
-            out.remove(&key(&stem));
-        } else if let Some(choice) = ShellChoice::parse(&value) {
-            out.insert(key(&stem), choice);
-        }
-    }
-    out
 }

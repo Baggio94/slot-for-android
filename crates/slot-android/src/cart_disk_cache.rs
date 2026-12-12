@@ -15,24 +15,36 @@ const MAX_DISK_FILES: usize = 3000;
 
 pub(crate) struct DiskCache {
     dir: PathBuf,
-    theme: Vec<u8>,
+    /// The biggest picture kept: a cart face, or the cold renderer's
+    /// full-screen bezels (2.5 MB on a 960x640 panel, never kept at 2 MB).
+    max_face: usize,
 }
+
+/// The cold renderer's biggest picture: a bezel on a 1920x1080 panel.
+const MAX_START_PICTURE_BYTES: usize = 16 * 1024 * 1024;
+/// Whether [bytes] of RGBA fit a face whose logical size is [w] x [h]: one
+/// texel per point, or more on a dense panel (the KPA's 4:3 density: the
+/// cart shadows were never kept, 3.4.0-beta3), within [max].
+fn face_size_fits(w: u32, h: u32, bytes: usize, max: usize) -> bool {
+    let logical = (w as u64).saturating_mul(h as u64).saturating_mul(4);
+    w > 0 && h > 0 && bytes.is_multiple_of(4) && bytes as u64 >= logical && (4..=max).contains(&bytes)
+}
+
 impl DiskCache {
     pub fn new(root: &Path) -> Self {
         Self {
             dir: root.join("Cache").join("cartridge-faces-qa102"),
-            theme: fs::read(root.join("Config/theme.txt")).unwrap_or_default(),
+            max_face: MAX_FACE_BYTES,
         }
     }
     /// A cache of other pictures in [dir] (the cold renderer's, beta42).
     pub fn at(dir: PathBuf) -> Self {
-        Self { dir, theme: Vec::new() }
+        Self { dir, max_face: MAX_START_PICTURE_BYTES }
     }
     pub fn key(&self, cart: &Cart) -> String {
         // Rust Cart debug covers URI, platform, name, code, label and shell.
         // The revision invalidates old faces when rendering algorithms change.
         let mut input = format!("KONKR-cart-r102-v9-edge:{cart:?}").into_bytes();
-        input.extend_from_slice(&self.theme);
         // The 3.0 systems' carts are drawn anew once their materials change
         // (3.0.0-materials2); the other systems keep their faces.
         use slot_store::Platform::*;
@@ -66,17 +78,16 @@ impl DiskCache {
     fn path(&self, key: &str) -> PathBuf { self.dir.join(format!("{key}.rgba.lz4")) }
     pub fn read(&self, key: &str) -> Option<CartFace> {
         let path=self.path(key);
-        if fs::metadata(&path).ok()?.len() > MAX_FACE_BYTES as u64 + 64 {
+        if fs::metadata(&path).ok()?.len() > self.max_face as u64 + 64 {
             return None;
         }
         let data=fs::read(path).ok()?;
         if data.len()<20 || &data[..8]!=MAGIC {return None;}
         let w=u32::from_le_bytes(data[8..12].try_into().ok()?);
         let h=u32::from_le_bytes(data[12..16].try_into().ok()?);
-        let expected=w.checked_mul(h)?.checked_mul(4)? as usize;
-        if w==0 || h==0 || !(4..=MAX_FACE_BYTES).contains(&expected) {return None;}
         let size=u32::from_le_bytes(data[16..20].try_into().ok()?) as usize;
-        if size!=expected {return None;}
+        if !face_size_fits(w, h, size, self.max_face) {return None;}
+        let expected=size;
         let rgba=lz4_flex::decompress_size_prepended(&data[16..]).ok()?;
         if rgba.len()!=expected{return None;}
         // Used now: trim() lets the faces used longest ago go first, not
@@ -89,9 +100,7 @@ impl DiskCache {
     /// A face for [key] is kept (not read: the whole-library fill skips it).
     pub fn contains(&self, key: &str) -> bool { self.path(key).is_file() }
     pub fn write(&self, key:&str, face:&CartFace) -> io::Result<()> {
-        let raw=face.w.checked_mul(face.h).and_then(|v|v.checked_mul(4))
-            .ok_or_else(||io::Error::new(io::ErrorKind::InvalidData,"bad face size"))? as usize;
-        if raw!=face.rgba.len() || raw>MAX_FACE_BYTES {
+        if !face_size_fits(face.w, face.h, face.rgba.len(), self.max_face) {
             return Err(io::Error::new(io::ErrorKind::InvalidData,"bad face pixels"));
         }
         fs::create_dir_all(&self.dir)?;
@@ -165,6 +174,19 @@ mod tests {
         assert!(cache.read(&cache.key(&renamed)).is_none());
         fs::write(cache.path(&key),b"broken").unwrap();
         assert!(cache.read(&key).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn a_dense_face_is_kept_and_read_back() {
+        let root=std::env::temp_dir().join(format!("slot-cart-dense-{}",std::process::id()));
+        let _=fs::remove_dir_all(&root);
+        let cache=DiskCache::at(root.clone());
+        // 3 x 2 points drawn at 4:3, as on the KPA's panel: 4 x 3 texels.
+        let face=CartFace {rgba:(0..48).collect(),w:3,h:2};
+        cache.write("dense",&face).unwrap();
+        let back=cache.read("dense").unwrap();
+        assert_eq!((back.w,back.h,back.rgba),(3,2,face.rgba));
+        assert!(cache.write("short",&CartFace {rgba:vec![0;20],w:3,h:2}).is_err());
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

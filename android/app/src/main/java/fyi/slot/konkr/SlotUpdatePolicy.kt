@@ -16,7 +16,7 @@ internal object SlotUpdatePolicy {
                                 val pre: List<String>?)
 
     fun parse(raw: String): Version? {
-        val normal = raw.removePrefix("konkr-v").removePrefix("v").trim()
+        val normal = raw.removePrefix("v").trim()
         val match = Regex("""^(\d+)\.(\d+)\.(\d+)(?:-([A-Za-z0-9.-]+))?$""")
             .matchEntire(normal) ?: return null
         val nums = (1..3).map { match.groupValues[it].toIntOrNull() ?: return null }
@@ -53,29 +53,22 @@ internal object SlotUpdatePolicy {
         return false
     }
 
-    /**
-     * The repository was renamed from slot-for-kpa to slot-for-android, its
-     * tags from konkr-vX.Y.Z to vX.Y.Z and its APKs from slot-for-konkr-* to
-     * slot-for-android-*. Both names are accepted so no install is stranded.
-     */
-    private val REPOS = listOf("slot-for-android", "slot-for-kpa")
-    private val TAG = Regex("""^(?:konkr-)?v(\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?)$""")
+    /** Releases are tagged vX.Y.Z on Baggio94/slot-for-android. */
+    private const val REPO = "slot-for-android"
+    private val TAG = Regex("""^v(\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?)$""")
 
     fun releasePage(url: String): Boolean =
-        REPOS.any { url.startsWith("https://github.com/Baggio94/$it/releases/") }
+        url.startsWith("https://github.com/Baggio94/$REPO/releases/")
 
     fun assetPath(path: String): Boolean =
-        REPOS.any { path.startsWith("/Baggio94/$it/releases/download/") }
+        path.startsWith("/Baggio94/$REPO/releases/download/")
 
     /** The version a release tag names, or null for any other tag. */
     fun tagVersion(tag: String): String? = TAG.matchEntire(tag)?.groupValues?.get(1)
 
-    /** 2 for the current APK name, 1 for the old one, 0 for anything else. */
-    fun apkRank(name: String, version: String): Int = when (name) {
-        "slot-for-android-$version-arm64.apk" -> 2
-        "slot-for-konkr-$version-arm64.apk" -> 1
-        else -> 0
-    }
+    /** 1 for the release's APK, 0 for anything else. */
+    fun apkRank(name: String, version: String): Int =
+        if (name == "slot-for-android-$version-arm64.apk") 1 else 0
 
     /** The digest must still match when a downloaded APK is reused.
      * Keep reads bounded even if the cached file changes while being read. */

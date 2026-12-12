@@ -42,7 +42,6 @@ const GHOST: f32 = 0.75;
 /// idea). They come back the same way.
 const RECEDE: f32 = 1.0;
 
-fn ease_out(t: f32) -> f32 { 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3) }
 fn ease_in(t: f32) -> f32 { t.clamp(0.0, 1.0).powi(3) }
 fn smooth(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 /// Eased past its end a little and back (the cart settling as it stops).
@@ -55,8 +54,6 @@ fn since(at: Instant) -> f32 { at.elapsed().as_secs_f32() }
 /// A cart being sent.
 pub(super) struct ShareOut {
     pub(super) rack: usize,
-    pub(super) rom: PathBuf,
-    pub(super) to: String,
     pub(super) started: Instant,
     pub(super) done: Option<Instant>,
     pub(super) progress: f32,
@@ -70,8 +67,6 @@ pub(super) struct ShareOut {
 pub(super) struct ShareIn {
     pub(super) cart: slot_store::Cart,
     face: slot_gfx::TexId,
-    /// The face's size (texels), for its proportions.
-    size: (u32, u32),
     pub(super) from: String,
     pub(super) started: Instant,
     pub(super) phase: InPhase,
@@ -94,12 +89,12 @@ pub(super) enum InPhase {
 
 impl Engine {
     /// X held (or the two-finger swipe up, or SELECT's Share): the middle
-    /// cart is sent to `to`.
-    pub(super) fn start_share_out(&mut self, to: String) {
+    /// cart is sent.
+    pub(super) fn start_share_out(&mut self) {
         let from_lift = self.press_lift();
         let shelf = &self.shelves[self.active];
-        let Some(cart) = shelf.carts.get(shelf.index) else { return };
-        self.share_out = Some(ShareOut { rack: self.active, rom: cart.rom.clone(), to,
+        if shelf.carts.get(shelf.index).is_none() { return; }
+        self.share_out = Some(ShareOut { rack: self.active,
             started: Instant::now(), done: None, progress: 0.0, from_lift, accepted: None });
     }
 
@@ -118,13 +113,12 @@ impl Engine {
             .find_map(|(rack, shelf)| shelf.carts.iter().find(|c| c.platform == cart.platform && c.stem == cart.stem)
                 .map(|c| (rack, c.rom.clone())));
         let face = slot_ui::cart_face_with_material(&cart, None);
-        let size = (face.w, face.h);
         // One texture for every cart that comes in, one at a time.
         let tex = match self.share_tex {
             Some(tex) => { self.gpu.update_face(tex, &face); tex }
             None => { let tex = self.gpu.create_face(&face); self.share_tex = Some(tex); tex }
         };
-        self.share_in = Some(ShareIn { cart, face: tex, size, from, started: Instant::now(),
+        self.share_in = Some(ShareIn { cart, face: tex, from, started: Instant::now(),
             phase: InPhase::Invite, progress: 0.0, full: None, existing });
     }
 
@@ -623,7 +617,7 @@ mod preview {
         // Sending Golden Sun: lifted, a ghost leaves, the other says
         // nothing for a while, then it goes, then back down; in each wait.
         {
-            engine.start_share_out("Rotate".into());
+            engine.start_share_out();
             let frames = film(&mut engine, 4600, |e, at| {
                 if at >= 2200 { if let Some(out) = e.share_out.as_mut() { out.accepted.get_or_insert_with(Instant::now); } }
                 if let Some(out) = e.share_out.as_mut() { out.progress = ((at as f32 - 2300.0) / 1500.0).clamp(0.0, 1.0); }
@@ -634,8 +628,8 @@ mod preview {
             settle(&mut engine);
         }
         // The New collection tile, chosen, in Light then Dark.
-        for (appearance, name) in [(crate::settings::Appearance::Light, "6_new_collection_light"),
-                                   (crate::settings::Appearance::Dark, "6_new_collection_dark")] {
+        for (appearance, name) in [(crate::settings::Appearance::LIGHT, "6_new_collection_light"),
+                                   (crate::settings::Appearance::DARK, "6_new_collection_dark")] {
             engine.settings.appearance = appearance;
             engine.overlay = ShelfOverlay::Shelves { rack: NEW_TILE };
             settle(&mut engine);
@@ -643,7 +637,7 @@ mod preview {
             save_film(&dir, name, &frames, size);
         }
         engine.overlay = ShelfOverlay::None;
-        engine.settings.appearance = crate::settings::Appearance::Dark;
+        engine.settings.appearance = crate::settings::Appearance::DARK;
         settle(&mut engine);
         // A new game offered on the Super Nintendo's shelf: it waits, A, the
         // carousel goes to the GBA, it is put in, the bar ends.
@@ -860,7 +854,7 @@ impl Engine {
         }
         // Its own carousel must not answer its own search.
         self.share.listener = None;
-        self.start_share_out(String::new());
+        self.start_share_out();
         *SHARE_ROM_URI.lock().unwrap_or_else(|e| e.into_inner()) = uri;
         self.share.rom_ready = None;
         self.share.send_cart = Some(cart);

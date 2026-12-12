@@ -1,13 +1,8 @@
 mod bezel;
 mod draw;
-mod fbdev;
 mod fbo;
 mod gl;
 mod grade;
-#[cfg(target_os = "macos")]
-mod headless;
-#[cfg(feature = "host")]
-mod host;
 mod lcd3x;
 mod lcd_cache;
 mod pipeline;
@@ -23,13 +18,8 @@ mod user_shader;
 
 pub use bezel::{framed, lifted_rect, screen_rect};
 pub use draw::{Draw, InkMap, Span, TexId};
-pub use fbdev::{egl_error, panel_mode, panel_size, FbdevSurface};
 pub use fbo::{canvas_size, Compositor, EndFrameCpuPhases, BACKDROP};
 pub use grade::{blue_light_gain, BLUE_LIGHT_MAX};
-#[cfg(target_os = "macos")]
-pub use headless::HeadlessSurface;
-#[cfg(feature = "host")]
-pub use host::HostSurface;
 pub use lcd3x::{lcd3x_factors, lcd3x_mask, LcdEffect, ScreenEffect};
 pub use upscale::Upscaler;
 pub use user_shader::{pragma_parameters, Scale, ScaleKind, UserLut, UserPass, UserShader, Wrap};

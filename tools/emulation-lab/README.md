@@ -58,7 +58,7 @@ adb -s emulator-5556 shell getprop ro.product.cpu.abi
 # Expected ABI: arm64-v8a
 
 RUN_ID="$(gh run list -R Baggio94/slot-for-android \
-  -w konkr-production.yml -b main -s success -L 1 \
+  -w production.yml -b main -s success -L 1 \
   --json databaseId --jq '.[0].databaseId')"
 test -n "$RUN_ID" && test "$RUN_ID" != "null"
 DEST="$(mktemp -d "${TMPDIR:-/tmp}/slot-mac-avd.XXXXXX")"
@@ -115,13 +115,13 @@ bash tools/emulation-lab/capture.sh YOUR_ADB_SERIAL warioware_mgba_ra1 60
 
 Each capture produces `emulation-lab-results/<stamp>-<scene>/{logcat.txt,report.txt,report.json,metadata.txt}`.
 Share only the report files if you prefer; logs also include the stock
-`SlotKonkr` diagnostic messages and may mention cartridge titles. No save
+`Slot` diagnostic messages and may mention cartridge titles. No save
 payloads, ROM files, raw PCM or screenshots are captured.
 
 Useful quick live logs:
 
 ```sh
-adb -s emulator-5556 logcat -v time -s SlotEmuDiag:I SlotKONKR:I SlotKonkr:I '*:S'
+adb -s emulator-5556 logcat -v time -s SlotEmuDiag:I Slot:I '*:S'
 ```
 
 ## Measurements and limitations

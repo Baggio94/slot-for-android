@@ -1,7 +1,7 @@
 use slot_power::{Battery, Charge};
 use slot_store::{Cart, Platform};
 use slot_ui::{
-    draw_footer, label_colour, rest_y, Draw, GbShell, Printed, Shelf, TexId, CART_W, GB_CART_H,
+    draw_footer, rest_y, Draw, GbShell, Printed, Shelf, TexId, CART_W, GB_CART_H,
     GB_CART_W, out_w,
 };
 
@@ -49,21 +49,29 @@ fn settle(s: &mut Shelf) {
     }
 }
 
-fn drawn_cart_indices(out: &[Draw]) -> Vec<usize> {
-    let keys: Vec<[u8; 3]> = (0..16)
-        .map(|i| label_colour(&format!("Game {i}")))
-        .collect();
+/// A shelf whose carts have faces (TexId 500 + i), so each one drawn is
+/// known by its own texture: a cart with no face yet draws a placeholder
+/// that is the same for all of them.
+fn faced(n: usize) -> Shelf {
+    let mut s = shelf_with(n);
+    s.set_faces((0..n).map(|i| TexId::from_raw(500 + i)).collect());
+    s
+}
+
+/// The carts' faces in `out`, in drawing order, as (cart index, draw).
+fn drawn_faces(out: &[Draw]) -> Vec<(usize, Draw)> {
     out.iter()
-        .map(|d| {
-            let Draw::Rect { colour, .. } = d else {
-                panic!("a cart with no face should draw as a rect");
-            };
-            let rgb = [0, 1, 2].map(|c| (colour[c] * 255.0).round() as u8);
-            keys.iter()
-                .position(|k| *k == rgb)
-                .unwrap_or_else(|| panic!("quad {rgb:?} belongs to no cart"))
+        .filter_map(|d| match *d {
+            Draw::Tex { tex, .. } | Draw::Turned { tex, .. } => (500..516)
+                .find(|i| TexId::from_raw(*i) == tex)
+                .map(|i| (i - 500, *d)),
+            _ => None,
         })
         .collect()
+}
+
+fn drawn_cart_indices(out: &[Draw]) -> Vec<usize> {
+    drawn_faces(out).into_iter().map(|(i, _)| i).collect()
 }
 
 #[test]
@@ -124,7 +132,7 @@ fn the_neighbour_of_the_last_cart_is_the_first() {
 #[test]
 fn no_cart_is_drawn_twice_in_a_settled_row_of_three_or_more() {
     for n in [3usize, 4, 7] {
-        let s = shelf_with(n);
+        let s = faced(n);
         let mut out = Vec::new();
         s.draw_row(None, 0.0, 0.0, 1.0, &mut out);
         let drawn = drawn_cart_indices(&out);
@@ -151,7 +159,7 @@ fn one_cart_stands_alone_in_the_middle() {
 
 #[test]
 fn two_carts_repeat_around_the_ring() {
-    let mut s = shelf_with(2);
+    let mut s = faced(2);
     settle(&mut s);
     let mut out = Vec::new();
     s.draw_row(None, 0.0, 0.0, 1.0, &mut out);
@@ -187,12 +195,10 @@ fn a_press_slides_the_row_rather_than_redrawing_it() {
     let occupied = |s: &Shelf| {
         let mut out = Vec::new();
         s.draw_row(None, 0.0, 0.0, 1.0, &mut out);
-        let which = drawn_cart_indices(&out);
-        let mut row: Vec<(i64, usize)> = out
-            .iter()
-            .zip(which)
-            .map(|(d, i)| {
-                let (x, w) = xw(d);
+        let mut row: Vec<(i64, usize)> = drawn_faces(&out)
+            .into_iter()
+            .map(|(i, d)| {
+                let (x, w) = xw(&d);
                 (((x + w / 2.0 - 360.0) / 240.0 * 1000.0).round() as i64, i)
             })
             .collect();
@@ -204,7 +210,7 @@ fn a_press_slides_the_row_rather_than_redrawing_it() {
             ("right", Shelf::right as fn(&mut Shelf)),
             ("left", Shelf::left as fn(&mut Shelf)),
         ] {
-            let mut s = shelf_with(n);
+            let mut s = faced(n);
             settle(&mut s);
             let before = occupied(&s);
             press(&mut s);
@@ -782,11 +788,13 @@ fn the_row_draws_a_game_boy_pak_at_its_own_height() {
     );
 }
 
+// A cart whose face isn't ready yet shows its own shell's silhouette in
+// its place; once the face is there, nothing is drawn behind it.
+
 #[test]
-fn a_game_boy_row_backs_its_carts_with_the_game_boy_shadow() {
+fn a_game_boy_pak_waiting_for_its_face_shows_the_game_boy_silhouette() {
     let mut s = gb_shelf_with(3);
     settle(&mut s);
-    s.set_faces((0..3).map(|i| TexId::from_raw(20 + i)).collect());
     let gba = TexId::from_raw(98);
     s.set_shadow(gba);
     let drawn = |s: &Shelf| {
@@ -794,24 +802,18 @@ fn a_game_boy_row_backs_its_carts_with_the_game_boy_shadow() {
         s.draw_row(None, 0.0, 0.0, 1.0, &mut out);
         out
     };
-    assert!(
-        !drawn(&s)
-            .iter()
-            .any(|d| matches!(*d, Draw::Tex { tex, .. } if tex == gba)),
-        "the GBA silhouette was stretched under a Game Boy pak"
-    );
+    let uses = |out: &[Draw], t: TexId| out.iter()
+        .filter(|d| matches!(**d, Draw::Tex { tex, .. } | Draw::Turned { tex, .. } if tex == t)).count();
+    assert_eq!(uses(&drawn(&s), gba), 0, "the GBA silhouette was stretched over a Game Boy pak");
     let gb = TexId::from_raw(97);
     s.set_gb_shadow(GbShell::Notched, gb);
-    assert!(
-        drawn(&s)
-            .iter()
-            .any(|d| matches!(*d, Draw::Tex { tex, .. } if tex == gb)),
-        "nothing backs the dimmed paks once their own shadow is uploaded"
-    );
+    assert_eq!(uses(&drawn(&s), gb), 3, "a pak with no face yet did not show its silhouette");
+    s.set_faces((0..3).map(|i| TexId::from_raw(20 + i)).collect());
+    assert_eq!(uses(&drawn(&s), gb), 0, "a pak with its face still drew its silhouette");
 }
 
 #[test]
-fn a_colour_pak_and_a_grey_one_are_backed_by_their_own_shells() {
+fn a_colour_pak_and_a_grey_one_wait_in_their_own_shells() {
     let d = tempfile::tempdir().expect("tempdir");
     let games = d.path().join("Games/GB");
     std::fs::create_dir_all(&games).expect("create games dir");
@@ -836,28 +838,19 @@ fn a_colour_pak_and_a_grey_one_are_backed_by_their_own_shells() {
 
     let notched = TexId::from_raw(90);
     let rounded = TexId::from_raw(91);
-    for (selected, neighbour_shell) in [(0usize, rounded), (1, notched)] {
+    // Two carts make a row of three: the other one shows on both sides.
+    for (selected, own, other) in [(0usize, notched, rounded), (1, rounded, notched)] {
         let mut s = Shelf::new(carts.clone());
         s.select(selected);
         settle(&mut s);
-        s.set_faces(vec![TexId::from_raw(20), TexId::from_raw(21)]);
         s.set_gb_shadow(GbShell::Notched, notched);
         s.set_gb_shadow(GbShell::Rounded, rounded);
         let mut out = Vec::new();
         s.draw_row(None, 0.0, 0.0, 1.0, &mut out);
-        let backings: Vec<TexId> = out
-            .iter()
-            .filter_map(|d| match *d {
-                Draw::Tex { tex, .. } if tex == notched || tex == rounded => Some(tex),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            backings,
-            vec![neighbour_shell; 2],
-            "with the {} pak selected, its neighbour was backed by the wrong shell",
-            carts[selected].stem
-        );
+        let count = |t: TexId| out.iter()
+            .filter(|d| matches!(**d, Draw::Tex { tex, .. } | Draw::Turned { tex, .. } if tex == t)).count();
+        assert_eq!((count(own), count(other)), (1, 2),
+            "with the {} pak selected, a pak waited in another shell", carts[selected].stem);
     }
 }
 
@@ -873,10 +866,10 @@ fn a_cart_pushed_onto_the_row_draws_rather_than_stopping_the_device() {
         let mut out = Vec::new();
         s.draw_row(None, 0.0, 0.0, 1.0, &mut out);
         out.iter()
-            .filter(|d| matches!(**d, Draw::Tex { tex, .. } if tex == gb || tex == gba))
+            .filter(|d| matches!(**d, Draw::Tex { tex, .. } | Draw::Turned { tex, .. } if tex == gb || tex == gba))
             .count()
     };
-    assert_eq!(backed(&s), 2, "the neighbour was not backed to begin with");
+    assert_eq!(backed(&s), 3, "a row of two (three carts drawn) did not wait in its silhouettes");
 
     s.carts.push(Cart {
         platform: Platform::Gb,
@@ -890,8 +883,8 @@ fn a_cart_pushed_onto_the_row_draws_rather_than_stopping_the_device() {
     settle(&mut s);
     assert_eq!(
         backed(&s),
-        2,
-        "the row holding a cart the shells never heard of did not draw both its neighbours"
+        3,
+        "the row holding a cart the shells never heard of did not draw all three"
     );
 }
 

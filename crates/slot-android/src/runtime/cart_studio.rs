@@ -343,6 +343,7 @@ fn outlines(platform: Platform) -> Vec<(&'static str, Outline)> {
         Platform::Pico8 => &[("PICO-8", Outline::Pico8)][..],
         Platform::NeoGeo => &[("Neo Geo", Outline::NeoGeo)][..],
         Platform::Pce => &[("HuCard", Outline::Pce)][..],
+        Platform::Android => &[("Android", Outline::Android)][..],
         Platform::Gba => &[][..],
     });
     out
@@ -445,6 +446,7 @@ pub(super) fn search_platforms(platform: Platform) -> &'static [&'static str] {
         Platform::Pico8 => &["PICO8"],
         Platform::NeoGeo => &["NEOGEO"],
         Platform::Pce => &["PCE"],
+        Platform::Android => &["ANDROID"],
     }
 }
 
@@ -535,6 +537,9 @@ pub(super) fn encode_png(rgba: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
 }
 
 impl Studio {
+    /// The search keyboard is up: B there is typing, not leaving.
+    pub(super) fn typing(&self) -> bool { self.search.is_some() }
+
     fn new(cart: Cart, pending_label: Option<Vec<u8>>, from_library: bool) -> Studio {
         let uri = cart.rom.to_string_lossy().into_owned();
         let platform = cart.platform;

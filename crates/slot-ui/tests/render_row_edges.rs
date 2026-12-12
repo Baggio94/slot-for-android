@@ -1,16 +1,16 @@
-#![cfg(target_os = "macos")]
+#![cfg(target_os = "linux")]
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use slot_gfx::{Compositor, HeadlessSurface};
+use slot_gfx::{Compositor, TestEgl};
 use slot_store::{Cart, Platform};
 use slot_ui::{cart_face, cart_shadow, Draw, Shelf, SlotChrome, TexId, CART_W, OUT_H, out_w};
 
 static GL: Mutex<()> = Mutex::new(());
 
-fn compositor() -> Option<(MutexGuard<'static, ()>, HeadlessSurface, Compositor)> {
+fn compositor() -> Option<(MutexGuard<'static, ()>, TestEgl, Compositor)> {
     let guard = GL.lock().unwrap_or_else(PoisonError::into_inner);
-    let surface = HeadlessSurface::new().ok()?;
+    let surface = TestEgl::new_es();
     let compositor = Compositor::new(&surface).ok()?;
     Some((guard, surface, compositor))
 }
@@ -182,6 +182,8 @@ fn the_slot_takes_over_the_cart_where_the_row_had_it() {
         dim: 0.0,
         screen: 0.0,
         game: false,
+        over: false,
+        slot_faces: None,
     }
     .draw(&mut after);
     let after = composed(&mut c, &after);

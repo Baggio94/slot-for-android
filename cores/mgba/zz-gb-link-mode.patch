@@ -150,7 +150,7 @@ index 754846e..2aa210d 100644
 +		}
 +		if (++stagnant >= 8 && (stagnant == 8 || (stagnant % 8) == 0)) {
 +			uint64_t inner = __atomic_load_n(&gbDiagInnerSnapshot, __ATOMIC_ACQUIRE);
-+			__android_log_print(ANDROID_LOG_ERROR, "SlotKONKR",
++			__android_log_print(ANDROID_LOG_ERROR, "Slot",
 +				"GB Link CPU stall: duration_ms=%u frame=%u stage=%u player=%u phase=%u asleep=%u/%u iter=%u session=%u inner_kind=%u inner_arg=%u inner_value=%u inner_seq=%u",
 +				stagnant * 250, completed, stage,
 +				(unsigned) ((status >> 10) & 3),
@@ -193,7 +193,7 @@ index 754846e..2aa210d 100644
 +	int rc = pthread_create(&gbDiagWatcher, NULL, _gbDiagMonitor,
 +		(void*) (uintptr_t) generation);
 +	gbDiagWatcherLive = (rc == 0);
-+	__android_log_print(ANDROID_LOG_INFO, "SlotKONKR",
++	__android_log_print(ANDROID_LOG_INFO, "Slot",
 +		"GB Link diagnostic monitor: generation=%u thread_result=%d joined_owner=true",
 +		generation, rc);
 +}
@@ -230,7 +230,7 @@ index 754846e..2aa210d 100644
 +	    core->platform(core) != mPLATFORM_GB) return;
 +	linkStuck = true;
 +#ifdef __ANDROID__
-+	__android_log_print(ANDROID_LOG_ERROR, "SlotKONKR",
++	__android_log_print(ANDROID_LOG_ERROR, "Slot",
 +		"GB Link inner loop ended: phase=%d asleep=%d/%d mask=%u credits=%d/%d eventDiff=%d/%d nextEvent=%d/%d deferred=%lld ids=%d/%d",
 +		gbLockstep.d.transferActive,
 +		linkGb[0].asleep, linkGb[1].asleep,
@@ -498,7 +498,7 @@ index 754846e..2aa210d 100644
 +				_gbPostSlaveCredits(alreadyEarned);
 +				if (!linkStuck && !_gbPlayer(1)->asleep) {
 +#ifdef __ANDROID__
-+					__android_log_print(ANDROID_LOG_INFO, "SlotKONKR",
++					__android_log_print(ANDROID_LOG_INFO, "Slot",
 +						"GB Link deferred-credit wake: cycles=%d phase=%d mask=%u ids=%d/%d iter=%u",
 +						alreadyEarned, gbLockstep.d.transferActive,
 +						_gbPlayer(0)->waitMask,
@@ -511,7 +511,7 @@ index 754846e..2aa210d 100644
 +				fprintf(stderr, "mgba: link: neither GB can run (asleep %d/%d, done %d/%d)\n",
 +				        linkGb[0].asleep, linkGb[1].asleep, done[0], done[1]);
 +#ifdef __ANDROID__
-+				__android_log_print(ANDROID_LOG_ERROR, "SlotKONKR",
++				__android_log_print(ANDROID_LOG_ERROR, "Slot",
 +					"GB Link scheduler no runnable CPU: phase=%d asleep=%d/%d mask=%u credits=%d/%d deferred=%lld ids=%d/%d",
 +					gbLockstep.d.transferActive, linkGb[0].asleep,
 +					linkGb[1].asleep, _gbPlayer(0)->waitMask,

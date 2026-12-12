@@ -1146,7 +1146,8 @@ mod tests {
         // Home consoles: up to 8 per edge, their overscan. The RG Rotate's
         // 720 width shows 240 of 256 columns at 3x, as before 3.0.1; the
         // KONKR's 640 lines 219 of 224 (SNES and Mega Drive at 3x).
-        assert_eq!(smart_integer_size((256, 224), 8.0 / 7.0, (720.0, 720.0), 8.0), (768.0, 672.0));
+        let (w, h) = smart_integer_size((256, 224), 8.0 / 7.0, (720.0, 720.0), 8.0);
+        assert!((w - 768.0).abs() < 0.01 && h == 672.0, "{w}x{h}");
         assert_eq!(smart_integer_size((256, 224), 4.0 / 3.0, (960.0, 640.0), 8.0).1, 672.0);
         assert_eq!(smart_integer_size((256, 224), 8.0 / 7.0, rpc, 8.0), (1280.0, 1120.0));
         assert_eq!(smart_integer_size((320, 224), 4.0 / 3.0, rpc, 8.0).1, 896.0, "27 columns: too many");

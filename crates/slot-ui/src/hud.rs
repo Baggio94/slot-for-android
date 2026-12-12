@@ -192,10 +192,6 @@ impl Hud {
         self.kind.icon(self.value, self.muted, self.headphones)
     }
 
-    pub fn set_headphones(&mut self, on: bool) {
-        self.headphones = on;
-    }
-
     pub fn badge(&self) -> Option<Icon> {
         ff_badge(self.ff)
     }

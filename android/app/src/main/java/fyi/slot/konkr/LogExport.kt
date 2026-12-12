@@ -74,9 +74,7 @@ internal object LogExport {
 
     private fun header(context: Context, out: Writer) {
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
-        @Suppress("DEPRECATION")
-        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode
-            else info.versionCode.toLong()
+        val code = info.longVersionCode
         out.write("slot. ${info.versionName} ($code)\n")
         out.write("Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})\n")
         out.write("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), build ${Build.DISPLAY}\n")
@@ -85,7 +83,6 @@ internal object LogExport {
 
     /** Why slot. last stopped, as Android recorded it (Android 11 and later). */
     private fun exits(context: Context, out: Writer) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val manager = context.getSystemService(ActivityManager::class.java) ?: return
         val exits = try {
             manager.getHistoricalProcessExitReasons(context.packageName, 0, 5)

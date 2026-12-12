@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::link_lan::{self, Advertiser, HostInfo, Multicast};
-use crate::link_net::Cancel;
+use crate::link::lan::{self as link_lan, Advertiser, HostInfo, Multicast};
+use crate::link::net::Cancel;
 
 /// What a handheld waiting for a cart announces instead of a game code.
 pub const DISCOVERY_KEY: &str = "slot-cart-share";

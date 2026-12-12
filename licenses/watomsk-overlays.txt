@@ -1,8 +1,7 @@
-assets/overlay_watomsk_gb.png
-assets/overlay_watomsk_pocket.png
 assets/overlay_watomsk_color.png
 
-"Game Boy", "Game Boy Pocket" and "Game Boy Color" overlays by Watomsk
+"Game Boy Color" overlay by Watomsk (its first cut, kept for the tests;
+the overlays slot. shows are in assets/watomsk/)
 https://github.com/Watomsk/Overlays
 
 Included in slot. with the author's permission (2026-10-23).

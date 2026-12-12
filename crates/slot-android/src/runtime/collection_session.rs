@@ -66,7 +66,7 @@ fn action_name(action:usize,n:usize)->String {
     }
 }
 pub(super) fn collection_hint_face(key:&str,label:&str,swap:bool,light:bool)->slot_ui::UndoFace {
-    let ink=if light {menu_style::MenuPalette::LIGHT.ink.unwrap_or([23,23,25])}else{[246,244,239]};
+    let ink=if light {menu_style::DARK_INK}else{[246,244,239]};
     if key=="SWAP" {slot_ui::arrows_hint_face_ink(label,ink)}
     else {slot_ui::hint_face_ink(crate::controls::menu_keycap(key,swap),label,ink)}
 }
@@ -91,6 +91,7 @@ fn draw_text(out:&mut Vec<Draw>,face:Face,y:f32,alpha:f32) {
     out.push(Draw::Tex{x:(out_w() as f32-w)/2.0,y:y-h/2.0,w,h,tex,alpha});
 }
 const ACTION_NAMES:[&str;6]=["ADD TO COLLECTION","REMOVE FROM COLLECTION","HIDE GAMES","MOVE GAMES","ADD TO FAVORITES","REMOVE FROM FAVORITES"];
+#[cfg(test)]
 fn move_order<T:Clone>(row:&[T],from:usize,to:usize)->Vec<T> {
     let mut next=row.to_vec();
     if from<next.len()&&to<next.len(){let item=next.remove(from);next.insert(to,item);}

@@ -12,7 +12,7 @@
 //! can't be remapped, so a remapped controller drives the games, the menus
 //! and every shortcut alike. Pure: no Android, no GL.
 #![allow(unexpected_cfgs)]
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -141,9 +141,26 @@ pub struct Device {
     /// Android says it has L3 and R3.
     #[serde(default)]
     pub sticks: bool,
-    /// Android says it has C and Z: a six-button pad.
+    /// Android says it has C and Z: a six-button pad. Not believed for the
+    /// handheld's own controls (the 4-button Retroid Pocket Classic says
+    /// so too, Siham 2026-12-11): SIX_BUTTON_PADS there.
     #[serde(default)]
     pub cz: bool,
+    /// Its USB vendor:product, "2022:3002".
+    #[serde(default)]
+    pub vp: String,
+}
+
+/// Handhelds' own controllers known to have C and Z, by vendor:product:
+/// the Retroid Pocket Classic 6-button's (saiyupunch/rpclassic-remap).
+pub const SIX_BUTTON_PADS: [&str; 1] = ["2022:3002"];
+
+impl Device {
+    /// It has C and Z: a known six-button handheld, or an external pad
+    /// that Android says has them.
+    pub fn six_buttons(&self) -> bool {
+        SIX_BUTTON_PADS.contains(&self.vp.as_str()) || (self.cz && self.fp != BUILTIN)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +177,13 @@ pub struct Controls {
     pub menu_swap_ab: bool,
     /// The handheld's own controls sent L3 or R3 once: they exist.
     pub builtin_sticks: bool,
+    /// The controllers that sent C or Z once: they have them, whatever
+    /// Android says.
+    pub cz_pads: BTreeSet<String>,
+    /// The handheld's own controls are a six-button pad (Device::six_buttons):
+    /// the Mega Drive's six play by name. Android's word now, never saved.
+    #[serde(skip)]
+    pub builtin_six: bool,
 }
 
 impl Default for Controls {
@@ -167,7 +191,8 @@ impl Default for Controls {
         Self {
             ports: [BUILTIN.to_owned(), String::new()], pads: BTreeMap::new(),
             systems: BTreeMap::new(), games: BTreeMap::new(), hotkeys: Hotkeys::default(),
-            builtin_sticks: false, menu_swap_ab: false,
+            builtin_sticks: false, menu_swap_ab: false, cz_pads: BTreeSet::new(),
+            builtin_six: false,
         }
     }
 }
@@ -417,6 +442,7 @@ impl Listen {
             | Listen::HotkeyButton { until } => until,
         }
     }
+    #[cfg(test)]
     pub fn port(self) -> usize {
         match self {
             Listen::Key { port, .. } | Listen::Controller { port, .. }
@@ -434,11 +460,15 @@ impl Listen {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PortRow { Controller, Button(usize), Stick, Reset }
 
-/// A port with no controller only offers its Controller row.
-pub fn port_rows(has_controller: bool) -> Vec<PortRow> {
+/// A port with no controller only offers its Controller row. C and Z only
+/// for a controller that has them (`cz`: Android says so, or the player
+/// gave them a key): a four-button handheld has nothing to play them
+/// (Siham 2026-12-11).
+pub fn port_rows(has_controller: bool, cz: bool) -> Vec<PortRow> {
     let mut rows = vec![PortRow::Controller];
     if has_controller {
-        rows.extend((0..BUTTONS.len()).map(PortRow::Button));
+        rows.extend((0..BUTTONS.len()).filter(|&i| cz || !matches!(BUTTONS[i].0, "C" | "Z"))
+            .map(PortRow::Button));
         rows.push(PortRow::Stick);
         rows.push(PortRow::Reset);
     }
@@ -452,6 +482,7 @@ pub const VISIBLE_ROWS: usize = 6;
 /// list stays put while the selected row moves inside the six, and follows
 /// it once it comes within a row of an edge, so the next row always shows.
 /// The list never scrolls past its end.
+#[cfg(test)]
 pub fn scroll_follow(top: usize, selected: usize, rows: usize) -> usize {
     scroll_follow_in(top, selected, rows, VISIBLE_ROWS)
 }
@@ -595,7 +626,24 @@ const PCE6: [ConsoleButton; 12] = [DPAD[0], DPAD[1], DPAD[2], DPAD[3],
 /// The PC Engine's controls with the 6-button pad.
 pub const PCE6_SYSTEM: &str = "pce6";
 
+/// A six-button pad's own button for a console button, where it differs
+/// from the four-button default.
+pub fn six_button_slot(system: &str, name: &str) -> Option<u16> {
+    match (system, name) {
+        ("md", "A") => Some(bit::A),
+        ("md", "B") => Some(bit::B),
+        ("md", "C") => Some(bit::C),
+        ("md", "X") => Some(bit::X),
+        ("md", "Y") => Some(bit::Y),
+        ("md", "Z") => Some(bit::Z),
+        ("sms" | "gg", "1") => Some(bit::A),
+        ("sms" | "gg", "2") => Some(bit::B),
+        _ => None,
+    }
+}
+
 /// Systems, by the names slot. files their controls under.
+#[cfg(test)]
 pub const SYSTEMS: [&str; 17] = ["gba", "gbc", "gb", "nes", "snes", "md", "sms", "gg", "ngp", "ws", "wsv",
     "lynx", "pokemini", "pico8", "neogeo", "pce", "pce6"];
 
@@ -838,7 +886,22 @@ impl Controls {
         if let Some(slot) = own { return (slot, true); }
         let below = self.levels(scope, port).into_iter()
             .find_map(|level| level.binds.get(button.name).copied());
-        (below.unwrap_or(button.slot), false)
+        (below.unwrap_or_else(|| self.default_slot(scope.system(), port, button)), false)
+    }
+
+    /// A port played with the handheld's own six-button controls.
+    pub fn six_button_port(&self, port: usize) -> bool {
+        self.builtin_six && self.ports.get(port).is_some_and(|fp| fp == BUILTIN)
+    }
+
+    /// The slot. button a console button has before the player maps it:
+    /// with the handheld's own six-button controls, the Mega Drive's six
+    /// face buttons are the ones of the same name, and the Master System's
+    /// and Game Gear's 1 and 2 are A and B, the first two of the bottom row
+    /// (Reddit, Siham 2026-12-11). Four-button controls keep RetroArch's.
+    fn default_slot(&self, system: &str, port: usize, button: ConsoleButton) -> u16 {
+        if !self.six_button_port(port) { return button.slot; }
+        six_button_slot(system, button.name).unwrap_or(button.slot)
     }
 
     /// Console button `index` <- slot.'s button `slot`. A console button
@@ -1331,6 +1394,47 @@ mod tests {
     }
 
     #[test]
+    fn only_the_six_button_retroid_pocket_classic_has_its_own_c_and_z() {
+        let pad = |fp: &str, vp: &str, cz: bool| Device { id: 1, name: "Retroid Pocket Controller".into(),
+            fp: fp.into(), sticks: true, cz, vp: vp.into() };
+        // The 4-button one says it has C and Z: not believed (Siham 2026-12-11).
+        assert!(!pad(BUILTIN, "2022:3001", true).six_buttons());
+        assert!(pad(BUILTIN, "2022:3002", true).six_buttons());
+        assert!(pad(BUILTIN, "2022:3002", false).six_buttons());
+        // An external pad: Android's word.
+        assert!(pad("pad", "2dc8:5006", true).six_buttons());
+        assert!(!pad("pad", "2dc8:5006", false).six_buttons());
+    }
+
+    #[test]
+    fn the_handheld_s_own_six_buttons_play_their_namesakes() {
+        let mut controls = Controls::default();
+        let index = |system: &str, name: &str| console_buttons(system).iter().position(|b| b.name == name).unwrap();
+        let md = Scope::System("md");
+        // Four buttons: RetroArch's layout, as before.
+        assert_eq!(controls.bind(&md, 0, index("md", "A")), (bit::Y, false));
+        controls.builtin_six = true;
+        for (name, slot) in [("A", bit::A), ("B", bit::B), ("C", bit::C), ("X", bit::X), ("Y", bit::Y), ("Z", bit::Z)] {
+            assert_eq!(controls.bind(&md, 0, index("md", name)), (slot, false), "{name}");
+        }
+        let resolved = controls.resolve("md", None, 0, XyRole::BA);
+        assert_eq!(resolved.apply(bit::A, 0), bit::Y, "A plays the core's A (its Y)");
+        assert_eq!(resolved.apply(bit::C, 0), bit::A, "C plays the core's C (its A)");
+        assert_eq!(resolved.apply(bit::Z, 0), bit::R, "Z plays the core's Z (its R)");
+        for system in ["sms", "gg"] {
+            let scope = Scope::System(system);
+            assert_eq!(controls.bind(&scope, 0, index(system, "1")), (bit::A, false), "{system} 1");
+            assert_eq!(controls.bind(&scope, 0, index(system, "2")), (bit::B, false), "{system} 2");
+        }
+        // Not on Port 2's controller, nor over what the player mapped.
+        assert_eq!(controls.bind(&md, 1, index("md", "A")), (bit::Y, false));
+        controls.map_console(&md, 0, index("md", "A"), bit::B);
+        assert_eq!(controls.bind(&md, 0, index("md", "A")), (bit::B, true));
+        // NES and the rest keep theirs.
+        assert_eq!(controls.bind(&Scope::System("nes"), 0, 4), (console_buttons("nes")[4].slot, false));
+    }
+
+    #[test]
     fn mega_drive_c_and_z_can_be_the_six_button_pad_s_own() {
         let mut controls = Controls::default();
         let scope = Scope::System("md");
@@ -1577,7 +1681,7 @@ mod tests {
     #[test]
     fn names_are_remembered_only_for_controllers_slot_keeps() {
         let mut controls = Controls::default();
-        let device = Device { id: 9, name: "8BitDo SN30 Pro".into(), fp: PAD.into(), sticks: true, cz: false };
+        let device = Device { id: 9, name: "8BitDo SN30 Pro".into(), fp: PAD.into(), sticks: true, cz: false, vp: String::new() };
         assert!(!controls.remember(&device), "a controller on no port leaves no trace");
         controls.assign(1, PAD);
         assert!(controls.remember(&device));
@@ -1587,10 +1691,14 @@ mod tests {
 
     #[test]
     fn port_pages_scroll_with_the_selection() {
-        assert_eq!(port_rows(false), vec![PortRow::Controller]);
-        let rows = port_rows(true).len();
+        assert_eq!(port_rows(false, true), vec![PortRow::Controller]);
+        let rows = port_rows(true, true).len();
         // C and Z (six-button pads) after the twelve: 21 rows.
         assert_eq!(rows, 21);
+        // A four-button controller has no C and Z rows.
+        let four = port_rows(true, false);
+        assert_eq!(four.len(), 19);
+        assert!(!four.iter().any(|row| matches!(row, PortRow::Button(b) if matches!(BUTTONS[*b].0, "C" | "Z"))));
         // Going down, the list waits until the next row would hide.
         let mut top = 0;
         for (selected, want) in [(0, 0), (4, 0), (5, 1), (6, 2), (19, 15), (20, 15)] {

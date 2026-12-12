@@ -2,6 +2,24 @@
 
 This changelog covers the public releases of slot. for Android, an Android port born on the KONKR Pocket Advance (formerly slot. for KONKR Pocket Advance). Earlier development experiments are preserved in Git history.
 
+## v3.4.0 — 12 December 2026
+
+- Android as a system of its own (no ROM, no core): Android cartridge mould, slot bar and shelf wallpaper; installed games found by Android's game category (Auto Detection) or every app (Show All Apps), Y on the APPS page adds or removes one (#169); labels drawn from the app's sharpest icon, redrawn after an app update (Cart Studio labels kept).
+- Android games started when their cartridge is seated, A held for a fresh start; back to slot. with the game's last picture on the cartridge's screen, through the Back to slot. accessibility service.
+- Slot Cap Press (KEEP OPEN / CLOSE GAME / NONE) and Slot Cap Hold (KEEP OPEN / CLOSE GAME, followed by SELECT+START) on the KONKR Pocket Advance, RG Rotate and Retroid Pocket Classic; On Eject elsewhere; Android 14 and later keep games open (Slot Cap Press KEEP OPEN or NONE only); In Recent Apps on Android 12-13; a second press right after a return is ignored.
+- slot. as the Home app in Android's home task, out of the recent apps, without transitions; on Android 14 slot. itself is the Home entry (no slide around Android games). RG Rotate: lid shut over an Android game shows NOW PLAYING and returns to it on opening; Game Info ALL by default.
+- APPS page drawn by slot.; Settings > Systems > Android; new default systems order (each maker's newest first).
+- Themes as files (crates/slot-ui/themes), player themes from the slot. folder's Themes; Config/theme.txt no longer read; older GB art set removed.
+- Wallpapers: collections on the Shelf row (own Wallpapers row removed), Import / Delete for a collection's picture.
+- Folder pickers start at ROMs, BIOS and slot. on internal storage, whatever the case of their names.
+- Six-button Retroid Pocket Classic (2022:3002) recognised, Mega Drive buttons by name; C / Z rows only for pads that have them.
+- Labels: PICO-8 .p8 text carts and zipped carts; GB games on the GBC shelf by loose names.
+- Cheats: long codes no longer crash Snes9x, Nestopia, PicoDrive and Genesis Plus GX; changing cheats no longer freezes mGBA or PokeDaisy; Game Boy Game Genie codes on mGBA stay in their bank.
+- Save states: large states copied off the game threads, eject and next launch no longer wait. Neo Geo region USA by default (RetroArch Geolith states load). Genesis Plus GX multiplayer with the same FM chip and sprite limit on both handhelds.
+- Shelves: tile ringed in the theme's colour, next and previous systems' carts preloaded; shelves open through a pause or sleep; B held in menus returns to the carousel.
+- Code overhaul: slot. original's leftovers removed, runtime, game, settings and MainActivity split by subject, Kotlin / Rust native names checked by a test, Android Lint in Checks.
+- Stable Android 3.4.0, versionCode 810. Signed ARM64 upgrade retaining existing package, signature and user data.
+
 ## v3.3.1 — 7 December 2026
 
 - Labels: loose name match in the art set (articles, spaces, hyphens, apostrophes, & and Roman numerals ignored; a console prefix or subtitle more or less, closest names only, one game only) and ScreenScraper's other titles (<PLATFORM>.titles.json, harvest.py --titles).

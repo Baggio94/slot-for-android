@@ -38,6 +38,8 @@ fn export(destination: &std::path::Path) -> Result<(), Box<dyn std::error::Error
         ("move.png", arrows("Move")),
         ("open.png", key("A", "Open")),
         ("back.png", key("B", "Back")),
+        // Apps: Y marks an app as a game for the Android shelf (3.5.0).
+        ("y-game.png", key("Y", "Game")),
         // Shared authentic keycaps for Android dialogs / Studio / RA panel.
         ("select.png", key("A", "Select")),
         ("refresh.png", key("START", "Refresh")),
@@ -78,6 +80,8 @@ fn export(destination: &std::path::Path) -> Result<(), Box<dyn std::error::Error
         ("heading-slot-folder.png", heading("SLOT. FOLDER")),
         ("heading-old-slot-folder.png", heading("OLD SLOT FOLDER")),
         ("heading-sleep-when-closed.png", heading("SLEEP WHEN CLOSED")),
+        // Asked before an Android game while the slot. button's service is off.
+        ("heading-back-to-slot.png", heading("BACK TO SLOT.")),
         ("heading-saves-already-in-this-folder.png", heading("SAVES ALREADY IN THIS FOLDER")),
         ("heading-states-already-in-this-folder.png", heading("STATES ALREADY IN THIS FOLDER")),
         // Collection manager: every fixed heading uses the native rasterizer.

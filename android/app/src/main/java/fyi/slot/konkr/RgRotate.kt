@@ -15,7 +15,6 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
-import android.util.Log
 import android.view.Display
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -159,16 +158,23 @@ internal class LidCover(
                 lastRotation = rotation
                 val shut = prefs().getInt(SHUT_ROTATION, -1)
                 val open = prefs().getInt(OPEN_ROTATION, -1)
-                SlotLog.i("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] display turned to $rotation (shut $shut, open $open); lidClosed=$closed")
+                SlotLog.i("Slot", "Rotate: [${SystemClock.uptimeMillis()}] display turned to $rotation (shut $shut, open $open); lidClosed=$closed")
                 if (!closed && shut >= 0 && shut != open && rotation == shut) {
-                    SlotLog.i("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] closing on the display's turn, before the lid's key")
+                    // Another app in front turns the display its own way (a
+                    // landscape Android game: PPSSPP, Siham 2026-12-11): only
+                    // the lid's key says it closed then.
+                    if (!activity.inFront || AndroidGames.playing != null) {
+                        SlotLog.i("Slot", "Rotate: [${SystemClock.uptimeMillis()}] display turned by another app; the lid's key decides")
+                        return
+                    }
+                    SlotLog.i("Slot", "Rotate: [${SystemClock.uptimeMillis()}] closing on the display's turn, before the lid's key")
                     close()
                 }
             }
         }
         runCatching { displays.registerDisplayListener(watcher, handler) }
             .onSuccess { rotationWatcher = watcher }
-            .onFailure { SlotLog.w("SlotKonkr", "Rotate: rotation watcher refused", it) }
+            .onFailure { SlotLog.w("Slot", "Rotate: rotation watcher refused", it) }
     }
 
     /** The lid's key said where it is: the display's rotation then is the
@@ -181,7 +187,7 @@ internal class LidCover(
             val key = if (shut) SHUT_ROTATION else OPEN_ROTATION
             if (prefs().getInt(key, -1) != rotation) {
                 prefs().edit().putInt(key, rotation).apply()
-                SlotLog.i("SlotKonkr", "Rotate: ${if (shut) "shut" else "open"} rotation is $rotation")
+                SlotLog.i("Slot", "Rotate: ${if (shut) "shut" else "open"} rotation is $rotation")
             }
         }, 1_500L)
     }
@@ -201,7 +207,7 @@ internal class LidCover(
     /** Half a second after lockNow, a lock screen should be up. */
     private val checkLocked: Runnable = Runnable {
         if (!closed || keyguard?.isKeyguardLocked != false) return@Runnable
-        SlotLog.w("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] no lock screen after lockNow; waking, dim only from now on")
+        SlotLog.w("Slot", "Rotate: [${SystemClock.uptimeMillis()}] no lock screen after lockNow; waking, dim only from now on")
         prefs().edit().putBoolean(NO_LOCK, true).remove(ASKED_LOCK).apply()
         sleepRequested = false
         handler.removeCallbacks(retrySleep)
@@ -213,7 +219,7 @@ internal class LidCover(
                 ?.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK or
                     PowerManager.ACQUIRE_CAUSES_WAKEUP, "slot:rotate-no-lock")
                 ?.acquire(1_000L)
-        }.onFailure { SlotLog.w("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] could not wake", it) }
+        }.onFailure { SlotLog.w("Slot", "Rotate: [${SystemClock.uptimeMillis()}] could not wake", it) }
         fade(0f)
     }
 
@@ -227,21 +233,21 @@ internal class LidCover(
         // Anbernic lifts the lock screen only when the lid opens: then the
         // lid's release went to the lock screen, not to slot.
         if (keyguard?.isKeyguardLocked == false) {
-            SlotLog.i("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] lock screen lifted by the lid opening")
+            SlotLog.i("Slot", "Rotate: [${SystemClock.uptimeMillis()}] lock screen lifted by the lid opening")
             open()
             return@Runnable
         }
         if (relockAttempts >= MAX_RELOCKS) {
-            SlotLog.w("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] display keeps waking after lockNow; retries exhausted")
+            SlotLog.w("Slot", "Rotate: [${SystemClock.uptimeMillis()}] display keeps waking after lockNow; retries exhausted")
             fade(0f)
             return@Runnable
         }
         relockAttempts++
-        SlotLog.i("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] screen woke with lid closed; lock retry $relockAttempts")
+        SlotLog.i("Slot", "Rotate: [${SystemClock.uptimeMillis()}] screen woke with lid closed; lock retry $relockAttempts")
         activity.setShowWhenLocked(false)
         activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         runCatching { policy?.lockNow() }
-            .onFailure { SlotLog.w("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] repeated lockNow refused", it) }
+            .onFailure { SlotLog.w("Slot", "Rotate: [${SystemClock.uptimeMillis()}] repeated lockNow refused", it) }
         handler.removeCallbacks(checkLocked)
         handler.postDelayed(checkLocked, 500L)
     }
@@ -269,7 +275,7 @@ internal class LidCover(
      *  (bg ANR, 455, Siham 2026-11-15). */
     private fun asleepShut() {
         if (!closed || sleepRequested || noLock) return
-        SlotLog.i("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] screen off shut; the lock screen takes over")
+        SlotLog.i("Slot", "Rotate: [${SystemClock.uptimeMillis()}] screen off shut; the lock screen takes over")
         sleepRequested = true
         sleptShut = true
         relockAttempts = 0
@@ -294,7 +300,7 @@ internal class LidCover(
         if (!closed || !sleptShut) return@Runnable
         if (activity.getSystemService(PowerManager::class.java)?.isInteractive != true) return@Runnable
         if (keyguard?.isKeyguardLocked == false) {
-            SlotLog.i("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] woke with the lock screen lifted: lid opened")
+            SlotLog.i("Slot", "Rotate: [${SystemClock.uptimeMillis()}] woke with the lock screen lifted: lid opened")
             open()
         }
     }
@@ -325,11 +331,11 @@ internal class LidCover(
             relockAttempts = 0
             activity.setShowWhenLocked(false)
             activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            SlotLog.i("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] lockNow requested; lid remains closed")
+            SlotLog.i("Slot", "Rotate: [${SystemClock.uptimeMillis()}] lockNow requested; lid remains closed")
             runCatching { policy?.lockNow() }
                 .onFailure {
                     sleepRequested = false
-                    SlotLog.w("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] lockNow refused", it)
+                    SlotLog.w("Slot", "Rotate: [${SystemClock.uptimeMillis()}] lockNow refused", it)
                 }
             handler.postDelayed(checkLocked, 500L)
         } else {
@@ -349,7 +355,7 @@ internal class LidCover(
         // and keeps the focus (the lid's repeats come to slot.); it hands
         // over to the lock screen only right before lockNow.
         showOverLockScreen()
-        SlotLog.i("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] lid closed; cover and sleep timer active")
+        SlotLog.i("Slot", "Rotate: [${SystemClock.uptimeMillis()}] lid closed; cover and sleep timer active")
         activity.nativeLidCover(true)
         icons()?.fadeForLid(true, animations())
         activity.wakeCarouselFor(1_500L)
@@ -372,7 +378,7 @@ internal class LidCover(
         relockAttempts = 0
         handler.removeCallbacks(retrySleep)
         handler.removeCallbacks(openedCheck)
-        SlotLog.i("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] lid opened; restore previous session (woken=$woken)")
+        SlotLog.i("Slot", "Rotate: [${SystemClock.uptimeMillis()}] lid opened; restore previous session (woken=$woken)")
         handler.removeCallbacks(step)
         handler.removeCallbacks(dim)
         handler.removeCallbacks(sleep)
@@ -408,14 +414,14 @@ internal class LidCover(
         val guard = keyguard ?: return
         if (!guard.isKeyguardLocked || guard.isDeviceSecure) return
         runCatching { guard.requestDismissKeyguard(activity, null) }
-            .onFailure { SlotLog.w("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] lock screen not lifted", it) }
+            .onFailure { SlotLog.w("Slot", "Rotate: [${SystemClock.uptimeMillis()}] lock screen not lifted", it) }
     }
 
     /** Settings > Security, to set Swipe; the next sleep checks again. */
     fun openLockSettings() {
         prefs().edit().remove(NO_LOCK).apply()
         runCatching { activity.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
-            .onFailure { SlotLog.w("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] security settings refused", it) }
+            .onFailure { SlotLog.w("Slot", "Rotate: [${SystemClock.uptimeMillis()}] security settings refused", it) }
         handler.postDelayed({ activity.nativeRotateSleepState(sleepState()) }, 300L)
     }
 
@@ -455,7 +461,7 @@ internal class LidCover(
     private fun animations() = activity.nativeRotateDelays().getOrElse(3) { 1 } != 0
 
     fun onResume() {
-        SlotLog.i("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] resumed; lidClosed=$closed sleeping=$sleepRequested")
+        SlotLog.i("Slot", "Rotate: [${SystemClock.uptimeMillis()}] resumed; lidClosed=$closed sleeping=$sleepRequested")
         activity.nativeRotateSleepState(sleepState())
         if (closed) {
             // lockNow can invoke onResume between pause and display OFF.
@@ -467,7 +473,7 @@ internal class LidCover(
             // on the lock screen while shut is not an opening (445 resumed
             // the game then).
             if (sleepRequested && interactive() && keyguard?.isKeyguardLocked == false) {
-                SlotLog.i("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] resumed with the lock screen lifted: lid opened")
+                SlotLog.i("Slot", "Rotate: [${SystemClock.uptimeMillis()}] resumed with the lock screen lifted: lid opened")
                 open()
                 return
             }
@@ -477,7 +483,7 @@ internal class LidCover(
                 noLock -> fade(0f)
                 else -> awake()
             }
-            SlotLog.i("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] resumed with lid closed; sleeping=$sleepRequested noLock=$noLock")
+            SlotLog.i("Slot", "Rotate: [${SystemClock.uptimeMillis()}] resumed with lid closed; sleeping=$sleepRequested noLock=$noLock")
         } else {
             leaveLockScreen()
         }
@@ -499,7 +505,7 @@ internal class LidCover(
                 .putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION,
                     "Lets slot. turn the screen off once your closed RG Rotate has dimmed. " +
                         "You can turn it off again in Settings > Handheld."))
-        }.onFailure { SlotLog.w("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] device admin page refused", it) }
+        }.onFailure { SlotLog.w("Slot", "Rotate: [${SystemClock.uptimeMillis()}] device admin page refused", it) }
     }
 
     /** Settings > Handheld > Sleep When Closed, on to off: asked first, so a
@@ -562,7 +568,7 @@ internal class LidCover(
                 if (intent.action == Intent.ACTION_USER_PRESENT) {
                     // The lock screen went away: asleep shut, that is
                     // Anbernic lifting it as the lid opens.
-                    SlotLog.i("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] lock screen lifted; lidClosed=$closed sleeping=$sleepRequested")
+                    SlotLog.i("Slot", "Rotate: [${SystemClock.uptimeMillis()}] lock screen lifted; lidClosed=$closed sleeping=$sleepRequested")
                     if (closed && sleptShut) open()
                 } else if (intent.action == Intent.ACTION_SCREEN_OFF) {
                     // Should the display listener miss it.
@@ -577,7 +583,7 @@ internal class LidCover(
                     else if (sleepRequested) wakeShut()
                     else if (noLock) fade(0f)
                     else { showOverLockScreen(); awake() }
-                    SlotLog.i("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] screen on; lidClosed=$closed sleeping=$sleepRequested noLock=$noLock")
+                    SlotLog.i("Slot", "Rotate: [${SystemClock.uptimeMillis()}] screen on; lidClosed=$closed sleeping=$sleepRequested noLock=$noLock")
                 }
             }
         }
@@ -605,7 +611,7 @@ internal class LidCover(
                 val turnedOff = !on && displayOn
                 displayOn = on
                 if (turnedOn && closed && sleepRequested) {
-                    SlotLog.i("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] display on while asleep shut")
+                    SlotLog.i("Slot", "Rotate: [${SystemClock.uptimeMillis()}] display on while asleep shut")
                     wakeShut()
                 } else if (turnedOff) {
                     asleepShut()
@@ -614,7 +620,7 @@ internal class LidCover(
         }
         runCatching { displays.registerDisplayListener(listener, handler) }
             .onSuccess { displayListener = listener }
-            .onFailure { SlotLog.w("SlotKonkr", "Rotate: [${SystemClock.uptimeMillis()}] display listener refused", it) }
+            .onFailure { SlotLog.w("Slot", "Rotate: [${SystemClock.uptimeMillis()}] display listener refused", it) }
     }
 
     private fun stopListeningScreen() {

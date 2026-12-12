@@ -35,9 +35,7 @@ pub struct RomEntry {
     #[serde(default)]
     pub gb_cgb_flag: Option<i32>,
     // NES / SNES / Mega Drive header facts from the same scan: the
-    // internal title, region (J, U, E or empty) and battery-backed save.
-    #[serde(default)]
-    pub home_title: String,
+    // region (J, U, E or empty) and battery-backed save.
     #[serde(default)]
     pub home_region: String,
     #[serde(default)]
@@ -118,12 +116,16 @@ pub struct LibraryState {
     pub entries: Option<std::sync::Arc<Vec<RomEntry>>>,
     /// Each cart's portable name (see `game_key`), by its Android address.
     pub keys: BTreeMap<String, String>,
+    /// The Android games (MainAndroidGames), told apart from the ROM
+    /// folder's scan and joined to it on the shelves.
+    pub android: Vec<RomEntry>,
 }
 
 pub static LIBRARY: Mutex<LibraryState> = Mutex::new(LibraryState {
     version: 0,
     entries: None,
     keys: BTreeMap::new(),
+    android: Vec::new(),
 });
 
 /// A game's name that stays the same on another handheld: its system and
@@ -223,7 +225,7 @@ fn auto_shell(entry: &RomEntry, platform: Platform) -> Option<ShellChoice> {
         // The region's mould, a publisher's, and the game's colour.
         Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms | Platform::Gg
         | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-        | Platform::NeoGeo | Platform::Pce => slot_ui::home_shell(
+        | Platform::NeoGeo | Platform::Pce | Platform::Android => slot_ui::home_shell(
             platform, entry.title.trim(), &entry.home_region, &entry.home_maker)
             .map(|shell| colour_swan(shell, entry)),
         Platform::Gb | Platform::Gbc => {
@@ -277,7 +279,7 @@ pub fn remote_shell(platform: Platform, title: &str, gb: Option<RemoteGbHeader>)
     let entry = RomEntry {
         title: title.to_owned(), platform: String::new(), uri: String::new(), code: String::new(),
         color_only: gb.cgb_flag == Some(0xc0), shell_override: None, gb_title: gb.title,
-        gb_code: gb.code, gb_japan: gb.japan, gb_cgb_flag: gb.cgb_flag, home_title: String::new(),
+        gb_code: gb.code, gb_japan: gb.japan, gb_cgb_flag: gb.cgb_flag,
         home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
     };
     auto_shell(&entry, platform)
@@ -368,13 +370,24 @@ pub fn load_shell_profiles(root: &std::path::Path, entries: &[RomEntry]) -> Vec<
     result
 }
 
+/// An Android game's address: `android-app:` and its package.
+pub const ANDROID_APP: &str = "android-app:";
+
+/// The package of an Android game's address, None for a ROM.
+pub fn android_package(uri: &str) -> Option<&str> {
+    uri.strip_prefix(ANDROID_APP).filter(|p| !p.is_empty() && !p.contains('/'))
+}
+
 pub fn carts_by_platform(entries: &[RomEntry]) -> [Vec<Cart>; Platform::ALL.len()] {
     let mut groups: [Vec<Cart>; Platform::ALL.len()] = std::array::from_fn(|_| Vec::new());
     for entry in entries.iter().take(MAX_ROMS) {
-        if entry.title.trim().is_empty() || !entry.uri.starts_with("content://") {
+        let Some(platform) = Platform::parse(&entry.platform) else { continue };
+        // A ROM is a document; an Android game is its app, and only that.
+        let addressed = if platform.external() { android_package(&entry.uri).is_some() }
+            else { entry.uri.starts_with("content://") };
+        if entry.title.trim().is_empty() || !addressed {
             continue;
         }
-        let Some(platform) = Platform::parse(&entry.platform) else { continue };
         let group = platform as usize;
         let shell = chosen_shell(platform, auto_shell(entry, platform),
             entry.shell_override.as_deref().and_then(ShellChoice::parse));
@@ -401,6 +414,49 @@ pub fn carts_by_platform(entries: &[RomEntry]) -> [Vec<Cart>; Platform::ALL.len(
     groups
 }
 
+/// The ROM folder's games with the Android games: any Android entry the
+/// first list holds is replaced by `android`.
+pub fn with_android(mut entries: Vec<RomEntry>, android: &[RomEntry]) -> Vec<RomEntry> {
+    entries.retain(|entry| Platform::parse(&entry.platform) != Some(Platform::Android));
+    entries.extend(android.iter().cloned());
+    entries
+}
+
+/// The Android games, from MainAndroidGames: only Android entries with a
+/// package. The shelves take them at the next safe frame, with the ROM
+/// folder's games (none shown until a ROM folder is: its onboarding first).
+pub fn set_android_games(mut android: Vec<RomEntry>) -> usize {
+    android.retain(|entry| Platform::parse(&entry.platform) == Some(Platform::Android)
+        && android_package(&entry.uri).is_some() && !entry.title.trim().is_empty());
+    android.truncate(MAX_ROMS / 10);
+    keep_saved_shells(&mut android);
+    let mut state = LIBRARY.lock().unwrap_or_else(|err| err.into_inner());
+    if state.android.len() == android.len() && state.android.iter().zip(&android).all(|(a, b)|
+        a.uri == b.uri && a.title == b.title && a.shell_override == b.shell_override) {
+        return android.len();
+    }
+    state.android = android;
+    if let Some(entries) = state.entries.clone() {
+        let merged = with_android((*entries).clone(), &state.android);
+        state.keys = game_keys(&merged);
+        state.entries = Some(std::sync::Arc::new(merged));
+        state.version = state.version.wrapping_add(1);
+    }
+    state.android.len()
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetAndroidGames(
+    mut env: jni::JNIEnv<'_>,
+    _this: jni::objects::JObject<'_>,
+    json: jni::objects::JString<'_>,
+) -> jni::sys::jint {
+    let Ok(input) = env.get_string(&json) else { return -1 };
+    let Ok(entries) = serde_json::from_str::<Vec<RomEntry>>(&input.to_string_lossy()) else { return -1 };
+    set_android_games(entries) as i32
+}
+
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetLibrary(
@@ -410,8 +466,11 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetLibrary(
 ) -> jni::sys::jint {
     let started = std::time::Instant::now();
     let Ok(input) = env.get_string(&json) else { return -1 };
-    let Ok(mut entries) = serde_json::from_str::<Vec<RomEntry>>(&input.to_string_lossy()) else { return -1 };
+    let Ok(entries) = serde_json::from_str::<Vec<RomEntry>>(&input.to_string_lossy()) else { return -1 };
     if entries.len() > MAX_ROMS { return -1; }
+    let android = LIBRARY.lock().unwrap_or_else(|err| err.into_inner()).android.clone();
+    let mut entries = with_android(entries, &android);
+    entries.truncate(MAX_ROMS);
     keep_saved_shells(&mut entries);
     pair_neo_geo_twins(&mut entries);
     let count = entries.len() as i32;
@@ -453,9 +512,29 @@ mod tests {
             platform: platform.into(), title: filename.into(), uri: uri.into(),
             code: String::new(), color_only: false, shell_override: None,
             gb_title: String::new(), gb_code: String::new(), gb_japan: false, gb_cgb_flag: None,
-            home_title: String::new(), home_region: String::new(), home_battery: false,
+            home_region: String::new(), home_battery: false,
             home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: filename.into(),
         }
+    }
+
+    #[test]
+    fn an_android_game_is_its_app_and_joins_the_rom_folders_games() {
+        assert_eq!(android_package("android-app:com.example.game"), Some("com.example.game"));
+        assert_eq!(android_package("android-app:"), None);
+        assert_eq!(android_package("content://t/document/x.gba"), None);
+        let roms = vec![named("GBA", "a.gba", "content://t/document/a.gba"),
+            named("ANDROID", "old.app", "android-app:old.app")];
+        let android = vec![named("ANDROID", "com.example.game", "android-app:com.example.game")];
+        let merged = with_android(roms, &android);
+        let uris: Vec<&str> = merged.iter().map(|e| e.uri.as_str()).collect();
+        assert_eq!(uris, ["content://t/document/a.gba", "android-app:com.example.game"]);
+        // Its portable name is its package, the same on every handheld.
+        assert_eq!(game_keys(&merged)["android-app:com.example.game"], "android/com.example.game");
+        // Only an Android shelf takes an app; no ROM shelf does.
+        let carts = carts_by_platform(&[named("ANDROID", "a", "android-app:a"),
+            named("ANDROID", "b", "content://t/document/b.gba"), named("GBA", "c", "android-app:c")]);
+        assert_eq!(carts[Platform::Android as usize].len(), 1);
+        assert!(carts[Platform::Gba as usize].is_empty());
     }
 
     #[test]
@@ -577,7 +656,7 @@ mod tests {
             code: String::new(), color_only: false, shell_override: Some("old".into()),
             gb_title: String::new(), gb_code: String::new(),
             gb_japan: false, gb_cgb_flag: None,
-            home_title: String::new(), home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
+            home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
         };
         let mut entries = vec![entry("content://roms/studio-test"), entry("content://roms/other")];
         keep_saved_shells(&mut entries);
@@ -592,7 +671,7 @@ mod tests {
             code: String::new(), color_only: false, shell_override: None,
             gb_title: String::new(), gb_code: String::new(),
             gb_japan: false, gb_cgb_flag: None,
-            home_title: String::new(), home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
+            home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
         };
         let grouped = carts_by_platform(&[
             example("GBA", "Zelda", "content://roms/z"),
@@ -614,7 +693,7 @@ mod tests {
             color_only: false, shell_override: None,
             gb_title: String::new(), gb_code: String::new(),
             gb_japan: false, gb_cgb_flag: None,
-            home_title: String::new(), home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
+            home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
         };
         let grouped = carts_by_platform(&[
             entry("GBA", "gba"), entry("GB", "gb"), entry("GBC", "gbc"),
@@ -650,7 +729,7 @@ mod tests {
                 color_only: flag == 0xc0, shell_override: None,
                 gb_title: title.into(), gb_code: code.into(),
                 gb_japan: false, gb_cgb_flag: Some(flag),
-                home_title: String::new(), home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
+                home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
             }
         };
         let mut manual = entry("GB", "Manual", "POKEMON RED", "", 0);

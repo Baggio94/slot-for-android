@@ -233,7 +233,7 @@ pub fn seal_slot_front(src:&[u8],w:u32,h:u32,family:usize)->Vec<u8> {
         let mut y=1;
         while y+1<h {
             let from=y;
-            if src[at(x,y-1)+3]<250 || src[at(x,y)+3]>=255 {y+=1;continue;}
+            if src[at(x,y-1)+3]<250 || src[at(x,y)+3]==255 {y+=1;continue;}
             while y<h && src[at(x,y)+3]<250 {y+=1;}
             if y==from { // near-opaque scan texel, not a cutout
                 if src[at(x,y+1)+3]>=250 {dst[at(x,y)+3]=255;}

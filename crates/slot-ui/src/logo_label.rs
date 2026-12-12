@@ -63,12 +63,6 @@ pub fn stops(hue: f32, logo_luma: f32) -> ([u8; 3], [u8; 3]) {
     }
 }
 
-/// The pale corner for a deep corner chosen by hand.
-pub fn pale_for(deep: [u8; 3]) -> [u8; 3] {
-    let (h, s, l) = rgb_to_hsl(deep);
-    hsl_to_rgb(h, (s - 0.05).clamp(0.0, 1.0), (l + 0.22).clamp(0.0, 1.0))
-}
-
 /// Mean luminance of a logo's opaque pixels; 255 for none.
 pub fn logo_luma(rgba: &[u8]) -> f32 {
     let (mut sum, mut n) = (0.0f32, 0usize);

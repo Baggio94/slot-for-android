@@ -74,7 +74,7 @@ impl CartRender {
         let writer = disk_cache.as_ref().and_then(|cache| {
             let (tx,rx)=mpsc::sync_channel::<(String,CartFace)>(8);
             let cache=Arc::clone(cache);
-            thread::Builder::new().name("slot-kpa-cart-disk".into())
+            thread::Builder::new().name("slot-cart-disk".into())
                 .spawn(move || {
                     cache.trim();
                     let mut written=0usize;
@@ -98,7 +98,7 @@ impl CartRender {
             let disk = disk_cache.clone();
             let writer = writer.clone();
             thread::Builder::new()
-                .name(format!("slot-kpa-cart-{index}"))
+                .name(format!("slot-cart-{index}"))
                 .spawn(move || {
                     let mut filled = 0usize;
                     loop {

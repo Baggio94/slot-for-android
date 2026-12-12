@@ -91,9 +91,12 @@ impl Engine {
                 let shelf = self.shelves.get(self.active);
                 let has_cart = shelf.is_some_and(|s| !s.carts.is_empty());
                 // Splore is no file: there is nothing to delete.
-                if shelf.and_then(|s| s.carts.get(s.index))
-                    .is_some_and(|c| core_selection::is_splore(&c.rom.to_string_lossy())) {
+                let uri = shelf.and_then(|s| s.carts.get(s.index)).map(|c| c.rom.to_string_lossy().into_owned());
+                if uri.as_deref().is_some_and(core_selection::is_splore) {
                     set_message(crate::pico8::SPLORE_KEPT.to_string());
+                } else if uri.as_deref().and_then(crate::library::android_package).is_some() {
+                    // An Android game is an app: Android uninstalls it.
+                    set_message("Android games are uninstalled from Android's settings.".into());
                 } else if has_cart && t.ejecting.is_none() { t.hold = Some(Instant::now()); }
             }
             return;
@@ -137,8 +140,6 @@ impl Engine {
         self.platform_shown_at=Some(Instant::now());
         self.last_cart_navigation=Instant::now();
     }
-
-    pub(super) fn video_landing(&self,at:usize)->usize {at}
 
     /// Every frame on the carousel: the hold ends when it should, the
     /// delete starts once held long enough, the cart leaves.

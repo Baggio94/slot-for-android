@@ -8,7 +8,6 @@ import android.os.Build
 import android.os.SystemClock
 import android.os.storage.StorageManager
 import android.provider.DocumentsContract
-import android.util.Log
 import android.widget.Toast
 import org.json.JSONObject
 import java.io.File
@@ -64,23 +63,23 @@ internal class SlotFolder(private val activity: MainActivity) {
             DocumentsContract.getTreeDocumentId(tree).substringBefore(':', "")
         } catch (_: Exception) { null }
 
-        private const val TAG = "SlotFolder"
+        internal const val TAG = "SlotFolder"
         private const val PREFS = "slot-folder"
         private const val TREE = "tree"
         private const val ROOT = "root"
         private const val ENV = "env"
         const val REQUEST = 4720
-        private const val JSON = "slot.json"
+        internal const val JSON = "slot.json"
         /** The folder's deletions (FolderSync.Tomb), for every handheld. */
         private const val TOMBS = "deleted.json"
         /** The systems' folders made in CustomCheats/ for the player's files. */
-        private val CHEAT_SYSTEMS = Systems.PLATFORMS
-        private const val CHEAT_README = "CustomCheats/README.txt"
-        private val CHEAT_HELP = ("Your own cheats, in RetroArch's .cht format: put each file in its " +
+        internal val CHEAT_SYSTEMS = Systems.PLATFORMS
+        internal const val CHEAT_README = "CustomCheats/README.txt"
+        internal val CHEAT_HELP = ("Your own cheats, in RetroArch's .cht format: put each file in its " +
             "system's folder, named exactly like the game's ROM with .cht at the end, for example " +
             "GBA/Golden Sun (USA).cht. slot. shows them first in the game's Cheats, as My Cheats.\n")
-        private const val OVERLAY_README = "Overlays/README.txt"
-        private val OVERLAY_HELP = ("Your own overlays, as RetroArch's: put them in their system's folder, " +
+        internal const val OVERLAY_README = "Overlays/README.txt"
+        internal val OVERLAY_HELP = ("Your own overlays, as RetroArch's: put them in their system's folder, " +
             "a .png alone or with its .cfg (overlay0_overlay = \"name.png\", and the game's place with " +
             "custom_viewport_x/y/width/height if you have it), the .png beside its .cfg.\n\n" +
             "The .png must have your screen's shape (any size): 3:2 on a KONKR, 16:9 on a 1920x1080 " +
@@ -93,9 +92,16 @@ internal class SlotFolder(private val activity: MainActivity) {
             "the menus show them (OFF always first): move a line to move it, move it under HIDDEN: " +
             "to hide that overlay, back up to show it again. New overlays are added at the end of " +
             "the shown ones.\n")
-        private const val SHADER_README = "Shaders/README.txt"
-        private const val OLD_MENU_PATH = "Settings > Screen > the system"
-        private val SHADER_HELP = ("Your own shaders, in RetroArch's GLSL format: a .glsl file, or a " +
+        internal const val SHADER_README = "Shaders/README.txt"
+        internal const val THEME_README = "Themes/README.txt"
+        internal val THEME_HELP = ("Your own themes: put a theme file here, named like my-theme.toml " +
+            "(letters, digits, - and _), and choose it in Settings > Interface > Theme.\n\n" +
+            "A theme gives its colours to the pages, the shelf and every shelf's Default wallpaper, " +
+            "and must cover every system: slot. says what a file lacks and leaves it out until it is " +
+            "complete. How to write one, with an example to copy:\n" +
+            "https://github.com/Baggio94/slot-for-android/blob/main/docs/THEMES.md\n")
+        internal const val OLD_MENU_PATH = "Settings > Screen > the system"
+        internal val SHADER_HELP = ("Your own shaders, in RetroArch's GLSL format: a .glsl file, or a " +
             ".glslp preset with its passes and textures (in folders beside it, never above). " +
             "Shaders made for RetroArch's \"glsl\" driver work as they are; .slang, .slangp and .cg " +
             "don't.\n\n" +
@@ -171,10 +177,26 @@ internal class SlotFolder(private val activity: MainActivity) {
      *  cheats and game settings aren't settled yet: a launch waits for those
      *  only (beta39), never for labels and pictures behind them. */
     private val launchPending = java.util.concurrent.atomic.AtomicInteger(0)
-    @Volatile private var pullRunning = false
     @Volatile private var syncRunning = false
     @Volatile private var syncHasChanges = false
     private val saveCopyQueued = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** The one copy of the rest on its way (copying, yielding or waiting
+     *  for a game to end): a later ask joins it rather than starting another
+     *  (3.5.0-beta9: each return to slot. started one, they piled up behind
+     *  each other, and a launch waited 9.9 s behind them). */
+    private class RestCopy(var pull: Boolean, var announce: Boolean, var again: Boolean = false)
+    private val restLock = Any()
+    private var restCopy: RestCopy? = null
+    /** When the rest was last copied: the next waits REST_GAP_MS after it. */
+    @Volatile private var restDoneAt = 0L
+    /** When a copy last brought the launch files in from the folder. */
+    @Volatile private var pulledAt = 0L
+
+    /** A copy both ways brought the folder in less than [millis] ago: slot.
+     *  back to the front needs no other yet (3.5.0-beta11). */
+    fun pulledWithin(millis: Long): Boolean =
+        pulledAt != 0L && SystemClock.elapsedRealtime() - pulledAt < millis
     private val confirmAfterSync = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var retryTree: String? = null
     @Volatile private var retryAt = 0L
@@ -216,8 +238,6 @@ internal class SlotFolder(private val activity: MainActivity) {
             SlotLog.w(TAG, "Slot folder worker unavailable", error)
         }
     }
-
-    fun pulling(): Boolean = queued.get() == 2 || pullRunning
 
     /** The folder's labels are on their way in (3.0.1-beta11): a new handheld
      *  doesn't look for them on the Internet while they're coming. Settled
@@ -277,13 +297,6 @@ internal class SlotFolder(private val activity: MainActivity) {
         else activity.window.decorView.postDelayed({ whenFree(block) }, 2_000L)
     }
 
-    /** Waits, at most [millis], for the copy under way, so a game starts from
-     *  what the folder just brought (beta37). True when none is left. */
-    fun awaitIdle(millis: Long): Boolean = try {
-        worker.submit { }.get(millis, java.util.concurrent.TimeUnit.MILLISECONDS)
-        true
-    } catch (_: Exception) { false }
-
     /** Whether the folder's storage is in (Android's volumes only: cheap). */
     private fun mounted(): Boolean = volumeMounted(activity, volume())
 
@@ -341,14 +354,24 @@ internal class SlotFolder(private val activity: MainActivity) {
                 it.state == android.os.Environment.MEDIA_MOUNTED_READ_ONLY) }?.uuid
     } catch (_: Exception) { null }
 
+    /** The volume's ("primary" or an SD card's id) slot. folder at its top,
+     *  by its own name: slot. or slot, whatever the case (3.5.0-rc4). */
+    private fun slotFolderName(volume: String): String? = try {
+        val top = if (volume == "primary") android.os.Environment.getExternalStorageDirectory()
+            else activity.getSystemService(StorageManager::class.java).storageVolumes
+                .firstOrNull { it.uuid == volume }?.directory
+        top?.let { topFolder(it, "slot.", "slot") }
+    } catch (_: Exception) { null }
+
     private fun pick(volume: String) {
         wantedVolume = volume
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                 Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri(EXTERNAL, "$volume:"))
-            }
+            // Right on the slot. folder when the volume has one already
+            // (3.5.0-beta22), else at its top, where it is made.
+            val existing = slotFolderName(volume).orEmpty()
+            putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri(EXTERNAL, "$volume:$existing"))
         }
         try {
             SlotToast.makeText(activity, "Pick or create a folder named slot.",
@@ -696,16 +719,14 @@ internal class SlotFolder(private val activity: MainActivity) {
                 val announce = confirmAfterSync.getAndSet(false)
                 syncDone = 0; syncTotal = 0; syncHasChanges = false
                 syncRunning = true
-                if (asPull) pullRunning = true
                 val settled = java.util.concurrent.atomic.AtomicBoolean(!asPull)
                 val settle = { if (settled.compareAndSet(false, true)) launchPending.decrementAndGet() }
                 // Persist launch data and conflict choices before release.
                 val ok = try { runSync(asPull, scope = FolderSync.Scope.LAUNCH) }
-                finally { syncRunning = false; pullRunning = false; settle() }
+                finally { syncRunning = false; settle() }
+                if (ok && asPull) pulledAt = SystemClock.elapsedRealtime()
                 // Labels come in with the rest: then the Internet's turn.
-                if (ok) queueSecondary(FolderSync.Scope.REST, asPull, announce) {
-                    if (asPull) { artworkArrived(); activity.nativeLooksArrived() }
-                }
+                if (ok) queueRest(asPull, announce)
                 else {
                     if (announce) confirmAfterSync.set(true)
                     if (asPull) artworkArrived()
@@ -714,6 +735,47 @@ internal class SlotFolder(private val activity: MainActivity) {
         } catch (error: Exception) {
             if (queued.getAndSet(0) == 2) launchPending.decrementAndGet()
             SlotLog.w(TAG, "Slot folder copy not queued", error)
+        }
+    }
+
+    private fun queueRest(pull: Boolean, announce: Boolean) {
+        synchronized(restLock) {
+            restCopy?.let { copy ->
+                copy.pull = copy.pull || pull
+                copy.announce = copy.announce || announce
+                copy.again = true
+                return
+            }
+            restCopy = RestCopy(pull, announce)
+        }
+        runRest()
+    }
+
+    private fun runRest() {
+        // Not back to back: a copy of the rest lists the whole folder (2 s
+        // and more) for what has seldom changed (3.5.0-beta11).
+        // One the player asked to see confirmed goes at once.
+        val asked = synchronized(restLock) { restCopy?.announce == true }
+        val wait = restDoneAt + REST_GAP_MS - SystemClock.elapsedRealtime()
+        if (!asked && restDoneAt != 0L && wait > 0) {
+            ui { activity.window.decorView.postDelayed({ runRest() }, wait) }
+            return
+        }
+        val (pull, announce) = synchronized(restLock) {
+            val copy = restCopy ?: return
+            copy.again = false
+            copy.pull to copy.announce
+        }
+        queueSecondary(FolderSync.Scope.REST, pull, announce) { ok ->
+            // Asked again while it copied: once more, for what came since.
+            restDoneAt = SystemClock.elapsedRealtime()
+            val pulled = synchronized(restLock) {
+                val copy = restCopy
+                if (ok && copy?.again == true) null
+                else { restCopy = null; copy?.pull ?: pull }
+            }
+            if (pulled == null) runRest()
+            else if (pulled) { artworkArrived(); activity.nativeLooksArrived() }
         }
     }
 
@@ -729,31 +791,44 @@ internal class SlotFolder(private val activity: MainActivity) {
                                asked: Boolean = false, finished: (Boolean) -> Unit) {
         val expectedTree = tree()
         if (expectedTree == null) { finished(false); return }
-        fun enqueue() {
+        val askedAt = SystemClock.elapsedRealtime()
+        lateinit var enqueue: () -> Unit
+        // Given way: on again once the game, if one plays, is over.
+        fun resumeCopy() {
             if (activity.isDestroyed || tree() != expectedTree) { finished(false); return }
+            if (activity.nativeIsPlaying()) activity.window.decorView.postDelayed({ resumeCopy() }, 500L)
+            else enqueue()
+        }
+        enqueue = enqueue@{
+            if (activity.isDestroyed || tree() != expectedTree) { finished(false); return@enqueue }
+            // What comes in may change the shelf: it waits for the shelf to
+            // take it (at the start, the launch's files came first without
+            // it, 3.4.0-beta5), 20 s at most, then only sends as before.
+            if (pull && !activity.nativeCanRefreshLibrary() && !activity.nativeIsPlaying()
+                && SystemClock.elapsedRealtime() - askedAt < 20_000L) {
+                activity.window.decorView.postDelayed({ enqueue() }, 300L)
+                return@enqueue
+            }
             try {
                 worker.execute {
                     if (activity.isDestroyed || tree() != expectedTree) { finished(false); return@execute }
                     var yielded = false
+                    val shouldYield = { queued.get() != 0 || launchPending.get() > 0 ||
+                        saveCopyQueued.get() || activity.nativeIsPlaying() }
+                    // Before its listing (2 s and more) too: what it gives
+                    // way to doesn't wait behind one (3.5.0-beta9).
+                    if (shouldYield()) {
+                        ui { activity.window.decorView.postDelayed({ resumeCopy() }, 300L) }
+                        return@execute
+                    }
                     syncDone = 0; syncTotal = 0; syncHasChanges = false; syncAsked = asked; syncRunning = true
                     val ok = try {
                         runSync(pull && activity.nativeCanRefreshLibrary(), announce = announce, scope = scope,
-                            shouldYield = { queued.get() != 0 || launchPending.get() > 0 ||
-                                saveCopyQueued.get() || activity.nativeIsPlaying() },
-                            onYield = { yielded = true })
+                            shouldYield = shouldYield, onYield = { yielded = true })
                     } catch (error: Exception) {
                         SlotLog.w(TAG, "Secondary folder copy failed", error); false
                     } finally { syncRunning = false; syncAsked = false }
-                    if (yielded && ok) {
-                        ui {
-                            fun resumeCopy() {
-                                if (activity.isDestroyed || tree() != expectedTree) { finished(false); return }
-                                if (activity.nativeIsPlaying()) activity.window.decorView.postDelayed({ resumeCopy() }, 500L)
-                                else enqueue()
-                            }
-                            resumeCopy()
-                        }
-                    } else finished(ok)
+                    if (yielded && ok) ui { resumeCopy() } else finished(ok)
                 }
             } catch (error: Exception) { finished(false) }
         }
@@ -774,9 +849,17 @@ internal class SlotFolder(private val activity: MainActivity) {
             worker.execute {
                 saveCopyQueued.set(false)
                 syncDone = 0; syncTotal = 0; syncHasChanges = false; syncRunning = true
+                // Below the game's threads while a game plays: copying a big
+                // state no longer makes the next game stutter (3.4.0-beta7).
+                val tid = android.os.Process.myTid()
+                val before = android.os.Process.getThreadPriority(tid)
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
                 try { runSync(false, scope = FolderSync.Scope.SAVES) }
                 catch (error: Exception) { SlotLog.w(TAG, "Save folder copy failed", error) }
-                finally { syncRunning = false }
+                finally {
+                    syncRunning = false
+                    android.os.Process.setThreadPriority(before)
+                }
             }
         } catch (error: Exception) { saveCopyQueued.set(false) }
     }
@@ -912,7 +995,7 @@ internal class SlotFolder(private val activity: MainActivity) {
         }
     }
 
-    private fun readTombs(side: SafSide, rootEntries: List<Child>? = null): MutableMap<String, FolderSync.Tomb> =
+    private fun readTombs(side: SafSide, rootEntries: List<FolderChild>? = null): MutableMap<String, FolderSync.Tomb> =
         FolderSync.tombsFromJson(side.readRootText(TOMBS, rootEntries))
 
     private fun writeTombs(side: SafSide, tombs: Map<String, FolderSync.Tomb>): String? = try {
@@ -1078,350 +1161,7 @@ internal class SlotFolder(private val activity: MainActivity) {
         ui { TaskPill.problem(problem) }
     }
     private fun toast(text: String) = SlotToast.makeText(activity, text, Toast.LENGTH_LONG).show()
-
-    // -----------------------------------------------------------------
-    // The folder through Android's document provider
-
-    class Child(val id: String, val name: String, val dir: Boolean, val size: Long, val modified: Long)
-
-    class SafSide(private val context: Context, private val tree: Uri, private val root: String,
-                  private val initialCopy: Boolean = false) : FolderSync.Side {
-        private val resolver = context.contentResolver
-        private val dirs = HashMap<String, String>()
-        private val failedDirs = HashMap<Pair<String, String>, Exception>()
-        private var descriptorChecks = 0
-        private var tempQueries = 0
-        private var listings = 0
-
-        fun copyDiagnostics(): String =
-            "descriptor_size_checks=$descriptorChecks temp_metadata_queries=$tempQueries directory_queries=$listings"
-
-        fun children(doc: String): List<Child> {
-            listings++
-            val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, doc)
-            val out = ArrayList<Child>()
-            resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE,
-                DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED),
-                null, null, null)?.use { c ->
-                while (c.moveToNext()) {
-                    out.add(Child(c.getString(0), c.getString(1) ?: continue,
-                        c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR,
-                        if (c.isNull(3)) 0 else c.getLong(3), if (c.isNull(4)) 0 else c.getLong(4)))
-                }
-            } ?: throw IOException("folder unreadable")
-            return out
-        }
-
-        fun reachable(): Boolean = try { children(root); true } catch (_: Exception) { false }
-
-        fun ensureNoMedia() {
-            try {
-                if (children(root).any { it.name == ".nomedia" }) return
-                val parent = DocumentsContract.buildDocumentUriUsingTree(tree, root)
-                val made = DocumentsContract.createDocument(resolver, parent,
-                    "application/octet-stream", ".nomedia") ?: return
-                // Some document providers append an extension. Do not leave
-                // an unexpected marker if the provider cannot name it exactly.
-                if (name(DocumentsContract.getDocumentId(made)) != ".nomedia")
-                    DocumentsContract.deleteDocument(resolver, made)
-            } catch (error: Exception) {
-                SlotLog.i(TAG, "Optional .nomedia marker unavailable: ${error.message}")
-            }
-        }
-
-        fun name(doc: String): String =
-            resolver.query(DocumentsContract.buildDocumentUriUsingTree(tree, doc),
-                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
-            }.orEmpty()
-
-        fun readDoc(id: String): ByteArray =
-            resolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, id))?.use { it.readBytes() }
-                ?: throw IOException("unreadable")
-
-        fun readJson(rootEntries: List<Child>? = null): JSONObject? =
-            (rootEntries ?: children(root)).firstOrNull { it.name == JSON }?.let {
-                try { JSONObject(String(readDoc(it.id), Charsets.UTF_8)) } catch (_: Exception) { null }
-            }
-        fun readJsonEnv(rootEntries: List<Child>? = null): String? =
-            readJson(rootEntries)?.optString("env")?.takeIf { it.isNotBlank() }
-
-        fun createDir(parent: String, name: String): String {
-            val uri = DocumentsContract.createDocument(resolver,
-                DocumentsContract.buildDocumentUriUsingTree(tree, parent), DocumentsContract.Document.MIME_TYPE_DIR, name)
-                ?: throw IOException("couldn't create $name")
-            return DocumentsContract.getDocumentId(uri)
-        }
-
-        override fun list(): Map<String, FolderSync.Meta> = list(FolderSync.Scope.ALL)
-        override fun list(scope: FolderSync.Scope): Map<String, FolderSync.Meta> {
-            val out = HashMap<String, FolderSync.Meta>()
-            fun walk(doc: String, prefix: String) {
-                for (child in children(doc)) {
-                    val path = prefix + child.name
-                    if (child.dir && path in FolderSync.UNWALKED_DIRS) { staleIds.add(child.id); continue }
-                    if (child.dir) { dirs[path] = child.id; if (scope == FolderSync.Scope.ALL || scope.descends(path)) walk(child.id, "$path/") }
-                    else if (FolderSync.stale(path)) staleIds.add(child.id)
-                    else if (!child.name.endsWith(".slot-tmp")) {
-                        // Every file's id, slot.json's too: written again,
-                        // it replaces the old one rather than making
-                        // "slot (1).json" beside it (2.5.0-beta35).
-                        files[path] = child.id
-                        if (path != JSON && scope.includes(path)) out[path] = FolderSync.Meta(child.size, child.modified)
-                    }
-                }
-            }
-            dirs.clear(); files.clear(); staleIds.clear(); failedDirs.clear()
-            walk(root, "")
-            listed = true
-            return out
-        }
-        private val files = HashMap<String, String>()
-        override fun alias(path: String, listed: String) { files[listed]?.let { files[path] = it } }
-        /** What the last listing found that the folder should no longer hold. */
-        private val staleIds = ArrayList<String>()
-
-        override fun dropStale(): Int {
-            var dropped = 0
-            for (id in staleIds) {
-                try {
-                    if (DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(tree, id))) dropped++
-                } catch (error: Exception) {
-                    SlotLog.w(TAG, "An old file stays in the slot folder", error)
-                }
-            }
-            staleIds.clear()
-            return dropped
-        }
-        private var listed = false
-        /** Pictures, written straight when new (see write). */
-        private val DIRECT = listOf("Labels/", "ArtNames/", "Studio/", "Wallpapers/", "home-real-labels/", "ArtworkHistory/")
-
-        private fun dirOf(path: String): String = folderFor(path, root, dirs) { above, name ->
-            val key = above to name
-            failedDirs[key]?.let { throw it }
-            try {
-                // The folder of that name in another letter case is the same
-                // one where letter case isn't told apart (internal storage,
-                // SD cards): asked to make it, Android made "POKEMINI (1)",
-                // "(2)"... each copy, until it refused (3.0.0).
-                val here = children(above).filter { it.dir }
-                (here.firstOrNull { it.name == name } ?: here.firstOrNull { it.name.equals(name, ignoreCase = true) })
-                    ?.id ?: createDir(above, name)
-            } catch (error: Exception) {
-                failedDirs[key] = error
-                throw error
-            }
-        }
-
-        /** One disposable byte, through the exact provider used by sync. */
-        fun probeWrite() {
-            val parent = DocumentsContract.buildDocumentUriUsingTree(tree, root)
-            val name = ".write-${UUID.randomUUID()}.slot-tmp"
-            val probe = DocumentsContract.createDocument(resolver, parent,
-                "application/octet-stream", name) ?: throw IOException("Cannot create write probe")
-            try {
-                resolver.openOutputStream(probe, "wt")?.use { it.write(0) }
-                    ?: throw IOException("Cannot write probe")
-            } catch (error: Exception) {
-                try { DocumentsContract.deleteDocument(resolver, probe) } catch (_: Exception) {}
-                throw error
-            }
-            check(DocumentsContract.deleteDocument(resolver, probe)) { "Cannot remove write probe" }
-        }
-
-        /** A file at the folder's top, as text; null if absent. */
-        fun readRootText(name: String, rootEntries: List<Child>? = null): String? = try {
-            (rootEntries ?: children(root)).firstOrNull { !it.dir && it.name == name }?.let {
-                files[name] = it.id
-                String(readDoc(it.id), Charsets.UTF_8)
-            }
-        } catch (_: Exception) { null }
-
-        /** CustomCheats/ and a folder per system, ready for the player's
-         *  .cht files, with a word on how to name them. */
-        fun makeCheatFolders(): String? {
-            try {
-                for (system in CHEAT_SYSTEMS) dirOf("CustomCheats/$system/x")
-                val readme = dirOf(CHEAT_README)
-                if (children(readme).none { it.name == "README.txt" }) {
-                    write(CHEAT_README, CHEAT_HELP.toByteArray(Charsets.UTF_8))
-                }
-            } catch (error: Exception) {
-                SlotLog.w(TAG, "CustomCheats folders not made", error)
-                return "CustomCheats: ${SlotStorageProblem.describe(error)}"
-            }
-            // The player's own overlays (3.2.3): a folder per system too.
-            try {
-                for (system in CHEAT_SYSTEMS) dirOf("Overlays/$system/x")
-                val readme = dirOf(OVERLAY_README)
-                val old = children(readme).firstOrNull { !it.dir && it.name == "README.txt" }
-                // 3.2.3-perso10: the first betas' help named the wrong menu.
-                if (old == null || String(readDoc(old.id), Charsets.UTF_8).contains(OLD_MENU_PATH)) {
-                    write(OVERLAY_README, OVERLAY_HELP.toByteArray(Charsets.UTF_8))
-                }
-            } catch (error: Exception) {
-                SlotLog.w(TAG, "Overlays folders not made", error)
-                return "Overlays: ${SlotStorageProblem.describe(error)}"
-            }
-            // And their own shaders: CRT for the home consoles, LCD for the handhelds.
-            try {
-                for (family in listOf("CRT", "LCD")) dirOf("Shaders/$family/x")
-                val readme = dirOf(SHADER_README)
-                val old = children(readme).firstOrNull { !it.dir && it.name == "README.txt" }
-                // 3.2.3-perso10: the first betas' help named the wrong menu.
-                if (old == null || String(readDoc(old.id), Charsets.UTF_8).contains(OLD_MENU_PATH)) {
-                    write(SHADER_README, SHADER_HELP.toByteArray(Charsets.UTF_8))
-                }
-                return null
-            } catch (error: Exception) {
-                SlotLog.w(TAG, "Shaders folders not made", error)
-                return "Shaders: ${SlotStorageProblem.describe(error)}"
-            }
-        }
-
-        override fun read(path: String): ByteArray {
-            val id = files[path] ?: run { list(); files[path] } ?: throw IOException("missing $path")
-            return readDoc(id)
-        }
-
-        // Initial artwork batches read this stable index concurrently,
-        // never relist or mutate it from a comparison thread.
-        override fun readListed(path: String): ByteArray =
-            readDoc(files[path] ?: throw IOException("missing listed $path"))
-
-        /** New files in the initial copy only: Android's own provider exposes
-         * a regular file descriptor. fstat verifies the same temporary file
-         * length without a second Binder metadata query. Existing saves
-         * still use the post-close provider check before any replacement.
-         * Unknown/pipe descriptors fall back to that check too. */
-        private fun writeNewTemp(uri: Uri, bytes: ByteArray): Long? {
-            val descriptor = if (initialCopy && tree.authority == "com.android.externalstorage.documents") {
-                try { resolver.openFileDescriptor(uri, "wt") }
-                catch (_: java.io.FileNotFoundException) { null }
-                catch (_: UnsupportedOperationException) { null }
-            } else null
-            if (descriptor == null) {
-                resolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
-                    ?: throw IOException("couldn't write temporary file")
-                return null
-            }
-            return android.os.ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { output ->
-                output.write(bytes)
-                output.flush()
-                descriptor.statSize.takeIf { it >= 0L }
-            }
-        }
-
-        override fun write(path: String, bytes: ByteArray): FolderSync.Meta {
-            val parent = dirOf(path)
-            val name = path.substringAfterLast('/')
-            val parentUri = DocumentsContract.buildDocumentUriUsingTree(tree, parent)
-            val existing = files[path]
-                ?: if (!listed || path.startsWith("Conflicts/")) children(parent).firstOrNull { !it.dir && it.name == name }?.id else null
-            // A new label or picture straight under its name: three calls to
-            // Android instead of six, the first copy of hundreds of labels
-            // took minutes (beta38). Saves, states and settings still go
-            // through a temporary file.
-            if (existing == null && DIRECT.any { path.startsWith(it) }) {
-                val made = DocumentsContract.createDocument(resolver, parentUri, "application/octet-stream", name)
-                    ?: throw IOException("couldn't write $path")
-                try {
-                    resolver.openOutputStream(made, "wt")?.use { it.write(bytes) } ?: throw IOException("couldn't write $path")
-                } catch (error: Exception) {
-                    try { DocumentsContract.deleteDocument(resolver, made) } catch (_: Exception) {}
-                    throw error
-                }
-                val id = DocumentsContract.getDocumentId(made)
-                files[path] = id
-                return meta(id) ?: FolderSync.Meta(bytes.size.toLong(), System.currentTimeMillis())
-            }
-            // Through a temporary file: a cut never leaves half a save.
-            val temp = DocumentsContract.createDocument(resolver, parentUri, "application/octet-stream",
-                "$name.slot-tmp") ?: throw IOException("couldn't write $path")
-            try {
-                val size = if (existing == null) writeNewTemp(temp, bytes) else {
-                    resolver.openOutputStream(temp, "wt")?.use { it.write(bytes) }
-                        ?: throw IOException("couldn't write $path")
-                    null
-                }
-                val checkedSize = if (size != null) {
-                    descriptorChecks++
-                    size
-                } else {
-                    tempQueries++
-                    meta(DocumentsContract.getDocumentId(temp))?.size
-                }
-                if (checkedSize != null && checkedSize != bytes.size.toLong()) throw IOException("$path came out short")
-                if (existing != null) {
-                    DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(tree, existing))
-                }
-                // Some SD cards' providers refuse the rename: the file is then
-                // written under its own name from the bytes in hand, and the
-                // temporary one goes (3.1.0). A refused rename used to leave
-                // "<name>.slot-tmp" in the folder.
-                val renamed = try { DocumentsContract.renameDocument(resolver, temp, name) } catch (_: Exception) { null }
-                val placed = renamed ?: run {
-                    SlotLog.w(TAG, "Slot folder: rename refused for $path, written under its name instead")
-                    val made = DocumentsContract.createDocument(resolver, parentUri, "application/octet-stream", name)
-                        ?: throw IOException("couldn't write $path")
-                    try {
-                        resolver.openOutputStream(made, "wt")?.use { it.write(bytes) } ?: throw IOException("couldn't write $path")
-                    } catch (error: Exception) {
-                        try { DocumentsContract.deleteDocument(resolver, made) } catch (_: Exception) {}
-                        throw error
-                    }
-                    try { DocumentsContract.deleteDocument(resolver, temp) } catch (_: Exception) {}
-                    made
-                }
-                val id = DocumentsContract.getDocumentId(placed)
-                files[path] = id
-                return meta(id) ?: FolderSync.Meta(bytes.size.toLong(), System.currentTimeMillis())
-            } catch (error: Exception) {
-                try { DocumentsContract.deleteDocument(resolver, temp) } catch (_: Exception) {}
-                throw error
-            }
-        }
-
-        /** One document's size and date. */
-        private fun meta(id: String): FolderSync.Meta? =
-            resolver.query(DocumentsContract.buildDocumentUriUsingTree(tree, id),
-                arrayOf(DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED),
-                null, null, null)?.use { c ->
-                if (c.moveToFirst()) FolderSync.Meta(if (c.isNull(0)) 0 else c.getLong(0),
-                    if (c.isNull(1)) 0 else c.getLong(1)) else null
-            }
-
-        override fun delete(path: String) {
-            val id = files[path] ?: return
-            DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(tree, id))
-            files.remove(path)
-        }
-
-        /** Within the card (Saves/Resume, 3.2.0-beta10): Android moves the
-         *  file itself, its size and time kept. Null where the provider can't. */
-        override fun move(from: String, to: String): FolderSync.Meta? {
-            val id = files[from] ?: return null
-            val above = from.substringBeforeLast('/', "")
-            val source = if (above.isEmpty()) root else dirs[above] ?: return null
-            val target = dirOf(to)
-            val moved = DocumentsContract.moveDocument(resolver,
-                DocumentsContract.buildDocumentUriUsingTree(tree, id),
-                DocumentsContract.buildDocumentUriUsingTree(tree, source),
-                DocumentsContract.buildDocumentUriUsingTree(tree, target)) ?: return null
-            val newId = DocumentsContract.getDocumentId(moved)
-            files.remove(from)
-            files[to] = newId
-            return meta(newId)
-        }
-
-        /** Deletes what slot. put in this folder (scenario A10, confirmed). */
-        fun clear() {
-            if (readJson() == null) return // Not a slot folder: never.
-            for (child in children(root)) {
-                DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(tree, child.id))
-            }
-        }
-    }
 }
+
+/** Copies of the rest of the slot. folder: at least this far apart. */
+private const val REST_GAP_MS = 60_000L

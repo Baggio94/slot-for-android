@@ -1,0 +1,27 @@
+diff --git a/libretro/libretro.cpp b/libretro/libretro.cpp
+index b6e9923..516231e 100644
+--- a/libretro/libretro.cpp
++++ b/libretro/libretro.cpp
+@@ -2453,15 +2453,19 @@ void retro_cheat_set(unsigned index, bool enabled, const char *code)
+ {
+    Nes::Api::Cheats cheater(emulator);
+    Nes::Api::Cheats::Code ggCode;
+-   char codeCopy[256];
+    char *part;
+ 
+    if (code == NULL) return;
+-   strcpy(codeCopy,code);
+-   part = strtok(codeCopy,"+,;._ ");
++   // A cheat of many codes runs past 256 characters (458 in slot.'s cheats
++   // for the NES): copied whole, not over the stack.
++   std::string codeCopy(code);
++   part = strtok(&codeCopy[0],"+,;._ ");
+ 
+    while (part)
+    {
++      // Each code starts afresh: a compare-value left by the code before
++      // would hold this one back.
++      ggCode = Nes::Api::Cheats::Code();
+       if ((strlen(part) == 7) && (part[4]==':'))
+       {
+          part[4]='\0';

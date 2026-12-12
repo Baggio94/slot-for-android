@@ -1,0 +1,51 @@
+# An example theme: a pale green slot. with dark words.
+#
+# Copy this file to crates/slot-ui/themes/<id>.toml, where <id> is the name
+# the settings keep (lower case, no spaces), and change what you like.
+# `cargo test -p slot-ui themes` says what a theme lacks or gets wrong.
+# docs/THEMES.md explains every line.
+
+# What Settings > Interface > Theme shows.
+name = "Sage"
+# Where it comes when the player walks through the themes, the lowest first.
+order = 10
+
+# Black grounds under the pages and the shelf, for OLED screens.
+black = false
+# Dark words on slot.'s own bar, on the clock and on the status icons.
+light = true
+
+# The console bars: "console" (each in its own plastic), "dark" or "light".
+bars = "light"
+
+# The pages' colours: "art" (the pages' own dark art), "colours" (the
+# colours table below) or "console" (a consoles table, one line per console:
+# see themes/original.toml).
+pages = "colours"
+
+# ground: the pages' ground. pill: the bar under the chosen row.
+# ink: the words, left out for white words. shelf: the shelf's ground
+# when the wallpaper is None.
+colours = { ground = "#dfe7dc", pill = "#f6f9f4", ink = "#1f2a1f", shelf = "#e3ecdf" }
+
+# Every shelf's Default wallpaper: the drawing's ground and its lines.
+# A theme must list all of them.
+shelves.GBA = { ground = "#e3ecdf", line = "#a9b9a3" }
+shelves.GB = { ground = "#e3ecdf", line = "#a9b9a3" }
+shelves.GBC = { ground = "#e3ecdf", line = "#a9b9a3" }
+shelves.NES = { ground = "#e3ecdf", line = "#a9b9a3" }
+shelves.SNES = { ground = "#e3ecdf", line = "#a9b9a3" }
+shelves.MD = { ground = "#e3ecdf", line = "#a9b9a3" }
+shelves.SMS = { ground = "#e3ecdf", line = "#a9b9a3" }
+shelves.GG = { ground = "#e3ecdf", line = "#a9b9a3" }
+shelves.NGP = { ground = "#e3ecdf", line = "#a9b9a3" }
+shelves.WS = { ground = "#e3ecdf", line = "#a9b9a3" }
+shelves.LYNX = { ground = "#e3ecdf", line = "#a9b9a3" }
+shelves.POKEMINI = { ground = "#e3ecdf", line = "#a9b9a3" }
+shelves.PICO8 = { ground = "#e3ecdf", line = "#a9b9a3" }
+shelves.NEOGEO = { ground = "#e3ecdf", line = "#a9b9a3" }
+shelves.PCE = { ground = "#e3ecdf", line = "#a9b9a3" }
+shelves.ANDROID = { ground = "#e3ecdf", line = "#a9b9a3" }
+shelves.Recents = { ground = "#e3ecdf", line = "#a9b9a3" }
+shelves.Favorites = { ground = "#e3ecdf", line = "#a9b9a3" }
+shelves.GBAV = { ground = "#e3ecdf", line = "#a9b9a3" }

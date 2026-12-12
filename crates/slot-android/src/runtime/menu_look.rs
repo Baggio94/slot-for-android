@@ -137,19 +137,18 @@ impl Engine {
         if switch { out.push(Draw::Ink(menu)); }
     }
 
-    /// Light, Original (the console of the cart on the slot) or Dark's
-    /// theme colours; the bar redrawn when they change.
+    /// The theme's page colours (its file's pages): the same everywhere,
+    /// the console's of the cart on the slot, or none for the pages' own
+    /// art; the bar redrawn when they change.
     pub(super) fn update_menu_palette(&mut self) {
-        use crate::settings::Appearance;
-        let want = match self.settings.appearance {
-            Appearance::Light => Some(menu_style::MenuPalette::LIGHT),
-            Appearance::Original => self.shelves.get(self.active)
+        let theme = self.settings.appearance.def();
+        let want = match theme.pages {
+            slot_ui::themes::Pages::Console(_) => self.shelves.get(self.active)
                 .and_then(|s| s.carts.get(s.index))
-                .map(|cart| menu_style::MenuPalette::original(slot_ui::bitmaps::console_slot_family(cart))),
-            Appearance::Dark | Appearance::Oled => None,
+                .and_then(|cart| theme.palette(slot_ui::bitmaps::console_slot_family(cart))),
+            _ => theme.palette(0),
         };
-        let oled = self.settings.appearance == Appearance::Oled;
-        if oled != menu_style::oled() { menu_style::set_oled(oled); }
+        if theme.black != menu_style::oled() { menu_style::set_oled(theme.black); }
         if want != menu_style::palette() {
             menu_style::set_palette(want);
             self.refresh_menu_pill();
@@ -236,7 +235,7 @@ impl Engine {
         for (tex, key, label) in plain {
             self.gpu.update_face(tex, &slot_ui::hint_face(cap(key), label));
         }
-        let dark = menu_style::MenuPalette::LIGHT.ink.unwrap_or([0; 3]);
+        let dark = menu_style::DARK_INK;
         for (tex, key, label) in [(self.core_legend_dark[0].0, "B", "Cancel"),
             (self.core_legend_dark[2].0, "A", "Choose")] {
             self.gpu.update_face(tex, &slot_ui::hint_face_ink(cap(key), label, dark));
@@ -358,8 +357,6 @@ impl Engine {
             5 => matches!(item, 135 | 150),
             // Interface's Wallpaper and Status Bar.
             82 => matches!(item, 83 | 58),
-            // Wallpapers' Collections (beta16).
-            148 => item == super::WALLPAPER_COLLECTIONS_ROW,
             // A system's Controls.
             h if super::SYSTEM_TITLES.contains(&h) => item == 125,
             _ => false,
@@ -371,7 +368,8 @@ impl Engine {
         let path = match self.overlay {
             ShelfOverlay::None | ShelfOverlay::Core | ShelfOverlay::States | ShelfOverlay::Shelves { .. }
             | ShelfOverlay::Multiplayer | ShelfOverlay::About { .. } => "",
-            ShelfOverlay::CartStudio | ShelfOverlay::CartLibrary | ShelfOverlay::Romm => self.studio_page_path(),
+            ShelfOverlay::CartStudio | ShelfOverlay::CartLibrary | ShelfOverlay::Romm
+            | ShelfOverlay::Apps => self.studio_page_path(),
             ShelfOverlay::InterfaceSettings { .. } => self.menu_path(59),
             ShelfOverlay::RotateSettings { .. } => self.menu_path(147),
             ShelfOverlay::WallpaperSettings { .. } => self.menu_path(148),
@@ -474,7 +472,7 @@ impl Engine {
 
     pub(super) fn studio_page_path(&self) -> &'static str {
         match self.overlay {
-            ShelfOverlay::CartLibrary => "Menu",
+            ShelfOverlay::CartLibrary | ShelfOverlay::Apps => "Menu",
             // From Menu > Cart Studio's shelves, or X on a cart of the home.
             ShelfOverlay::CartStudio if self.studio.as_ref().is_some_and(|s| s.from_library) =>
                 "Menu \u{203a} Cart Studio",
@@ -530,7 +528,7 @@ mod render {
     fn apps_and_bios_picker_return_to_their_original_menu_row() {
         let _surface = slot_gfx::TestEgl::new();
         let mut engine = Engine::new(1, Some(&entries())).unwrap();
-        for page in [ShelfOverlay::Menu { row: 3 }, ShelfOverlay::Library { row: 2 },
+        for page in [ShelfOverlay::Library { row: 2 },
                      ShelfOverlay::SavesStates { row: 1 }] {
             engine.overlay = page;
             engine.handle(Input::Key(96, true));
@@ -548,6 +546,108 @@ mod render {
         engine.handle(Input::Key(96, true));
         assert_eq!(engine.overlay, ShelfOverlay::None);
         assert!(!engine.external_pending);
+    }
+
+    #[test]
+    fn apps_is_slots_own_page() {
+        use super::super::apps_page::{AppEntry, APPS_COMMANDS, APPS_LIST};
+        let _surface = slot_gfx::TestEgl::new();
+        let mut engine = Engine::new(1, Some(&entries())).unwrap();
+        APPS_COMMANDS.lock().unwrap().clear();
+        let app = |label: &str, package: &str, game: bool| AppEntry { label: label.into(), package: package.into(), game };
+        *APPS_LIST.lock().unwrap() = Some((0..12).map(|i| app(&format!("App {i}"), &format!("p{i}"), i == 1)).collect());
+        engine.overlay = ShelfOverlay::Menu { row: 3 };
+        engine.handle(Input::Key(96, true));
+        assert_eq!(engine.overlay, ShelfOverlay::Apps);
+        assert!(!engine.external_pending);
+        assert_eq!(APPS_COMMANDS.lock().unwrap().pop_front().as_deref(), Some("refresh"));
+        assert_eq!(engine.apps.entries.len(), 12);
+        // Down a row, right, then Y marks it a game.
+        for key in [20, 22, 100] { engine.handle(Input::Key(key, true)); engine.handle(Input::Key(key, false)); }
+        let cols = super::super::apps_page::apps_columns();
+        assert_eq!(engine.apps.cursor, cols + 1);
+        assert!(engine.apps.entries[cols + 1].game);
+        assert_eq!(APPS_COMMANDS.lock().unwrap().pop_front(), Some(format!("game:p{}", cols + 1)));
+        // Up past the first row: Set as Home; down again: the apps.
+        for key in [19, 19] { engine.handle(Input::Key(key, true)); engine.handle(Input::Key(key, false)); }
+        assert!(engine.apps.home);
+        engine.handle(Input::Key(20, true));
+        engine.handle(Input::Key(20, false));
+        assert!(!engine.apps.home);
+        // A opens the app; slot. waits on APPS for it.
+        engine.handle(Input::Key(96, true));
+        assert!(engine.external_pending);
+        assert_eq!(APPS_COMMANDS.lock().unwrap().pop_front(), Some(format!("open:p{}", 1)));
+        engine.handle(Input::Suspend);
+        engine.handle(Input::Reset);
+        engine.handle(Input::ExternalReturn);
+        assert_eq!(engine.overlay, ShelfOverlay::Apps);
+        assert_eq!(engine.apps.cursor, 1);
+        // B: back to Menu, on Apps; the Android shelf follows the marks.
+        engine.handle(Input::Key(97, true));
+        assert_eq!(engine.overlay, ShelfOverlay::Menu { row: 3 });
+        assert!(UI_ACTION.lock().unwrap().contains(&100));
+        // The last row from the one above, short of it: its last app.
+        engine.open_apps();
+        engine.apps.cursor = cols * 2 - 1;
+        engine.handle(Input::Key(20, true));
+        assert_eq!(engine.apps.cursor, 11.min(cols * 3 - 1));
+    }
+
+    #[test]
+    fn b_held_in_a_menu_goes_back_to_the_carousel() {
+        let _surface = slot_gfx::TestEgl::new();
+        let mut engine = Engine::new(1, Some(&entries())).unwrap();
+        // A press goes back one page, as ever.
+        engine.overlay = ShelfOverlay::InterfaceSettings { row: 0 };
+        engine.handle(Input::Key(97, true));
+        let back = engine.overlay;
+        assert!(!matches!(back, ShelfOverlay::None | ShelfOverlay::InterfaceSettings { .. }), "{back:?}");
+        engine.handle(Input::Key(97, false));
+        assert!(engine.menu_back_hold.is_none());
+        engine.tick_menu_back_hold();
+        assert_eq!(engine.overlay, back);
+        // Held: all the way to the carousel, which the release leaves be.
+        engine.overlay = ShelfOverlay::InterfaceSettings { row: 0 };
+        engine.handle(Input::Key(97, true));
+        engine.tick_menu_back_hold();
+        assert_ne!(engine.overlay, ShelfOverlay::None, "not before its time");
+        engine.menu_back_hold = Some(Instant::now() - crate::runtime::keys::MENU_BACK_HOLD);
+        engine.tick_menu_back_hold();
+        assert_eq!(engine.overlay, ShelfOverlay::None);
+        engine.handle(Input::Key(97, false));
+        assert_eq!(engine.overlay, ShelfOverlay::None);
+        assert!(engine.shelves_back_hold.is_none(), "Shelves stay shut");
+    }
+
+    #[test]
+    fn shelves_stays_open_through_a_sleep_and_comes_back_with_the_lid() {
+        let _surface = slot_gfx::TestEgl::new();
+        let mut engine = Engine::new(1, Some(&entries())).unwrap();
+        engine.open_shelves(false);
+        let ShelfOverlay::Shelves { rack } = engine.overlay else { panic!("{:?}", engine.overlay) };
+        engine.handle(Input::Suspend);
+        engine.handle(Input::Reset);
+        assert_eq!(engine.overlay, ShelfOverlay::Shelves { rack }, "kept through a sleep");
+        // Other menus still close.
+        engine.overlay = ShelfOverlay::Settings { row: 1 };
+        engine.handle(Input::Reset);
+        assert_eq!(engine.overlay, ShelfOverlay::None);
+        // The Rotate's lid shuts Shelves for its cover, and opens it again.
+        engine.overlay = ShelfOverlay::Shelves { rack };
+        engine.on_lid_cover(true, true);
+        assert_eq!(engine.overlay, ShelfOverlay::None);
+        engine.reopen_lid_shelves();
+        assert_eq!(engine.overlay, ShelfOverlay::None, "not while the lid is shut");
+        engine.on_lid_cover(false, true);
+        engine.reopen_lid_shelves();
+        assert!(matches!(engine.overlay, ShelfOverlay::Shelves { .. }), "{:?}", engine.overlay);
+        // A menu just shuts.
+        engine.overlay = ShelfOverlay::Settings { row: 1 };
+        engine.on_lid_cover(true, true);
+        engine.on_lid_cover(false, true);
+        engine.reopen_lid_shelves();
+        assert_eq!(engine.overlay, ShelfOverlay::None);
     }
 
     #[test]
@@ -616,7 +716,7 @@ mod render {
         let _surface = slot_gfx::TestEgl::new();
         let mut engine = Engine::new(1, Some(&entries())).unwrap();
         // Start from a known theme even if another fixture persisted settings.
-        engine.settings.appearance = crate::settings::Appearance::Dark;
+        engine.settings.appearance = crate::settings::Appearance::DARK;
         menu_style::set_palette(None);
         menu_style::set_oled(false);
         engine.overlay = ShelfOverlay::Menu { row: 1 };
@@ -637,7 +737,7 @@ mod render {
         // Dark > OLED > Light.
         engine.cycle_appearance(true);
         engine.cycle_appearance(true);
-        assert_eq!(pixel(&mut engine, 700.0, 460.0), menu_style::MenuPalette::LIGHT.ground);
+        assert_eq!(pixel(&mut engine, 700.0, 460.0), slot_ui::themes::named("light").unwrap().palette(0).unwrap().ground);
         assert!(engine.menu_ink().is_some());
         // The selected row's bar is white and its label dark.
         let top = engine.menu_rows_top(6) + QUICK_PITCH;
@@ -647,7 +747,7 @@ mod render {
         assert!(darkest < 3 * 90, "the selected label isn't dark: {darkest}");
         // Original on a GBA shelf: indigo, white text, nothing redrawn.
         engine.cycle_appearance(true);
-        assert_eq!(pixel(&mut engine, 700.0, 460.0), menu_style::MenuPalette::original(6).ground);
+        assert_eq!(pixel(&mut engine, 700.0, 460.0), slot_ui::themes::named("original").unwrap().palette(6).unwrap().ground);
         assert!(engine.menu_ink().is_none());
         // Back to Dark.
         engine.cycle_appearance(true);
@@ -702,15 +802,15 @@ mod render {
         engine.reload_wallpaper(None);
         let mosaic = |engine: &Engine, theme| slot_ui::mosaic_native(engine.active, theme, slot_ui::MosaicLook::SHARP).unwrap();
         // Dark: the dark mosaic, the status line white over it.
-        assert_eq!(engine.settings.appearance, crate::settings::Appearance::Dark);
+        assert_eq!(engine.settings.appearance, crate::settings::Appearance::DARK);
         assert_eq!(engine.wallpaper_top_luma, Some(slot_ui::top_line_luma(
-            &mosaic(&engine, slot_ui::MosaicTheme::Dark), slot_ui::native_w())));
+            &mosaic(&engine, slot_ui::themes::named("dark").unwrap()), slot_ui::native_w())));
         assert!(!engine.top_line_dark_ink());
         // Dark > OLED > Light: the cream mosaic, the line black.
         engine.cycle_appearance(true);
         engine.cycle_appearance(true);
         assert_eq!(engine.wallpaper_top_luma, Some(slot_ui::top_line_luma(
-            &mosaic(&engine, slot_ui::MosaicTheme::Light), slot_ui::native_w())));
+            &mosaic(&engine, slot_ui::themes::named("light").unwrap()), slot_ui::native_w())));
         assert!(engine.top_line_dark_ink());
         // Every shelf gets its own mosaic, the one on screen first.
         assert!(engine.shelf_wallpaper_rx.is_some());
@@ -718,7 +818,7 @@ mod render {
         assert!(engine.shelf_ink().is_some());
         // Original: light on the GBA, white words over the Mega Drive's grey.
         engine.cycle_appearance(true);
-        assert_eq!(engine.settings.appearance, crate::settings::Appearance::Original);
+        assert_eq!(engine.settings.appearance, crate::settings::Appearance::ORIGINAL);
         assert_eq!(engine.active, 0);
         assert!(engine.shelf_ink().is_some());
         engine.active = 5;
@@ -760,24 +860,24 @@ mod render {
         assert_eq!(corner(&mut engine), [0, 0, 0]);
         // Light: cream, the words over it dark.
         engine.cycle_appearance(true);
-        assert_eq!(corner(&mut engine), menu_style::MenuPalette::LIGHT.shelf);
+        assert_eq!(corner(&mut engine), slot_ui::themes::named("light").unwrap().palette(0).unwrap().shelf);
         assert!(engine.top_line_dark_ink() && engine.shelf_ink().is_some());
         // Original on a GBA shelf: lavender.
         engine.cycle_appearance(true);
-        assert_eq!(corner(&mut engine), menu_style::MenuPalette::original(6).shelf);
+        assert_eq!(corner(&mut engine), slot_ui::themes::named("original").unwrap().palette(6).unwrap().shelf);
         assert!(engine.shelf_ink().is_some());
         // Any image chosen covers the colour again.
         engine.settings.wallpaper = crate::settings::WallpaperPick::Slot;
         engine.settings.wallpaper_look.blur = 60;
         engine.reload_wallpaper(None);
-        assert_ne!(corner(&mut engine), menu_style::MenuPalette::original(6).shelf);
+        assert_ne!(corner(&mut engine), slot_ui::themes::named("original").unwrap().palette(6).unwrap().shelf);
         assert!(engine.shelf_ink().is_none());
         // Left goes back the same way: Light.
         engine.cycle_appearance(false);
-        assert_eq!(engine.settings.appearance, crate::settings::Appearance::Light);
+        assert_eq!(engine.settings.appearance, crate::settings::Appearance::LIGHT);
         engine.cycle_appearance(false);
         engine.cycle_appearance(false);
-        assert_eq!(engine.settings.appearance, crate::settings::Appearance::Dark);
+        assert_eq!(engine.settings.appearance, crate::settings::Appearance::DARK);
     }
 
     #[test]
@@ -984,6 +1084,201 @@ mod render {
                 }
             }
         }
+    }
+
+    /// An Android game is asked of Android once its cart is seated, and
+    /// its cart comes out when the game comes back.
+    #[test]
+    fn an_android_game_starts_once_seated_and_comes_out_on_return() {
+        let entries: Vec<RomEntry> = serde_json::from_str(r#"[
+            {"title":"Space Game","filename":"com.example.space","platform":"ANDROID","uri":"android-app:com.example.space"}
+        ]"#).unwrap();
+        let _surface = slot_gfx::TestEgl::new();
+        let mut engine = Engine::new(1, Some(&entries)).unwrap();
+        engine.active = Platform::Android as usize;
+        assert_eq!(engine.shelves[engine.active].carts.len(), 1);
+        assert!(engine.key_carousel_press(96));
+        assert!(engine.inserted && engine.awaiting_game && !engine.android_handed);
+        let uri = "android-app:com.example.space";
+        let asked = || REQUEST.lock().unwrap().as_deref() == Some(uri);
+        assert!(!asked(), "not before the cart is seated");
+        engine.open_core_during_insert();
+        assert!(!engine.android_handed);
+        engine.insert_started = Some(Instant::now() - std::time::Duration::from_secs(1));
+        engine.open_core_during_insert();
+        // Seated: its screen comes on first, as a game's; then Android.
+        assert!(engine.android_powering && !engine.android_handed && !asked());
+        engine.step_android_screen(SCREEN_POWER_ON_S / 2.0);
+        assert!(!asked() && engine.screen_power > 0.4 && engine.screen_power < 0.6);
+        engine.step_android_screen(SCREEN_POWER_ON_S);
+        assert!(engine.android_handed && !engine.android_powering && asked());
+        // A short A: the game as Android left it.
+        assert!(!ANDROID_FRESH.swap(false, std::sync::atomic::Ordering::AcqRel));
+        // Asked once only.
+        *REQUEST.lock().unwrap() = None;
+        engine.open_core_during_insert();
+        engine.step_android_screen(0.1);
+        assert!(!asked());
+        // The RG Rotate shut over it: slot. back for the cover, NOW
+        // PLAYING over the game's last picture, the cart seated.
+        *ANDROID_PICTURE.lock().unwrap() = Some((vec![9; 4 * 4 * 4], 4, 4));
+        engine.handle(Input::LidCover(true, true));
+        assert!(engine.android_lid && engine.inserted && engine.android_handed);
+        assert!(engine.android_since.is_none());
+        assert!(engine.step_android_lid());
+        assert!(ANDROID_PICTURE.lock().unwrap().is_none());
+        engine.on_lid_step();
+        assert!(engine.inserted && engine.android_handed && !asked());
+        // Opened: once the cover is gone, Android has the game again, as
+        // it was (not afresh), and the cart stays seated.
+        engine.handle(Input::LidCover(false, true));
+        assert!(!engine.step_android_lid());
+        assert!(asked() && !engine.android_lid && engine.android_handed && engine.inserted);
+        assert!(engine.android_since.is_some());
+        assert!(!ANDROID_FRESH.swap(false, std::sync::atomic::Ordering::AcqRel));
+        assert!(!engine.step_android_lid(), "asked once");
+        *REQUEST.lock().unwrap() = None;
+        // Back: the screen stays on through Android's transition, then
+        // goes off as a game's, and the cart comes out.
+        // The game's last picture, taken by slot.'s service, on its screen.
+        *ANDROID_PICTURE.lock().unwrap() = Some((vec![9; 4 * 4 * 4], 4, 4));
+        engine.handle(Input::AndroidReturn);
+        assert!(engine.inserted && engine.android_handed && engine.screen_power == 1.0);
+        assert!(ANDROID_PICTURE.lock().unwrap().is_none());
+        engine.step_android_screen(0.016);
+        assert!(engine.inserted && !engine.exiting_screen);
+        // A picture read after the return still reaches the screen, on.
+        *ANDROID_PICTURE.lock().unwrap() = Some((vec![9; 4 * 4 * 4], 4, 4));
+        engine.step_android_screen(0.016);
+        assert!(ANDROID_PICTURE.lock().unwrap().is_none());
+        engine.android_back_at = Some(Instant::now() - std::time::Duration::from_secs_f32(ANDROID_BACK_S));
+        engine.step_android_screen(0.016);
+        assert!(!engine.inserted && !engine.awaiting_game && !engine.android_handed);
+        assert!(engine.exiting_screen && engine.eject_sound_armed);
+        engine.exiting_screen = false;
+        engine.eject_hold_remaining = 0.0;
+        // SELECT has no core to offer it.
+        assert!(engine.key_carousel_press(109));
+        assert!(engine.picker.is_none());
+    }
+
+    /// $SCRATCH_APPS: the APPS page, in Dark and Light, a row down, and
+    /// with Set as Home chosen; the icons plain squares.
+    #[test]
+    fn render_apps() {
+        use super::super::apps_page::{AppEntry, AppIcon, APPS_LIST, APP_ICONS};
+        let Ok(dir) = std::env::var("SCRATCH_APPS") else { return };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        if let Some((w, h)) = std::env::var("SCRATCH_PANEL").ok().as_deref()
+            .and_then(|size| size.split_once('x'))
+            .and_then(|(w, h)| Some((w.parse::<u64>().ok()?, h.parse::<u64>().ok()?))) {
+            PANEL_SIZE.store(w << 32 | h, Ordering::Release);
+        }
+        let names = ["Sonic Mania", "Alto's Odyssey", "Mindustry", "RetroArch", "ES-DE", "PPSSPP", "YouTube",
+            "Chrome", "Files", "Settings", "Play Store", "Camera", "Gallery", "Clock", "Calculator", "Moonlight"];
+        let colours = [[32, 92, 200], [222, 128, 70], [70, 70, 80], [40, 40, 48], [150, 40, 40], [40, 110, 180],
+            [200, 30, 30], [60, 140, 80]];
+        let list: Vec<AppEntry> = names.iter().enumerate().map(|(i, n)| AppEntry {
+            label: n.to_string(), package: format!("p{i}"), game: i < 3 }).collect();
+        for i in 0..names.len() {
+            let side = 160u32;
+            let c = colours[i % colours.len()];
+            let mut rgba = vec![0u8; (side * side * 4) as usize];
+            for y in 0..side { for x in 0..side {
+                // A rounded square, as many launchers mask icons.
+                let (dx, dy) = ((x as f32 - 79.5).abs() - 50.0, (y as f32 - 79.5).abs() - 50.0);
+                let d = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt();
+                if d <= 30.0 {
+                    let o = ((y * side + x) * 4) as usize;
+                    rgba[o..o + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+                }
+            }}
+            if i == 4 { continue; } // one still on its way
+            APP_ICONS.lock().unwrap().insert(format!("p{i}"), AppIcon { stamp: 1, rgba, w: side, h: side, serial: i as u64 + 1 });
+        }
+        let _surface = slot_gfx::TestEgl::new();
+        for (theme, steps) in [("dark", 0), ("light", 2)] {
+            menu_style::set_palette(None);
+            menu_style::set_oled(false);
+            let mut engine = Engine::new(1, Some(&entries())).unwrap();
+            for _ in 0..steps { engine.cycle_appearance(true); }
+            *APPS_LIST.lock().unwrap() = Some(list.clone());
+            engine.open_apps();
+            shoot(&mut engine, &dir, &format!("{theme}_apps.png"));
+            for key in [20, 20, 20, 22] {
+                engine.handle(Input::Key(key, true));
+                engine.handle(Input::Key(key, false));
+            }
+            shoot(&mut engine, &dir, &format!("{theme}_apps_down.png"));
+            engine.apps.cursor = 0;
+            engine.open_apps();
+            engine.handle(Input::Key(19, true));
+            shoot(&mut engine, &dir, &format!("{theme}_apps_home.png"));
+        }
+    }
+
+    /// $SCRATCH_ANDROID: the Android shelf in each theme.
+    #[test]
+    fn render_android() {
+        let Ok(dir) = std::env::var("SCRATCH_ANDROID") else { return };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let entries: Vec<RomEntry> = serde_json::from_str(r#"[
+            {"title":"Space Game","filename":"com.example.space","platform":"ANDROID","uri":"android-app:com.example.space"},
+            {"title":"Racing Rivals","filename":"com.example.race","platform":"ANDROID","uri":"android-app:com.example.race"}
+        ]"#).unwrap();
+        let _surface = slot_gfx::TestEgl::new();
+        menu_style::set_palette(None);
+        menu_style::set_oled(false);
+        crate::library::LIBRARY.lock().unwrap().entries = Some(std::sync::Arc::new(entries.clone()));
+        let mut engine = Engine::new(1, Some(&entries)).unwrap();
+        engine.settings.show_titles = true;
+        engine.settings.wallpaper = crate::settings::WallpaperPick::Default;
+        for (theme, steps) in [("dark", 0), ("light", 2), ("original", 1)] {
+            for _ in 0..steps { engine.cycle_appearance(true); }
+            engine.reload_wallpaper(None);
+            engine.active = Platform::Android as usize;
+            shoot(&mut engine, &dir, &format!("{theme}_android.png"));
+        }
+        // Settings > Systems > Android.
+        engine.overlay = ShelfOverlay::ScreenSystemSettings { platform: Platform::Android, row: 2 };
+        shoot(&mut engine, &dir, "settings_android.png");
+        *ANDROID_HOME_NAME.lock().unwrap() = "QuickStep".into();
+        ANDROID_STATUS.store(1, Ordering::Release);
+        engine.overlay = ShelfOverlay::ScreenSystemSettings { platform: Platform::Android, row: 3 };
+        shoot(&mut engine, &dir, "settings_android_mode.png");
+        engine.overlay = ShelfOverlay::ScreenSystemSettings { platform: Platform::Android, row: 4 };
+        shoot(&mut engine, &dir, "settings_android_home.png");
+        ANDROID_STATUS.store(3, Ordering::Release);
+        shoot(&mut engine, &dir, "settings_android_home_slot.png");
+        ANDROID_STATUS.store(0, Ordering::Release);
+        engine.overlay = ShelfOverlay::None;
+        // The insert, the screen on, Android's turn, back, off and out;
+        // the last game's look (here Agb001 and a CRT's) left behind.
+        engine.gpu.set_screen_effect(slot_gfx::ScreenEffect::Agb001);
+        engine.gpu.set_crt(0.5, 0.5);
+        engine.active = Platform::Android as usize;
+        assert!(engine.key_carousel_press(96));
+        let mut at = 0;
+        let mut frames = |engine: &mut Engine, n: usize, at: &mut usize| for _ in 0..n {
+            engine.draw(0, || {});
+            save(engine, &dir, &format!("seq_{:03}.png", *at));
+            *at += 1;
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        };
+        frames(&mut engine, 75, &mut at);
+        assert!(engine.android_handed);
+        *REQUEST.lock().unwrap() = None;
+        // A game's last picture: bands of colour across the panel.
+        let (w, h) = (960u32, 640u32);
+        let picture = (0..w * h).flat_map(|i| {
+            let (x, y) = (i % w, i / w);
+            [(x * 255 / w) as u8, (y * 255 / h) as u8, if (x / 120 + y / 80) % 2 == 0 { 220 } else { 40 }, 255]
+        }).collect();
+        *ANDROID_PICTURE.lock().unwrap() = Some((picture, w, h));
+        engine.handle(Input::AndroidReturn);
+        frames(&mut engine, 90, &mut at);
     }
 
     /// $SCRATCH_STUDIO (preview): Cart Studio on the panel in

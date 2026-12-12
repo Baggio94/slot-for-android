@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 /// GBA Video (upstream's GBAV).
 pub const SHELF_KEYS: [&str; slot_store::Platform::ALL.len() + 3] = [
     "GBA", "GB", "GBC", "NES", "SNES", "MD", "SMS", "GG", "NGP", "WS", "LYNX", "POKEMINI", "PICO8",
-    "NEOGEO", "PCE",
+    "NEOGEO", "PCE", "ANDROID",
     "Recents", "Favorites", "GBAV",
 ];
 
@@ -23,6 +23,23 @@ pub fn for_shelf(root: &Path, index: usize) -> Option<String> {
     pngs(&root.join("Wallpapers")).into_iter().find(|file| {
         file.rsplit_once('.').is_some_and(|(stem, _)| stem.eq_ignore_ascii_case(key))
     })
+}
+
+/// Where a collection's imported wallpaper goes: Wallpapers/<its name>.png,
+/// letters, digits, spaces and hyphens kept, one of the pictures every
+/// shelf may pick then; never a system's own file name (3.5.0-rc3).
+pub fn collection_file(name: &str) -> String {
+    let kept: String = name.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == ' ' || *c == '-').take(32).collect();
+    let words: Vec<&str> = kept.split_whitespace().collect();
+    let joined = words.join(" ");
+    let stem = joined.trim_start_matches('-').trim();
+    let stem = if stem.is_empty() { "Collection".to_owned() } else { stem.to_owned() };
+    if SHELF_KEYS.iter().any(|k| k.eq_ignore_ascii_case(&stem)) || stem.eq_ignore_ascii_case("user") {
+        format!("{stem} Collection.png")
+    } else {
+        format!("{stem}.png")
+    }
 }
 
 /// Where an imported wallpaper goes while Shelf is picked: <shelf>.png.
@@ -133,6 +150,17 @@ impl Rng {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_collections_picture_takes_its_name() {
+        use super::collection_file;
+        assert_eq!(collection_file("Pokémon Gold"), "Pokmon Gold.png");
+        assert_eq!(collection_file("RPG / JRPG"), "RPG JRPG.png");
+        assert_eq!(collection_file("GBA"), "GBA Collection.png");
+        assert_eq!(collection_file("user"), "user Collection.png");
+        assert_eq!(collection_file("★★"), "Collection.png");
+        assert_eq!(collection_file("- Best"), "Best.png");
+    }
+
     use super::*;
 
     #[test]
@@ -159,9 +187,10 @@ mod tests {
         assert_eq!(for_shelf(&root, 12), None, "PICO-8");
         assert_eq!(for_shelf(&root, 13), None, "Neo Geo");
         assert_eq!(for_shelf(&root, 14), None, "PC Engine");
-        assert_eq!(for_shelf(&root, 15), None, "Recents");
-        assert_eq!(for_shelf(&root, 16).as_deref(), Some("Favorites.png"));
-        assert_eq!(for_shelf(&root, 17), None);
+        assert_eq!(for_shelf(&root, 15), None, "Android");
+        assert_eq!(for_shelf(&root, 16), None, "Recents");
+        assert_eq!(for_shelf(&root, 17).as_deref(), Some("Favorites.png"));
+        assert_eq!(for_shelf(&root, 18), None);
         assert_eq!(list(&root), vec!["user.png".to_string()]);
         assert_eq!(shelf_target(1).as_deref(), Some("GB.png"));
         assert_eq!(shelf_target(3).as_deref(), Some("NES.png"));
@@ -173,8 +202,9 @@ mod tests {
         assert_eq!(shelf_target(12).as_deref(), Some("PICO8.png"));
         assert_eq!(shelf_target(13).as_deref(), Some("NEOGEO.png"));
         assert_eq!(shelf_target(14).as_deref(), Some("PCE.png"));
-        assert_eq!(shelf_target(15).as_deref(), Some("Recents.png"));
-        assert_eq!(shelf_target(16).as_deref(), Some("Favorites.png"));
+        assert_eq!(shelf_target(15).as_deref(), Some("ANDROID.png"));
+        assert_eq!(shelf_target(16).as_deref(), Some("Recents.png"));
+        assert_eq!(shelf_target(17).as_deref(), Some("Favorites.png"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

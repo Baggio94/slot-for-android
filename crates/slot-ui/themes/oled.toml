@@ -1,0 +1,28 @@
+# OLED: Dark on black grounds, for OLED screens.
+
+name = "OLED"
+order = 2
+black = true
+bars = "dark"
+pages = "art"
+
+# Each shelf's Default wallpaper: its drawing's ground, and its lines.
+shelves.GBA = { ground = "#000000", line = "#323238" }
+shelves.GB = { ground = "#000000", line = "#323239" }
+shelves.GBC = { ground = "#000000", line = "#323238" }
+shelves.NES = { ground = "#000000", line = "#323238" }
+shelves.SNES = { ground = "#000000", line = "#323238" }
+shelves.MD = { ground = "#000000", line = "#323238" }
+shelves.SMS = { ground = "#000000", line = "#303036" }
+shelves.GG = { ground = "#000000", line = "#303036" }
+shelves.NGP = { ground = "#000000", line = "#303036" }
+shelves.WS = { ground = "#000000", line = "#303036" }
+shelves.LYNX = { ground = "#000000", line = "#303036" }
+shelves.POKEMINI = { ground = "#000000", line = "#303036" }
+shelves.PICO8 = { ground = "#000000", line = "#303036" }
+shelves.NEOGEO = { ground = "#000000", line = "#303036" }
+shelves.PCE = { ground = "#000000", line = "#303036" }
+shelves.ANDROID = { ground = "#000000", line = "#303036" }
+shelves.Recents = { ground = "#000000", line = "#303036" }
+shelves.Favorites = { ground = "#000000", line = "#303036" }
+shelves.GBAV = { ground = "#000000", line = "#303036" }

@@ -86,6 +86,9 @@ pub(super) struct GridState {
     /// White quarter discs (top-left, top-right, bottom-left, bottom-right)
     /// for rounded panels.
     corners: Option<[slot_gfx::TexId; 4]>,
+    /// White quarter rings, the same corners as a RING-wide outline round a
+    /// tile's 16px corners: the chosen tile's ring on a light page.
+    ring_corners: Option<[slot_gfx::TexId; 4]>,
     /// "128", by rack, and the count it says.
     counts: Vec<Option<(usize, Face)>>,
     labels: Vec<Face>,
@@ -177,6 +180,18 @@ impl GridState {
         self.presented_ms=(self.presented_ms+elapsed.min(48.0)).min(MORPH_MS);
     }
 
+    /// On its way shut, or about to be.
+    pub(super) fn closing(&self) -> bool { self.closing.is_some() || self.pending_close.is_some() }
+
+    /// Shelves shut from outside (the Rotate's lid): no edit mode left.
+    pub(super) fn end_edit(&mut self) {
+        self.edit = None;
+        self.leaving_edit = None;
+        self.moving = None;
+        self.seen_order.clear();
+        self.relayout = None;
+    }
+
     pub(super) fn reset(&mut self) {
         self.drag = None;
         self.select_at = None;
@@ -234,8 +249,10 @@ fn shelf_order(nonempty: impl Fn(usize) -> bool, show_recents: bool, systems: &[
     order
 }
 
-/// slot.'s own order of the systems' racks.
-fn default_systems() -> Vec<usize> { (0..Platform::ALL.len()).collect() }
+/// slot.'s own order of the systems' racks (organizer::DEFAULT_SYSTEMS).
+fn default_systems() -> Vec<usize> {
+    crate::organizer::DEFAULT_SYSTEMS.iter().map(|p| *p as usize).collect()
+}
 
 /// The tile a tile goes with: GBA Video's is the GBA's (hidden, shown,
 /// moved and set up with it, Siham 2026-12-04); every other its own.
@@ -283,7 +300,7 @@ fn move_tile(cells: &[[f32; 4]], index: usize, key: i32) -> usize {
     best.map_or(i, |(_, j)| j)
 }
 
-fn fit(face: Face, cx: f32, cy: f32, max_w: f32, max_h: f32, alpha: f32, out: &mut Vec<Draw>) {
+pub(super) fn fit(face: Face, cx: f32, cy: f32, max_w: f32, max_h: f32, alpha: f32, out: &mut Vec<Draw>) {
     let (tex, w, h) = face;
     let scale = (max_w / w.max(1) as f32).min(max_h / h.max(1) as f32);
     let (w, h) = (w as f32 * scale, h as f32 * scale);
@@ -1250,6 +1267,16 @@ impl Engine {
 const SHOWCASE_DARK_INK: [f32; 3] = [28.0 / 255.0, 28.0 / 255.0, 32.0 / 255.0];
 /// The chosen tile's outline on a light page, canvas pixels.
 const RING: f32 = 2.5;
+/// A tile's corner radius.
+const TILE_R: f32 = 16.0;
+
+/// A deep tone of a light ground's own colour, for the chosen tile's ring:
+/// darker and a little richer (the Game Boy's green, the GBA's lavender, the
+/// NES's rose, Light's cream each give their own).
+fn deep_tone(ground: [f32; 4]) -> [f32; 3] {
+    let luma = 0.299 * ground[0] + 0.587 * ground[1] + 0.114 * ground[2];
+    [0, 1, 2].map(|i| ((ground[i] - luma) * 1.8 + luma * 0.5).clamp(0.0, 1.0))
+}
 
 impl Engine {
     /// The Shelves page's ground: the shelf on screen's, or while the page
@@ -1282,7 +1309,7 @@ impl Engine {
 }
 
 /// A rounded panel: three bands and four quarter discs, none overlapping.
-fn panel(out: &mut Vec<Draw>, corners: [slot_gfx::TexId; 4], [x, y, w, h]: [f32; 4], r: f32, c: [f32; 4],
+pub(super) fn panel(out: &mut Vec<Draw>, corners: [slot_gfx::TexId; 4], [x, y, w, h]: [f32; 4], r: f32, c: [f32; 4],
          ink: Option<slot_gfx::InkMap>) {
     let r = r.min(w / 2.0).min(h / 2.0);
     rect(out, [x + r, y, w - 2.0 * r, h], c);
@@ -1295,6 +1322,46 @@ fn panel(out: &mut Vec<Draw>, corners: [slot_gfx::TexId; 4], [x, y, w, h]: [f32;
         out.push(Draw::Tex { x: cx, y: cy, w: r, h: r, tex, alpha: c[3] });
     }
     out.push(Draw::Ink(ink));
+}
+
+/// A rounded outline `t` wide whose outside is [x, y, w, h] with corner
+/// radius `r`: four sides and four quarter rings (`quarter_rings` made for
+/// (r - t) / r).
+fn ring(out: &mut Vec<Draw>, rings: [slot_gfx::TexId; 4], [x, y, w, h]: [f32; 4], r: f32, t: f32, c: [f32; 4],
+        ink: Option<slot_gfx::InkMap>) {
+    let r = r.min(w / 2.0).min(h / 2.0);
+    rect(out, [x + r, y, w - 2.0 * r, t], c);
+    rect(out, [x + r, y + h - t, w - 2.0 * r, t], c);
+    rect(out, [x, y + r, t, h - 2.0 * r], c);
+    rect(out, [x + w - t, y + r, t, h - 2.0 * r], c);
+    let rgb = [c[0], c[1], c[2]];
+    out.push(Draw::Ink(Some(slot_gfx::InkMap { paper: rgb, ink: rgb })));
+    for (tex, cx, cy) in [(rings[0], x, y), (rings[1], x + w - r, y),
+        (rings[2], x, y + h - r), (rings[3], x + w - r, y + h - r)] {
+        out.push(Draw::Tex { x: cx, y: cy, w: r, h: r, tex, alpha: c[3] });
+    }
+    out.push(Draw::Ink(ink));
+}
+
+/// White quarter rings, as quarter_discs with the middle `inner` (a share
+/// of the radius) left clear.
+fn quarter_rings(gpu: &mut Compositor, inner: f32) -> [slot_gfx::TexId; 4] {
+    const N: u32 = 48;
+    let hole = N as f32 * inner;
+    let mut quarter = |fx: bool, fy: bool| {
+        let mut rgba = vec![255u8; (N * N * 4) as usize];
+        for y in 0..N {
+            for x in 0..N {
+                let (px, py) = (if fx { x as f32 + 0.5 } else { N as f32 - x as f32 - 0.5 },
+                                if fy { y as f32 + 0.5 } else { N as f32 - y as f32 - 0.5 });
+                let d = (px * px + py * py).sqrt();
+                let a = (N as f32 - d + 0.5).clamp(0.0, 1.0) * (d - hole + 0.5).clamp(0.0, 1.0);
+                rgba[((y * N + x) * 4 + 3) as usize] = (a * 255.0).round() as u8;
+            }
+        }
+        gpu.create_texture(N, N, &rgba)
+    };
+    [quarter(false, false), quarter(true, false), quarter(false, true), quarter(true, true)]
 }
 
 fn quarter_discs(gpu: &mut Compositor) -> [slot_gfx::TexId; 4] {
@@ -1456,9 +1523,42 @@ impl Engine {
         }).collect()
     }
 
+    pub(super) fn shelves_grid_corners(&self) -> Option<[slot_gfx::TexId; 4]> { self.shelves_grid.corners }
+
+    /// The quarter discs and rings Shelves' tiles are made of, made if not
+    /// yet (APPS draws its tiles as Shelves does, 3.5.0).
+    pub(super) fn tile_corners(&mut self) -> ([slot_gfx::TexId; 4], [slot_gfx::TexId; 4]) {
+        let corners = *self.shelves_grid.corners.get_or_insert_with(|| quarter_discs(&mut self.gpu));
+        let rings = *self.shelves_grid.ring_corners
+            .get_or_insert_with(|| quarter_rings(&mut self.gpu, TILE_R / (TILE_R + RING)));
+        (corners, rings)
+    }
+
+    /// A tile as Shelves draws its own: see-through, lighter when chosen;
+    /// on a light ground the chosen one outlined in a deep tone of it.
+    pub(super) fn draw_tile(&self, out: &mut Vec<Draw>, rect: [f32; 4], chosen: bool, light: bool,
+                            ground: [f32; 4], alpha: f32, ink: Option<slot_gfx::InkMap>) {
+        let Some(corners) = self.shelves_grid.corners else { return };
+        let [x, y, w, h] = rect;
+        let fill = match (light, chosen) {
+            (false, false) => 0.065, (false, true) => 0.15, (true, false) => 0.38, (true, true) => 0.62,
+        };
+        panel(out, corners, rect, TILE_R, [1.0, 1.0, 1.0, fill * alpha], ink);
+        if light && chosen {
+            if let Some(rings) = self.shelves_grid.ring_corners {
+                let [r, g, b] = deep_tone(ground);
+                ring(out, rings, [x - RING, y - RING, w + 2.0 * RING, h + 2.0 * RING], TILE_R + RING,
+                    RING, [r, g, b, alpha], ink);
+            }
+        }
+    }
+
     pub(super) fn prepare_showcase(&mut self) {
         if self.shelves_grid.corners.is_none() {
             self.shelves_grid.corners = Some(quarter_discs(&mut self.gpu));
+        }
+        if self.shelves_grid.ring_corners.is_none() {
+            self.shelves_grid.ring_corners = Some(quarter_rings(&mut self.gpu, TILE_R / (TILE_R + RING)));
         }
         let racks = self.shelves.len();
         if self.shelves_grid.counts.len() < racks { self.shelves_grid.counts.resize(racks, None); }
@@ -1468,10 +1568,6 @@ impl Engine {
             let face = quick_value_face(&n.to_string(), true);
             self.shelves_grid.counts[rack] = Some((n, (self.gpu.create_face(&face), face.w, face.h)));
         }
-    }
-
-    pub(super) fn draw_showcase(&self, rack: usize, alpha: f32, out: &mut Vec<Draw>) {
-        self.draw_showcase_inner(rack,alpha,None,None,out);
     }
 
     fn draw_showcase_inner(&self,rack:usize,alpha:f32,scroll_override:Option<f32>,
@@ -1569,15 +1665,16 @@ impl Engine {
                 // in Dark); its name's dark pill says it is the one.
                 panel(out, corners, [x, y, w, h], 16.0, [1.0, 1.0, 1.0, 0.35 * alpha], ink);
             } else if light && chosen {
-                // On a light ground the chosen tile is outlined in the words'
-                // colour: white on white alone hardly shows.
-                let [r, g, b] = SHOWCASE_DARK_INK;
-                panel(out, corners, [x - RING, y - RING, w + 2.0 * RING, h + 2.0 * RING], 16.0 + RING,
-                    [r, g, b, 0.78 * alpha], ink);
-                // Opaque under the white, so the ring stays a ring.
-                let under = [ground[0] + (1.0 - ground[0]) * 0.92, ground[1] + (1.0 - ground[1]) * 0.92,
-                    ground[2] + (1.0 - ground[2]) * 0.92, alpha];
-                panel(out, corners, [x, y, w, h], 16.0, under, ink);
+                // On a light ground the chosen tile is see-through, lighter
+                // than the others, and outlined in a deep tone of the
+                // theme's own colour (Siham 2026-12-09: an opaque white one
+                // clashed with Original's and Light's colours).
+                panel(out, corners, [x, y, w, h], TILE_R, [1.0, 1.0, 1.0, 0.62 * alpha], ink);
+                if let Some(rings) = self.shelves_grid.ring_corners {
+                    let [r, g, b] = deep_tone(ground);
+                    ring(out, rings, [x - RING, y - RING, w + 2.0 * RING, h + 2.0 * RING], TILE_R + RING,
+                        RING, [r, g, b, alpha], ink);
+                }
             } else {
                 panel(out, corners, [x, y, w, h], 16.0, [fill[0], fill[1], fill[2], fill[3] * alpha], ink);
             }
@@ -1798,7 +1895,7 @@ mod tests {
             menu_style::set_palette(None);
             menu_style::set_oled(false);
             let mut engine = Engine::new(1, Some(&entries(systems))).unwrap();
-            engine.settings.appearance = crate::settings::Appearance::Dark;
+            engine.settings.appearance = crate::settings::Appearance::DARK;
             engine.settings.wallpaper = crate::settings::WallpaperPick::Default;
             engine.settings.show_recents = specials;
             // Each cart's own label.
@@ -1827,11 +1924,11 @@ mod tests {
             if set != "all" { continue; }
             use crate::settings::{Appearance, WallpaperPick};
             let themes: [(&str, Appearance, Platform); 6] = [
-                ("dark", Appearance::Dark, selected), ("light", Appearance::Light, selected),
-                ("original-gba", Appearance::Original, Platform::Gba),
-                ("original-pokemini", Appearance::Original, Platform::Pokemini),
-                ("original-gg", Appearance::Original, Platform::Gg),
-                ("original-gb", Appearance::Original, Platform::Gb),
+                ("dark", Appearance::DARK, selected), ("light", Appearance::LIGHT, selected),
+                ("original-gba", Appearance::ORIGINAL, Platform::Gba),
+                ("original-pokemini", Appearance::ORIGINAL, Platform::Pokemini),
+                ("original-gg", Appearance::ORIGINAL, Platform::Gg),
+                ("original-gb", Appearance::ORIGINAL, Platform::Gb),
             ];
             for (theme, appearance, on) in themes {
                 for (paper, pick) in [("none", WallpaperPick::None), ("theme", WallpaperPick::Default)] {
@@ -1873,8 +1970,8 @@ mod tests {
         let entries: Vec<RomEntry> = serde_json::from_str(&format!("[{},{}]", json("GB", "gb"), json("MD", "md"))).unwrap();
         let _surface = slot_gfx::TestEgl::new();
         let (gb, md) = (Platform::Gb as usize, Platform::Md as usize);
-        for (appearance, pick) in [(Appearance::Original, WallpaperPick::None), (Appearance::Original, WallpaperPick::Default),
-            (Appearance::Light, WallpaperPick::Default), (Appearance::Dark, WallpaperPick::Default)] {
+        for (appearance, pick) in [(Appearance::ORIGINAL, WallpaperPick::None), (Appearance::ORIGINAL, WallpaperPick::Default),
+            (Appearance::LIGHT, WallpaperPick::Default), (Appearance::DARK, WallpaperPick::Default)] {
             menu_style::set_palette(None);
             menu_style::set_oled(false);
             let mut engine = Engine::new(1, Some(&entries)).unwrap();
@@ -1953,6 +2050,19 @@ mod tests {
         let order=shelf_order(present,true,&systems);
         assert_eq!(&order[..4], &[RECENTS_RACK,FAVORITES_RACK,gb,gba]);
         assert_eq!(order[4],VIDEO_RACK);
+    }
+
+    #[test]
+    fn slots_own_order_holds_every_system_once() {
+        let mut order = crate::organizer::DEFAULT_SYSTEMS.to_vec();
+        assert_eq!(order[..5], [Platform::Gba, Platform::Gbc, Platform::Gb, Platform::Snes, Platform::Nes]);
+        assert_eq!(order.last(), Some(&Platform::Android));
+        order.sort_by_key(|p| *p as usize);
+        assert_eq!(order, Platform::ALL);
+        // A player who never moved a system sees it; one who did keeps
+        // theirs, a system they never saw coming after it.
+        let all = crate::organizer::reorder_systems(&["md".into(), "gba".into()], &[]);
+        assert_eq!(&all[..4], ["md", "gba", "gbc", "gb"]);
     }
 
     #[test]

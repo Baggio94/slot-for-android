@@ -128,10 +128,18 @@ internal object ArtNames {
         return names
     }
 
-    /** The CRC of the set's dump whose label this cart wears, or null. */
-    fun crcFor(context: Context, platform: String, name: String): String? {
+    /** The CRC of the set's dump whose label this cart wears, or null.
+     *  With [partial] false, the loose step takes whole names only. */
+    fun crcFor(context: Context, platform: String, name: String, partial: Boolean = true): String? {
         val set = names(context, platform) ?: return null
-        return match(platform, stem(name), set.byName, set.catalog, set.keys, set.loose)
+        return match(platform, stem(name), set.byName, set.catalog, set.keys, set.loose, partial)
+    }
+
+    /** Step 7 alone, in another list: a Game Boy game kept on the Game Boy
+     *  Color shelf, or the other way round (Siham 2026-12-11). */
+    fun looseCrcFor(context: Context, platform: String, name: String, partial: Boolean): String? {
+        val set = names(context, platform) ?: return null
+        return looseMatch(platform, stem(name), set.catalog, set.loose, partial)
     }
 
     /** The No-Intro name of one of the set's dumps (labelled or not), or null. */
@@ -166,7 +174,7 @@ internal object ArtNames {
 
     internal fun match(platform: String, title: String, byName: Map<String, String>,
                        catalog: OfficialArtMatcher.Catalog, keys: List<String>,
-                       loose: LooseNames.Index? = null): String? {
+                       loose: LooseNames.Index? = null, partial: Boolean = true): String? {
         byName[title.lowercase(Locale.ROOT)]?.let { return it }
         OfficialArtMatcher.inArtSet(platform, title, catalog, relaxed = false)?.let { return it }
         OfficialArtMatcher.inArtSet(platform, title, catalog, relaxed = true)?.let { return it }
@@ -184,7 +192,14 @@ internal object ArtNames {
             OfficialArtMatcher.inArtSet(platform, game, catalog, relaxed = true)?.let { return it }
         }
         OfficialArtMatcher.inArtSet(platform, title, catalog, relaxed = true, anyRegion = true)?.let { return it }
-        val game = (loose ?: looseIndex(catalog)).game(title) ?: return null
+        return looseMatch(platform, title, catalog, loose, partial)
+    }
+
+    /** Step 7: the name read loosely, the cart's tags kept when they fit. */
+    internal fun looseMatch(platform: String, title: String, catalog: OfficialArtMatcher.Catalog,
+                            loose: LooseNames.Index?, partial: Boolean = true): String? {
+        val tags = title.indexOf(" (").let { if (it < 0) "" else title.substring(it) }
+        val game = (loose ?: looseIndex(catalog)).game(title, partial) ?: return null
         return OfficialArtMatcher.inArtSet(platform, game + tags, catalog, relaxed = true)
             ?: OfficialArtMatcher.inArtSet(platform, game + tags, catalog, relaxed = true, anyRegion = true)
             ?: OfficialArtMatcher.inArtSet(platform, game, catalog, relaxed = true, anyRegion = true)

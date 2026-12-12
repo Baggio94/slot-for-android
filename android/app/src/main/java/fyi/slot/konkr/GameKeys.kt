@@ -14,13 +14,13 @@ import java.security.MessageDigest
  * first time they're needed.
  */
 internal object GameKeys {
-    private const val TAG = "SlotKonkr"
+    private const val TAG = "Slot"
 
     @JvmStatic private external fun nativeGameKey(uri: String): String?
 
     /** The game's portable name; its address when the native library
      *  doesn't know it (a game outside the shelves, or in unit tests). */
-    fun name(uri: String): String = try {
+    fun name(uri: String): String = AndroidGames.portableName(uri) ?: try {
         nativeGameKey(uri)?.takeIf { it.isNotEmpty() } ?: uri
     } catch (_: UnsatisfiedLinkError) {
         uri

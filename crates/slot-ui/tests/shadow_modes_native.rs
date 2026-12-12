@@ -5,7 +5,7 @@ use std::{path::{Path, PathBuf}, fs};
 use slot_gfx::{Compositor, Draw, TestEgl, TexId, OUT_H, out_w};
 use slot_store::{Cart, Outline, Platform, ShellChoice, ShellFinish};
 use slot_ui::cartridge_shadow::{self, ShadowKind};
-use slot_ui::{CartFace, Face, Shelf, MosaicTheme, MosaicLook};
+use slot_ui::{CartFace, Face, Shelf, MosaicLook};
 
 fn preview_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     assert_eq!(rgba.len(), (w*h*4) as usize);
@@ -41,7 +41,7 @@ fn asset(root: &Path, gpu: &mut Compositor, path: &str) -> TexId {
 }
 
 struct Scene {
-    name: &'static str, platform: Platform, shelf: usize, theme: MosaicTheme,
+    name: &'static str, platform: Platform, shelf: usize, theme: &'static str,
     names: [&'static str;5], bars: [&'static str;2],
 }
 
@@ -52,34 +52,34 @@ fn export_integrated_shadow_modes() {
     fs::create_dir_all(&dir).unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scenes = [
-        Scene {name:"snes-original",platform:Platform::Snes,shelf:4,theme:MosaicTheme::Original,
+        Scene {name:"snes-original",platform:Platform::Snes,shelf:4,theme:"original",
             names:["Super Mario Kart (USA)","Super Mario World (USA)","Ninja Gaiden Trilogy (USA)","Super Metroid (USA)","F-Zero (USA)"],
             bars:["assets/home/slot_back_snes.png","assets/home/slot_front_snes.png"]},
-        Scene {name:"pico8-original",platform:Platform::Pico8,shelf:12,theme:MosaicTheme::Original,
+        Scene {name:"pico8-original",platform:Platform::Pico8,shelf:12,theme:"original",
             names:["Celeste","Alpaca","Breakout Hero","Splore","Pico Racer"],
             bars:["assets/home/slot_back_p8.png","assets/home/slot_front_p8.png"]},
-        Scene {name:"gba-dark",platform:Platform::Gba,shelf:0,theme:MosaicTheme::Dark,
+        Scene {name:"gba-dark",platform:Platform::Gba,shelf:0,theme:"dark",
             names:["Golden Sun (USA)","Metroid Fusion (USA)","Pokemon Emerald (USA)","Wario Land 4 (USA)","Mario Kart (USA)"],
             bars:["assets/slot_back_gba_dark.png","assets/slot_front_gba_dark.png"]},
-        Scene {name:"gb-original",platform:Platform::Gb,shelf:1,theme:MosaicTheme::Original,
+        Scene {name:"gb-original",platform:Platform::Gb,shelf:1,theme:"original",
             names:["Super Mario Land (World)","Tetris (World)","Kirby's Dream Land (USA, Europe)","Donkey Kong (World)","Wario Land (World)"],
             bars:["assets/slot_back_gb.png","assets/slot_front_gb.png"]},
-        Scene {name:"gbc-light",platform:Platform::Gbc,shelf:2,theme:MosaicTheme::Light,
+        Scene {name:"gbc-light",platform:Platform::Gbc,shelf:2,theme:"light",
             names:["Wario Land 3 (USA)","Pokemon Gold (USA)","Pokemon Crystal (USA)","Pokemon Silver (USA)","Shantae (USA)"],
             bars:["assets/slot_back_gbc_light.png","assets/slot_front_gbc_light.png"]},
         // Keep the old GBC fixture unchanged for V4 parity. Its absent ROM
         // header chooses a notched GB shell; explicitly exercise a clear,
         // rounded GBC shell in this additional scene.
-        Scene {name:"gbc-clear-light",platform:Platform::Gbc,shelf:2,theme:MosaicTheme::Light,
+        Scene {name:"gbc-clear-light",platform:Platform::Gbc,shelf:2,theme:"light",
             names:["Wario Land 3 (USA)","Pokemon Gold (USA)","Pokemon Crystal (USA)","Pokemon Silver (USA)","Shantae (USA)"],
             bars:["assets/slot_back_gbc_light.png","assets/slot_front_gbc_light.png"]},
-        Scene {name:"neogeo-dark",platform:Platform::NeoGeo,shelf:13,theme:MosaicTheme::Dark,
+        Scene {name:"neogeo-dark",platform:Platform::NeoGeo,shelf:13,theme:"dark",
             names:["Samurai Shodown","Metal Slug","Metal Slug 2","Metal Slug X","King of Fighters 98"],
             bars:["assets/home/slot_back_neogeo_dark.png","assets/home/slot_front_neogeo_dark.png"]},
-        Scene {name:"snes-oled",platform:Platform::Snes,shelf:4,theme:MosaicTheme::Oled,
+        Scene {name:"snes-oled",platform:Platform::Snes,shelf:4,theme:"oled",
             names:["Super Mario Kart (USA)","Super Mario World (USA)","Ninja Gaiden Trilogy (USA)","Super Metroid (USA)","F-Zero (USA)"],
             bars:["assets/home/slot_back_snes_dark.png","assets/home/slot_front_snes_dark.png"]},
-        Scene {name:"pico8-oled",platform:Platform::Pico8,shelf:12,theme:MosaicTheme::Oled,
+        Scene {name:"pico8-oled",platform:Platform::Pico8,shelf:12,theme:"oled",
             names:["Celeste","Alpaca","Breakout Hero","Splore","Pico Racer"],
             bars:["assets/home/slot_back_p8_dark.png","assets/home/slot_front_p8_dark.png"]},
     ];
@@ -95,7 +95,7 @@ fn export_integrated_shadow_modes() {
         slot_gfx::set_canvas_for_panel(panel);
         let mut gpu = Compositor::new(&surface).unwrap();
         let (w,h) = (out_w(),OUT_H);
-        let wallpaper = slot_ui::mosaic::mosaic(scene.shelf,scene.theme,
+        let wallpaper = slot_ui::mosaic::mosaic(scene.shelf,slot_ui::themes::named(scene.theme).unwrap(),
             MosaicLook{halo:0,blur:30},w,h).unwrap();
         let wall = gpu.create_texture(w,h,&wallpaper);
         let mut shelf = Shelf::new(scene.names.iter().map(|name| {

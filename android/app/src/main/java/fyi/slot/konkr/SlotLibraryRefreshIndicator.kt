@@ -34,11 +34,13 @@ internal class SlotLibraryRefreshIndicator(context: Context, rail: LinearLayout)
             strokeCap = Paint.Cap.ROUND
             color = SlotUi.ink
         }
+        val arc = RectF()
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             if (root.visibility != View.VISIBLE) return
             val pad = paint.strokeWidth + 1f
-            canvas.drawArc(RectF(pad, pad, width - pad, height - pad),
+            arc.set(pad, pad, width - pad, height - pad)
+            canvas.drawArc(arc,
                 (SystemClock.uptimeMillis() / 4L % 360L).toFloat(),
                 265f, false, paint)
             postInvalidateDelayed(40L)

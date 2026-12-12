@@ -75,12 +75,13 @@ internal object LooseNames {
             keys = map.keys.toList()
         }
 
-        /** The one game a cart's name answers, or null. */
-        fun game(name: String): String? {
+        /** The one game a cart's name answers, or null; with [partial]
+         *  false, by its whole key only. */
+        fun game(name: String, partial: Boolean = true): String? {
             val k = key(name)
             if (k.length < 2) return null
             byKey[k]?.let { return it.singleOrNull() }
-            if (k.length < MIN_PARTIAL) return null
+            if (!partial || k.length < MIN_PARTIAL) return null
             // A prefix or a subtitle more or less ("Aleste" is "GG Aleste"'s
             // end, not "GG Aleste 3"'s), the closest names first: "Batman"
             // is "Batman - The Video Game" (GoodTools' "Batman"), but "Mega

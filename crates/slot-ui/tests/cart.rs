@@ -1,8 +1,11 @@
-use slot_store::{scan, Platform};
+mod common;
+
+use common::scan;
+use slot_store::Platform;
 use slot_ui::{
     cart_face, clean_label, foot_y, gb_label_panel, gb_silhouette, label_colour, label_panel,
     label_text, rest_y, seated_box, shell_for, silhouette, Finish, GbShell, CART_H, CART_W,
-    GB_CART_H, GB_CART_W, GB_LABEL_H, GB_LABEL_W, GB_LABEL_X, GB_LABEL_Y, LABEL_H, LABEL_W,
+    GB_CART_H, GB_CART_W, LABEL_H, LABEL_W,
     LABEL_X, LABEL_Y, MOUTH_H, OUT_H, PLATE_H,
 };
 use tempfile::TempDir;
@@ -124,37 +127,6 @@ fn a_label_of_the_wrong_aspect_is_cropped_not_squashed() {
         for x in 0..LABEL_W {
             assert_eq!(label_pixel(&face, x, y), [0xff, 0xff, 0xff], "at {x},{y}");
         }
-    }
-}
-
-#[test]
-fn a_long_title_stays_inside_the_label() {
-    for stem in [
-        "Supercalifragilisticexpialidocious Anniversary Edition",
-        "Super Mario Kart",
-    ] {
-        let d = tmp_root();
-        std::fs::write(d.path().join(format!("Games/GBA/{stem}.gba")), [0u8; 8]).unwrap();
-        let face = cart_face(&scan(d.path()).unwrap()[0]);
-        let bg = label_colour(stem);
-        let margin = 5;
-        for y in 0..LABEL_H {
-            for x in 0..LABEL_W {
-                let edge =
-                    x < margin || y < margin || x >= LABEL_W - margin || y >= LABEL_H - margin;
-                if edge {
-                    assert_eq!(
-                        label_pixel(&face, x, y),
-                        bg,
-                        "{stem}: text spills into the border at {x},{y}"
-                    );
-                }
-            }
-        }
-        assert!(
-            (0..LABEL_H * LABEL_W).any(|i| label_pixel(&face, i % LABEL_W, i / LABEL_W) != bg),
-            "{stem}: no text was drawn"
-        );
     }
 }
 
@@ -416,53 +388,6 @@ fn the_game_boy_label_well_is_near_square_and_sits_under_the_lettering_plate() {
 }
 
 #[test]
-fn the_colour_only_shell_has_a_rolled_top_edge_and_the_older_mould_does_not() {
-    let d = tmp_root();
-    write_gb_rom(&d, "GBC", "Rolled.gbc", 0xc0);
-    write_gb_rom(&d, "GB", "Flat.gb", 0x00);
-    let carts = scan(d.path()).expect("scan");
-    let face = |stem: &str| {
-        cart_face(
-            carts
-                .iter()
-                .find(|c| c.stem == stem)
-                .unwrap_or_else(|| panic!("no cart {stem}")),
-        )
-    };
-    let down = |f: &slot_ui::CartFace, y: u32| pixel(f, GB_CART_W / 2, y)[1] as i32;
-
-    let rolled = face("Rolled");
-    let band = (gy(2)..=gy(9))
-        .map(|y| down(&rolled, y))
-        .min()
-        .expect("a band");
-    let brk = (gy(10)..=gy(13))
-        .map(|y| down(&rolled, y))
-        .min()
-        .expect("a break");
-    let shoulder = down(&rolled, gy(14));
-    assert!(
-        band > shoulder + 10,
-        "the class C top edge is {band} against a {shoulder} shoulder: the roll carries no light"
-    );
-    assert!(
-        brk < shoulder - 10,
-        "the break under the roll is {brk} against a {shoulder} shoulder: the roll does not turn, \
-         it just fades"
-    );
-
-    let flat = face("Flat");
-    let shoulder = down(&flat, gy(14));
-    for y in 0..=gy(13) {
-        assert_eq!(
-            down(&flat, y),
-            shoulder,
-            "the class A/B top edge moved at row {y}: the roll is not class C only"
-        );
-    }
-}
-
-#[test]
 fn a_game_boy_cart_face_is_drawn_at_the_game_boy_size() {
     let d = tmp_root();
     write_gb_rom(&d, "GB", "Tetris.gb", 0x00);
@@ -591,65 +516,6 @@ fn only_the_notched_shell_has_lines_across_its_shoulder() {
 }
 
 #[test]
-fn the_clear_shell_lightens_at_its_rim_and_the_plain_one_does_not() {
-    let d = tmp_root();
-    write_gb_rom(&d, "GB", "Tetris.gb", 0x00);
-    write_gb_rom(&d, "GBC", "Colour Only.gbc", 0xc0);
-    let carts = scan(d.path()).unwrap();
-    let luma = |face: &slot_ui::CartFace, x: u32, y: u32| {
-        let p = pixel(face, x, y);
-        p[0] as u32 + p[1] as u32 + p[2] as u32
-    };
-    let y = GB_CART_H / 2;
-    for cart in &carts {
-        let face = cart_face(cart);
-        let (rim, body) = (luma(&face, gx(8), y), luma(&face, gx(20), y));
-        match cart.stem.as_str() {
-            "Tetris" => assert_eq!(rim, body, "the plain pak has a lit rim"),
-            _ => assert!(
-                rim > body + 30,
-                "the clear pak's rim is {rim} against {body} inside: it reads as solid"
-            ),
-        }
-    }
-}
-
-#[test]
-fn a_game_boy_title_stays_inside_its_near_square_label() {
-    for stem in [
-        "Supercalifragilisticexpialidocious Anniversary Edition",
-        "Wario Land 3",
-        "Tetris",
-    ] {
-        let d = tmp_root();
-        write_gb_rom(&d, "GB", &format!("{stem}.gb"), 0x00);
-        let face = cart_face(&scan(d.path()).unwrap()[0]);
-        let bg = label_colour(stem);
-        let at = |x: u32, y: u32| pixel(&face, GB_LABEL_X + x, GB_LABEL_Y + y);
-        let margin = 5;
-        for y in 0..GB_LABEL_H {
-            for x in 0..GB_LABEL_W {
-                let edge = x < margin
-                    || y < margin
-                    || x >= GB_LABEL_W - margin
-                    || y >= GB_LABEL_H - margin;
-                if edge {
-                    assert_eq!(
-                        at(x, y),
-                        bg,
-                        "{stem}: text spills into the border at {x},{y}"
-                    );
-                }
-            }
-        }
-        assert!(
-            (0..GB_LABEL_H * GB_LABEL_W).any(|i| at(i % GB_LABEL_W, i / GB_LABEL_W) != bg),
-            "{stem}: no text was drawn"
-        );
-    }
-}
-
-#[test]
 fn the_cart_shadow_is_the_cart_in_black() {
     let s = slot_ui::cart_shadow();
     assert_eq!((s.w, s.h), (CART_W, CART_H));
@@ -690,66 +556,6 @@ fn each_game_boy_shell_gets_a_black_shadow_of_its_own_exact_outline() {
         "the two shells now differ by {} px, so the shared backing was harmless after all",
         bare / 255
     );
-}
-
-#[test]
-fn a_clear_pak_shows_its_board_and_a_solid_one_does_not() {
-    let d = tmp_root();
-    write_gb_rom(&d, "GBC", "Clear.gbc", 0xc0);
-    write_gb_rom(&d, "GB", "Grey.gb", 0x00);
-    let carts = scan(d.path()).unwrap();
-    let face = |stem: &str| cart_face(carts.iter().find(|c| c.stem == stem).expect("scanned"));
-    let (clear, grey) = (face("Clear"), face("Grey"));
-    let (board, contact) = ((gx(24), GB_CART_H / 2), (gx(26), GB_CART_H - gy(8)));
-
-    let [r, g, b] = pixel(&clear, board.0, board.1);
-    assert!(
-        g > r + 8 && g > b,
-        "no board beside the label: {:?}",
-        [r, g, b]
-    );
-    let [r, _, b] = pixel(&clear, contact.0, contact.1);
-    assert!(r > b + 20, "no gold contact at the bottom: {:?}", [r, b]);
-
-    for (x, y) in [board, contact] {
-        let [r, g, b] = pixel(&grey, x, y);
-        assert!(
-            r.abs_diff(g) < 12 && g.abs_diff(b) < 12,
-            "the grey pak shows something through it at {x},{y}: {:?}",
-            [r, g, b]
-        );
-    }
-}
-
-#[test]
-fn every_mould_is_lettered_with_its_platform() {
-    let d = tmp_root();
-    write_rom(&d, "Advance.gba", "ADVANCE");
-    write_gb_rom(&d, "GB", "Grey.gb", 0x00);
-    write_gb_rom(&d, "GBC", "Clear.gbc", 0xc0);
-    let carts = scan(d.path()).unwrap();
-    for (stem, rows, plain) in [
-        ("Advance", 19..28, (120, 3)),
-        ("Grey", 30..48, (197, 40)),
-        ("Clear", 26..44, (197, 40)),
-    ] {
-        let face = cart_face(carts.iter().find(|c| c.stem == stem).expect("scanned"));
-        let lum = |(x, y): (u32, u32)| {
-            pixel(&face, x, y)
-                .iter()
-                .map(|c| u32::from(*c))
-                .sum::<u32>()
-        };
-        let base = lum(plain);
-        let band: Vec<u32> = rows
-            .flat_map(|y| (60..180).map(move |x| (x, y)))
-            .map(lum)
-            .collect();
-        assert!(
-            band.iter().any(|l| *l > base + 30) && band.iter().any(|l| *l + 30 < base),
-            "the {stem} face has no raised lettering where its platform name goes"
-        );
-    }
 }
 
 fn clear_gba(d: &TempDir) -> slot_ui::CartFace {
@@ -793,3 +599,8 @@ fn a_clear_cart_lights_its_label_recess_no_brighter_than_its_plastic() {
         "the recess edge {lit:?} glares against the plastic {plastic:?}"
     );
 }
+
+// Retired (3.3.2): the printed-title checks (a cart without a label is
+// written by hand since 2.4.1) and the drawn-shell pixel checks (the shells
+// are the material bitmaps since; tests/cart_material.rs and
+// tests/new_cart_material.rs check them).

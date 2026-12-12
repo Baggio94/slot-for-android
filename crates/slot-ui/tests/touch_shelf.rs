@@ -97,8 +97,10 @@ fn a_tap_finds_the_cart_under_it() {
     let y = y.expect("the middle cart can be tapped");
     assert_eq!(s.cart_under(mid, y), Some(0));
     assert_eq!(s.cart_under(mid, 2.0), None, "the top of the screen is not a cart");
+    // The side carts are smaller and sit lower than the middle one: look
+    // for the right one over the whole height.
     let right = (0..(out_w() as usize / 2)).map(|d| mid + d as f32)
-        .find(|&x| s.cart_under(x, y) == Some(1));
+        .find(|&x| (0..480).any(|y| s.cart_under(x, y as f32) == Some(1)));
     assert!(right.is_some(), "the cart on the right can be tapped");
 }
 

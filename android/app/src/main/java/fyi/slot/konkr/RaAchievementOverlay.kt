@@ -834,6 +834,7 @@ internal class SyncMark(context: Context, private val grey: Int, private val gre
         strokeJoin = Paint.Join.ROUND
     }
     private val oval = RectF()
+    private val check = android.graphics.Path()
     override fun onDraw(canvas: Canvas) {
         val size = minOf(width, height).toFloat()
         if (size <= 0f) return
@@ -845,7 +846,8 @@ internal class SyncMark(context: Context, private val grey: Int, private val gre
         when (state) {
             SYNCED -> {
                 canvas.drawCircle(cx, cy, r, pen)
-                val path = android.graphics.Path().apply {
+                val path = check.apply {
+                    reset()
                     moveTo(cx - r * .45f, cy + r * .02f)
                     lineTo(cx - r * .12f, cy + r * .35f)
                     lineTo(cx + r * .48f, cy - r * .3f)

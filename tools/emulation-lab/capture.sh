@@ -23,7 +23,7 @@ printf 'scenario=%s\nserial=%s\nabi=%s\nduration_s=%s\n' "$scenario" "$serial" "
 # would silently corrupt A/B comparisons. Clear only the transient Android
 # log buffers; this does NOT touch APK data, ROMs or saves.
 "$ADB" -s "$serial" logcat -c
-"$ADB" -s "$serial" logcat -v time -s SlotEmuDiag:I SlotKONKR:I SlotKonkr:I '*:S' >"$dir/logcat.txt" &
+"$ADB" -s "$serial" logcat -v time -s SlotEmuDiag:I Slot:I '*:S' >"$dir/logcat.txt" &
 recorder=$!
 trap 'kill "$recorder" 2>/dev/null || true' EXIT
 sleep "$seconds"

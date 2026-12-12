@@ -25,6 +25,7 @@ pub enum HomeSystem {
     Pico8,
     NeoGeo,
     Pce,
+    Android,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
@@ -65,6 +66,9 @@ pub enum HomeMould {
     NeoGeo,
     /// The HuCard: its front lifts off the board but for the contacts.
     Pce,
+    /// slot.'s Android cart (tools/android-mould, 3.5.0): the game's icon
+    /// and its name on a band under it, in a translucent shell.
+    Android,
 }
 
 /// A mould's art and where things sit on it, in its logical pixels.
@@ -99,10 +103,9 @@ pub(crate) struct MouldArt {
 }
 
 pub const HOME_CART_W: u32 = 312;
-/// Boards are drawn at three times the logical size, for 3x panels.
+/// Boards, front shells and decals are drawn at three times the logical
+/// size, for 3x panels (Siham 2026-11-03).
 pub const BOARD_K: u32 = 3;
-/// So are the front shells and decals (Siham 2026-11-03).
-pub const FRONT_K: u32 = 3;
 
 macro_rules! art {
     ($name:literal, $h:expr, $label:expr, $fp:expr, $title:expr, $colour:expr, $decal:expr) => {
@@ -143,7 +146,7 @@ macro_rules! art {
 }
 
 // Printed by nes-megadrive/export_app.py.
-static ARTS: [MouldArt; 26] = [
+static ARTS: [MouldArt; 27] = [
     art!("nes", 352, (126, 0, 145, 239),
         [(40.6, 234.6, 101.0, 46.5), (170.4, 234.6, 101.0, 46.5)],
         (166.3, 103.6, 121.6, 39.5), [126, 126, 128], None),
@@ -271,11 +274,22 @@ static ARTS: [MouldArt; 26] = [
         Some(include_bytes!("../../../assets/home/pce_silhouette.png")),
         Some(include_bytes!("../../../assets/home/pce_opacity.png")), false,
         Some(include_bytes!("../../../assets/home/pce_lid.png"))),
+    // Drawn by tools/android-mould/make.py: the label is the game's icon
+    // (218x218) and its name on a band under it (34), on the window's whole
+    // floor, its corners rounded as the floor's (cart::label_frame). One
+    // socket, no chip: the cart never opens. Graphite, clear (the kit's
+    // default).
+    art!("android", 406, (47, 92, 218, 252),
+        [(0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0)],
+        (0.0, 0.0, 0.0, 0.0), [54, 57, 65],
+        None,
+        None,
+        Some(include_bytes!("../../../assets/home/android_opacity.png")), true),
 ];
 
 
 impl HomeMould {
-    pub const ALL: [HomeMould; 26] = [
+    pub const ALL: [HomeMould; 27] = [
         HomeMould::Nes,
         HomeMould::Famicom,
         HomeMould::FamicomNamco,
@@ -302,6 +316,7 @@ impl HomeMould {
         HomeMould::Pico8,
         HomeMould::NeoGeo,
         HomeMould::Pce,
+        HomeMould::Android,
     ];
 
     pub fn index(self) -> usize {
@@ -340,6 +355,7 @@ impl HomeMould {
             HomeMould::Pico8 => HomeSystem::Pico8,
             HomeMould::NeoGeo => HomeSystem::NeoGeo,
             HomeMould::Pce => HomeSystem::Pce,
+            HomeMould::Android => HomeSystem::Android,
         }
     }
 
@@ -349,7 +365,7 @@ impl HomeMould {
             | HomeSystem::MasterSystem | HomeSystem::GameGear
             | HomeSystem::NeoGeoPocket | HomeSystem::WonderSwan
             | HomeSystem::Lynx | HomeSystem::PokemonMini | HomeSystem::Pico8
-            | HomeSystem::NeoGeo | HomeSystem::Pce)
+            | HomeSystem::NeoGeo | HomeSystem::Pce | HomeSystem::Android)
     }
 
     /// The shell a system's carts get when nothing picks another.
@@ -367,6 +383,7 @@ impl HomeMould {
             HomeSystem::Pico8 => HomeMould::Pico8,
             HomeSystem::NeoGeo => HomeMould::NeoGeo,
             HomeSystem::Pce => HomeMould::Pce,
+            HomeSystem::Android => HomeMould::Android,
         }
     }
 
@@ -399,6 +416,7 @@ impl HomeMould {
             HomeMould::Pico8 => "pico8",
             HomeMould::NeoGeo => "neogeo",
             HomeMould::Pce => "pce",
+            HomeMould::Android => "android",
         }
     }
 

@@ -7,7 +7,6 @@ import android.widget.FrameLayout
 import android.view.ViewGroup
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View

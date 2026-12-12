@@ -1,0 +1,76 @@
+diff --git a/platform/libretro/libretro.c b/platform/libretro/libretro.c
+index 207350d..d1202b5 100644
+--- a/platform/libretro/libretro.c
++++ b/platform/libretro/libretro.c
+@@ -864,14 +864,13 @@ void retro_cheat_reset(void)
+ 
+ 	for (i = 0; i < PicoPatchCount; i++)
+ 	{
+-		addr = PicoPatches[i].addr;
+-		if (addr < Pico.romsize) {
+-			if (PicoPatches[i].active)
+-				*(unsigned short *)(Pico.rom + addr) = PicoPatches[i].data_old;
+-		} else if (!(PicoIn.AHW & PAHW_SMS)) {
+-			if (PicoPatches[i].active)
+-				m68k_write16(PicoPatches[i].addr,PicoPatches[i].data_old);
+-		}
++		/* The ROM is put back, last patch first (two at one address).
++		 * RAM is left as the game has it: writing back what it held when
++		 * the cheat came put the game back in time, at every change. */
++		int j = PicoPatchCount - 1 - i;
++		addr = PicoPatches[j].addr;
++		if (addr < Pico.romsize && PicoPatches[j].active)
++			*(unsigned short *)(Pico.rom + addr) = PicoPatches[j].data_old;
+ 	}
+ 
+ 	PicoPatchUnload();
+@@ -881,12 +880,16 @@ void retro_cheat_set(unsigned index, bool enabled, const char *code)
+ {
+ 	patch pt;
+ 	int array_len = PicoPatchCount;
+-	char codeCopy[256];
++	char *codeCopy;
+ 	char *buff;
+ 
+-	if (*code == '\0')
++	if (code == NULL || *code == '\0')
+       return;
+-	strcpy(codeCopy, code);
++	/* A cheat of many codes runs past 256 characters (479 in slot.'s
++	 * cheats for the Mega Drive): copied whole, not over the stack. */
++	codeCopy = strdup(code);
++	if (codeCopy == NULL)
++		return;
+ 	buff = strtok(codeCopy,"+");
+ 
+ 	while (buff != NULL)
+@@ -895,6 +898,7 @@ void retro_cheat_set(unsigned index, bool enabled, const char *code)
+ 		if (pt.addr == (uint32_t) -1 || pt.data == (uint16_t) -1)
+ 		{
+ 			log_cb(RETRO_LOG_ERROR,"CHEATS: Invalid code: %s\n",buff);
++			free(codeCopy);
+ 			return;
+ 		}
+ 
+@@ -907,11 +911,12 @@ void retro_cheat_set(unsigned index, bool enabled, const char *code)
+ 			ptr = realloc(PicoPatches, array_len * sizeof(PicoPatches[0]));
+ 			if (ptr == NULL) {
+ 				log_cb(RETRO_LOG_ERROR,"CHEATS: Failed to allocate memory for: %s\n",buff);
++				free(codeCopy);
+ 				return;
+ 			}
+ 			PicoPatches = ptr;
+ 		}
+-		strcpy(PicoPatches[PicoPatchCount].code, buff);
++		snprintf(PicoPatches[PicoPatchCount].code, sizeof(PicoPatches[0].code), "%s", buff);
+ 
+ 		PicoPatches[PicoPatchCount].active = enabled;
+ 		PicoPatches[PicoPatchCount].addr = pt.addr;
+@@ -925,6 +930,7 @@ void retro_cheat_set(unsigned index, bool enabled, const char *code)
+ 
+ 		buff = strtok(NULL,"+");
+ 	}
++	free(codeCopy);
+ }
+ 
+ /* multidisk support */

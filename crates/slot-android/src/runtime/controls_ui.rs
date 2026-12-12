@@ -1,7 +1,7 @@
 //! Settings > Controls on the engine: controller keys routed to Port 1, to
 //! the second player or to the menus, and the Controls pages themselves.
 use super::*;
-use crate::controls::{self, Action, Combo, Device, HotkeyRow, LayoutRow, Listen, PortRow, Scope, Sink, XyRole, BUILTIN, MODE, PORTS};
+use crate::controls::{self, Action, Device, HotkeyRow, LayoutRow, Listen, PortRow, Scope, Sink, XyRole, BUILTIN, MODE, PORTS};
 
 /// A Held key for a stick direction, apart from the same device's D-pad.
 const STICK_KEY: i32 = 1 << 20;
@@ -133,6 +133,7 @@ impl Engine {
             Platform::Lynx => "lynx", Platform::Pokemini => "pokemini",
             Platform::Pico8 => "pico8",
             Platform::NeoGeo => "neogeo", Platform::Pce => "pce",
+            Platform::Android => "android",
         }
     }
 
@@ -335,6 +336,16 @@ impl Engine {
     /// Systems' Controls offer a C / Z row.
     pub(super) fn six_buttons(&self) -> bool { self.pad_devices.iter().any(|d| d.cz) }
 
+    /// A Port page's rows: C and Z only for a controller Android says has
+    /// them, or one the player gave them a key (3.5.0-beta22).
+    pub(super) fn port_rows_of(&self, port: usize) -> Vec<PortRow> {
+        let fp = self.controls.on_port(port);
+        let cz = fp.is_some_and(|fp| self.controls.cz_pads.contains(fp)
+            || self.pad_devices.iter().any(|d| d.fp == fp && d.six_buttons())
+            || self.controls.pad(fp).binds.keys().any(|name| name == "C" || name == "Z"));
+        controls::port_rows(fp.is_some(), cz)
+    }
+
     /// A key from one of Android's input devices.
     pub(super) fn pad_key(&mut self, device: i32, code: i32, pressed: bool, stick: bool) {
         let held = if stick { code | STICK_KEY } else { code };
@@ -360,6 +371,11 @@ impl Engine {
         if fp == BUILTIN && !stick && matches!(code, 106 | 107) && !self.controls.builtin_sticks {
             self.controls.builtin_sticks = true;
             self.refresh_sticks();
+            self.persist_controls();
+        }
+        // C or Z pressed: this controller has them, its Controls show them.
+        if !stick && matches!(code, 98 | 101) && !self.controls.cz_pads.contains(&fp) {
+            self.controls.cz_pads.insert(fp.clone());
             self.persist_controls();
         }
         if self.controls_listen.is_some() {
@@ -519,13 +535,6 @@ impl Engine {
         else { self.buttons2 &= !mask; }
     }
 
-    /// After a real frame read Port 2: apply its releases.
-    pub(super) fn port2_frame_done(&mut self) {
-        self.unseen2 = 0;
-        self.buttons2 &= !self.held_releases2;
-        self.held_releases2 = 0;
-    }
-
     /// Android's controller list changed: a controller came or went.
     pub(super) fn controllers_changed(&mut self, devices: Vec<Device>) {
         let gone: Vec<Device> = self.pad_devices.iter()
@@ -535,6 +544,9 @@ impl Engine {
         if remembered { self.persist_controls(); }
         let moment = self.controls_moment();
         self.pad_devices = devices;
+        // The handheld's own six buttons play the Mega Drive's by name.
+        self.controls.builtin_six = self.pad_devices.iter()
+            .any(|d| d.fp == controls::BUILTIN && d.six_buttons());
         self.refresh_sticks();
         for device in gone {
             for sink in self.pad_held.drop_device(device.id) {
@@ -594,7 +606,7 @@ impl Engine {
             },
             ShelfOverlay::ControlsPort { port, row } => {
                 let fp = self.controls.on_port(port).map(str::to_owned);
-                let rows = controls::port_rows(fp.is_some());
+                let rows = self.port_rows_of(port);
                 let line = rows.get(row).copied().unwrap_or(PortRow::Controller);
                 match (code, line) {
                     (19 | 20 | 102 | 103, _) => self.overlay = ShelfOverlay::ControlsPort {
@@ -604,7 +616,7 @@ impl Engine {
                         let connected = self.connected_fps();
                         self.controls.cycle(port, code == 22, &connected);
                         self.persist_controls();
-                        let rows = controls::port_rows(self.controls.on_port(port).is_some());
+                        let rows = self.port_rows_of(port);
                         self.overlay = ShelfOverlay::ControlsPort { port, row: row.min(rows.len() - 1) };
                     }
                     (96, PortRow::Controller) => {
@@ -775,7 +787,7 @@ impl Engine {
                 let fp = self.controls.on_port(port);
                 let pad = fp.map(|fp| self.controls.pad(fp)).unwrap_or_default();
                 let listen = self.controls_listen;
-                let lines: Vec<ControlsLine> = controls::port_rows(fp.is_some()).into_iter().map(|item| match item {
+                let lines: Vec<ControlsLine> = self.port_rows_of(port).into_iter().map(|item| match item {
                     PortRow::Controller => line("Controller", match listen {
                         Some(l @ Listen::Controller { .. }) =>
                             format!("Press any button... {}", l.seconds_left(now)),
@@ -790,7 +802,7 @@ impl Engine {
                         if pad.stick_off { "Off".into() } else { "D-Pad".into() }, true),
                     PortRow::Reset => line("Reset to Default", String::new(), false),
                 }).collect();
-                let item = controls::port_rows(fp.is_some()).get(row).copied();
+                let item = self.port_rows_of(port).get(row).copied();
                 let hints = match (listen, item) {
                     (Some(_), _) => vec![("SLOT", "Cancel")],
                     (None, Some(PortRow::Controller)) => vec![("SWAP", "Change"), ("A", "Detect"), ("B", "Back")],
@@ -888,7 +900,7 @@ impl Engine {
             }
             ShelfOverlay::Organizer { row } => {
                 let (heading, rows, row, hints) = self.organizer_lines(row);
-                let lines = rows.into_iter().map(|(label, value, lit)| dim(line(&label, value, false), lit)).collect();
+                let lines = rows.into_iter().map(|(label, value, lit, cycles)| dim(line(&label, value, cycles), lit)).collect();
                 Some((heading, lines, row, hints))
             }
             ShelfOverlay::Cheats { row } => {

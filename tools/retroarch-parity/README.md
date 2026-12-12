@@ -1,4 +1,4 @@
-# RetroArch reference parity lab — slot. for KPA
+# RetroArch reference parity lab — slot. for Android
 
 **Research stage 1, not a new emulator backend.** Runs on the real KONKR without
 installing an APK, changing user settings, exporting ROMs, modifying SRAM/RTC,

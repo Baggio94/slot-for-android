@@ -1,0 +1,47 @@
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index 91efcf2..05eebca 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -3359,22 +3359,30 @@ void retro_cheat_reset(void)
+ 
+ void retro_cheat_set(unsigned index, bool enabled, const char *code)
+ {
+-	char codeCopy[256];
++	char *codeCopy;
+ 	char *buff;
+ 
+ 	/* Avoid crashing when giving no input */
+ 	if (code==NULL) return;
+ 
++	/* Detect and split multiline cheats: copied whole, since a cheat of
++	 * many codes runs past 256 characters (479 in slot.'s cheats for the
++	 * Mega Drive), and cut short its last code could read as another one */
++	codeCopy = strdup(code);
++	if (codeCopy == NULL) return;
++
+ 	/* clear existing ROM patches */
+ 	clear_cheats();
+ 
+-	/* Detect and split multiline cheats */
+-	strncpy(codeCopy,code,255);
+-	codeCopy[255] = '\0';
+ 	buff = strtok(codeCopy,"+");
+ 
+ 	while (buff != NULL)
+ 	{
++      /* the list is full: decoding into the entry past its end wrote over
++       * what follows it (slot.: every cheat of a game turned on) */
++      if (maxcheats >= MAX_CHEATS)
++         break;
++
+       /* interpret code and check if this is a valid cheat code */
+       if (decode_cheat((char *)buff, maxcheats))
+       {
+@@ -3400,6 +3408,7 @@ void retro_cheat_set(unsigned index, bool enabled, const char *code)
+       }
+       buff = strtok(NULL,"+");
+ 	}
++	free(codeCopy);
+ 
+ 	/* apply ROM patches */
+ 	apply_cheats();

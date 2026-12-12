@@ -7,7 +7,7 @@ only dial *out*, so home routers, CGNAT and mobile data need no setup.
 
 The relay never looks inside the link: ROM, core and BIOS checks, the
 cartridge exchange and the game itself are slot.'s own KMLB protocol, exactly
-as on Wi-Fi. Protocol details: `crates/slot-android/src/link_relay.rs`.
+as on Wi-Fi. Protocol details: `crates/slot-android/src/link/relay.rs`.
 
 ## Install on a server (one command)
 

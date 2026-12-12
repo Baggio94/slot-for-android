@@ -30,16 +30,33 @@ pub enum Platform {
     NeoGeo,
     /// PC Engine, TurboGrafx-16 and SuperGrafx HuCards: one shelf.
     Pce,
+    /// The Android games installed on the device (3.5.0): no ROM, no core
+    /// of slot.'s; a cart starts the game's own app.
+    Android,
 }
 
 impl Platform {
-    pub const ALL: [Platform; 15] = [
+    pub const ALL: [Platform; 16] = [
+        Platform::Gba, Platform::Gb, Platform::Gbc,
+        Platform::Nes, Platform::Snes, Platform::Md,
+        Platform::Sms, Platform::Gg, Platform::Ngp, Platform::Ws,
+        Platform::Lynx, Platform::Pokemini, Platform::Pico8,
+        Platform::NeoGeo, Platform::Pce, Platform::Android,
+    ];
+
+    /// The systems slot. emulates: every one but Android's games.
+    pub const EMULATED: [Platform; 15] = [
         Platform::Gba, Platform::Gb, Platform::Gbc,
         Platform::Nes, Platform::Snes, Platform::Md,
         Platform::Sms, Platform::Gg, Platform::Ngp, Platform::Ws,
         Platform::Lynx, Platform::Pokemini, Platform::Pico8,
         Platform::NeoGeo, Platform::Pce,
     ];
+
+    /// An Android game: its cart starts an installed app, not a ROM.
+    pub fn external(self) -> bool {
+        self == Platform::Android
+    }
 
     pub fn name(self) -> &'static str {
         self.system().name

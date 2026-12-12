@@ -4,4 +4,29 @@
         <item name="android:windowEnterAnimation">@anim/slot_enter</item>
         <item name="android:windowExitAnimation">@anim/slot_exit</item>
     </style>
+    <!-- slot.'s window between tasks (3.5.0): it comes back over an Android
+         game at once, as the cart's screen would; no slide of Android's
+         (3.5.0-beta3 video, Android 12 on the KPA: its task animation slid
+         slot. in from the right, whatever the launch asked). Leaving, it
+         stays under the game Android brings in. Its own pages inside slot.
+         keep their transitions (SlotTransitions). -->
+    <style name="SlotTaskAnimation" parent="@android:style/Animation.Activity">
+        <item name="android:taskOpenEnterAnimation">@anim/slot_none</item>
+        <item name="android:taskOpenExitAnimation">@anim/slot_task_hold</item>
+        <item name="android:taskCloseEnterAnimation">@anim/slot_none</item>
+        <item name="android:taskCloseExitAnimation">@anim/slot_task_hold</item>
+        <item name="android:taskToFrontEnterAnimation">@anim/slot_none</item>
+        <item name="android:taskToFrontExitAnimation">@anim/slot_task_hold</item>
+        <item name="android:taskToBackEnterAnimation">@anim/slot_none</item>
+        <item name="android:taskToBackExitAnimation">@anim/slot_task_hold</item>
+        <!-- Home over a game passes by the wallpaper (3.5.0-beta4 log). -->
+        <item name="android:wallpaperOpenEnterAnimation">@anim/slot_none</item>
+        <item name="android:wallpaperOpenExitAnimation">@anim/slot_task_hold</item>
+        <item name="android:wallpaperCloseEnterAnimation">@anim/slot_none</item>
+        <item name="android:wallpaperCloseExitAnimation">@anim/slot_task_hold</item>
+        <item name="android:wallpaperIntraOpenEnterAnimation">@anim/slot_none</item>
+        <item name="android:wallpaperIntraOpenExitAnimation">@anim/slot_task_hold</item>
+        <item name="android:wallpaperIntraCloseEnterAnimation">@anim/slot_none</item>
+        <item name="android:wallpaperIntraCloseExitAnimation">@anim/slot_task_hold</item>
+    </style>
 </resources>

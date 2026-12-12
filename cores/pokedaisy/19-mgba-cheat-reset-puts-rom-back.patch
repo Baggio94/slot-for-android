@@ -1,0 +1,31 @@
+slot. for Android: changing the cheats no longer freezes a GBA game.
+
+retro_cheat_reset forgot the sets without taking a Code Breaker or
+GameShark hook's breakpoint out of the ROM: the next set took it for the
+game's own instruction, and mGBA ran it forever (the same patch as
+slot.'s own mGBA, cores/mgba/zzz-cheat-reset-puts-rom-back.patch).
+
+diff --git a/third_party/mgba/src/platform/libretro/libretro.c b/third_party/mgba/src/platform/libretro/libretro.c
+index db7f003..1c1d7a1 100644
+--- a/third_party/mgba/src/platform/libretro/libretro.c
++++ b/third_party/mgba/src/platform/libretro/libretro.c
+@@ -1052,7 +1052,18 @@ bool retro_unserialize(const void* data, size_t size) {
+ }
+ 
+ void retro_cheat_reset(void) {
+-	mCheatDeviceClear(core->cheatDevice(core));
++	struct mCheatDevice* device = core->cheatDevice(core);
++	// Put back what each set changed in the ROM (a GBA hook's breakpoint,
++	// ROM patches) before forgetting it: left behind, the next set took the
++	// breakpoint for the game's own instruction and ran it forever, without
++	// time passing, as soon as the game reached it.
++	while (mCheatSetsSize(&device->cheats)) {
++		struct mCheatSet* set = *mCheatSetsGetPointer(&device->cheats, 0);
++		set->enabled = false;
++		mCheatRefresh(device, set);
++		mCheatRemoveSet(device, set);
++		mCheatSetDeinit(set);
++	}
+ }
+ 
+ void retro_cheat_set(unsigned index, bool enabled, const char* code) {

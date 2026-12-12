@@ -105,7 +105,7 @@ internal object Pico8Install {
             staged.clear()
             File(dest, "pico8_64").setExecutable(true, true)
             stampFile.writeText(stamp)
-            android.util.Log.i("SlotKonkr", "PICO-8 staged from ${sources.joinToString { it.name }}")
+            android.util.Log.i("Slot", "PICO-8 staged from ${sources.joinToString { it.name }}")
             return true
         } finally {
             staged.values.forEach { it.delete() }

@@ -4,7 +4,7 @@
 //! that code; from then on the relay copies bytes between the two sockets and
 //! looks at none of them. Both consoles only ever dial *out*, so home routers,
 //! CGNAT and mobile data need no configuration. Protocol: see
-//! `crates/slot-android/src/link_relay.rs`, which is also compiled into this
+//! `crates/slot-android/src/link/relay.rs`, which is also compiled into this
 //! program's tests so both ends are proven to agree.
 //!
 //!     slot-relay [LISTEN_ADDR]        default 0.0.0.0:7212
@@ -13,7 +13,7 @@
 //! of a few kilobytes a second, and a small VPS holds thousands of them.
 //!
 //! The same port on UDP (3.2.3): the fast lane's meeting point
-//! (`crates/slot-android/src/link_lane.rs`). Each console of a linked pair
+//! (`crates/slot-android/src/link/lane.rs`). Each console of a linked pair
 //! says hello with the pair's token; once both have, each is told the
 //! other's public address so they can send inputs straight to each other,
 //! and the relay forwards their small input datagrams meanwhile. A relay
@@ -302,7 +302,7 @@ fn copy(mut from: TcpStream, mut to: TcpStream) {
     let _ = to.shutdown(Shutdown::Both);
 }
 
-#[path = "../../../crates/slot-android/src/link_lane.rs"]
+#[path = "../../../crates/slot-android/src/link/lane.rs"]
 #[allow(dead_code)]
 mod lane;
 
@@ -394,7 +394,7 @@ fn main() {
 }
 
 #[cfg(test)]
-#[path = "../../../crates/slot-android/src/link_relay.rs"]
+#[path = "../../../crates/slot-android/src/link/relay.rs"]
 #[allow(dead_code)]
 mod client;
 

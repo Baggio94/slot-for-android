@@ -1,33 +1,12 @@
-use slot_store::scan;
+mod common;
+
+use common::scan;
 use slot_ui::{
     cart_face, gb_shell_of, gba_shell_for, lookup_order_is_exact_then_family_then_default,
     shell_for, shell_presets, table_keys, Finish, GbShell, DEFAULT_SHELL, DMG_SHELL,
     DUAL_MODE_SHELL,
 };
 use tempfile::TempDir;
-
-fn tmp_root() -> TempDir {
-    let d = tempfile::tempdir().expect("tempdir");
-    for sub in [
-        "Games",
-        "Games/GBA",
-        "Labels",
-        "Saves",
-        "States",
-        "System",
-        "Config",
-    ] {
-        std::fs::create_dir(d.path().join(sub)).expect("create content dir");
-    }
-    d
-}
-
-fn write_rom_with_code(d: &TempDir, name: &str, title: &str, code: &str) {
-    let mut rom = vec![0u8; 0x100];
-    rom[0xa0..0xa0 + title.len()].copy_from_slice(title.as_bytes());
-    rom[0xac..0xac + code.len()].copy_from_slice(code.as_bytes());
-    std::fs::write(d.path().join("Games/GBA").join(name), rom).expect("write rom");
-}
 
 #[test]
 fn an_unknown_game_gets_the_default_grey() {
@@ -221,29 +200,6 @@ fn an_unlisted_pak_keeps_its_flags_plastic() {
     assert_eq!(gb_shell(b"ZELDA", b"AZLE", 0x80, false), DUAL_MODE_SHELL);
 }
 
-#[test]
-fn the_label_does_not_cover_the_whole_shell() {
-    let d = tmp_root();
-    write_rom_with_code(&d, "Drill Dozer.gba", "DRILL DOZER", "V49E");
-    let cart = &scan(d.path()).unwrap()[0];
-    let f = cart_face(cart);
-    let px = |x: u32, y: u32| {
-        let i = ((y * f.w + x) * 4) as usize;
-        [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2]]
-    };
-    let shell = gba_shell_for("V49E").colour;
-    assert_eq!(
-        px(f.w / 2, 4),
-        shell,
-        "the label reaches the top edge, no shell shows"
-    );
-    assert_ne!(
-        px(f.w / 2, f.h / 2),
-        shell,
-        "the label is missing from the middle"
-    );
-}
-
 fn chosen(dir: &str, cgb: u8, code: &str, line: Option<&str>) -> (TempDir, slot_store::Cart) {
     let d = tempfile::tempdir().expect("tempdir");
     for sub in [
@@ -258,14 +214,9 @@ fn chosen(dir: &str, cgb: u8, code: &str, line: Option<&str>) -> (TempDir, slot_
     rom[0xac..0xac + code.len()].copy_from_slice(code.as_bytes());
     let ext = dir.to_lowercase();
     std::fs::write(d.path().join(format!("Games/{dir}/Pak.{ext}")), rom).expect("rom");
-    if let Some(line) = line {
-        std::fs::write(
-            d.path().join("Config/cart_shell.ini"),
-            format!("Pak = {line}\n"),
-        )
-        .expect("ini");
-    }
-    let cart = scan(d.path()).expect("scan").remove(0);
+    let mut cart = scan(d.path()).expect("scan").remove(0);
+    // The shell chosen for the cart, as the library hands it over.
+    cart.shell = line.and_then(slot_store::ShellChoice::parse);
     (d, cart)
 }
 
@@ -337,79 +288,6 @@ fn the_presets_are_the_tables_plastics_each_once() {
     assert_eq!(find("Pokémon Emerald"), gba_shell_for("BPEE"));
 }
 
-fn greenish(face: &slot_ui::CartFace) -> usize {
-    face.rgba
-        .chunks_exact(4)
-        .filter(|p| p[3] > 0 && p[1] as i32 > p[0] as i32 + 10 && p[1] as i32 > p[2] as i32 + 10)
-        .count()
-}
-
-#[test]
-fn a_clear_gba_cart_shows_its_board_through_the_plastic() {
-    let (_d, clear) = chosen("GBA", 0, "BPEE", Some("auto d9dbd8 clear"));
-    let (_d2, solid) = chosen("GBA", 0, "BPEE", Some("auto d9dbd8 solid"));
-    assert_eq!(
-        greenish(&cart_face(&solid)),
-        0,
-        "solid plastic hides the board"
-    );
-    assert!(
-        greenish(&cart_face(&clear)) > 500,
-        "a clear GBA cart shows no board: {} green pixels",
-        greenish(&cart_face(&clear))
-    );
-}
-
-fn richness(clear: &slot_ui::CartFace, solid: &slot_ui::CartFace) -> (f32, f32) {
-    let spread = |p: &[u8]| {
-        let (hi, lo) = (*p[..3].iter().max().unwrap(), *p[..3].iter().min().unwrap());
-        if hi == 0 {
-            0.0
-        } else {
-            (hi - lo) as f32 / hi as f32
-        }
-    };
-    let (mut c, mut s, mut n) = (0.0, 0.0, 0.0);
-    for (a, b) in clear.rgba.chunks_exact(4).zip(solid.rgba.chunks_exact(4)) {
-        if a[3] > 0 && a[..3] != b[..3] {
-            c += spread(a);
-            s += spread(b);
-            n += 1.0;
-        }
-    }
-    (c / n, s / n)
-}
-
-#[test]
-fn clear_coloured_plastic_stays_as_rich_as_the_solid_kind() {
-    for colour in ["c2332e", "249c60"] {
-        let (_d, clear) = chosen("GBA", 0, "BPEE", Some(&format!("auto {colour} clear")));
-        let (_d2, solid) = chosen("GBA", 0, "BPEE", Some(&format!("auto {colour} solid")));
-        let (c, s) = richness(&cart_face(&clear), &cart_face(&solid));
-        assert!(
-            c >= 0.9 * s,
-            "clear {colour} is washed out: {c:.2} against solid {s:.2}"
-        );
-        let (c, s) = depth(&cart_face(&clear), &cart_face(&solid));
-        assert!(
-            c < 0.9 * s,
-            "clear {colour} is one thin layer: {c:.0} against solid {s:.0}"
-        );
-    }
-}
-
-fn depth(clear: &slot_ui::CartFace, solid: &slot_ui::CartFace) -> (f32, f32) {
-    let y = (clear.h as f32 * 0.06) as u32;
-    let lum = |f: &slot_ui::CartFace| {
-        let row = (clear.w * 3 / 10..clear.w * 7 / 10).map(|x| {
-            let i = ((y * f.w + x) * 4) as usize;
-            f.rgba[i] as f32 * 0.3 + f.rgba[i + 1] as f32 * 0.59 + f.rgba[i + 2] as f32 * 0.11
-        });
-        row.clone().sum::<f32>() / row.count() as f32
-    };
-    (lum(clear), lum(solid))
-}
-
 #[test]
 fn firered_and_leafgreen_are_solid() {
     for code in ["BPRE", "BPGE"] {
@@ -440,3 +318,8 @@ fn donkey_kong_land_and_pinball_are_yellow_abroad() {
     let eu = gb_shell(b"POKEPINBALL", b"VPHP", 0x80, false);
     assert_eq!(eu, gb_shell(b"POKEPINBALL", b"VPHJ", 0x80, true));
 }
+
+// Retired (3.3.2): the drawn-shell pixel checks (board through clear
+// plastic, label coverage, clear colour richness): the shells are the
+// material bitmaps now, checked by tests/cart_material.rs and
+// tests/new_cart_material.rs.

@@ -28,6 +28,7 @@ pub fn load(root: &Path) -> Option<Focus> {
             Some(Focus{rack,uri:s.uri})
         })
 }
+#[cfg(test)]
 pub fn store(root: &Path, focus: &Focus) -> std::io::Result<()> {
     store_for_collection(root,focus,None)
 }

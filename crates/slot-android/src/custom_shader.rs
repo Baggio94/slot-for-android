@@ -32,7 +32,7 @@ pub fn family(platform: Platform) -> Option<&'static str> {
     match platform {
         Nes | Snes | Md | Sms | Pce | NeoGeo => Some(CRT),
         Gb | Gbc | Gba | Gg | Ngp | Ws | Lynx | Pico8 => Some(LCD),
-        Pokemini => None,
+        Pokemini | Android => None,
     }
 }
 
@@ -175,6 +175,7 @@ pub fn entries(family: &str) -> Vec<Entry> {
     with(|r| r.list(family).cloned().unwrap_or_default())
 }
 
+#[cfg(test)]
 pub fn has_any(platform: Platform) -> bool {
     family(platform).is_some_and(|f| with(|r| r.list(f).is_some_and(|l| !l.is_empty())))
 }
@@ -267,6 +268,7 @@ pub fn tried(root: &Path) {
     let _ = fs::remove_file(root.join(TRYING));
 }
 
+#[cfg(test)]
 pub fn is_trying(root: &Path) -> bool {
     root.join(TRYING).is_file()
 }

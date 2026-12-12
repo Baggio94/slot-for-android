@@ -261,7 +261,7 @@ pub fn sticker_face_konkr(f: &StickerFields) -> UndoFace {
     sticker_face_custom(
         f, &all, &["S/LOT-KONKR", ""],
         "2026 SLOT. COMMUNITY",
-        option_env!("SLOT_KONKR_VERSION").unwrap_or("DEV BUILD"),
+        option_env!("SLOT_VERSION").unwrap_or("DEV BUILD"),
         "MODEL NO. KONKR ADV", Lower::Konkr, STICKER_W,
     )
 }
@@ -291,7 +291,7 @@ pub fn sticker_face_handheld_w(f: &StickerFields, name: &str, model: &str, w: u3
     sticker_face_custom(
         f, &all, &["S/LOT-ANDROID", ""],
         "2026 SLOT. COMMUNITY",
-        option_env!("SLOT_KONKR_VERSION").unwrap_or("DEV BUILD"),
+        option_env!("SLOT_VERSION").unwrap_or("DEV BUILD"),
         &model, Lower::Handheld(if name.is_empty() { "ANDROID HANDHELD" } else { name.as_str() }),
         w.clamp(STICKER_MIN_W, STICKER_W),
     )

@@ -92,14 +92,6 @@ impl QuickRow {
         }
     }
 
-    pub fn child(self) -> Option<QuickRow> {
-        match self {
-            QuickRow::Screen => Some(QuickRow::SCREEN[0]),
-            QuickRow::Game => Some(QuickRow::GAME[0]),
-            _ => None,
-        }
-    }
-
     pub fn position(self) -> usize {
         self.page().iter().position(|r| *r == self).unwrap_or(0)
     }

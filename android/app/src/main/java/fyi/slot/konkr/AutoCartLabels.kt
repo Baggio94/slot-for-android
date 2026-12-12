@@ -8,15 +8,13 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.util.AtomicFile
-import android.util.Log
-import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import kotlin.math.roundToInt
 
 /**
- * Conservative automatic cartridge label acquisition. Exact ROM CRC first,
- * then conservative No-Intro title + platform + metadata matches from
- * the SAME DAT used in original Cart Studio. No fuzzy artwork guesses.
+ * Automatic Game Boy family cartridge labels, from slot. for Android's own
+ * art set (art.slot-android.app). Exact ROM CRC first, then conservative
+ * No-Intro title + platform + metadata matches. No fuzzy artwork guesses.
  * Manual and Studio labels always win.
  *
  * Low priority and bounded: at most 24 new labels per batch, 48 attempts,
@@ -24,7 +22,6 @@ import kotlin.math.roundToInt
  */
 internal object AutoCartLabels {
     private const val TAG = "SlotAutoLabels"
-    private const val MAX_INDEX = 12 * 1024 * 1024
     private const val MAX_SOURCE = 6 * 1024 * 1024
     private const val MAX_LABEL = 2 * 1024 * 1024
     // Bigger batches one second apart (Siham 2026-11-04: scraping too slow).
@@ -32,13 +29,11 @@ internal object AutoCartLabels {
     /** Carts whose own labels are fetched side by side. */
     private const val PREFETCH = 12
     private const val NEXT_BATCH_MS = 1_000L
-    private val safeArtPath = Regex("[a-zA-Z0-9_./-]+")
     private val pngSignature = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
 
-    // Only the serial artwork worker mutates this session state. Official
-    // negatives never retry; transient failures retry at most four times.
+    // Only the serial artwork worker mutates this session state. Negatives
+    // never retry; transient failures retry at most four times.
     private val retry = AutoLabelRetryPolicy()
-    private const val INDEX_KEY = "@official-art-index"
     private var savedTotal = 0
     @Volatile private var batchDelayMs = NEXT_BATCH_MS
 
@@ -56,43 +51,6 @@ internal object AutoCartLabels {
             .coerceAtMost(180_000L)
         SlotLog.i(TAG, "Pending automatic labels: ${remaining.size}; next pass in ${batchDelayMs}ms")
         return true
-    }
-
-    /** slot.'s older art set's index (art.slot-cfw.fyi), now only asked
-     *  for the carts our own set doesn't hold; null when it can't be had. */
-    private fun loadOfficialIndex(context: Context, shouldContinue: () -> Boolean): JSONObject? {
-        fun failed(reason: String): JSONObject? {
-            SlotLog.w(TAG, "Official art index temporarily unavailable: $reason")
-            return null
-        }
-        val indexBytes = try {
-            val response = CartStudioArtProxy(context).intercept("index.json")
-            if (response.statusCode != 200)
-                return failed("HTTP ${response.statusCode}")
-            response.data.use { input ->
-                val output = ByteArrayOutputStream()
-                val buffer = ByteArray(16 * 1024)
-                while (true) {
-                    if (!shouldContinue()) return null
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    if (output.size() + n > MAX_INDEX) {
-                        return failed("index exceeds size limit")
-                    }
-                    output.write(buffer, 0, n)
-                }
-                output.toByteArray()
-            }
-        } catch (error: Exception) {
-            SlotLog.w(TAG, "Official art index request failed", error)
-            return failed(error.javaClass.simpleName)
-        }
-        val index = try { JSONObject(String(indexBytes, Charsets.UTF_8)) }
-            catch (error: Exception) {
-                SlotLog.w(TAG, "Official art index could not be parsed", error)
-                return failed("invalid JSON")
-            }
-        return index
     }
 
     /** Four low-priority threads: our own set has no quota, and the carousel
@@ -139,8 +97,19 @@ internal object AutoCartLabels {
             if (GbFamilyArtwork.originalTitle(title) != null) return null
         }
         if (!shouldContinue()) return null
-        return ArtNames.crcFor(context, rom.platform, rom.filename.ifBlank { rom.title })
-            ?.let { scan(rom.platform, it) }
+        val name = rom.filename.ifBlank { rom.title }
+        if (alternate == null) return ArtNames.crcFor(context, rom.platform, name)?.let { scan(rom.platform, it) }
+        // A Game Boy game kept on the Game Boy Color shelf (or the other way
+        // round) is read loosely in both lists (Siham 2026-12-11): whole
+        // names on either system before a prefix or a subtitle on either,
+        // so a GB "Tetris" never wears "Tetris DX" when GB has Tetris.
+        ArtNames.crcFor(context, rom.platform, name, partial = false)
+            ?.let { scan(rom.platform, it) }?.let { return it }
+        for ((platform, partial) in listOf(alternate to false, rom.platform to true, alternate to true)) {
+            if (!shouldContinue()) return null
+            ArtNames.looseCrcFor(context, platform, name, partial)?.let { scan(platform, it) }?.let { return it }
+        }
+        return null
     }
 
     private fun hackArtwork(context: Context, rom: CartStudioCatalog.Rom,
@@ -156,17 +125,18 @@ internal object AutoCartLabels {
                         shouldContinue: () -> Boolean): ByteArray? =
         ownArtwork(context, rom, crc, shouldContinue)?.bytes
 
-    /** The older art set has one index but separate DATs. Preserve its strict
-     *  matching, and only try the other Game Boy family catalogue on a miss. */
-    private fun officialMatch(rom: CartStudioCatalog.Rom, crc: CartStudioCatalog.Fingerprint,
-                              index: JSONObject, catalog: (String) -> OfficialArtMatcher.Catalog?,
-                              shouldContinue: () -> Boolean): Pair<ArtIdentity?, Boolean> {
+    /** Whether our own set holds a label scan for this dump. */
+    private fun ownHas(context: Context, platform: String, dump: String): Boolean =
+        SlotArtSet.entries(context, platform, dump)?.any { it.type == "support-texture" } == true
+
+    /** A dump our own set holds, found by the cart's name in the No-Intro
+     *  list when its CRC is unknown (a revision, a patched dump); the other
+     *  Game Boy family list is tried after a miss. The second value is true
+     *  when a list couldn't be had. */
+    private fun datMatch(context: Context, rom: CartStudioCatalog.Rom, crc: CartStudioCatalog.Fingerprint,
+                         catalog: (String) -> OfficialArtMatcher.Catalog?,
+                         shouldContinue: () -> Boolean): Pair<ArtIdentity?, Boolean> {
         val platforms = listOfNotNull(rom.platform, GbFamilyArtwork.other(rom.platform))
-        for (platform in platforms) {
-            if (!shouldContinue()) return null to false
-            if (OfficialArtResolver.artPath(index, platform, crc.hex) != null)
-                return ArtIdentity(platform, crc.hex) to false
-        }
         var unavailable = false
         val titles = if (platforms.size == 1) listOf(rom.platform to rom.title)
             else GbFamilyArtwork.names(rom.platform, artworkTitle(rom))
@@ -175,7 +145,7 @@ internal object AutoCartLabels {
             val dat = catalog(platform)
             if (dat == null) { unavailable = true; continue }
             val dump = OfficialArtMatcher.fromCatalog(platform, name, crc.head, dat) {
-                OfficialArtResolver.artPath(index, platform, it)
+                it.takeIf { candidate -> ownHas(context, platform, candidate) }
             }
             if (dump != null) return ArtIdentity(platform, dump) to false
         }
@@ -275,27 +245,6 @@ internal object AutoCartLabels {
         val due = pending.filter { retry.ready(it.uri, now) }
         if (due.isEmpty()) return !ownOnly && reschedule(pending, shouldContinue)
 
-        // Our own art set (art.slot-android.app) answers first. slot.'s older
-        // set is a fallback: its index is fetched the first time a cart isn't
-        // in ours, so an outage there never holds back the labels we have.
-        var indexTried = false
-        var cachedIndex: JSONObject? = null
-        fun officialIndex(): JSONObject? {
-            if (indexTried) return cachedIndex
-            indexTried = true
-            if (!retry.ready(INDEX_KEY, android.os.SystemClock.elapsedRealtime())) return null
-            val loaded = loadOfficialIndex(context, shouldContinue)
-            cachedIndex = loaded
-            if (loaded != null) {
-                retry.reset(INDEX_KEY)
-                SlotLog.i(TAG, "Official art index ready: CRC entries=${loaded.length()}")
-            } else if (shouldContinue()) {
-                retry.transient(INDEX_KEY, android.os.SystemClock.elapsedRealtime())
-            }
-            return loaded
-        }
-
-        val art = CartStudioArtProxy(context)
         val dats = HashMap<String, OfficialArtMatcher.Catalog?>()
         var attempted = 0
         var saved = 0
@@ -333,25 +282,21 @@ internal object AutoCartLabels {
                     outcome = "INTERRUPTED"
                     break
                 }
-                // slot. for Android's own art set first (art.slot-android.app),
-                // then slot.'s, matched as before.
+                // By CRC and by name in our own set first, then by the
+                // No-Intro list's name for a dump we don't know.
                 var bytes: ByteArray? = if (early?.first == true) early.second else try {
                     ownScan(context, rom, crc.hex, shouldContinue)
                 } catch (error: Exception) {
-                    SlotLog.w(TAG, "Own art set lookup failed; trying slot.'s", error)
-                    null
+                    SlotLog.w(TAG, "Own art set lookup failed", error)
+                    outcome = "NETWORK_ERROR"
+                    continue
                 }
                 if (bytes == null) {
                     if (ownOnly) { outcome = "DEFERRED"; continue }
                     attempted++
-                    val index = officialIndex()
-                    if (index == null) {
-                        outcome = if (shouldContinue()) "NETWORK_ERROR" else "INTERRUPTED"
-                        continue
-                    }
                     // Remember null DAT failures too, avoiding repeated timeouts
                     // across this batch even when both GB and GBC are needed.
-                    val (resolved, unavailable) = officialMatch(rom, crc, index, { platform ->
+                    val (resolved, unavailable) = datMatch(context, rom, crc, { platform ->
                         if (!dats.containsKey(platform))
                             dats[platform] = OfficialDatSource.load(context, platform, shouldContinue)
                         dats[platform]
@@ -364,35 +309,7 @@ internal object AutoCartLabels {
                         outcome = "DAT_UNAVAILABLE"
                         continue
                     }
-                    val path = resolved?.let {
-                        OfficialArtResolver.artPath(index, it.platform, it.crc)
-                    } ?: continue
-                    val response = art.intercept(path)
-                    if (response.statusCode != 200) {
-                        outcome = when (response.statusCode) {
-                            404 -> "NOT_FOUND"
-                            else -> "NETWORK_ERROR"
-                        }
-                        errors++
-                        continue
-                    }
-                    outcome = "NETWORK_ERROR" // Partial reads are retryable.
-                    bytes = response.data.use { input ->
-                        val out = ByteArrayOutputStream()
-                        val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            if (!shouldContinue()) break
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            if (out.size() + n > MAX_SOURCE) break
-                            out.write(buffer, 0, n)
-                        }
-                        out.toByteArray()
-                    }
-                    if (!shouldContinue()) {
-                        outcome = "INTERRUPTED"
-                        break
-                    }
+                    bytes = resolved?.let { SlotArtSet.scanPng(context, it.platform, it.crc) } ?: continue
                 }
                 fetched++
                 if (bytes == null || bytes.size !in 8..MAX_SOURCE ||
@@ -476,27 +393,19 @@ internal object AutoCartLabels {
         catch (error: Exception) { SlotLog.w(TAG, "Could not persist cartridge checksums", error) }
 
         SlotLog.i(TAG, "Art pass: attempted=$attempted, saved=$saved, fetched=$fetched, " +
-            "no_official_match=$notFound, retryable_errors=$errors")
+            "no_label=$notFound, retryable_errors=$errors")
         return !ownOnly && reschedule(pending, shouldContinue)
     }
 
     /** Cart Studio's pictures for a Game Boy family cart: the real label as
-     *  the automatic labels save it (the own art set first, slot.'s second)
-     *  and the art set's logo. Either is null when none is found.
+     *  the automatic labels save it and the art set's logo, both from our
+     *  own set. Either is null when none is found.
      *  The dump is matched as the automatic labels match it: by its CRC, then
      *  by its name in the No-Intro list when the CRC is unknown (a revision,
      *  a patched or a slightly different dump), and that game's logo is the
      *  one shown (Siham 2026-11-09: Advance Wars had a label but neither). */
     internal fun studioArt(context: Context, rom: CartStudioCatalog.Rom): Pair<ByteArray?, ByteArray?> {
         val crc = CartStudioCatalog.cached(context, rom) ?: CartStudioCatalog.identify(context, rom)
-        val proxy = CartStudioArtProxy(context)
-        val index: JSONObject? = try {
-            val indexed = proxy.intercept("index.json")
-            if (indexed.statusCode == 200)
-                JSONObject(String(indexed.data.use { it.readBytes() }, Charsets.UTF_8)) else null
-        } catch (error: Exception) {
-            SlotLog.w(TAG, "slot.'s art set index unavailable for Cart Studio", error); null
-        }
         if (GbFamilyArtwork.other(rom.platform) != null) {
             val own = try { ownArtwork(context, rom, crc.hex) { true } }
                 catch (error: Exception) {
@@ -504,20 +413,15 @@ internal object AutoCartLabels {
                 }
             var identity = own?.identity
             var bytes = own?.bytes
-            if (bytes == null && index != null) {
+            if (bytes == null) {
                 try {
                     val dats = HashMap<String, OfficialArtMatcher.Catalog?>()
-                    identity = officialMatch(rom, crc, index, { platform ->
+                    identity = datMatch(context, rom, crc, { platform ->
                         if (!dats.containsKey(platform))
                             dats[platform] = OfficialDatSource.load(context, platform) { true }
                         dats[platform]
                     }, { true }).first
-                    bytes = identity?.let { hit ->
-                        OfficialArtResolver.artPath(index, hit.platform, hit.crc)?.let { path ->
-                            val response = proxy.intercept(path)
-                            if (response.statusCode == 200) response.data.use { it.readBytes() } else null
-                        }
-                    }
+                    bytes = identity?.let { SlotArtSet.scanPng(context, it.platform, it.crc) }
                 } catch (error: Exception) {
                     SlotLog.w(TAG, "GB family artwork deferred for Cart Studio", error)
                 }
@@ -539,21 +443,11 @@ internal object AutoCartLabels {
         } catch (error: Exception) {
             SlotLog.w(TAG, "Own art set lookup failed for Cart Studio", error); null
         }
-        fun theirScan(dump: String): ByteArray? = try {
-            index?.let { OfficialArtResolver.artPath(it, rom.platform, dump) }?.let { path ->
-                val image = proxy.intercept(path)
-                if (image.statusCode == 200) image.data.use { it.readBytes() } else null
-            }
-        } catch (error: Exception) {
-            SlotLog.w(TAG, "slot.'s art set lookup failed for Cart Studio", error); null
-        }
-        fun hasArt(dump: String): Boolean = try {
-            SlotArtSet.entries(context, rom.platform, dump)?.any { it.type == "support-texture" } == true ||
-                index?.let { OfficialArtResolver.artPath(it, rom.platform, dump) } != null
-        } catch (_: Exception) { false }
+        fun hasArt(dump: String): Boolean = try { ownHas(context, rom.platform, dump) }
+            catch (_: Exception) { false }
         // The CRC first, then the name, as the shelf's labels.
         var dump = crc.hex
-        var scan = ownScan(dump) ?: theirScan(dump)
+        var scan = ownScan(dump)
         if (scan == null) {
             val named = try {
                 OfficialDatSource.load(context, rom.platform) { true }?.let { dat ->
@@ -566,7 +460,7 @@ internal object AutoCartLabels {
             }
             if (named != null) {
                 dump = named
-                scan = ownScan(named) ?: theirScan(named)
+                scan = ownScan(named)
             }
         }
         val real = scan?.takeIf { it.size >= 8 && it.copyOfRange(0, 8).contentEquals(pngSignature) }
@@ -580,12 +474,6 @@ internal object AutoCartLabels {
         }
         return real to logo
     }
-
-    internal fun validArtworkPath(path: String, platform: String): Boolean =
-        path.isNotBlank() && path.length <= 150 &&
-            safeArtPath.matches(path) && !path.startsWith("/") &&
-            !path.split('/').contains("..") && path.endsWith(".png") &&
-            path.startsWith("$platform/")
 
     /**
      * Mirror the original Cart Studio Label.full: center-cover the *complete*

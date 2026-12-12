@@ -13,7 +13,7 @@ import android.os.Process
  * the device offers no hints, nothing happens and nothing changes.
  */
 object LaunchBoost {
-    private const val TAG = "SlotKonkr"
+    private const val TAG = "Slot"
     private const val FRAME_NS = 16_666_667L
     private const val LOAD_UP_FRAMES = 4L
     private val tids = linkedSetOf<Int>()

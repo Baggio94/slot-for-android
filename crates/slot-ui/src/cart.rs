@@ -88,7 +88,7 @@ pub fn gb_shell_of(cart: &Cart) -> Option<GbShell> {
     match cart.platform {
         Platform::Gba | Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms | Platform::Gg
         | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-        | Platform::NeoGeo | Platform::Pce => None,
+        | Platform::NeoGeo | Platform::Pce | Platform::Android => None,
         Platform::Gb | Platform::Gbc => Some(match cart.shell.map(|c| c.outline) {
             Some(Outline::Notched) => GbShell::Notched,
             Some(Outline::Rounded) => GbShell::Rounded,
@@ -117,7 +117,7 @@ pub fn platform_body(platform: Platform) -> Body {
         Platform::Gb | Platform::Gbc => Body::Gb(GbShell::Notched),
         Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms | Platform::Gg
         | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-        | Platform::NeoGeo | Platform::Pce => {
+        | Platform::NeoGeo | Platform::Pce | Platform::Android => {
             Body::Home(HomeMould::default_for(platform).unwrap_or(HomeMould::Nes))
         }
     }
@@ -224,13 +224,13 @@ pub fn shelf_grow(body: Body) -> f32 {
             | HomeMould::Pce)) => {
             (HomeMould::GameGear.size().1 as f32 / m.size().1 as f32).min(1.0)
         }
-        // The upright PICO-8 cart stands as tall as an NES cart.
-        Body::Home(HomeMould::Pico8) => HomeMould::Nes.size().1 as f32 / HomeMould::Pico8.size().1 as f32,
+        // The upright PICO-8 and Android carts stand as tall as an NES cart.
+        Body::Home(m @ (HomeMould::Pico8 | HomeMould::Android)) => HomeMould::Nes.size().1 as f32 / m.size().1 as f32,
         _ => seat_grow(body),
     };
     previous * match body {
         Body::Home(m) if matches!(m.platform(), Platform::Nes | Platform::Sms | Platform::Ws) => 1.05,
-        Body::Home(HomeMould::Pico8) => 0.95,
+        Body::Home(HomeMould::Pico8 | HomeMould::Android) => 0.95,
         _ => 1.0,
     }
 }
@@ -802,6 +802,17 @@ fn label_frame(m: HomeMould, x: f32, y: f32, w: f32, h: f32) -> f32 {
             let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
             (d - r + 0.5).clamp(0.0, 1.0)
         }
+        // The window's floor (tools/android-mould, measured on its 3x
+        // neutral: x 140..795, y 277..1031, corners of 36.7 texels): the
+        // label lies under the window's wall, which keeps its round corners
+        // and casts its shade (Siham 2026-12-10).
+        HomeMould::Android => {
+            let (top, bottom, r) = (0.33, h - 0.33, 12.2);
+            let cx = x.clamp(r, w - r);
+            let cy = y.clamp(top + r, bottom - r);
+            let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+            (d - r + 0.5).clamp(0.0, 1.0)
+        }
         HomeMould::PokemonMini => {
             let t = (2.0 * x / w - 1.0).abs();
             let foot = h - 2.0 - 0.21 * h * t.powf(2.6);
@@ -1246,6 +1257,31 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [u8; 3] {
 
 #[cfg(test)]
 mod dense_tests {
+
+    /// $SCRATCH_ANDROID_LABELS: each PNG label there, on the Android cart
+    /// as the shelf draws it, written beside it as <name>_face.png.
+    #[test]
+    fn render_android_labels() {
+        let Ok(dir) = std::env::var("SCRATCH_ANDROID_LABELS") else { return };
+        let k: f32 = std::env::var("SCRATCH_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(3.0);
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            if path.extension().is_none_or(|e| e != "png") || name.ends_with("_face") { continue; }
+            let cart = Cart {
+                platform: Platform::Android, stem: name.clone(), rom: format!("android-app:{name}").into(),
+                label: Some(path.clone()), title: name.clone(), code: String::new(), shell: None, battery: false,
+            };
+            density::with_scale(k, || {
+                let face = cart_face(&cart);
+                let (w, h) = density::texels(face.w, face.h, face.rgba.len());
+                let file = std::fs::File::create(std::path::Path::new(&dir).join(format!("{name}_face.png"))).unwrap();
+                let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+                enc.set_color(png::ColorType::Rgba);
+                enc.write_header().unwrap().write_image_data(&face.rgba).unwrap();
+            });
+        }
+    }
     use super::*;
 
     #[test]
@@ -1271,6 +1307,8 @@ mod dense_tests {
         // Independent of the NES scale, PICO-8 shrinks by 5%.
         assert_eq!(shelf_grow(Body::Home(HomeMould::Pico8)),
             (HomeMould::Nes.size().1 as f32 / HomeMould::Pico8.size().1 as f32)*0.95);
+        // The Android cart stands as tall as the PICO-8 cart.
+        assert!((shelf_box(Body::Home(HomeMould::Android)).1 - shelf_box(Body::Home(HomeMould::Pico8)).1).abs() < 0.01);
     }
 
     /// Every shell is coloured at the panel's own density, from its master.

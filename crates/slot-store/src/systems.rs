@@ -32,7 +32,7 @@ pub struct System {
     pub handheld: bool,
 }
 
-pub const SYSTEMS: [System; 15] = [
+pub const SYSTEMS: [System; 16] = [
     System {
         platform: Platform::Gba, name: "Game Boy Advance", dir: "GBA",
         extensions: &["gba"], folders: &["gba"], romm: &["gba"],
@@ -151,6 +151,15 @@ pub const SYSTEMS: [System; 15] = [
         romm: &["turbografx16--1", "pc-engine", "pcengine", "tg16", "supergrafx"],
         retroachievements: 8, screenscraper: 31,
         cores: [Core::BeetlePceFast, Core::BeetlePce], picture: (256, 224), handheld: false,
+    },
+    // The installed Android games (3.5.0): their own apps play them. No
+    // files, folders, RomM, RetroAchievements or ScreenScraper; Core::Android
+    // only fills the board's sockets, nothing loads it.
+    System {
+        platform: Platform::Android, name: "Android", dir: "ANDROID",
+        extensions: &[], folders: &[], romm: &[],
+        retroachievements: 0, screenscraper: 0,
+        cores: [Core::Android, Core::Android], picture: (0, 0), handheld: false,
     },
 ];
 

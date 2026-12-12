@@ -250,7 +250,7 @@ fn slot_select_mode_only_allows_real_gpsp_serial_hardware_changes() {
 
 #[test]
 fn link_failures_use_upstream_toasts_not_invented_link_sounds() {
-    use crate::link_play::LinkError;
+    use crate::link::play::LinkError;
     assert_eq!(link_fault_toast(LinkError::BiosMismatch), Toast::BiosMismatch);
     for fault in [LinkError::PeerEnded, LinkError::Disconnected,
                   LinkError::InvalidState, LinkError::Timeout] {

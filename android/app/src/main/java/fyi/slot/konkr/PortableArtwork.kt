@@ -48,17 +48,30 @@ internal object PortableArtwork {
         !labelExists || (cut != null && cut != shell)
     const val MISS_TTL_MS = 7L * 24 * 60 * 60 * 1000
     private const val REFRESH_PREFS = "artwork-refresh"
-    /** Misses recorded before the app was installed or updated are asked
-     *  again once: an update can find labels an older search missed
-     *  (3.3.1's loose names and dump regions, Siham 2026-12-07). */
-    @Volatile private var installedAt = -1L
-    private fun installedAt(context: Context): Long {
-        if (installedAt < 0) installedAt = try {
-            context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
-        } catch (_: Exception) { 0L }
-        return installedAt
+    /** The label search's own version: raise it when a release finds labels
+     *  an older search missed (names, regions, sources). Misses recorded
+     *  before the version changed are asked again once (3.3.1's loose names
+     *  and dump regions, Siham 2026-12-07); merely installing a new build
+     *  no longer asks them all again (Siham 2026-12-10). 2: Game Boy games on
+     *  the Game Boy Color shelf read loosely in both lists (Siham 2026-12-11). */
+    const val SEARCH_REVISION = 2
+    @Volatile private var searchSinceCache = -1L
+    /** When misses must have been recorded to still count, given the search
+     *  version and time last stored: the same version keeps its time, a new
+     *  one starts at [now]. */
+    fun searchSince(storedRevision: Int, storedAt: Long, now: Long): Long =
+        if (storedRevision == SEARCH_REVISION) storedAt else now
+    private fun searchSince(context: Context): Long {
+        if (searchSinceCache >= 0) return searchSinceCache
+        val prefs = context.getSharedPreferences(REFRESH_PREFS, Context.MODE_PRIVATE)
+        val stored = prefs.getInt("search_revision", 0)
+        val at = searchSince(stored, prefs.getLong("search_at", 0L), System.currentTimeMillis())
+        if (stored != SEARCH_REVISION) prefs.edit()
+            .putInt("search_revision", SEARCH_REVISION).putLong("search_at", at).commit()
+        searchSinceCache = at
+        return at
     }
-    fun refreshEpoch(context: Context): Long = maxOf(installedAt(context),
+    fun refreshEpoch(context: Context): Long = maxOf(searchSince(context),
         context.getSharedPreferences(REFRESH_PREFS, Context.MODE_PRIVATE).getLong("at", 0L))
     fun beginRefresh(context: Context) {
         // Older portable negatives may be pulled again from the slot folder.

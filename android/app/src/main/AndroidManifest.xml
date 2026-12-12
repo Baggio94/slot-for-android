@@ -11,6 +11,10 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Settings > Systems > Android > On Eject: Close Game (3.5.0). -->
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+    <!-- A second slot. brings back slot.'s home task (SlotHome). -->
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
     <queries>
         <!-- Only the explicitly supported optional status integrations. -->
         <package android:name="com.med.sleepmanager" />
@@ -20,7 +24,6 @@
         <package android:name="com.github.catfriend1.syncthingfork.debug" />
         <package android:name="com.github.catfriend1.syncthingandroid" />
         <package android:name="com.github.catfriend1.syncthingandroid.debug" />
-        <provider android:authorities="com.raofflineproxy.config" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -32,7 +35,7 @@
         android:label="slot."
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:theme="@style/Theme.SlotKonkr">
+        android:theme="@style/Theme.Slot">
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
@@ -44,24 +47,41 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- slot. as the home app. Android keeps a home app in a task of its
-             own, so Home went to a second slot. when slot. had been opened
-             another way (RG Rotate, 2026-11-14): this one only brings back
-             the slot. already running. Never changes the home app silently;
-             user explicitly grants Home role via Apps -> Set as Home. -->
+        <!-- slot. as the Home app: slot. itself in an activity of its own,
+             as ES-DE's Home entry: alone in Android's home task, out of the
+             recent apps, no window animations (3.5.0-beta30). Its name is the
+             one Android and the RG Rotate's Quick Launcher remember as the
+             Home app. Never the Home app silently: the player chooses it
+             (Settings > Systems > Android > Home Screen). -->
         <activity
             android:name=".SlotHomeActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="true"
-            android:excludeFromRecents="true"
-            android:noHistory="true"
-            android:taskAffinity="fyi.slot.konkr.home"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            android:launchMode="singleInstance"
+            android:autoRemoveFromRecents="true"
+            android:screenOrientation="landscape"
+            android:theme="@style/Theme.Slot.Home">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+        <!-- From Android 14 the Home entry is slot. itself, as up to
+             3.5.0-beta29: Android 14 slid SlotHomeActivity in and out around
+             Android games (RPC, 3.5.0-beta30 to beta33). Off here, turned on
+             there at slot.'s start, SlotHomeActivity off (SlotHome.useEntry). -->
+        <activity-alias
+            android:name=".SlotHomeAndroid14"
+            android:enabled="false"
+            android:exported="true"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.updates"
@@ -84,8 +104,17 @@
                 <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
             </intent-filter>
         </receiver>
-        <activity android:name=".AppsActivity"
+        <!-- The slot. button over an Android game (3.5.0): back to slot.
+             Keys only, while such a game plays, and its last picture. -->
+        <service android:name=".SlotModeService"
             android:exported="false"
-            android:screenOrientation="behind" />
+            android:label="@string/slot_mode_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice"
+                android:resource="@xml/slot_mode_service" />
+        </service>
     </application>
 </manifest>

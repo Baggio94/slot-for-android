@@ -128,9 +128,6 @@ internal object Systems {
     /** RetroAchievements' console id, null for a system it has none for (PICO-8). */
     fun retroAchievementsId(platform: String?): Int? = row(platform)?.retroAchievements?.takeIf { it > 0 }
 
-    /** ScreenScraper's system id of a shelf. */
-    fun screenScraperId(platform: String?): Int? = row(platform)?.screenScraper
-
     /** libretro key -> RetroArch core name, also its saves/states folder. */
     private val FOLDERS = linkedMapOf(
         "mgba" to "mGBA",

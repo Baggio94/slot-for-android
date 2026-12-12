@@ -82,6 +82,30 @@ class LooseNamesTest {
     }
 
     @Test
+    fun aGameBoyGameOnTheColourShelfIsReadInBothLists() {
+        fun loose(platform: String, names: Map<String, String>): (String, Boolean) -> String? {
+            val catalog = OfficialArtMatcher.Catalog.fromNames(platform, names)
+            val index = ArtNames.looseIndex(catalog)
+            return { title, partial -> ArtNames.looseMatch(platform, ArtNames.stem(title), catalog, index, partial) }
+        }
+        val gb = loose(Systems.GB, mapOf(
+            "46DF91AD" to "Tetris (World) (Rev 1)",
+            "0000BA72" to "Batman - The Video Game (World)",
+            "0000B1B0" to "Blues Brothers, The (USA, Europe)",
+        ))
+        val gbc = loose(Systems.GBC, mapOf("6F9A5B8E" to "Tetris DX (World)"))
+        // On the GBC shelf a GB "Tetris" is a whole name in GB's list only:
+        // GBC's "Tetris DX" would answer it as a prefix, so whole names come first.
+        assertNull(gbc("Tetris.gb", false))
+        assertEquals("6F9A5B8E", gbc("Tetris.gb", true))
+        assertEquals("46DF91AD", gb("Tetris.gb", false))
+        // Then a prefix or a subtitle in the other list.
+        assertNull(gb("Batman.gb", false))
+        assertEquals("0000BA72", gb("Batman.gb", true))
+        assertEquals("0000B1B0", gb("Blues brothers.gb", false))
+    }
+
+    @Test
     fun aJapaneseDumpGivesARegionlessCartItsRegion() {
         assertEquals("J", HomeCartLabels.dumpRegion("Argus (Japan) (En)"))
         assertEquals("U", HomeCartLabels.dumpRegion("Super Mario Bros. (Japan, USA)"))

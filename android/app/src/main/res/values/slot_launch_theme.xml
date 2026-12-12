@@ -1,5 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Retain Slot's original Material NoActionBar activity behavior. -->
-    <style name="Theme.SlotKonkr" parent="@android:style/Theme.Material.NoActionBar" />
+    <!-- Android 12+ system splash: render the approved v1 vector rather than
+         letting the OS upscale legacy launcher bitmaps. -->
+    <style name="Theme.Slot" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowSplashScreenBackground">@color/slot_launcher_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground_vector</item>
+        <item name="android:windowAnimationStyle">@style/SlotTaskAnimation</item>
+    </style>
+    <!-- The Home entry (SlotHomeActivity) on the RG Rotate, as ES-DE's: no
+         window animations (Siham 2026-12-11). Other handhelds switch it back
+         to Theme.Slot at its start: slot.'s task animations, or Android 14
+         slides it around Android games (RPC, 2026-12-12). -->
+    <style name="Theme.Slot.Home" parent="Theme.Slot">
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
 </resources>

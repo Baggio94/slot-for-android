@@ -4,7 +4,17 @@
 # archive.ubuntu.com, timed out on every package for hours). The runner's
 # own mirrors are tried first, then other public Ubuntu mirrors, each with
 # short timeouts so a dead one is left quickly.
+# Sources nothing here needs (2026-12-11: packages.microsoft.com answered
+# 403 and was "no longer signed", which fails apt-get update) are set aside
+# first: every package installed here comes from Ubuntu's own archive.
 set -uo pipefail
+for file in /etc/apt/sources.list.d/*; do
+  [ -f "$file" ] || continue
+  if grep -qE 'packages\.microsoft\.com' "$file"; then
+    echo "apt: setting aside $file"
+    sudo mv "$file" "$file.disabled"
+  fi
+done
 opts=(-o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=1)
 mirrors=(
   ""

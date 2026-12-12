@@ -1193,10 +1193,6 @@ impl Shelf {
         self.draw_row_filtered(None,0.0,0.0,dim,None,&[],Some((turn,neighbor_dim)),&[],&[],&[],None,0,0.0,out);
     }
 
-    pub fn draw_row_selected(&self,turns:&[(usize,f32)],dim:f32,out:&mut Vec<Draw>) {
-        self.draw_row_filtered(None,0.0,0.0,dim,None,&[],None,turns,&[],&[],None,0,0.0,out);
-    }
-
     /// The edit mode (beta17): each cart's sway, the marked ones raised,
     /// hidden ones (ghosts) see-through. `fan`: the carts after the middle
     /// one moved with it, fanned behind it, the row closing up after them

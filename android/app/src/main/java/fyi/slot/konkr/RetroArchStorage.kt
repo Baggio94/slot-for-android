@@ -22,12 +22,12 @@ import java.util.Locale
  * existing saves, retain a separate untouched copy in SlotBackup/ as rollback.
  */
 internal object RetroArchStorage {
-    private const val TAG = "SlotKonkr"
-    private const val MAX_SAVE = 2 * 1024 * 1024
+    internal const val TAG = "Slot"
+    internal const val MAX_SAVE = 2 * 1024 * 1024
     /** The real PICO-8 core's folder name (fake-08 is RetroArch's). */
     internal const val REAL_PICO8 = "PICO-8"
     class SaveConflict(message: String) : IllegalStateException(message)
-    private const val MAX_STATE = 65 * 1024 * 1024
+    internal const val MAX_STATE = 65 * 1024 * 1024
     /** RetroArch's per-core folder names: mGBA and gpSP for GBA, mGBA and
      *  Gambatte for GB/GBC, then the NES, SNES and Mega Drive pairs. */
     internal val CORES = Systems.CORE_FOLDERS
@@ -258,7 +258,7 @@ internal object RetroArchStorage {
     internal fun hasOwnState(context: Context, target: Target): Boolean =
         hasResumePoint(context, target) { null }
 
-    private fun hasResumePoint(context: Context, target: Target, folderState: () -> ByteArray?): Boolean {
+    internal fun hasResumePoint(context: Context, target: Target, folderState: () -> ByteArray?): Boolean {
         val saves = File(context.filesDir, "Saves")
         val lower = coreLower(target.core)
         val id = target.romIdentity
@@ -276,177 +276,6 @@ internal object RetroArchStorage {
 
     // -----------------------------------------------------------------
     // Saves and states deleted outside slot. (SaveDeletes, 2.5)
-
-    /** The RetroArch folder answers (not a card that is out). */
-    private fun reachable(context: Context, root: Uri): Boolean = try {
-        children(context, root, DocumentsContract.getTreeDocumentId(root))
-        true
-    } catch (_: Exception) {
-        false
-    }
-
-    private fun existsNamed(context: Context, root: Uri, core: String, name: String): Boolean {
-        directDocument(root, core, name)?.let { uri -> directExists(context, uri)?.let { return it } }
-        return find(context, root, core, name) != null
-    }
-
-    private fun deleteNamed(context: Context, root: Uri, core: String, name: String) {
-        val uri = directDocument(root, core, name)?.takeIf { directExists(context, it) == true }
-            ?: find(context, root, core, name) ?: return
-        check(DocumentsContract.deleteDocument(context.contentResolver, uri)) { "Cannot delete RetroArch $name" }
-    }
-
-    /**
-     * What slot. synced with the RetroArch folders and is no longer there,
-     * while slot. still has its own: the player deleted it there. Only a
-     * folder that answers, and a file slot. left there itself (its print).
-     */
-    internal fun goneFromRetroArch(context: Context, target: Target): Set<SaveDeletes.Kind> {
-        val files = context.filesDir
-        val out = HashSet<SaveDeletes.Kind>()
-        try {
-            target.savesTree?.let { root ->
-                val name = target.saveName
-                val own = target.saveLocal.isFile ||
-                    (target.isGba && target.shareGbaSaves && sharedFiles(context, target).first.isFile)
-                if (own && lastSynced(files, root.toString(), target.saveCore, name) != null &&
-                    reachable(context, root) && !existsNamed(context, root, target.saveCore, name)) {
-                    out += SaveDeletes.Kind.SAVE
-                }
-            }
-            target.statesTree?.let { root ->
-                val name = target.stem + ".state.auto"
-                if (lastSynced(files, root.toString(), target.core, name) != null &&
-                    hasResumePoint(context, target) { null } &&
-                    reachable(context, root) && !existsNamed(context, root, target.core, name)) {
-                    out += SaveDeletes.Kind.STATE
-                }
-            }
-        } catch (error: Exception) {
-            SlotLog.w(TAG, "RetroArch folders not checked for deletions", error)
-            return emptySet()
-        }
-        return out
-    }
-
-    /** A RetroArch file to delete once its folder answers again. */
-    private fun pendingMark(files: File, core: String, name: String) = File(files, "SaveDeletes/$core/$name")
-
-    /**
-     * DELETE IT: this game's save or auto-state goes from slot.'s own files
-     * (each kept in Saves/FolderBackups, on this handheld only) and from
-     * the RetroArch folders; a folder that doesn't answer has it deleted
-     * at a later launch. The slot. folder follows at its next copy, RomM
-     * through RommSaves.deleted.
-     */
-    internal fun deleteEverywhere(context: Context, target: Target, kinds: Set<SaveDeletes.Kind>,
-                                  now: Long = System.currentTimeMillis()) {
-        val files = context.filesDir
-        val saves = File(files, "Saves")
-        val lower = coreLower(target.core)
-        val id = target.romIdentity
-        fun retire(file: File, core: String = target.core) {
-            if (Systems.isSaveName(file.name) || file.name.endsWith(".rtc") ||
-                file.name.endsWith(".state") || file.name.endsWith(".state.auto")) {
-                SaveDeletes.retire(files, file, core, now)
-            } else {
-                file.delete()
-            }
-        }
-        val folders = mutableListOf<Triple<Uri?, String, String>>()
-        if (SaveDeletes.Kind.SAVE in kinds) {
-            retire(target.saveLocal, target.saveCore); retire(target.rtcLocal, target.saveCore)
-            val cores = mutableListOf(target.saveCore)
-            if (target.isGba && target.shareGbaSaves) {
-                val other = otherCore(target.saveCore)
-                cores += other
-                retire(otherPrivate(context, target), other)
-                retire(File(saves, "$other/${target.stem}.rtc"), other)
-                val (journal, loaded) = sharedFiles(context, target)
-                journal.delete(); loaded.delete(); File(journal.path + ".core").delete()
-            }
-            folderSaveMark(files, target.saveCore, target.stem).delete()
-            File(target.saveLocal.parentFile, target.saveLocal.name + ".romm").delete()
-            for (core in cores) {
-                folders += Triple(target.savesTree, core, target.stem + "." + Systems.saveExtension(core))
-                folders += Triple(target.savesTree, core, target.stem + ".rtc")
-            }
-            for ((name, local) in target.companions) {
-                retire(local, target.saveCore)
-                folders += Triple(target.savesTree, target.saveCore, name)
-            }
-        }
-        if (SaveDeletes.Kind.STATE in kinds) {
-            val record = File(saves, "$id.$lower.state-generation.active")
-            val generation = record.takeIf(File::isFile)?.readText()?.trim()
-                ?.takeIf { it.startsWith("$id.$lower.gen-") && it.matches(Regex("[a-zA-Z0-9.-]{1,180}")) }
-            generation?.let {
-                retire(File(saves, "$it.state"))
-                File(saves, "$it.retroarch-export.state.auto").delete()
-                File(saves, "$it.retroarch-export.state.auto.png").delete()
-            }
-            File(target.stateExportLocal.path + ".png").delete()
-            retire(File(saves, "$id.$lower.state"))
-            if (target.core == "mGBA") retire(File(saves, "$id.state"))
-            retire(target.stateDefaultLocal)
-            for (file in listOf(target.stateExportLocal, target.stateImportLocal, record,
-                    File(saves, "$id.$lower.state-export-protected"),
-                    File(saves, "$id.$lower.skip-resume.once"),
-                    File(saves, "$id.$lower.state-stale.once"))) file.delete()
-            folders += Triple(target.statesTree, target.core, target.stem + ".state.auto")
-        }
-        for ((root, core, name) in folders) {
-            syncPrint(files, core, name).delete()
-            if (root == null) continue
-            try {
-                if (!reachable(context, root)) error("RetroArch folder unavailable")
-                deleteNamed(context, root, core, name)
-            } catch (error: Exception) {
-                SlotLog.w(TAG, "RetroArch $core/$name deleted later", error)
-                stage(pendingMark(files, core, name), byteArrayOf(1))
-            }
-        }
-        SlotLog.i(TAG, "Deleted everywhere: ${target.core}/${target.stem} $kinds")
-    }
-
-    /**
-     * Deletions this handheld still owes its RetroArch folders: one that
-     * didn't answer then, or one another handheld made through the slot.
-     * folder (SaveDeletes marks). The folder's file goes only if it is still
-     * what slot. last left there; a newer one (RetroArch played on) stays.
-     */
-    private fun applyPendingDeletes(context: Context, target: Target) {
-        val files = context.filesDir
-        val lower = coreLower(target.core)
-        val byId = File(files, "SaveDeletes/id/${target.romIdentity}.$lower")
-        if (byId.isFile) {
-            stage(pendingMark(files, target.core, target.stem + ".state.auto"), byteArrayOf(1))
-            byId.delete()
-        }
-        for ((root, core, name) in listOf(
-                Triple(target.savesTree, target.saveCore, target.saveName),
-                Triple(target.savesTree, target.saveCore, target.stem + ".rtc"),
-                Triple(target.statesTree, target.core, target.stem + ".state.auto"))) {
-            val mark = pendingMark(files, core, name)
-            if (!mark.isFile) continue
-            if (root == null) { mark.delete(); continue }
-            try {
-                if (!reachable(context, root)) continue
-                val print = lastSynced(files, root.toString(), core, name)
-                val bytes = readNamed(context, root, core, name,
-                    if (name.endsWith(".state.auto")) MAX_STATE else MAX_SAVE)
-                // .rtc has no print: it goes with its .srm.
-                val unchanged = bytes != null && (if (name.endsWith(".rtc")) true
-                    else print != null && digestOf(bytes) == print)
-                if (unchanged) deleteNamed(context, root, core, name)
-                syncPrint(files, core, name).delete()
-                mark.delete()
-                SlotLog.i(TAG, "RetroArch $core/$name: ${if (unchanged) "deleted" else "kept, newer"}")
-            } catch (error: Exception) {
-                SlotLog.w(TAG, "RetroArch $core/$name deletion waits", error)
-            }
-        }
-    }
 
     fun importBeforeLaunch(context: Context, target: Target,
                            folderChoice: FolderSaveChoice? = null) {
@@ -798,19 +627,19 @@ internal object RetroArchStorage {
      *  wrote it from the engine's state (a dot file: never in the slot.
      *  folder). Unchanged since, the next launch needn't decode it: the
      *  engine resumes its own identical state. */
-    private fun ownExportMark(target: Target): File =
+    internal fun ownExportMark(target: Target): File =
         File(target.stateDefaultLocal.parentFile, "." + target.stateDefaultLocal.name + ".slot-export")
 
-    private fun stamp(file: File): String = "${file.length()}:${file.lastModified()}"
+    internal fun stamp(file: File): String = "${file.length()}:${file.lastModified()}"
 
-    private fun markOwnExport(target: Target) {
+    internal fun markOwnExport(target: Target) {
         try { ownExportMark(target).writeText(stamp(target.stateDefaultLocal)) }
         catch (error: Exception) { SlotLog.w(TAG, "Own export mark not written", error) }
     }
 
     /** slot.'s own copy is still the one slot. wrote, and the engine's own
      *  state it came from is there to resume. */
-    private fun ownExportUnchanged(context: Context, target: Target): Boolean {
+    internal fun ownExportUnchanged(context: Context, target: Target): Boolean {
         val mark = ownExportMark(target)
         if (!mark.isFile || !target.stateDefaultLocal.isFile) return false
         if (mark.readText() != stamp(target.stateDefaultLocal)) return false
@@ -821,16 +650,16 @@ internal object RetroArchStorage {
      *  folder: that folder, the file's digest and the engine's own state it
      *  came from (size and date), beside slot.'s own copy (a dot file:
      *  never in the slot. folder). */
-    private fun folderExportMark(target: Target): File =
+    internal fun folderExportMark(target: Target): File =
         File(target.stateDefaultLocal.parentFile, "." + target.stateDefaultLocal.name + ".slot-folder-export")
 
-    private fun markFolderExport(context: Context, target: Target, tree: String, written: ByteArray) {
+    internal fun markFolderExport(context: Context, target: Target, tree: String, written: ByteArray) {
         val own = ownState(context, target) ?: return
         try { stage(folderExportMark(target), "$tree\n${digestOf(written)}\n${stamp(own)}".toByteArray()) }
         catch (error: Exception) { SlotLog.w(TAG, "Folder export mark not written", error) }
     }
 
-    private fun readFolderExportMark(target: Target): String? = try {
+    internal fun readFolderExportMark(target: Target): String? = try {
         folderExportMark(target).takeIf(File::isFile)?.readText()
     } catch (_: Exception) {
         null
@@ -848,7 +677,7 @@ internal object RetroArchStorage {
     }
 
     /** The engine's own state for this game and core (its active generation). */
-    private fun ownState(context: Context, target: Target): File? {
+    internal fun ownState(context: Context, target: Target): File? {
         val lower = coreLower(target.core)
         val index = File(context.filesDir, "Saves/${target.romIdentity}.$lower.state-generation.active")
         val key = index.takeIf { it.isFile }?.readText()?.trim()
@@ -859,7 +688,7 @@ internal object RetroArchStorage {
 
     /** The state slot. last wrote for RetroArch: its protected generation's
      *  export after a core switch, else the plain one. */
-    private fun activeExport(context: Context, target: Target): File {
+    internal fun activeExport(context: Context, target: Target): File {
         val lower = coreLower(target.core)
         val saves = File(context.filesDir, "Saves")
         val key = File(saves, "${target.romIdentity}.$lower.state-generation.active")
@@ -871,7 +700,7 @@ internal object RetroArchStorage {
 
     /** Keep RetroArch's current .state.auto in Saves/RetroArchBackups before
      *  slot. writes over the auto-state a core switch set aside. */
-    private fun backUpAutoState(context: Context, target: Target) {
+    internal fun backUpAutoState(context: Context, target: Target) {
         val name = target.stem + ".state.auto"
         val old = stateDir(context, target).read(name) ?: return
         val lower = coreLower(target.core)
@@ -881,7 +710,7 @@ internal object RetroArchStorage {
 
     /** True when RetroArch saved this game's .state.auto after slot.'s
      *  protected state, i.e. the player went on in RetroArch since. */
-    private fun retroArchAutoIsNewer(context: Context, target: Target): Boolean = try {
+    internal fun retroArchAutoIsNewer(context: Context, target: Target): Boolean = try {
         val lower = coreLower(target.core)
         val saves = File(context.filesDir, "Saves")
         val auto = target.stem + ".state.auto"
@@ -895,397 +724,11 @@ internal object RetroArchStorage {
         false
     }
 
-    /** Shared GBA battery RAM only. Save states and RTC remain core-specific.
-     *  A new shared journal is recorded ONLY after both RetroArch mirrors were
-     *  verified. If existing mGBA/gpSP saves disagree without a reliable
-     *  common ancestor, NEVER choose a winner behind the user's back.
-     */
-    private fun sharedFiles(context: Context, target: Target): Pair<File, File> {
-        val root = File(context.filesDir, "Saves/SharedGBA").apply { mkdirs() }
-        val snapshot = File(root, target.romIdentity + ".srm")
-        val loaded = File(root, target.romIdentity + ".loaded.srm")
-        return snapshot to loaded
-    }
-
-    private fun otherCore(core: String) = if (core == "mGBA") "gpSP" else "mGBA"
-
-    private fun otherPrivate(context: Context, target: Target) =
-        File(context.filesDir, "Saves/${otherCore(target.saveCore)}/${target.stem}.srm")
-
-    private fun validGbaRam(data: ByteArray): Boolean {
-        // GBA EEPROM 512B/8KiB, SRAM 32KiB, Flash 64KiB/128KiB.
-        // Leave exotic sizes unmirrored until actually validated on both cores.
-        return data.size in setOf(512, 8192, 32768, 65536, 131072)
-    }
-
-    /**
-     * gpSP's pinned libretro core always exports 128 KiB, while mGBA exports
-     * the cartridge's actual EEPROM/SRAM/Flash capacity. Treat only erased
-     * 0xFF suffixes as equivalent: a non-erased suffix is real save data.
-     * This does not compare save histories by timestamps and never chooses
-     * between genuinely different prefixes.
-     */
-    internal fun sameGbaRam(a: ByteArray?, b: ByteArray?): Boolean {
-        if (a == null || b == null) return a == null && b == null
-        if (a.contentEquals(b)) return true
-        if (!validGbaRam(a) || !validGbaRam(b)) return false
-        val small = if (a.size < b.size) a else b
-        val large = if (a.size < b.size) b else a
-        for (i in small.indices) if (small[i] != large[i]) return false
-        for (i in small.size until large.size) {
-            if (large[i] != 0xff.toByte()) return false
-        }
-        return true
-    }
-
-    /** Only change capacity through erased bytes, never truncate progress. */
-    internal fun gbaRamAtSize(save: ByteArray, size: Int): ByteArray? {
-        if (!validGbaRam(save) || size !in setOf(512, 8192, 32768, 65536, 131072)) {
-            return null
-        }
-        if (save.size > size && (size until save.size).any { save[it] != 0xff.toByte() }) {
-            return null
-        }
-        if (save.size >= size) return save.copyOf(size)
-        return ByteArray(size) { 0xff.toByte() }.also { save.copyInto(it) }
-    }
-
     internal enum class SharedGbaSource { NONE, OWN, OTHER, CONFLICT }
-
-    /** Pure migration decision: never infer recency from SAF timestamp or
-     * file size, which Syncthing / document providers frequently rewrite.
-     */
-    internal fun chooseGbaSource(
-        own: ByteArray?, other: ByteArray?, lastPublished: ByteArray?
-    ): SharedGbaSource = when {
-        own == null && other == null -> SharedGbaSource.NONE
-        own == null -> SharedGbaSource.OTHER
-        other == null -> SharedGbaSource.OWN
-        sameGbaRam(own, other) -> SharedGbaSource.OWN
-        lastPublished != null && sameGbaRam(own, lastPublished) -> SharedGbaSource.OTHER
-        lastPublished != null && sameGbaRam(other, lastPublished) -> SharedGbaSource.OWN
-        else -> SharedGbaSource.CONFLICT
-    }
-
-
-
-
-    /** Pure preflight: never truncate non-erased bytes or invent a size.
-     * Used before any conflict resolution writes and covered by JVM tests.
-     */
-    internal fun prepareSharedChoice(selected: ByteArray, sizes: List<Int>): List<ByteArray> {
-        require(validGbaRam(selected)) { "Selected GBA SRAM size is not supported" }
-        require(sizes.isNotEmpty() && sizes.size <= 2) { "Expected one or two core capacities" }
-        return sizes.map { size ->
-            gbaRamAtSize(selected, size)
-                ?: error("Cannot share cartridge SRAM without losing non-erased data")
-        }
-    }
-
-    /** User-approved conflict arbitration. All reads, hash/size checks and
-     * immutable backups happen BEFORE any SRAM mirror is changed. SAF has no
-     * multi-document atomic commit, so on a provider failure best-effort
-     * rollback is attempted, with original bytes always retained in the
-     * private recovery generation.
-     *
-     * IMPORTANT: no save state is copied between mGBA and gpSP. Only
-     * cartridge battery RAM for this exact ROM identity is considered.
-     */
-    fun resolveSharedGbaConflict(context: Context, target: Target, chosenCore: String) {
-        require(target.isGba && target.shareGbaSaves) { "Sharing disabled" }
-        require(chosenCore == "mGBA" || chosenCore == "gpSP") { "Invalid core selection" }
-        val root = File(context.filesDir, "Saves/SharedGBA")
-        val journal = File(root, "${target.romIdentity}.srm")
-        val privateFiles = listOf(
-            File(context.filesDir, "Saves/mGBA/${target.stem}.srm"),
-            File(context.filesDir, "Saves/gpSP/${target.stem}.srm")
-        )
-        val cores = listOf("mGBA", "gpSP")
-        val oldPrivate = privateFiles.map { it.takeIf(File::isFile)?.readBytes() }
-        val oldExternal = cores.map { core ->
-            target.savesTree?.let { readNamed(context, it, core, "${target.stem}.srm", MAX_SAVE) }
-        }
-        val authoritative = cores.indices.map { oldExternal[it] ?: oldPrivate[it] }
-        val chosenIndex = cores.indexOf(chosenCore)
-        require(authoritative.all { it == null || validGbaRam(it) }) {
-            "Unsupported SRAM size; kept both original saves"
-        }
-        val chosen = authoritative[chosenIndex]
-            ?: error("No $chosenCore cartridge save to select")
-        // Re-run conflict detection at the exact preflight snapshot.
-        val prior = journal.takeIf(File::isFile)?.readBytes()
-        require(chooseGbaSource(authoritative[target.saveCore.let(cores::indexOf)],
-            authoritative[1 - cores.indexOf(target.saveCore)], prior) == SharedGbaSource.CONFLICT) {
-            "Saves changed while selecting; reopen to see updated source"
-        }
-        val nativeSizes = cores.indices.map { index ->
-            oldExternal[index]?.size ?: oldPrivate[index]?.size
-                ?: if (cores[index] == "gpSP") 131072 else chosen.size
-        }
-        val converted = prepareSharedChoice(chosen, nativeSizes)
-        val canonical = gbaRamAtSize(chosen, 131072)
-            ?: error("Selected SRAM contains data beyond supported capacity")
-
-        val backupDir = File(root, "Conflicts/${target.romIdentity}/" +
-            "choice-${System.currentTimeMillis()}-${System.nanoTime()}")
-        check(backupDir.mkdirs()) { "Cannot allocate immutable SRAM recovery generation" }
-        fun record(name: String, data: ByteArray?) {
-            val out = File(backupDir, name + if (data == null) ".absent" else ".before")
-            stage(out, data ?: byteArrayOf())
-        }
-        // Save BOTH providers' originals and the previous shared journal
-        // before making any changes, even if a core had no prior save.
-        for (i in cores.indices) {
-            record("${cores[i]}.private", oldPrivate[i])
-            record("${cores[i]}.retroarch", oldExternal[i])
-        }
-        record("shared.journal", prior)
-        stage(File(backupDir, "selected.core"), chosenCore.toByteArray(Charsets.UTF_8))
-        stage(File(backupDir, "selected.srm"), chosen)
-        stage(File(backupDir, "validated"), "preflight complete".toByteArray())
-
-        val changedExternal = mutableListOf<Int>()
-        try {
-            val external = target.savesTree
-            if (external != null) {
-                // A different RetroArch/Syncthing writer wins; stop rather
-                // than overwriting a change made since the dialog opened.
-                for (i in cores.indices) {
-                    val observed = readNamed(context, external, cores[i],
-                        "${target.stem}.srm", MAX_SAVE)
-                    check(sameOptionalBytes(observed, oldExternal[i])) {
-                        "RetroArch/${cores[i]} SRAM changed during selection"
-                    }
-                }
-                for (i in cores.indices) {
-                    // Even a failed provider write may have truncated the
-                    // document before throwing. Track it for rollback.
-                    changedExternal.add(i)
-                    writeSaf(context, external, cores[i],
-                        "${target.stem}.srm", converted[i], isState = false)
-                }
-            }
-            // External writes verified. Now commit private files, including
-            // absent destinations; each original already has a backup.
-            for (i in cores.indices) stage(privateFiles[i], converted[i])
-            stage(journal, canonical)
-            stage(File(journal.path + ".core"), chosenCore.toByteArray())
-            File(journal.path + ".loaded.srm").delete()
-            val conflict = File(journal.path + ".conflict")
-            if (conflict.isFile && !conflict.delete()) {
-                error("Could not clear SRAM conflict after recovery backup")
-            }
-            // BOTH cores' old automatic states may point to the discarded
-            // timeline. Keep every old byte; launch new SRAM generations.
-            for (core in (cores + target.core).distinct()) {
-                val lower = coreLower(core)
-                stage(File(context.filesDir,
-                    "Saves/${target.romIdentity}.$lower.skip-resume.once"), byteArrayOf(1))
-            }
-            stage(File(backupDir, "committed"), "validated".toByteArray())
-        } catch (e: Exception) {
-            // A partial SAF write can be rolled back only when no external
-            // writer changed the value in between. Otherwise retain the
-            // immutable recovery generation for explicit repair.
-            val external = target.savesTree
-            if (external != null) for (i in changedExternal.asReversed()) {
-                try {
-                    val latest = readNamed(context, external, cores[i],
-                        "${target.stem}.srm", MAX_SAVE)
-                    if (sameOptionalBytes(latest, converted[i])) {
-                        if (oldExternal[i] != null) {
-                            writeSaf(context, external, cores[i],
-                                "${target.stem}.srm", oldExternal[i]!!, isState = false)
-                        } else {
-                            // Revert a newly created file only if nobody
-                            // else modified it after our attempted export.
-                            val folder = coreFolder(context, external, cores[i], false)
-                            if (folder != null) {
-                                val id = DocumentsContract.getDocumentId(folder)
-                                val created = children(context, external, id)
-                                    .firstOrNull { it.first == "${target.stem}.srm" }?.second
-                                if (created != null) check(DocumentsContract.deleteDocument(
-                                    context.contentResolver, created)) {
-                                    "Cannot remove newly created SRAM after failed sync"
-                                }
-                            }
-                        }
-                    }
-                } catch (rollback: Exception) {
-                    SlotLog.e(TAG, "SRAM external rollback needs manual recovery", rollback)
-                }
-            }
-            // Restore each modified private mirror iff it is still our
-            // chosen image. Another writer's modification is never replaced.
-            for (i in cores.indices) try {
-                val now = privateFiles[i].takeIf(File::isFile)?.readBytes()
-                if (sameOptionalBytes(now, converted[i])) {
-                    val old = oldPrivate[i]
-                    if (old != null) stage(privateFiles[i], old)
-                    else if (privateFiles[i].isFile && !privateFiles[i].delete()) {
-                        SlotLog.e(TAG, "Failed to remove newly seeded private SRAM")
-                    }
-                }
-            } catch (restore: Exception) {
-                SlotLog.e(TAG, "Private SRAM rollback needs recovery backup", restore)
-            }
-            // Never delete an immutable recovery snapshot on failure.
-            throw SaveConflict("Sharing not changed safely: ${e.message}. Originals backed up.")
-        }
-    }
-
-    private fun sameOptionalBytes(a: ByteArray?, b: ByteArray?) =
-        if (a == null || b == null) a == null && b == null else a.contentEquals(b)
-
-    /** [ownFolder]: this core's save in the folder, already read by the
-     *  caller; null after "Resume where you left off" set it aside. */
-    private fun importSharedGba(context: Context, target: Target, ownFolder: ByteArray?) {
-        val (journal, loaded) = sharedFiles(context, target)
-        val conflict = File(journal.path + ".conflict")
-        val previous = journal.takeIf { it.isFile }?.readBytes()
-        val ownPrivate = target.saveLocal.takeIf { it.isFile }?.readBytes()
-        val peerPrivateFile = otherPrivate(context, target)
-        val peerPrivate = peerPrivateFile.takeIf { it.isFile }?.readBytes()
-        val ownExternal = ownFolder
-        val peerExternal = target.savesTree?.let {
-            readNamed(context, it, otherCore(target.saveCore), target.stem + ".srm", MAX_SAVE)
-        }
-        // External RetroArch saves are authoritative if the user edited
-        // either one; private caches only fill genuine external absences.
-        val own = ownExternal ?: ownPrivate
-        val peer = peerExternal ?: peerPrivate
-        val decision = chooseGbaSource(own, peer, previous)
-        if (decision == SharedGbaSource.CONFLICT) {
-            // The caller MUST ask which source to keep. Do not stage one
-            // source over the private or external SRAM while asking: Cancel
-            // must leave BOTH cartridges and all their auto-states unchanged.
-            stage(conflict, "Unresolved mGBA / gpSP SRAM conflict".toByteArray())
-            throw SaveConflict("Different mGBA / gpSP SRAM. Choose a source or cancel.")
-        }
-        val source = if (decision == SharedGbaSource.OTHER) otherCore(target.saveCore)
-            else target.saveCore
-        val choice = when (decision) {
-            SharedGbaSource.OWN -> own
-            SharedGbaSource.OTHER -> peer
-            SharedGbaSource.NONE -> previous
-            SharedGbaSource.CONFLICT -> null
-        }
-        if (choice == null) {
-            loaded.delete()
-            return
-        }
-        if (!validGbaRam(choice) || (previous != null && !validGbaRam(previous))) {
-            stage(conflict, "Unsupported GBA SRAM size; no shared writes".toByteArray())
-            return
-        }
-        conflict.delete()
-        if (ownPrivate != null && !ownPrivate.contentEquals(choice)) {
-            // Preserve an old private slot cache before importing a newer
-            // SRAM from the other core or from RetroArch's SAF folder.
-            val backup = File(journal.path + ".${target.saveCore}.before-share.srm")
-            if (!backup.exists()) stage(backup, ownPrivate)
-        }
-        stage(target.saveLocal, choice)
-        // Never overwrite the OTHER core's existing private save before the
-        // launched core confirms it can deserialize the shared battery RAM.
-        stage(loaded, choice)
-        val lastWriter = File(journal.path + ".core").takeIf { it.isFile }?.readText()?.trim()
-        if (source != target.saveCore || (lastWriter != null && lastWriter != target.saveCore)) {
-            // A stale per-core .state.auto must NEVER roll back a newer SRAM
-            // imported from the other emulator.
-            val lower = coreLower(target.core)
-            val marker = File(context.filesDir, "Saves/${target.romIdentity}.$lower.skip-resume.once")
-            stage(marker, byteArrayOf(1))
-        }
-    }
-
-    private fun exportSharedGba(context: Context, target: Target) {
-        val current = target.saveLocal.takeIf { it.isFile }?.readBytes() ?: return
-        if (!validGbaRam(current)) error("unsupported GBA SRAM size, keeping existing mirrors")
-        val (journal, loadedFile) = sharedFiles(context, target)
-        if (File(journal.path + ".conflict").exists()) {
-            // The currently selected core can keep its own progress; do not
-            // destroy the other emulator's differing SRAM.
-            target.savesTree?.let {
-                writeSaf(context, it, target.saveCore, target.stem + ".srm",
-                    current, isState = false)
-            }
-            error("mGBA and gpSP saves conflict; both folders kept separate")
-        }
-        val baseline = journal.takeIf { it.isFile }?.readBytes()
-        val atLaunch = loadedFile.takeIf { it.isFile }?.readBytes()
-        if (baseline != null && (gbaRamAtSize(current, baseline.size) == null ||
-                    gbaRamAtSize(baseline, current.size) == null)) {
-            SlotLog.w(TAG, "Shared GBA mismatch: core=${target.saveCore} " +
-                "current=${current.size} published=${baseline.size} " +
-                "loaded=${atLaunch?.size ?: 0}, non-erased bytes prevent safe capacity conversion")
-            error("GBA save sizes differ with non-erased data; no mirrors overwritten")
-        }
-
-        // Construct all file payloads before touching either core's mirrors.
-        // A 128 KiB gpSP buffer may safely contain a 512B/8K/32K/64K mGBA
-        // save followed ONLY by 0xFF. Never truncate other bytes.
-        val otherLocal = otherPrivate(context, target)
-        val otherOld = otherLocal.takeIf { it.isFile }?.readBytes()
-        if (otherOld != null && !validGbaRam(otherOld)) {
-            error("Other core private save has an unsupported SRAM size; no mirrors overwritten")
-        }
-        if (otherOld != null && !sameGbaRam(otherOld, current) &&
-            !sameGbaRam(otherOld, baseline) && !sameGbaRam(otherOld, atLaunch)) {
-            error("Other core private SRAM changed independently; no mirrors overwritten")
-        }
-        val peerSize = otherOld?.size ?: if (otherCore(target.saveCore) == "gpSP") 131072 else current.size
-        val peerData = gbaRamAtSize(current, peerSize)
-            ?: error("Other core has a different active SRAM capacity; no mirrors overwritten")
-        val canonical = gbaRamAtSize(current, 131072)
-            ?: error("Cannot safely represent shared GBA SRAM; no mirrors overwritten")
-
-        val external = target.savesTree
-        val writes = mutableListOf<Pair<String, ByteArray>>()
-        if (external != null) {
-            // PRE-FLIGHT both destinations before writing ANY of them. A
-            // concurrent RetroArch/Syncthing edit is a conflict, not a signal
-            // to overwrite the other core's progress.
-            for (core in arrayOf(target.saveCore, otherCore(target.saveCore))) {
-                val old = readNamed(context, external, core, target.stem + ".srm", MAX_SAVE)
-                if (old != null && !validGbaRam(old)) {
-                    error("$core SRAM has an unrecognized size; mirroring cancelled")
-                }
-                if (old != null && !sameGbaRam(old, current) &&
-                    !sameGbaRam(baseline, old) && !sameGbaRam(atLaunch, old)) {
-                    error("$core SRAM changed outside Slot; mirroring cancelled")
-                }
-                val destSize = old?.size ?: if (core == target.saveCore) current.size
-                    else peerSize
-                val data = gbaRamAtSize(current, destSize)
-                    ?: error("$core SRAM has non-erased data beyond its capacity; mirroring cancelled")
-                writes.add(core to data)
-            }
-        }
-        SlotLog.i(TAG, "Shared GBA export: core=${target.saveCore}, native=${current.size}, " +
-            "published=${baseline?.size ?: 0}, loaded=${atLaunch?.size ?: 0}, " +
-            "peer=${otherOld?.size ?: 0}, erased-padding-only=true")
-        if (external != null) {
-            for ((core, data) in writes) {
-                writeSaf(context, external, core, target.stem + ".srm",
-                    data, isState = false)
-            }
-        }
-        if (otherOld != null && !otherOld.contentEquals(peerData)) {
-            val backup = File(journal.path + ".${otherCore(target.saveCore)}.before-share.srm")
-            if (!backup.exists()) stage(backup, otherOld)
-        }
-        stage(otherLocal, peerData)
-        // Canonical journal is always 128 KiB; private and external per-core
-        // files retain their actual capacity whenever a file already exists.
-        stage(journal, canonical)
-        stage(File(journal.path + ".core"), target.saveCore.toByteArray())
-        loadedFile.delete()
-    }
 
     /** One core's RetroArch states folder: the user's SAF tree, or slot.'s
      *  private default when no RetroArch folder was chosen. */
-    private interface StateDir {
+    internal interface StateDir {
         /** The slot files present, by name, with their time and size. */
         fun list(): Map<String, ManualStateLinks.Seen>
         /** Only these files, by name: no listing of the whole folder where
@@ -1299,16 +742,16 @@ internal object RetroArchStorage {
 
     // Cache only the cost of a provider listing, never the presence, absence,
     // timestamp, or content of a state. Every launch checks RetroArch again.
-    private val slowManualLists = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    private const val MANUAL_LIST_BUDGET_MS = 100L
+    internal val slowManualLists = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    internal const val MANUAL_LIST_BUDGET_MS = 100L
 
-    private class SafStateDir(val context: Context, val root: Uri, val core: String) : StateDir {
-        private var found: Map<String, Uri> = emptyMap()
+    internal class SafStateDir(val context: Context, val root: Uri, val core: String) : StateDir {
+        internal var found: Map<String, Uri> = emptyMap()
         override fun list(): Map<String, ManualStateLinks.Seen> {
             val folder = coreFolder(context, root, core, create = false) ?: return emptyMap()
             return listFolder(folder)
         }
-        private fun listFolder(folder: Uri): Map<String, ManualStateLinks.Seen> {
+        internal fun listFolder(folder: Uri): Map<String, ManualStateLinks.Seen> {
             val uri = DocumentsContract.buildChildDocumentsUriUsingTree(root,
                 DocumentsContract.getDocumentId(folder))
             val columns = arrayOf(
@@ -1412,7 +855,7 @@ internal object RetroArchStorage {
         }
     }
 
-    private class LocalStateDir(val dir: File) : StateDir {
+    internal class LocalStateDir(val dir: File) : StateDir {
         override fun list(): Map<String, ManualStateLinks.Seen> =
             (dir.listFiles() ?: emptyArray()).filter(File::isFile)
                 .associate { it.name to ManualStateLinks.Seen(it.lastModified(), it.length()) }
@@ -1425,127 +868,12 @@ internal object RetroArchStorage {
         }
     }
 
-    private fun stateDir(context: Context, target: Target): StateDir =
-        target.statesTree?.let { SafStateDir(context, it, target.core) }
-            ?: LocalStateDir(requireNotNull(target.stateDefaultLocal.parentFile))
-
-    private fun linksFile(context: Context, target: Target) = File(context.filesDir,
-        "Saves/ManualLinks/${target.romIdentity}.${coreLower(target.core)}.links")
-
-    private fun readLinks(context: Context, target: Target) = linksFile(context, target)
-        .takeIf(File::isFile)?.let { ManualStateLinks.parse(it.readText()) } ?: emptyMap()
-
-    private fun writeLinks(context: Context, target: Target, links: Map<String, ManualStateLinks.Link>) =
-        stage(linksFile(context, target), ManualStateLinks.format(links).toByteArray())
-
-    /** Where slot. finds RetroArch's manual states for the next launch:
-     *  <stamp>.rastate (uncompressed) and <stamp>.png, made into Polaroids. */
-    private fun manualImports(context: Context, target: Target) = File(context.filesDir,
-        "Saves/ManualImports/${target.romIdentity}.${coreLower(target.core)}")
-
     /** Bring every manual state RetroArch wrote since the last sync into the
      *  Polaroids. A state RetroArch deleted leaves its Polaroid alone. */
     /** One manual-state import at a time (a quick relaunch). */
-    private val manualLock = Any()
+    internal val manualLock = Any()
 
-    private fun importManualStates(context: Context, target: Target) {
-        val dir = stateDir(context, target)
-        val listed = dir.seen(ManualStateLinks.SUFFIXES.map { target.stem + it })
-        val seen = ManualStateLinks.SUFFIXES
-            .mapNotNull { s -> listed[target.stem + s]?.let { s to it } }.toMap()
-        val links = readLinks(context, target).filterKeys { it in seen }.toMutableMap()
-        val unchanged = ManualStateLinks.unchanged(links, seen)
-        val staging = manualImports(context, target)
-        val taken = links.values.map { it.stamp }.toMutableSet()
-        staging.list()?.forEach { taken.add(it.substringBefore('.')) }
-        for ((suffix, file) in seen) {
-            if (suffix in unchanged) continue
-            val name = target.stem + suffix
-            try {
-                val bytes = dir.read(name) ?: continue
-                val hash = ManualStateLinks.hash(bytes)
-                val link = links[suffix]
-                if (link != null && link.hash == hash) {
-                    // Same bytes, new time: a sync service touched it.
-                    links[suffix] = link.copy(modified = file.modified, size = file.size)
-                    continue
-                }
-                val state = RetroArchCompression.decode(bytes)
-                val stamp = ManualStateLinks.stampFor(file.modified, taken)
-                taken.add(stamp)
-                dir.read("$name.png")?.let { stage(File(staging, "$stamp.png"), it) }
-                stage(File(staging, "$stamp.rastate"), state)
-                links[suffix] = ManualStateLinks.Link(hash, stamp, file.modified, file.size)
-            } catch (e: Exception) {
-                SlotLog.w(TAG, "RetroArch $name not brought into the Polaroids", e)
-            }
-        }
-        writeLinks(context, target, links)
-    }
-
-    /** Copy a new Polaroid to RetroArch: the first empty manual slot, else
-     *  the slot of the oldest Polaroid that RetroArch has not changed since. */
-    fun exportManualState(context: Context, target: Target, stamp: String): List<String> {
-        val failures = mutableListOf<String>()
-        try {
-            require(stamp.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}"))) {
-                "Invalid Slot state timestamp"
-            }
-            val staged = File(target.manualExportPrefix.absolutePath + "." + stamp + ".rastate")
-            val thumb = File(target.manualExportPrefix.absolutePath + "." + stamp + ".png")
-            val bytes = staged.readBytes()
-            RetroArchCompression.requireSupportedContainer(bytes)
-            val compressed = RetroArchCompression.encode(bytes)
-            val dir = stateDir(context, target)
-            val listed = dir.seen(ManualStateLinks.SUFFIXES.map { target.stem + it })
-            val present = ManualStateLinks.SUFFIXES.filter { target.stem + it in listed }.toSet()
-            val links = readLinks(context, target).filterKeys { it in present }.toMutableMap()
-            val suffix = ManualStateLinks.slotFor(links, present) { s ->
-                dir.read(target.stem + s)?.let { ManualStateLinks.hash(it) } == links[s]?.hash
-            } ?: error("RetroArch's 10 manual slots hold states slot. did not make; Polaroid kept in slot.")
-            val name = target.stem + suffix
-            dir.write(name, compressed)
-            // RetroArch shows <state>.png as the slot's picture.
-            if (thumb.isFile) dir.write("$name.png", thumb.readBytes()) else dir.delete("$name.png")
-            val written = dir.seen(listOf(name))[name] ?: ManualStateLinks.Seen(0L, compressed.size.toLong())
-            links[suffix] = ManualStateLinks.Link(ManualStateLinks.hash(compressed), stamp,
-                written.modified, written.size)
-            writeLinks(context, target, links)
-            if (!staged.delete()) SlotLog.w(TAG, "Manual staging cleanup deferred: $staged")
-            thumb.delete()
-        } catch (e: Exception) {
-            SlotLog.e(TAG, "RetroArch manual state export skipped", e)
-            failures.add("Manual state sync skipped: " + (e.message ?: "unsupported format"))
-        }
-        return failures
-    }
-
-    /** A Polaroid deleted in slot. leaves RetroArch too, unless RetroArch has
-     *  written over its slot since. */
-    fun deleteManualState(context: Context, target: Target, stamp: String): List<String> {
-        val failures = mutableListOf<String>()
-        try {
-            File(target.manualExportPrefix.absolutePath + "." + stamp + ".rastate").delete()
-            File(target.manualExportPrefix.absolutePath + "." + stamp + ".png").delete()
-            val links = readLinks(context, target).toMutableMap()
-            val suffix = links.entries.firstOrNull { it.value.stamp == stamp }?.key ?: return failures
-            val name = target.stem + suffix
-            val dir = stateDir(context, target)
-            val link = links.getValue(suffix)
-            if (dir.read(name)?.let { ManualStateLinks.hash(it) } == link.hash) {
-                dir.delete(name)
-                dir.delete("$name.png")
-            }
-            links.remove(suffix)
-            writeLinks(context, target, links)
-        } catch (e: Exception) {
-            SlotLog.e(TAG, "RetroArch manual state delete skipped", e)
-            failures.add("Manual state delete skipped: " + (e.message ?: "access denied"))
-        }
-        return failures
-    }
-
-    private fun queryRomName(context: Context, uri: Uri): String {
+    internal fun queryRomName(context: Context, uri: Uri): String {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME),
             null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) {
@@ -1556,10 +884,10 @@ internal object RetroArchStorage {
         error("Cannot read ROM filename from Android document provider")
     }
 
-    private fun ByteArray.startsWithRASTATE(): Boolean =
+    internal fun ByteArray.startsWithRASTATE(): Boolean =
         size >= 8 && copyOfRange(0, 7).contentEquals("RASTATE".toByteArray()) && this[7] == 1.toByte()
 
-    private fun children(context: Context, root: Uri, parent: String): List<Pair<String, Uri>> {
+    internal fun children(context: Context, root: Uri, parent: String): List<Pair<String, Uri>> {
         val uri = DocumentsContract.buildChildDocumentsUriUsingTree(root, parent)
         val names = mutableListOf<Pair<String, Uri>>()
         val columns = arrayOf(
@@ -1578,7 +906,7 @@ internal object RetroArchStorage {
         return names
     }
 
-    private fun coreFolder(context: Context, root: Uri, core: String, create: Boolean,
+    internal fun coreFolder(context: Context, root: Uri, core: String, create: Boolean,
                            name: String? = null): Uri? {
         val folder = coreFolder(context, root, core, create) ?: return null
         val sub = name?.let { saveSubfolder(core, it) } ?: return folder
@@ -1590,7 +918,7 @@ internal object RetroArchStorage {
             ?: error("Cannot create RetroArch folder: $core/$sub")
     }
 
-    private fun coreFolder(context: Context, root: Uri, core: String, create: Boolean): Uri? {
+    internal fun coreFolder(context: Context, root: Uri, core: String, create: Boolean): Uri? {
         val rootId = DocumentsContract.getTreeDocumentId(root)
         val existing = children(context, root, rootId).firstOrNull { it.first == core }?.second
         if (existing != null) return existing
@@ -1632,7 +960,7 @@ internal object RetroArchStorage {
 
     /** Whether a directly addressed document exists; null when the
      *  provider does not say, and the caller lists the folder instead. */
-    private fun directExists(context: Context, uri: Uri): Boolean? = try {
+    internal fun directExists(context: Context, uri: Uri): Boolean? = try {
         context.contentResolver.query(uri,
             arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null)
             ?.use { if (it.moveToFirst()) true else null }
@@ -1642,7 +970,7 @@ internal object RetroArchStorage {
         false
     }
 
-    private fun directDocument(root: Uri, core: String, name: String): Uri? {
+    internal fun directDocument(root: Uri, core: String, name: String): Uri? {
         if (root.authority != "com.android.externalstorage.documents") return null
         val treeId = try {
             DocumentsContract.getTreeDocumentId(root)
@@ -1680,7 +1008,7 @@ internal object RetroArchStorage {
         return false
     }
 
-    private fun readNamed(context: Context, root: Uri, core: String,
+    internal fun readNamed(context: Context, root: Uri, core: String,
                           name: String, limit: Int): ByteArray? {
         val direct = directDocument(root, core, name)
         if (direct != null) {
@@ -1702,13 +1030,13 @@ internal object RetroArchStorage {
         return find(context, root, core, name)?.let { read(context, it, limit) }
     }
 
-    private fun find(context: Context, root: Uri, core: String, name: String): Uri? {
+    internal fun find(context: Context, root: Uri, core: String, name: String): Uri? {
         val dir = coreFolder(context, root, core, create = false, name = name) ?: return null
         val id = DocumentsContract.getDocumentId(dir)
         return children(context, root, id).firstOrNull { it.first == name }?.second
     }
 
-    private fun read(context: Context, uri: Uri, limit: Int): ByteArray =
+    internal fun read(context: Context, uri: Uri, limit: Int): ByteArray =
         context.contentResolver.openInputStream(uri)?.use { input ->
             val out = java.io.ByteArrayOutputStream()
             val buffer = ByteArray(65536)
@@ -1760,93 +1088,7 @@ internal object RetroArchStorage {
                        val missing: List<TransferItem>, val same: Int,
                        val different: List<TransferItem>)
 
-    /** RetroArch's per-core files slot. keeps privately, by kind. States are
-     *  the auto-state and the manual slots (.state, .state1-9) that mirror
-     *  the Polaroids, each with the picture RetroArch shows for it. */
-    internal fun transferKind(name: String, states: Boolean): Boolean =
-        if (states) Regex(".+\\.state(\\.auto|[1-9])?(\\.png)?").matches(name)
-        else Systems.isSaveName(name) || name.endsWith(".rtc")
-
-    fun planTransfer(context: Context, root: Uri, states: Boolean): TransferPlan {
-        val base = File(context.filesDir, if (states) "States" else "Saves")
-        val missing = mutableListOf<TransferItem>()
-        val different = mutableListOf<TransferItem>()
-        var same = 0
-        for (core in CORES.sorted()) {
-            val files = File(base, core).listFiles()?.filter { it.isFile }.orEmpty()
-            for (file in files.sortedBy { it.name }) {
-                val name = file.name
-                if (name.startsWith(".") || !transferKind(name, states)) continue
-                val item = TransferItem(core, file, states && !name.endsWith(".png"))
-                val limit = if (item.state) MAX_STATE else MAX_SAVE
-                if (file.length() !in 1L..limit.toLong()) continue
-                try {
-                    val existing = readNamed(context, root, core, name, limit)
-                    when {
-                        existing == null -> missing.add(item)
-                        existing.contentEquals(file.readBytes()) -> same++
-                        else -> different.add(item)
-                    }
-                } catch (error: Exception) {
-                    SlotLog.w(TAG, "Folder transfer cannot compare $core/$name; treated as different", error)
-                    different.add(item)
-                }
-            }
-        }
-        return TransferPlan(root, states, missing, same, different)
-    }
-
-    /**
-     * Copy slot.'s files into the folder in RetroArch's layout; its private
-     * copies stay. Where the folder holds a different copy, `keepSlot` says
-     * which one the folder keeps under the game's name; the other is written
-     * beside it, untouched: the folder's as <file>.before-transfer-<date>,
-     * slot.'s as <file>.slot-<date>. An unsupported RetroArch state is never
-     * replaced. Runs on the game loader, so no launch syncs meanwhile.
-     */
-    fun applyTransfer(context: Context, plan: TransferPlan, keepSlot: Boolean): Transfer {
-        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT)
-            .format(java.util.Date())
-        var copied = 0; var replaced = 0; var kept = 0; var failed = 0
-        for (item in plan.missing) {
-            try {
-                writeSaf(context, plan.root, item.core, item.name, item.file.readBytes(), item.state,
-                    createOnly = true, backup = false)
-                copied++
-            } catch (error: Exception) {
-                SlotLog.w(TAG, "Folder transfer skipped ${item.core}/${item.name}; kept in slot.", error)
-                failed++
-            }
-        }
-        for (item in plan.different) {
-            try {
-                val bytes = item.file.readBytes()
-                if (keepSlot) {
-                    writeSaf(context, plan.root, item.core, item.name, bytes, item.state,
-                        backupAs = "${item.name}.before-transfer-$stamp")
-                    replaced++
-                } else {
-                    writeSaf(context, plan.root, item.core, "${item.name}.slot-$stamp", bytes,
-                        item.state, createOnly = true, backup = false)
-                    // The folder's save wins: slot.'s own save state, from
-                    // before, must not bring slot.'s old save back over it
-                    // at the next start (amadeus12, 2026-11-15).
-                    if (!plan.states && Systems.isSaveName(item.name)) {
-                        markFolderSave(context.filesDir, item.core, Systems.saveStem(item.name))
-                    }
-                    kept++
-                }
-            } catch (error: Exception) {
-                SlotLog.w(TAG, "Folder transfer skipped ${item.core}/${item.name}; both copies kept", error)
-                failed++
-            }
-        }
-        SlotLog.i(TAG, "Folder transfer (${if (plan.states) "states" else "saves"}): copied=$copied " +
-            "same=${plan.same} replaced=$replaced kept=$kept failed=$failed")
-        return Transfer(copied, plan.same, replaced, kept, failed)
-    }
-
-    private fun writeSaf(context: Context, root: Uri, core: String,
+    internal fun writeSaf(context: Context, root: Uri, core: String,
                          name: String, bytes: ByteArray, isState: Boolean,
                          createOnly: Boolean = false, backup: Boolean = true,
                          backupAs: String? = null) {

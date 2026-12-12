@@ -70,12 +70,14 @@ pub struct CorePicker {
 }
 
 impl CorePicker {
+    #[cfg(test)]
     pub fn open(seat: Core, now: Millis) -> Self {
         Self::open_with(seat, Core::Gpsp, now)
     }
 
     /// The right-hand socket holds the cart's other core: gpSP on a GBA
     /// board, Gambatte on a GB/GBC board. mGBA sits on the left.
+    #[cfg(test)]
     pub fn open_with(seat: Core, right: Core, now: Millis) -> Self {
         Self::open_between(seat, Core::Mgba, right, now)
     }

@@ -696,7 +696,7 @@ index d4de13f..754846e 100644
 +	 * Bracket each native load stage so a crash can be assigned to reset,
 +	 * unserialize, cable attach or teardown without collecting new data. */
 +#ifdef __ANDROID__
-+	__android_log_print(ANDROID_LOG_INFO, "SlotKONKR",
++	__android_log_print(ANDROID_LOG_INFO, "Slot",
 +		"mGBA paired-state restore: begin size=%zu", size);
 +#endif
 +	const uint8_t* bytes = state;
@@ -732,13 +732,13 @@ index d4de13f..754846e 100644
 +	}
 +
 +#ifdef __ANDROID__
-+	__android_log_print(ANDROID_LOG_INFO, "SlotKONKR",
++	__android_log_print(ANDROID_LOG_INFO, "Slot",
 +		"mGBA paired-state restore: validated chunks=%u/%u; detach cable",
 +		lengths[0], lengths[1]);
 +#endif
 +	_linkUnplug();
 +#ifdef __ANDROID__
-+	__android_log_print(ANDROID_LOG_INFO, "SlotKONKR",
++	__android_log_print(ANDROID_LOG_INFO, "Slot",
 +		"mGBA paired-state restore: cable detached; reset cores");
 +#endif
 +	/* Both GBAs are reset before they are loaded, so that a restore is a function of the link state
@@ -756,14 +756,14 @@ index d4de13f..754846e 100644
 +	bool success = true;
 +	for (i = 0; i < 2 && success; ++i) {
 +#ifdef __ANDROID__
-+		__android_log_print(ANDROID_LOG_INFO, "SlotKONKR",
++		__android_log_print(ANDROID_LOG_INFO, "Slot",
 +			"mGBA paired-state restore: loading player=%d length=%u", i, lengths[i]);
 +#endif
 +		struct VFile* vf = VFileFromConstMemory(parts[i], lengths[i]);
 +		success = mCoreLoadStateNamed(linkGba[i].core, vf, SAVESTATE_SAVEDATA);
 +		vf->close(vf);
 +#ifdef __ANDROID__
-+		__android_log_print(ANDROID_LOG_INFO, "SlotKONKR",
++		__android_log_print(ANDROID_LOG_INFO, "Slot",
 +			"mGBA paired-state restore: player=%d load_success=%d", i, success);
 +#endif
 +	}
@@ -776,12 +776,12 @@ index d4de13f..754846e 100644
 +		before[i]->close(before[i]);
 +	}
 +#ifdef __ANDROID__
-+	__android_log_print(ANDROID_LOG_INFO, "SlotKONKR",
++	__android_log_print(ANDROID_LOG_INFO, "Slot",
 +		"mGBA paired-state restore: attaching cable success=%d", success);
 +#endif
 +	_linkPlugIn();
 +#ifdef __ANDROID__
-+	__android_log_print(ANDROID_LOG_INFO, "SlotKONKR",
++	__android_log_print(ANDROID_LOG_INFO, "Slot",
 +		"mGBA paired-state restore: completed success=%d", success);
 +#endif
 +	return success;

@@ -1,7 +1,8 @@
 //! The systems table is written twice, in slot_store::SYSTEMS and in the
 //! Android app's Systems.TABLE (and the label harvester keeps ScreenScraper's
 //! ids): these tests keep the three identical, and check that every system
-//! is complete on every screen slot. runs on.
+//! is complete on every screen slot. runs on. Android is no emulated
+//! system: it has no row in the app's table, no files and no picture.
 
 use slot_store::{Core, Platform, SYSTEMS};
 
@@ -65,7 +66,7 @@ fn kotlin_rows() -> Vec<Row> {
 
 fn rust_rows() -> Vec<Row> {
     let own = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    SYSTEMS.iter().map(|s| Row {
+    SYSTEMS.iter().filter(|s| !s.platform.external()).map(|s| Row {
         dir: s.dir.to_string(),
         extensions: own(s.extensions),
         folders: own(s.folders),
@@ -85,7 +86,7 @@ fn android_table_matches_the_native_one() {
 #[test]
 fn android_names_each_core_folder_as_retroarch_does() {
     // Systems.FOLDERS: "genesis_plus_gx" to "Genesis Plus GX".
-    for system in &SYSTEMS {
+    for system in SYSTEMS.iter().filter(|s| !s.platform.external()) {
         for core in system.cores {
             let entry = format!("\"{}\" to \"{}\"", core.as_str(), core.text());
             assert!(SYSTEMS_KT.contains(&entry), "Systems.FOLDERS lacks {entry}");
@@ -97,7 +98,7 @@ fn android_names_each_core_folder_as_retroarch_does() {
 fn label_harvester_uses_the_same_screenscraper_ids() {
     let start = HARVEST_PY.find("SS_SYSTEM = {").expect("SS_SYSTEM");
     let line = &HARVEST_PY[start..start + HARVEST_PY[start..].find('}').expect("SS_SYSTEM's end")];
-    for system in &SYSTEMS {
+    for system in SYSTEMS.iter().filter(|s| !s.platform.external()) {
         let entry = format!("'{}': {}", system.dir, system.screenscraper);
         assert!(line.contains(&entry), "harvest.py SS_SYSTEM lacks {entry}");
     }
@@ -110,7 +111,19 @@ fn every_system_has_a_complete_row() {
         let p = system.platform;
         assert!(seen.insert(system.dir), "{p:?}: dir twice");
         assert_eq!(Platform::parse(system.dir), Some(p));
-        assert!(!system.name.is_empty() && !system.extensions.is_empty(), "{p:?}");
+        assert!(!system.name.is_empty(), "{p:?}");
+        assert!(slot_ui::mosaic::MOSAIC_KEYS.contains(&system.dir), "{p:?}: shelf wallpaper");
+        if p.external() {
+            // Android's games are its apps: no file, no core, no picture,
+            // and their own controls.
+            assert!(system.extensions.is_empty() && system.folders.is_empty() && system.romm.is_empty());
+            assert_eq!(system.cores, [Core::Android; 2]);
+            continue;
+        }
+        // The name its controls are filed under.
+        let key = system.dir.to_ascii_lowercase();
+        assert!(crate::controls::SYSTEMS.contains(&key.as_str()), "{p:?}: controls");
+        assert!(!system.extensions.is_empty(), "{p:?}");
         assert!(!system.folders.is_empty() && !system.romm.is_empty(), "{p:?}");
         // PICO-8 has no RetroAchievements set (0).
         assert!((system.retroachievements > 0 || p == Platform::Pico8) && system.screenscraper > 0, "{p:?}");
@@ -121,10 +134,6 @@ fn every_system_has_a_complete_row() {
             assert_eq!(Core::parse(core.as_str()), Some(core));
         }
         assert!(system.picture.0 > 0 && system.picture.1 > 0, "{p:?}");
-        // The names its controls, wallpaper and Cart Studio are filed under.
-        let key = system.dir.to_ascii_lowercase();
-        assert!(crate::controls::SYSTEMS.contains(&key.as_str()), "{p:?}: controls");
-        assert!(slot_ui::mosaic::MOSAIC_KEYS.contains(&system.dir), "{p:?}: shelf wallpaper");
     }
 }
 
@@ -143,7 +152,7 @@ pub(crate) const SCREENS: [(&str, (u32, u32)); 7] = [
 #[test]
 fn every_system_starts_with_a_picture_on_every_screen() {
     use crate::video_mode::{default_mode, picture_rect, VideoMode};
-    for system in &SYSTEMS {
+    for system in SYSTEMS.iter().filter(|s| !s.platform.external()) {
         for (name, panel) in SCREENS {
             let mode = default_mode(system.platform, panel);
             for m in [mode, VideoMode::Actual, VideoMode::Aspect, VideoMode::Stretch] {

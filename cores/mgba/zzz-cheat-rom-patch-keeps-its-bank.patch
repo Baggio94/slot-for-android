@@ -1,0 +1,28 @@
+diff --git a/src/core/cheats.c b/src/core/cheats.c
+index 67c7994..0dd2628 100644
+--- a/src/core/cheats.c
++++ b/src/core/cheats.c
+@@ -105,7 +105,10 @@ static void _patchROM(struct mCheatDevice* device, struct mCheatSet* cheats) {
+ 	size_t i;
+ 	for (i = 0; i < mCheatPatchListSize(&cheats->romPatches); ++i) {
+ 		struct mCheatPatch* patch = mCheatPatchListGetPointer(&cheats->romPatches, i);
+-		int segment = -1;
++		// The bank a checked patch was found in stays its bank: set back to
++		// -1 at the next frame, it patched whichever bank was mapped then,
++		// and was looked for again in a bank it had itself changed.
++		int segment = patch->check ? patch->segment : -1;
+ 		if (patch->check && patch->segment < 0) {
+ 			const struct mCoreMemoryBlock* block = mCoreGetMemoryBlockInfo(device->p, patch->address);
+ 			if (!block) {
+@@ -154,6 +157,11 @@ static void _unpatchROM(struct mCheatDevice* device, struct mCheatSet* cheats) {
+ 		}
+ 		uint32_t patchKey = _patchMakeKey(patch);
+ 		struct mCheatPatchedMem* patchData = TableLookup(&device->unpatchedMemory, patchKey);
++		if (!patchData) {
++			// Nothing kept for it: nothing to put back.
++			patch->applied = false;
++			continue;
++		}
+ 		--patchData->refs;
+ 		patchData->dirty = true;
+ 		if (patchData->refs <= 0) {

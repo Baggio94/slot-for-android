@@ -20,6 +20,12 @@ class PortableArtworkTest {
         assertFalse(FolderSync.travels("AutoLabels/no-official-label.txt"))
         assertFalse(FolderSync.travels("ArtworkHistory/home-cut/0123456789abcdef.txt.bak"))
     }
+    @Test fun aNewBuildAsksMissesAgainOnlyWhenTheSearchChanged() {
+        val rev = PortableArtwork.SEARCH_REVISION
+        assertEquals(500L, PortableArtwork.searchSince(rev, 500L, 9_000L))
+        assertEquals(9_000L, PortableArtwork.searchSince(rev - 1, 500L, 9_000L))
+        assertEquals(9_000L, PortableArtwork.searchSince(0, 0L, 9_000L))
+    }
     @Test fun manualRefreshAndWeeklyHomeExpiry() {
         val at = 1000L
         val record = PortableArtwork.homeMiss(32, 44, "md", at)

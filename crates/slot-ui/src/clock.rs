@@ -107,18 +107,6 @@ impl ClockPicker {
         }
     }
 
-    pub fn from_ymd(year: i64, month: i64, day: i64) -> Self {
-        ClockPicker {
-            year: year.clamp(YEAR_MIN, YEAR_MAX),
-            month,
-            day,
-            hour: 0,
-            minute: 0,
-            offset_min: 0,
-            cursor: 0,
-        }
-    }
-
     pub fn secs(&self) -> i64 {
         let local = days_from_civil(self.year, self.month, self.day) * DAY
             + self.hour * 3600

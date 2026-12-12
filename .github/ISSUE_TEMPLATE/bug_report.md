@@ -36,6 +36,6 @@ For example: cartridge carousel, controls / HOME button, GBA / GB / GBC gameplay
 
 ### Logs or screenshots (optional)
 
-Attach a screenshot or short recording if it helps. For crashes or performance issues, include a relevant ADB log excerpt if possible (for example, `adb logcat -d -s SlotKonkr:*`).
+Attach a screenshot or short recording if it helps. For crashes or performance issues, include a relevant ADB log excerpt if possible (for example, `adb logcat -d -s Slot:*`).
 
 Please **do not upload ROMs, BIOS files, passwords, RetroAchievements tokens, or other personal data**.

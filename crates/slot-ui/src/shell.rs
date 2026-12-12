@@ -128,7 +128,7 @@ pub fn shell_for(cart: &Cart) -> Shell {
         Platform::Gb | Platform::Gbc => gb_shell_for(&cart.rom),
         Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms | Platform::Gg
         | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-        | Platform::NeoGeo | Platform::Pce => crate::home::home_mould_of(cart)
+        | Platform::NeoGeo | Platform::Pce | Platform::Android => crate::home::home_mould_of(cart)
             .map_or(DEFAULT_SHELL, |m| shell(m.art().colour, Finish::Solid)),
     }
 }
@@ -384,6 +384,16 @@ const PCE_SWATCHES: &[Swatch] = &[
     swatch("HuCard white", [236, 234, 225], Finish::Solid),
 ];
 
+/// The Android cart's plastics (the kit's, 2026-12-10).
+const ANDROID_SWATCHES: &[Swatch] = &[
+    swatch("Graphite", [54, 57, 65], Finish::Translucent),
+    swatch("Android green", [61, 220, 132], Finish::Solid),
+    swatch("Ivory", [235, 232, 218], Finish::Solid),
+    swatch("Ruby", [185, 35, 57], Finish::Translucent),
+    swatch("Cobalt", [44, 85, 191], Finish::Translucent),
+    swatch("Smoke", [41, 43, 48], Finish::Translucent),
+];
+
 /// Colours no real cart came in, for fun, on every system.
 pub const FUN_SWATCHES: &[Swatch] = &[
     swatch("Cherry", [0xe0, 0x28, 0x3a], Finish::Solid),
@@ -415,5 +425,6 @@ pub fn system_swatches(platform: Platform) -> &'static [Swatch] {
         Platform::Pico8 => PICO8_SWATCHES,
         Platform::NeoGeo => NEOGEO_SWATCHES,
         Platform::Pce => PCE_SWATCHES,
+        Platform::Android => ANDROID_SWATCHES,
     }
 }

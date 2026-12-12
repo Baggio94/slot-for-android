@@ -1,4 +1,6 @@
-use slot_store::scan;
+mod common;
+
+use common::scan;
 use slot_ui::{cart_face, rest_y, CartFace, CART_W, MOUTH_H, OUT_H, PLATE_H};
 use tempfile::TempDir;
 

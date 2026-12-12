@@ -29,32 +29,32 @@ import java.util.zip.CRC32
  * again until its file changes. Manual and Studio labels always win.
  */
 internal object HomeCartLabels {
-    private const val TAG = "SlotHomeLabels"
-    private const val LIBRARY = "rom-library-cache-v1.json"
-    private const val STATE = "home-labels-v1.json"
+    internal const val TAG = "SlotHomeLabels"
+    internal const val LIBRARY = "rom-library-cache-v1.json"
+    internal const val STATE = "home-labels-v1.json"
     /** The scanned label kept for Cart Studio's "Real label", by checksum
      *  (the cart's own label file is the one a Studio choice replaces). */
     internal const val REAL_DIR = "home-real-labels"
-    private const val REAL_DONE = "home-real-labels/done.json"
-    private const val API = "https://api.screenscraper.fr/api2/jeuInfos.php"
-    private const val MAX_LIBRARY_BYTES = RomLibrary.CACHE_MAX_BYTES.toLong()
-    private const val MAX_JSON = 2 * 1024 * 1024
-    private const val MAX_IMAGE = 6 * 1024 * 1024
+    internal const val REAL_DONE = "home-real-labels/done.json"
+    internal const val API = "https://api.screenscraper.fr/api2/jeuInfos.php"
+    internal const val MAX_LIBRARY_BYTES = RomLibrary.CACHE_MAX_BYTES.toLong()
+    internal const val MAX_JSON = 2 * 1024 * 1024
+    internal const val MAX_IMAGE = 6 * 1024 * 1024
     // One request at a time, but enough carts per pass that a library fills
     // in minutes, not hours (each pass waits for the next shelf idle).
     /** Carts whose checksums and own labels are fetched side by side. */
-    private const val PREFETCH = 12
+    internal const val PREFETCH = 12
     /** Labels saved since the app started, for the shelf's counter. */
-    @Volatile private var savedTotal = 0
-    private const val MAX_ATTEMPTS = 40
-    private const val LABEL_MAX = 960
+    @Volatile internal var savedTotal = 0
+    internal const val MAX_ATTEMPTS = 40
+    internal const val LABEL_MAX = 960
 
-    private val retry = AutoLabelRetryPolicy()
-    private val ownMisses = java.util.concurrent.ConcurrentHashMap.newKeySet<Rom>()
+    internal val retry = AutoLabelRetryPolicy()
+    internal val ownMisses = java.util.concurrent.ConcurrentHashMap.newKeySet<Rom>()
     fun resetForRefresh() { retry.resetAll(); ownMisses.clear() }
     fun clearOwnPass() { ownMisses.clear() }
     /** Set when ScreenScraper refuses slot.'s credentials or closes its API. */
-    @Volatile private var closedUntil = 0L
+    @Volatile internal var closedUntil = 0L
 
     internal data class Rom(
         val uri: String, val platform: String, val title: String, val filename: String,
@@ -65,7 +65,7 @@ internal object HomeCartLabels {
 
     /** The 3.0 systems. Most share label shapes across regions; Master
      *  System's western, Japanese and card moulds are selected separately. */
-    private val NEW_LABEL_PLATFORMS = setOf(
+    internal val NEW_LABEL_PLATFORMS = setOf(
         Systems.SMS, Systems.GG, Systems.NGP, Systems.WS, Systems.LYNX, Systems.POKEMINI,
         Systems.PCE, Systems.NEOGEO)
 
@@ -76,7 +76,7 @@ internal object HomeCartLabels {
     internal fun systemId(platform: String): Int? =
         Systems.row(platform)?.takeIf { it.home }?.screenScraper
 
-    private fun credentials(): Triple<String, String, String>? {
+    internal fun credentials(): Triple<String, String, String>? {
         fun read(value: String) = try {
             String(Base64.decode(value, Base64.DEFAULT), Charsets.UTF_8)
         } catch (_: Exception) { "" }
@@ -88,27 +88,11 @@ internal object HomeCartLabels {
 
     // ---------------------------------------------------------- regions ---
 
-    /** The regions a No-Intro / GoodTools name lists: (Japan, USA, Europe). */
-    internal fun nameRegions(filename: String): Triple<Boolean, Boolean, Boolean>? {
-        var j = false; var u = false; var e = false
-        Regex("""[(\[]([^)\]]*)[)\]]""").findAll(filename).forEach { m ->
-            m.groupValues[1].split(',').map { it.trim().lowercase(Locale.ROOT) }.forEach {
-                when (it) {
-                    "japan", "j", "jp", "jpn", "asia" -> j = true
-                    "usa", "u", "us", "canada", "world", "w" -> u = true
-                    "europe", "e", "eu", "pal", "france", "germany", "spain", "italy", "uk",
-                    "australia", "sweden", "netherlands", "f", "g", "scandinavia", "brazil" -> e = true
-                }
-            }
-        }
-        return if (j || u || e) Triple(j, u, e) else null
-    }
-
     /** Per-game MD, SMS and GG moulds, keyed by platform/title/region,
      *  from the same home_shells.tsv table as the native renderer. */
-    @Volatile private var homeCarts: Map<String, String> = emptyMap()
+    @Volatile internal var homeCarts: Map<String, String> = emptyMap()
 
-    private val LABEL_MOULDS = mapOf(
+    internal val LABEL_MOULDS = mapOf(
         "megadrive-ea" to "md_ea",
         "megadrive-accolade" to "md_accolade",
         "megadrive-codemasters" to "md_codemasters",
@@ -119,140 +103,12 @@ internal object HomeCartLabels {
         "gamegear-codemasters" to "gg_codemasters",
     )
 
-    internal fun readShells(tsv: String) {
-        homeCarts = tsv.lineSequence().mapNotNull { line ->
-            val cols = line.split('\t')
-            val shell = LABEL_MOULDS[cols.getOrNull(1)]
-            if (cols.size >= 4 && cols[0] in setOf("md", "sms", "gg") && shell != null)
-                "${cols[0]}/${cols[2]}/${cols[3]}" to shell else null
-        }.toMap()
-    }
-
-    private fun loadShells(context: Context) {
-        if (homeCarts.isNotEmpty()) return
-        try {
-            readShells(context.assets.open("home_shells.tsv").bufferedReader().use { it.readText() })
-        } catch (error: Exception) {
-            Log.w(TAG, "home_shells.tsv unreadable", error)
-        }
-    }
-
-    /** A game's title as slot-ui's tables key it (home_art::title_key), from
-     *  its file name with or without the extension. */
-    internal fun titleKey(name: String): String {
-        val bare = StringBuilder()
-        var depth = 0
-        for (ch in name.replace(Regex("""\.[A-Za-z0-9]{1,4}$"""), "")) when (ch) {
-            '(', '[' -> depth++
-            ')', ']' -> depth = (depth - 1).coerceAtLeast(0)
-            else -> if (depth == 0) bare.append(ch)
-        }
-        return Normalizer.normalize(bare, Normalizer.Form.NFKD)
-            .filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
-            .lowercase(Locale.ROOT)
-    }
-
-    /** The shell slot. draws for this cart (slot-ui's home_shell, without the
-     *  Famicom table): its label must come from the same region. */
-    internal fun shell(rom: Rom): String {
-        val regions = nameRegions(rom.filename.ifBlank { rom.title })
-        val japanOnly = regions?.let { it.first && !it.second && !it.third } ?: (rom.region == "J")
-        val usa = regions?.second ?: (rom.region == "U")
-        val maker = rom.maker.uppercase(Locale.ROOT)
-        val key = titleKey(rom.filename.ifBlank { rom.title })
-        val platform = rom.platform.lowercase(Locale.ROOT)
-        val own = homeCarts["$platform/$key/${if (usa) "us" else "eu"}"]
-            ?: homeCarts["$platform/$key/any"]
-        return when (rom.platform) {
-            Systems.NES -> if (japanOnly) "fc" else "nes"
-            Systems.SNES -> if (usa) "snes_us" else "snes"
-            Systems.MD -> when {
-                japanOnly -> "md_jp"
-                usa && ("T-50" in maker || "ELECTRONIC ARTS" in maker) -> "md_ea"
-                else -> own ?: "md"
-            }
-            Systems.SMS -> when {
-                own == "sms_card" -> "sms_card"
-                japanOnly || own == "sms_jp" -> "sms_jp"
-                else -> "sms"
-            }
-            Systems.GG -> own ?: "gg"
-            Systems.NGP -> "ngp"
-            // WS and WSC share the same outline and label window.
-            Systems.WS -> "ws"
-            Systems.LYNX -> "lynx"
-            Systems.POKEMINI -> "pokemini"
-            // HuCards and the Neo Geo's AES carts (Siham 2026-11-27).
-            Systems.PCE -> "pce"
-            Systems.NEOGEO -> "neogeo"
-            else -> ""
-        }
-    }
-
     /** The systems whose shell follows the cart's region. */
-    private val REGION_SHELLS = setOf(Systems.NES, Systems.SNES, Systems.MD, Systems.SMS)
-
-    /**
-     * A cart whose file name and header give no region takes the region of
-     * the dump it is (by its CRC, else by its name), remembered for the
-     * library (DumpRegions), so its shell and label agree: "Argus.nes" is
-     * Argus (Japan), a Famicom cart with its Japanese label (Siham 2026-12-07).
-     */
-    internal fun withDumpRegion(context: Context, rom: Rom, crcs: List<String>): Rom {
-        if (rom.platform !in REGION_SHELLS || rom.region.isNotEmpty() ||
-            nameRegions(rom.filename.ifBlank { rom.title }) != null) return rom
-        val dump = crcs.firstNotNullOfOrNull { ArtNames.nameOf(context, rom.platform, it) }
-            ?: ArtNames.crcFor(context, rom.platform, rom.filename.ifBlank { rom.title })
-                ?.let { ArtNames.nameOf(context, rom.platform, it) }
-            ?: return rom
-        val region = dumpRegion(dump) ?: return rom
-        DumpRegions.remember(context, rom.uri, rom.size, rom.modified, region)
-        return rom.copy(region = region)
-    }
-
-    /** The region letter a dump's No-Intro name gives its cart (the
-     *  library's home_region): USA first, as the shells read it. */
-    internal fun dumpRegion(name: String): String? {
-        val (j, u, e) = nameRegions(name) ?: return null
-        return when { u -> "U"; e -> "E"; j -> "J"; else -> null }
-    }
-
-    /** ScreenScraper media regions whose labels fit the shell, best first. */
-    internal fun labelRegions(rom: Rom): List<String> {
-        val europe = listOf("eu", "fr", "de", "uk", "sp", "it", "nl", "se", "au")
-        val regions = nameRegions(rom.filename.ifBlank { rom.title })
-        if (rom.platform == Systems.SMS) {
-            when (shell(rom)) {
-                "sms_jp" -> return listOf("jp", "kr", "asi")
-                "sms" -> return if (regions?.second == true && regions.third != true)
-                    listOf("us", "wor") + europe + listOf("ss")
-                else europe + listOf("us", "wor", "ss")
-            }
-        }
-        if (rom.platform in NEW_LABEL_PLATFORMS) {
-            val japanOnly = regions?.let { it.first && !it.second && !it.third } ?: (rom.region == "J")
-            val west = if (regions?.second == true && regions.third != true)
-                listOf("us", "wor") + europe else europe + listOf("us", "wor")
-            return if (japanOnly) listOf("jp") + west + listOf("asi", "kr", "ss")
-            else west + listOf("ss", "jp", "asi", "kr")
-        }
-        return when (shell(rom)) {
-            "fc", "md_jp" -> listOf("jp")
-            "snes_us", "md_ea" -> listOf("us")
-            // Sonic & Knuckles' "World" scan is the box's logo, not its label.
-            "md_sk" -> (if (regions?.second == true && regions.third != true)
-                listOf("us") + europe else europe + listOf("us")) + listOf("jp", "kr", "asi")
-            // Super Famicom labels have the PAL shape.
-            "snes" -> if (regions?.first == true && regions.third != true)
-                listOf("jp") + europe + listOf("wor") else europe + listOf("jp", "wor")
-            else -> if (regions?.second == true && regions.third != true)
-                listOf("us", "wor") + europe + listOf("ss") else europe + listOf("us", "wor", "ss")
-        }
-    }
+    internal val REGION_SHELLS = setOf(Systems.NES, Systems.SNES, Systems.MD, Systems.SMS)
 
     /** The label well inside a cart's front render, as fractions of its
      *  outline (slot-ui's mould table): x, y, w, h. */
-    private val WINDOWS = mapOf(
+    internal val WINDOWS = mapOf(
         "nes" to floatArrayOf(126f / 312, 0f / 352, 145f / 312, 239f / 352),
         "snes" to floatArrayOf(22f / 312, 11f / 215, 269f / 312, 92f / 215),
         "snes_us" to floatArrayOf(63f / 312, 0f / 200, 185f / 312, 84f / 200),
@@ -274,47 +130,9 @@ internal object HomeCartLabels {
         "pokemini" to floatArrayOf(19f / 312, 107f / 300, 274f / 312, 149f / 300),
     )
 
-    /** The label to fetch: the region's scan, else its front render when
-     *  slot. knows where that shell's label sits. Virtua Racing's scans are
-     *  cut taller than its label (the US one lost its top and bottom in the
-     *  well), so its label is the one its front render shows, which fills
-     *  the well exactly; Sonic & Knuckles' renders are mostly Sega's own
-     *  cart, so only its scans fit (Siham 2026-11-10). */
-    internal fun pick(medias: List<Media>, rom: Rom): Media? {
-        val regions = labelRegions(rom)
-        fun best(type: String) = regions.firstNotNullOfOrNull { region ->
-            medias.firstOrNull { it.type == type && it.region == region }
-        }
-        return when (val shell = shell(rom)) {
-            // Codemasters' GG scans can be the standard horizontal label
-            // (Micro Machines in our set), not this mould's tall sticker.
-            "md_vr", "gg_codemasters" -> best("support-2D")
-            "md_sk" -> best("support-texture")
-            else -> best("support-texture") ?: best("support-2D")?.takeIf { shell in WINDOWS }
-                // Last, another region's scan rather than no label at all
-                // (Siham 2026-12-07: never leave a cart bare when we have one).
-                ?: ANY_REGION.firstNotNullOfOrNull { region ->
-                    medias.firstOrNull { it.type == "support-texture" && it.region == region }
-                } ?: medias.firstOrNull { it.type == "support-texture" }
-        }
-    }
+    internal val ANY_REGION = listOf("us", "wor", "eu", "jp", "ss", "fr", "de", "uk", "sp", "it", "asi", "kr")
 
-    private val ANY_REGION = listOf("us", "wor", "eu", "jp", "ss", "fr", "de", "uk", "sp", "it", "asi", "kr")
-
-    internal fun medias(json: JSONObject): List<Media> {
-        val list = json.optJSONObject("response")?.optJSONObject("jeu")
-            ?.optJSONArray("medias") ?: return emptyList()
-        return (0 until list.length()).mapNotNull { i ->
-            val m = list.optJSONObject(i) ?: return@mapNotNull null
-            val url = m.optString("url")
-            if (!url.startsWith("https://")) return@mapNotNull null
-            Media(m.optString("type"), m.optString("region"), url)
-        }
-    }
-
-    // ------------------------------------------------------------ games ---
-
-    private fun games(context: Context): List<Rom> {
+    internal fun games(context: Context): List<Rom> {
         val file = File(context.filesDir, LIBRARY)
         if (!file.isFile || file.length() !in 1..MAX_LIBRARY_BYTES) return emptyList()
         val root = try { JSONObject(file.readText(Charsets.UTF_8)) } catch (_: Exception) { return emptyList() }
@@ -368,11 +186,11 @@ internal object HomeCartLabels {
 
     // ------------------------------------------------------------- state ---
 
-    private fun state(context: Context): JSONObject =
+    internal fun state(context: Context): JSONObject =
         try { JSONObject(File(context.filesDir, STATE).readText(Charsets.UTF_8)) }
         catch (_: Exception) { JSONObject() }
 
-    private fun saveState(context: Context, state: JSONObject) {
+    internal fun saveState(context: Context, state: JSONObject) {
         val atomic = AtomicFile(File(context.filesDir, STATE))
         val out = atomic.startWrite()
         try {
@@ -384,11 +202,11 @@ internal object HomeCartLabels {
         }
     }
 
-    private fun realDone(context: Context): JSONObject =
+    internal fun realDone(context: Context): JSONObject =
         try { JSONObject(File(context.filesDir, REAL_DONE).readText(Charsets.UTF_8)) }
         catch (_: Exception) { JSONObject() }
 
-    private fun writeAtomic(file: File, bytes: ByteArray) {
+    internal fun writeAtomic(file: File, bytes: ByteArray) {
         file.parentFile?.mkdirs()
         val atomic = AtomicFile(file)
         val out = atomic.startWrite()
@@ -404,7 +222,7 @@ internal object HomeCartLabels {
     /** The shell a stored label was cut for. Labels saved before slot.
      *  remembered it (stored as true) were cut for the shell of that time:
      *  Sega's own Mega Drive cart unless Japanese or EA's in the US. */
-    private fun cutFor(real: JSONObject, rom: Rom): String? = when (val v = real.opt(rom.uri)) {
+    internal fun cutFor(real: JSONObject, rom: Rom): String? = when (val v = real.opt(rom.uri)) {
         is String -> v
         true -> if (rom.platform == Systems.MD) {
             val regions = nameRegions(rom.filename.ifBlank { rom.title })
@@ -426,13 +244,13 @@ internal object HomeCartLabels {
     internal fun recut(real: JSONObject, rom: Rom): Boolean =
         real.has(rom.uri) && cutFor(real, rom).let { it != null && it != shell(rom) }
 
-    private fun portableCut(context: Context, real: JSONObject, rom: Rom): String? =
+    internal fun portableCut(context: Context, real: JSONObject, rom: Rom): String? =
         PortableArtwork.read(context, "home-cut", rom.uri) ?: cutFor(real, rom)
 
-    private fun needsRecut(context: Context, real: JSONObject, rom: Rom): Boolean =
+    internal fun needsRecut(context: Context, real: JSONObject, rom: Rom): Boolean =
         portableCut(context, real, rom)?.let { it != shell(rom) } == true
 
-    private fun known(context: Context, state: JSONObject, rom: Rom, now: Long, since: Long): Boolean {
+    internal fun known(context: Context, state: JSONObject, rom: Rom, now: Long, since: Long): Boolean {
         val portable = PortableArtwork.read(context, "home-miss", rom.uri)
         if (PortableArtwork.validHomeMiss(portable, rom.size, rom.modified, shell(rom), now, since)) return true
         val old = state.optJSONObject(rom.uri) ?: return false
@@ -444,9 +262,9 @@ internal object HomeCartLabels {
 
     // ------------------------------------------------------------- fetch ---
 
-    private class Http(val code: Int, val body: ByteArray)
+    internal class Http(val code: Int, val body: ByteArray)
 
-    private fun get(url: String, limit: Int, shouldContinue: () -> Boolean): Http {
+    internal fun get(url: String, limit: Int, shouldContinue: () -> Boolean): Http {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 9_000
             readTimeout = 12_000
@@ -472,7 +290,7 @@ internal object HomeCartLabels {
         }
     }
 
-    private fun lookup(rom: Rom, crc: String, creds: Triple<String, String, String>,
+    internal fun lookup(rom: Rom, crc: String, creds: Triple<String, String, String>,
                        shouldContinue: () -> Boolean): Http {
         fun enc(value: String) = URLEncoder.encode(value, "UTF-8")
         val (id, password, soft) = creds
@@ -550,121 +368,24 @@ internal object HomeCartLabels {
         return named?.takeIf { it !in crcs }?.let(::label)
     }
 
-    /** Cart Studio's pictures for a NES, Super Nintendo or Mega Drive cart:
-     *  its label as the automatic labels save it (the own art set first,
-     *  ScreenScraper second) and the art set's logo. Null when none. */
-    internal fun studioArt(context: Context, uri: String): Pair<ByteArray?, ByteArray?> {
-        loadShells(context)
-        val listed = games(context).firstOrNull { it.uri == uri } ?: return null to null
-        val (whole, bare) = try { fingerprints(context, listed) } catch (_: Exception) { return null to null }
-        try { HomeFingerprintCache.flush(context) } catch (_: Exception) { }
-        val crcs = listOfNotNull(whole, bare).distinct()
-        val rom = try { withDumpRegion(context, listed, crcs) } catch (_: Exception) { listed }
-        var real: ByteArray? = try {
-            ownLabel(context, rom, crcs)?.let { (media, bytes) -> labelPng(bytes, media, rom) }
-        } catch (error: Exception) {
-            Log.w(TAG, "Own art set lookup failed for Cart Studio", error); null
-        }
-        if (real == null) {
-            real = try {
-                studioLabel(context, rom.platform, rom.filename.ifBlank { rom.title }, crcs)
-            } catch (error: Exception) {
-                Log.w(TAG, "ScreenScraper lookup failed for Cart Studio", error); null
-            }
-        }
-        val logo = try {
-            crcs.firstNotNullOfOrNull { SlotArtSet.entries(context, rom.platform, it) }
-                ?.firstOrNull { it.type == "wheel" }?.let { SlotArtSet.file(context, it) }
-                ?.let(SlotArtSet::toPng)
-        } catch (error: Exception) {
-            Log.w(TAG, "Logo lookup failed for Cart Studio", error); null
-        }
-        return real to logo
-    }
-
-    /** Another game's label for a home cart, from the art set's entries for
-     *  that game: the media pick() chooses for this cart's shell, prepared as
-     *  the automatic labels prepare it. */
-    internal fun studioGameLabel(context: Context, uri: String, entries: List<SlotArtSet.Entry>): ByteArray? {
-        val rom = games(context).firstOrNull { it.uri == uri } ?: return null
-        val medias = entries.map { Media(it.type, it.region, it.url) }
-        val media = pick(medias, rom) ?: medias.firstOrNull { it.type == "support-texture" } ?: return null
-        val entry = entries.first { it.url == media.url }
-        val bytes = SlotArtSet.file(context, entry) ?: return null
-        return labelPng(bytes, media, rom)
-    }
-
     /** Games Cart Studio asked for that ScreenScraper doesn't know, this run. */
-    private val studioMisses = java.util.Collections.synchronizedSet(HashSet<String>())
-
-    /** The label of a home game picked by hand in Cart Studio (not one of the
-     *  library's carts, so not scraped yet): fetched from ScreenScraper when
-     *  Studio shows it and kept with the others, under each of its checksums
-     *  tried in turn (a dump's own, then its headerless one). */
-    fun studioLabel(context: Context, platform: String, name: String, crcs: List<String>): ByteArray? {
-        loadShells(context)
-        if (systemId(platform) == null || crcs.isEmpty()) return null
-        val dir = File(context.filesDir, REAL_DIR)
-        crcs.map { File(dir, "$it.png") }.firstOrNull { it.isFile && it.length() in 8L..MAX_IMAGE.toLong() }
-            ?.let { return it.readBytes() }
-        val key = platform + ":" + crcs.joinToString(",")
-        if (key in studioMisses) return null
-        try {
-            val chosen = Rom("", platform, name, name, -1, -1, "", "")
-            ownLabel(context, chosen, crcs)?.let { (media, bytes) ->
-                labelPng(bytes, media, chosen)?.let { png ->
-                    writeAtomic(File(dir, "${crcs.first()}.png"), png)
-                    return png
-                }
-            }
-        } catch (error: Exception) {
-            Log.w(TAG, "Own art set lookup failed for Cart Studio", error)
-        }
-        if (platform == Systems.NEOGEO) return null
-        val creds = credentials() ?: return null
-        if (android.os.SystemClock.elapsedRealtime() < closedUntil) return null
-        val rom = Rom("", platform, name, name, -1, -1, "", "")
-        val go = { true }
-        for (crc in crcs) {
-            val reply = lookup(rom, crc, creds, go)
-            when (reply.code) {
-                200 -> {
-                    val media = pick(medias(JSONObject(String(reply.body, Charsets.UTF_8))), rom)
-                        ?: break
-                    val image = get(media.url, MAX_IMAGE, go)
-                    if (image.code != 200) return null
-                    val png = labelPng(image.body, media, rom) ?: break
-                    writeAtomic(File(dir, "$crc.png"), png)
-                    return png
-                }
-                404 -> Thread.sleep(150L)
-                400, 401, 403, 423, 426 -> {
-                    closedUntil = android.os.SystemClock.elapsedRealtime() + 3_600_000L
-                    Log.w(TAG, "ScreenScraper refused the request: HTTP ${reply.code}")
-                    return null
-                }
-                else -> return null
-            }
-        }
-        studioMisses.add(key)
-        return null
-    }
+    internal val studioMisses = java.util.Collections.synchronizedSet(HashSet<String>())
 
     /** Returns true while carts are left for a later pass. */
     /** A cart's checksums and its label from our own set, worked out ahead. */
-    private class Prefetched(val whole: String, val bare: String?, val own: Pair<Media, ByteArray>?,
+    internal class Prefetched(val whole: String, val bare: String?, val own: Pair<Media, ByteArray>?,
                              val region: String)
 
     /** Four low-priority threads: our own set has no quota, and the carousel
      *  keeps the device's attention. */
-    private val workers = java.util.concurrent.Executors.newFixedThreadPool(4) { task ->
+    internal val workers = java.util.concurrent.Executors.newFixedThreadPool(4) { task ->
         Thread({
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             task.run()
         }, "slot-home-labels").apply { isDaemon = true }
     }
 
-    private fun fingerprints(context: Context, rom: Rom): Pair<String, String?> =
+    internal fun fingerprints(context: Context, rom: Rom): Pair<String, String?> =
         // A Neo Geo game is a set of chips: the art set knows it by its name
         // (or its parent's, for a clone), never by a checksum.
         if (rom.platform == Systems.NEOGEO) neoGeoKey(context, rom) to null
@@ -678,7 +399,7 @@ internal object HomeCartLabels {
 
     /** The set the art knows: the file's set ("Title (set).neo" too), else
      *  its parent in FinalBurn Neo's dat, else a parent by name. */
-    private fun neoGeoKey(context: Context, rom: Rom): String {
+    internal fun neoGeoKey(context: Context, rom: Rom): String {
         val set = NeoGeoSets.setOf(context, rom.filename.ifBlank { rom.title })
         if (SlotArtSet.neoGeoSet(context, set) == set) return set
         NeoGeoSets.parentOf(context, set)?.let { parent ->
@@ -693,7 +414,7 @@ internal object HomeCartLabels {
         return set
     }
 
-    private fun prefetch(context: Context, roms: List<Rom>,
+    internal fun prefetch(context: Context, roms: List<Rom>,
                          shouldContinue: () -> Boolean, ownOnly: Boolean): Map<String, java.util.concurrent.Future<Prefetched?>> {
         return roms.associate { listed ->
             listed.uri to workers.submit<Prefetched?> {
@@ -718,7 +439,7 @@ internal object HomeCartLabels {
     }
 
     /** The home carts still to label, out of all of them. */
-    private fun missingOf(context: Context, state: JSONObject, real: JSONObject): Pair<List<Rom>, List<Rom>> {
+    internal fun missingOf(context: Context, state: JSONObject, real: JSONObject): Pair<List<Rom>, List<Rom>> {
         val all = ArtworkPriority.order(games(context), ArtworkPriority.focus(context),
             { it.uri }, { it.platform }, { it.title })
         val now = System.currentTimeMillis()

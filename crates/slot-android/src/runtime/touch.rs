@@ -40,7 +40,6 @@ const SAMPLES: usize = 16;
 pub(crate) const DOWN: u8 = 0;
 pub(crate) const MOVE: u8 = 1;
 pub(crate) const UP: u8 = 2;
-pub(crate) const CANCEL: u8 = 3;
 
 /// One finger on the carousel.
 pub(super) struct Touch {
@@ -144,6 +143,10 @@ impl Engine {
         }
         if matches!(self.overlay, ShelfOverlay::Shelves { .. }) {
             if self.settings.touchscreen { self.shelves_touch(action, x, y, ms); }
+            return;
+        }
+        if matches!(self.overlay, ShelfOverlay::Apps) {
+            if self.settings.touchscreen { self.apps_touch(action, x, y); }
             return;
         }
         // Cart Studio: a tap on the cart keeps the label (beta18).

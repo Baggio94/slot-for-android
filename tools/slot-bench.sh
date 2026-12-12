@@ -43,7 +43,7 @@ for t in $transports; do
     for _ in $(seq 1 75); do
         sleep 2
         line=$( (adb -t "$t" shell cat "$report_on_device" 2>/dev/null; \
-            adb -t "$t" logcat -d -s SlotKonkr:I 2>/dev/null) | grep -E "Slot bench: (done|stopped)" | tail -1)
+            adb -t "$t" logcat -d -s Slot:I 2>/dev/null) | grep -E "Slot bench: (done|stopped)" | tail -1)
         case "$line" in
             *done*) result="done"; break ;;
             *stopped*) result="stopped (a game was on, or slot. went away)"; break ;;

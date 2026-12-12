@@ -911,14 +911,6 @@ impl LibretroCore {
         self.host.native
     }
 
-    pub fn reported_system_dir(&self) -> String {
-        self.host.system_dir.to_string_lossy().into_owned()
-    }
-
-    pub fn reported_save_dir(&self) -> String {
-        self.host.save_dir.to_string_lossy().into_owned()
-    }
-
     pub fn asked_for_rumble(&self) -> bool {
         self.host.asked_for_rumble
     }
@@ -950,10 +942,6 @@ impl LibretroCore {
 
     pub fn declared_desc(&self, key: &str) -> Option<&str> {
         self.host.declared_desc.get(key).map(String::as_str)
-    }
-
-    pub fn declared_options(&self) -> &std::collections::HashMap<String, Vec<String>> {
-        &self.host.declared
     }
 
     pub fn option(&self, key: &str) -> Option<String> {

@@ -5,7 +5,30 @@ use slot_store::Cart;
 const FILE: &str = "konkr-recents.json";
 const MAX: usize = 10;
 
+/// A list handed to the background writer and not written yet: what Recents
+/// holds meanwhile (a second launch right after the first kept both).
+static PENDING: std::sync::Mutex<Option<(std::path::PathBuf, Vec<String>)>> = std::sync::Mutex::new(None);
+
+/// Writes `list` on the background writer; `load` gives it until then.
+pub fn store_later(root: &Path, list: Vec<String>) {
+    *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some((root.to_path_buf(), list.clone()));
+    let at = root.to_path_buf();
+    crate::later_write::write(root.join(FILE), move || {
+        if let Err(err) = store(&at, &list) {
+            crate::log_warn(&format!("unable to update recents rack: {err}"));
+        }
+        let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.as_ref().is_some_and(|(root, waiting)| *root == at && *waiting == list) {
+            *pending = None;
+        }
+    });
+}
+
 pub fn load(root: &Path) -> Vec<String> {
+    if let Some((_, list)) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        .filter(|(at, _)| at == root) {
+        return list.clone();
+    }
     std::fs::read(root.join(FILE)).ok()
         .and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok())
         .unwrap_or_default().into_iter().filter(|v| !v.is_empty())
@@ -41,6 +64,19 @@ pub fn carts(ids: &[String], base: &[&[Cart]]) -> Vec<Cart> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_launch_written_later_is_in_recents_at_once() {
+        let dir = std::env::temp_dir().join(format!("slot-recents-later-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        store_later(&dir, vec!["b".into(), "a".into()]);
+        assert_eq!(load(&dir), ["b", "a"]);
+        let next = append_previous(&load(&dir), "c");
+        store_later(&dir, next);
+        assert_eq!(load(&dir), ["c", "b", "a"]);
+        assert!(PENDING.lock().unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn actual_launch_is_most_recent_and_never_duplicates_or_exceeds_ten() {
         let mut recent=vec![];

@@ -1,0 +1,48 @@
+# Original: each console's bar in its own colours, and the pages in the
+# colours of the console whose cart is in the slot.
+
+name = "Original"
+order = 4
+bars = "console"
+pages = "console"
+
+# The pages in the colours of the console whose bar is on screen.
+consoles.famicom = { ground = "#e2d8c8", pill = "#f4ede0", ink = "#1c1c20", shelf = "#efdcd9" }
+consoles.nes = { ground = "#bcbcbc", pill = "#d6d6d6", ink = "#1c1c20", shelf = "#e4cdcb" }
+consoles.super_nintendo = { ground = "#c4bec6", pill = "#ded8e2", ink = "#1c1c20", shelf = "#cdd3de" }
+consoles.mega_drive = { ground = "#222224", pill = "#444448", shelf = "#585a60" }
+consoles.game_boy = { ground = "#b2b2aa", pill = "#cecec6", ink = "#1c1c20", shelf = "#cad3a8" }
+consoles.game_boy_color = { ground = "#ecbc14", pill = "#fce080", ink = "#1c1c20", shelf = "#f3e3a0" }
+consoles.game_boy_advance = { ground = "#4a5098", pill = "#6c72b8", shelf = "#c4c6e4" }
+consoles.neo_geo_pocket = { ground = "#babcc2", pill = "#d6d8de", ink = "#1c1c20", shelf = "#cfdbe8" }
+consoles.wonderswan = { ground = "#dedbd2", pill = "#f2f0ea", ink = "#1c1c20", shelf = "#dbd1e6" }
+consoles.wonderswan_color = { ground = "#708abc", pill = "#8aa2ce", shelf = "#dbd1e6" }
+consoles.game_gear = { ground = "#282828", pill = "#48484a", shelf = "#c4d9d5" }
+consoles.master_system = { ground = "#282828", pill = "#48484a", shelf = "#dcc4c0" }
+consoles.lynx = { ground = "#282727", pill = "#484748", shelf = "#e8d6b6" }
+consoles.pokemon_mini = { ground = "#565b80", pill = "#787ea4", shelf = "#d7dfaf" }
+consoles.pico8 = { ground = "#343438", pill = "#54545a", shelf = "#fff1e8" }
+consoles.neo_geo = { ground = "#242426", pill = "#46464a", shelf = "#333236" }
+consoles.pc_engine = { ground = "#e2dfd6", pill = "#f4f2ec", ink = "#1c1c20", shelf = "#f2e2ca" }
+consoles.android = { ground = "#2b2e35", pill = "#4b4f5a", shelf = "#d9f2e3" }
+
+# Each shelf's Default wallpaper: its drawing's ground, and its lines.
+shelves.GBA = { ground = "#c4c6e4", line = "#9193b6" }
+shelves.GB = { ground = "#cad3a8", line = "#95a370" }
+shelves.GBC = { ground = "#f3e3a0", line = "#bfa763" }
+shelves.NES = { ground = "#e4cdcb", line = "#b19896" }
+shelves.SNES = { ground = "#cdd3de", line = "#98a1b2" }
+shelves.MD = { ground = "#585a60", line = "#868c98" }
+shelves.SMS = { ground = "#dcc4c0", line = "#a9918d" }
+shelves.GG = { ground = "#c4d9d5", line = "#91aaa4" }
+shelves.NGP = { ground = "#cfdbe8", line = "#9baabe" }
+shelves.WS = { ground = "#dbd1e6", line = "#a79ab7" }
+shelves.LYNX = { ground = "#e8d6b6", line = "#b7a17d" }
+shelves.POKEMINI = { ground = "#d7dfaf", line = "#a2af79" }
+shelves.PICO8 = { ground = "#ecd6c8", line = "#bea092" }
+shelves.NEOGEO = { ground = "#333236", line = "#b99c71" }
+shelves.PCE = { ground = "#f2e2ca", line = "#9d7b57" }
+shelves.ANDROID = { ground = "#d7eadf", line = "#97b8a5" }
+shelves.Recents = { ground = "#d3d8df", line = "#9ba4b1" }
+shelves.Favorites = { ground = "#e5d7ba", line = "#b4a17d" }
+shelves.GBAV = { ground = "#d8cee7", line = "#a397b5" }

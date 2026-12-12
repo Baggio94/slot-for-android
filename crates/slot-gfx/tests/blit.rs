@@ -34,7 +34,8 @@ fn the_shake_is_symmetric_about_the_centred_rect() {
 
 #[test]
 fn no_shake_is_the_plain_centred_rect() {
-    assert_eq!(blit_rect((1500, 1000), 0.0), slot_gfx::fit_rect(1500, 1000));
+    // Not 3:2 (a 3:2 window is filled edge to edge instead).
+    assert_eq!(blit_rect((1600, 1000), 0.0), slot_gfx::fit_rect(1600, 1000));
 }
 
 #[test]

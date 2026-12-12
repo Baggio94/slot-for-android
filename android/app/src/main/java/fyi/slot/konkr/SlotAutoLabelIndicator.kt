@@ -38,11 +38,13 @@ internal class SlotAutoLabelIndicator(context: Context, rail: LinearLayout) {
             strokeCap = Paint.Cap.ROUND
             color = SlotUi.ink
         }
+        val arc = RectF()
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             if (root.visibility != View.VISIBLE || visibility != View.VISIBLE) return
             val inset = paint.strokeWidth + 1f
-            canvas.drawArc(RectF(inset, inset, width - inset, height - inset),
+            arc.set(inset, inset, width - inset, height - inset)
+            canvas.drawArc(arc,
                 (SystemClock.uptimeMillis() / 4L % 360L).toFloat(),
                 265f, false, paint)
             postInvalidateDelayed(40L)

@@ -572,16 +572,16 @@ internal object FolderSync {
 
     /** Folders that travel whole. */
     private val TRAVELLING_DIRS = listOf("Saves", "States", "Labels", "Studio", "GameEmulation",
-        "Cheats", "CustomCheats", "Wallpapers", "ArtNames", "Overlays", "Shaders")
+        "Cheats", "CustomCheats", "Wallpapers", "ArtNames", "Overlays", "Shaders", "Themes")
     private val ARTWORK_DIRS = setOf("Labels", "ArtNames", "ArtworkHistory", "home-real-labels")
     private val SAVE_DIRS = setOf("Saves", "States")
-    private val LOOK_DIRS = setOf("Overlays", "Shaders")
+    private val LOOK_DIRS = setOf("Overlays", "Shaders", "Themes")
     private val LAUNCH_DIRS = LAUNCH_ONLY.map { it.trimEnd('/') }.toSet()
     private val WALKED_DIRS = TRAVELLING_DIRS.toSet() + ARTWORK_DIRS + setOf("Config")
     /** Single files that travel. */
     private val TRAVELLING_FILES = setOf("slot-konkr-settings.json", "slot-konkr-controls.json",
         "konkr-favorites.json", "konkr-recents.json", "Config/cart_shell.ini",
-        "Config/default_core.ini", "Config/selected_core.ini", "Config/theme.txt", "Config/library-organizer.json")
+        "Config/default_core.ini", "Config/selected_core.ini", "Config/library-organizer.json")
     // Not Config/video_mode.ini: Screen Size depends on each screen's shape,
     // so every handheld keeps its own (Siham 2026-11-16).
 

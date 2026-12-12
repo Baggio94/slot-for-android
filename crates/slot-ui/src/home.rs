@@ -40,6 +40,7 @@ impl HomeMould {
             HomeMould::Pico8 => Platform::Pico8,
             HomeMould::NeoGeo => Platform::NeoGeo,
             HomeMould::Pce => Platform::Pce,
+            HomeMould::Android => Platform::Android,
         }
     }
 
@@ -67,6 +68,7 @@ impl HomeMould {
             Platform::Pico8 => Some(HomeMould::Pico8),
             Platform::NeoGeo => Some(HomeMould::NeoGeo),
             Platform::Pce => Some(HomeMould::Pce),
+            Platform::Android => Some(HomeMould::Android),
             Platform::Gba | Platform::Gb | Platform::Gbc => None,
         }
     }
@@ -99,6 +101,7 @@ impl HomeMould {
             HomeMould::Pico8 => Outline::Pico8,
             HomeMould::NeoGeo => Outline::NeoGeo,
             HomeMould::Pce => Outline::Pce,
+            HomeMould::Android => Outline::Android,
         }
     }
 
@@ -246,6 +249,7 @@ pub fn home_shell(platform: Platform, stem: &str, region: &str, maker: &str) -> 
         Platform::Pico8 => HomeSystem::Pico8,
         Platform::NeoGeo => HomeSystem::NeoGeo,
         Platform::Pce => HomeSystem::Pce,
+        Platform::Android => HomeSystem::Android,
         Platform::Gba | Platform::Gb | Platform::Gbc => return None,
     };
     let (mould, colour, glitter) = home_pick(system, stem, region, maker);

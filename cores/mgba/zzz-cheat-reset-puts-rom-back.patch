@@ -1,0 +1,24 @@
+diff --git a/src/platform/libretro/libretro.c b/src/platform/libretro/libretro.c
+index c18971e..6e75346 100644
+--- a/src/platform/libretro/libretro.c
++++ b/src/platform/libretro/libretro.c
+@@ -3284,7 +3284,18 @@ bool retro_unserialize(const void* data, size_t size) {
+ }
+ 
+ void retro_cheat_reset(void) {
+-	mCheatDeviceClear(core->cheatDevice(core));
++	struct mCheatDevice* device = core->cheatDevice(core);
++	// Put back what each set changed in the ROM (a GBA hook's breakpoint,
++	// ROM patches) before forgetting it: left behind, the next set took the
++	// breakpoint for the game's own instruction and ran it forever, without
++	// time passing, as soon as the game reached it.
++	while (mCheatSetsSize(&device->cheats)) {
++		struct mCheatSet* set = *mCheatSetsGetPointer(&device->cheats, 0);
++		set->enabled = false;
++		mCheatRefresh(device, set);
++		mCheatRemoveSet(device, set);
++		mCheatSetDeinit(set);
++	}
+ }
+ 
+ void retro_cheat_set(unsigned index, bool enabled, const char* code) {

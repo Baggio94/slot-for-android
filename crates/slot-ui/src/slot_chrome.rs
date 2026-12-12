@@ -102,7 +102,7 @@ pub struct SlotChrome<'a> {
     /// cartridge stays behind the CRT picture while it powers on/off.
     pub over: bool,
     /// Real v1.7.0 rear/front housing bitmaps, on the same 720x58 panel.
-    /// None retains the previous theme.txt custom-palette implementation.
+    /// None draws the slot in the colours of slot_store::Theme (the tests).
     pub slot_faces: Option<(TexId, TexId)>,
 }
 
@@ -592,7 +592,6 @@ mod upstream_slot_name_geometry_tests {
 #[cfg(test)]
 mod bar_shadow_tests {
     use super::*;
-    use crate::menu_style::MenuPalette;
 
     #[test]
     fn dark_and_oled_bars_keep_their_own_rim() {
@@ -601,7 +600,7 @@ mod bar_shadow_tests {
 
     #[test]
     fn a_light_bar_gets_a_soft_shadow_fading_upwards() {
-        let bands = bar_shadow_bands_for(Some(MenuPalette::LIGHT));
+        let bands = bar_shadow_bands_for(crate::themes::named("light").unwrap().palette(0));
         assert!(!bands.is_empty());
         // Right above the bar, then upwards, lighter each time.
         assert_eq!(bands[0].0 + BAR_SHADOW_STEP, BAND_Y);
@@ -615,8 +614,9 @@ mod bar_shadow_tests {
 
     #[test]
     fn dark_plastic_bars_get_less() {
-        let gba = bar_shadow_bands_for(Some(MenuPalette::original(6)));
-        let nes = bar_shadow_bands_for(Some(MenuPalette::original(1)));
+        let original = crate::themes::named("original").unwrap();
+        let gba = bar_shadow_bands_for(original.palette(6));
+        let nes = bar_shadow_bands_for(original.palette(1));
         assert!(gba[0].1[3] < nes[0].1[3]);
     }
 }

@@ -16,9 +16,9 @@ def log(headrooms=(40.0, 35.0), core="gpsp", ra="1", fail=None,
         early=True):
     text = "\n".join([sample(core=core, ra=ra)] * 10)
     for n in headrooms:
-        text += f"\nI/SlotKonkr: AudioTrack queue depth: sample_count=300 minimum_ms={n} maximum_ms=80.0 buffer_capacity_ms=85.57"
+        text += f"\nI/Slot: AudioTrack queue depth: sample_count=300 minimum_ms={n} maximum_ms=80.0 buffer_capacity_ms=85.57"
     if early:
-        text += "\nI/SlotKonkr: GL callback pacing: early_pcm_wakes_5s=299"
+        text += "\nI/Slot: GL callback pacing: early_pcm_wakes_5s=299"
     if fail:
         text += f"\nI/SlotEmuDiag: SAMPLE span_ms=5000 core={core} runahead_requested={ra} pacing_mode=sync_lab runahead_failures={fail}"
     return text
@@ -79,14 +79,14 @@ class QuickCheckTests(unittest.TestCase):
 
     def test_egl_errors_cannot_be_called_present_fps(self):
         data = log()
-        data += "\nI/SlotKonkr: EGL presentation: status=supported present_fps=57.66 lost=5 errors=7"
+        data += "\nI/Slot: EGL presentation: status=supported present_fps=57.66 lost=5 errors=7"
         result = triage(report(), data)
         self.assertEqual(result["status"], "OK PROVISOIRE")
         self.assertTrue(any("EGL" in x for x in result["cautions"]))
 
     def test_eGL_invalid_flag_does_not_claim_real_present_fps(self):
         data = log()
-        data += ("\nI/SlotKonkr: EGL presentation: "
+        data += ("\nI/Slot: EGL presentation: "
                  "status=incomplete_timestamps present_fps=-1.0 "
                  "present_fps_valid=false lost=0 errors=0")
         result = triage(report(), data)
@@ -102,14 +102,14 @@ class QuickCheckTests(unittest.TestCase):
 
     def test_beta12_native_pcm_clock_is_summed_without_claiming_latency(self):
         logs = log()
-        logs += ("\nI/SlotKonkr: SYNC LAB causal: span_ms=5000 "
+        logs += ("\nI/Slot: SYNC LAB causal: span_ms=5000 "
                  "callbacks=300 real_frames=299 real_fps=59.8 "
                  "pcm_produced_shorts=655360 pcm_queued_shorts=655360 "
                  "pcm_produced_ms=5000.0 producer_deficit_ms=0.0 "
                  "empty_pcm_frames=0 no_step_callbacks=1 overdue_callbacks=1 "
                  "wake_to_read_mean_us=450 wake_to_read_max_us=2700 "
                  "wake_to_read_samples=290")
-        logs += ("\nI/SlotKonkr: SYNC LAB causal: span_ms=5000 "
+        logs += ("\nI/Slot: SYNC LAB causal: span_ms=5000 "
                  "callbacks=299 real_frames=297 real_fps=59.4 "
                  "pcm_produced_shorts=653000 pcm_queued_shorts=653000 "
                  "pcm_produced_ms=4982.0 producer_deficit_ms=18.0 "

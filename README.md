@@ -19,7 +19,7 @@ The port has since grown to other Android handhelds and more systems. The goal s
 ## Highlights
 
 - **Cartridges first.** Games are cartridges on a shelf, with their real labels, insert and eject animations and sounds.
-- **15 systems.** From Game Boy to Neo Geo, PC Engine and PICO-8, with a choice of cores, and PokeDaisy for the Pokémon games.
+- **15 systems, and Android.** From Game Boy to Neo Geo, PC Engine and PICO-8, with a choice of cores, and PokeDaisy for the Pokémon games. Android games have their own cartridges and shelf too.
 - **Collections.** Custom shelves with games from any system, hidden games and systems, and an edit mode to sort everything.
 - **Cart Studio and themes.** Labels, shell colours and shapes edited on the handheld, with a theme and a wallpaper per shelf.
 - **Screen options.** LCD and CRT shaders, overlays and effects, per system or per game, plus custom RetroArch shaders and overlays.

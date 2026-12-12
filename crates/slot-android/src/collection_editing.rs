@@ -5,9 +5,6 @@
 //! Modified for this port: no filesystem, renderer or input dependencies.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Layout { Single, Pair, Trio, Carousel }
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Choice { Collection(String), New }
 
@@ -26,10 +23,6 @@ pub(crate) fn choices<'a>(
     out
 }
 
-pub(crate) fn layout(n: usize) -> Layout {
-    match n { 0 | 1 => Layout::Single, 2 => Layout::Pair, 3 => Layout::Trio, _ => Layout::Carousel }
-}
-
 pub(crate) fn opening_pick(choices: &[Choice], last: Option<&str>) -> usize {
     last.and_then(|id| choices.iter().position(|choice|
         matches!(choice, Choice::Collection(key) if key == id)))
@@ -39,17 +32,6 @@ pub(crate) fn opening_pick(choices: &[Choice], last: Option<&str>) -> usize {
 
 pub(crate) fn step_pick(at: usize, delta: i32, n: usize) -> usize {
     if n == 0 { 0 } else { (at as i64 + i64::from(delta)).rem_euclid(n as i64) as usize }
-}
-
-#[derive(Default, Debug, PartialEq, Eq)]
-pub(crate) struct Selection { keys: Vec<String> }
-
-impl Selection {
-    pub(crate) fn toggle(&mut self, key: String) {
-        if let Some(at) = self.keys.iter().position(|k| k == &key) { self.keys.remove(at); }
-        else { self.keys.push(key); }
-    }
-    pub(crate) fn keys(&self) -> &[String] { &self.keys }
 }
 
 pub(crate) const JIGGLE_DELAY_MS: u64 = 150;
@@ -95,26 +77,18 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
     #[test]
-    fn picker_filters_existing_members_and_preserves_original_layout() {
+    fn picker_filters_existing_members() {
         let a = BTreeSet::from(["gba/a".to_string()]);
         let b = BTreeSet::new();
         let c = BTreeSet::new();
         let keys = vec!["gba/a".to_string()];
         let list = choices([("a",&a),("b",&b),("c",&c)], &keys, true);
         assert_eq!(list, vec![Choice::Collection("b".into()), Choice::New, Choice::Collection("c".into())]);
-        assert_eq!(layout(list.len()), Layout::Trio);
         assert_eq!(opening_pick(&list, Some("c")), 2);
         assert_eq!(opening_pick(&list, Some("missing")), 1);
         assert_eq!(step_pick(0,-1,list.len()),2);
         assert_eq!(step_pick(2,1,list.len()),0);
         assert!(choices([("a",&a)], &keys, false).is_empty());
-        assert_eq!(layout(4), Layout::Carousel);
-    }
-    #[test]
-    fn selection_is_portable_ordered_and_deduplicated() {
-        let mut s = Selection::default();
-        for key in ["gb/a","gba/a","gb/a","snes/a"] { s.toggle(key.into()); }
-        assert_eq!(s.keys(), &["gba/a".to_string(),"snes/a".to_string()]);
     }
     #[test]
     fn context_never_lists_impossible_actions() {

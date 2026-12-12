@@ -196,4 +196,33 @@ mod tests {
         assert_eq!(rewind.pop(),Some(different));
         assert_eq!(rewind.pop(),None);
     }
+
+    #[test]
+    fn rewinding_gives_back_every_state_newest_first_then_nothing() {
+        let mut rewind = Rewind::new(REWIND_BYTES);
+        for n in 1..=20 { rewind.push(&state(n)); }
+        assert_eq!(rewind.depth(), 20);
+        for n in (1..=20).rev() {
+            assert_eq!(rewind.pop(), Some(state(n)), "state {n}");
+        }
+        assert_eq!(rewind.pop(), None);
+        assert_eq!(rewind.bytes_used(), 0);
+        // Playing on after a rewind records from where it went back to.
+        rewind.push(&state(7));
+        rewind.push(&state(8));
+        assert_eq!([rewind.pop(), rewind.pop(), rewind.pop()], [Some(state(8)), Some(state(7)), None]);
+    }
+
+    #[test]
+    fn the_rewind_thread_gives_back_what_the_game_pushed() {
+        let rewind = RewindThread::spawn(REWIND_BYTES);
+        // Its queue holds four: three pushes are never skipped.
+        for n in 1..=3 { rewind.push(state(n)); }
+        assert_eq!(rewind.pop(), Some(state(3)));
+        assert_eq!(rewind.pop(), Some(state(2)));
+        assert_eq!(rewind.pop(), Some(state(1)));
+        assert_eq!(rewind.pop(), None);
+        assert_eq!(rewind.fill(), 0);
+    }
+
 }

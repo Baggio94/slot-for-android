@@ -38,6 +38,7 @@ impl VideoMode {
     }
 
     /// L1: one size up, Actual -> Aspect -> Stretch.
+    #[cfg(test)]
     pub fn bigger(self) -> VideoMode {
         match self {
             VideoMode::Actual => VideoMode::Aspect,
@@ -46,6 +47,7 @@ impl VideoMode {
     }
 
     /// R1: one size down, Stretch -> Aspect -> Actual.
+    #[cfg(test)]
     pub fn smaller(self) -> VideoMode {
         match self {
             VideoMode::Stretch => VideoMode::Aspect,
@@ -68,14 +70,17 @@ impl VideoMode {
     }
     /// One size up, Original Ratio left out when `same` (it is the Integer
     /// picture): in a game, `same` is the running game's own picture.
+    #[cfg(test)]
     pub fn bigger_when(self, same: bool) -> VideoMode {
         let next = self.on_when(same).bigger();
         if next == VideoMode::Aspect && same { VideoMode::Stretch } else { next }
     }
+    #[cfg(test)]
     pub fn smaller_when(self, same: bool) -> VideoMode {
         let next = self.on_when(same).smaller();
         if next == VideoMode::Aspect && same { VideoMode::Actual } else { next }
     }
+    #[cfg(test)]
     pub fn on_when(self, same: bool) -> VideoMode {
         if self == VideoMode::Aspect && same { VideoMode::Actual } else { self }
     }
@@ -136,7 +141,7 @@ fn same_size(a: (f32, f32), b: (f32, f32)) -> bool {
 /// Whether Integer and Original Ratio show the very same picture on this
 /// panel (the Lynx's 160x102 six times on the KPA's 960x640). A home
 /// console by its usual gameplay picture (Settings > Systems); in a game,
-/// home_same_picture with the game's own.
+/// home_mode_choices with the game's own.
 pub fn integer_is_ratio(platform: Platform, panel: (u32, u32)) -> bool {
     mode_choices(platform, panel).integer_ratio
 }
@@ -245,14 +250,6 @@ pub fn pokemini_scale(panel: (u32, u32)) -> u32 {
     let exact = fit > 0 && ((w / 96 <= h / 64 && w % 96 == 0) || (h / 64 <= w / 96 && h % 64 == 0));
     if !exact { return 4; }
     (1..=6).rev().find(|s| fit % s == 0).unwrap_or(4)
-}
-
-/// Whether a home console game's picture (`frame` at `aspect`, as
-/// home_fit draws it) is the same size in Integer and Original Ratio.
-pub fn home_same_picture(platform: Platform, aspect: f32, frame: (u32, u32), square: bool,
-    panel: (u32, u32)) -> bool
-{
-    home_mode_choices(platform, aspect, frame, square, panel).integer_ratio
 }
 
 pub fn home_mode_choices(platform: Platform, aspect: f32, frame: (u32, u32), square: bool,
@@ -749,6 +746,8 @@ pub fn watomsk_fit(bezel: Bezel, platform: Platform, mode: VideoMode, panel: (u3
         Platform::Gg | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini => None,
         // PICO-8's own overlays, above.
         Platform::Pico8 => None,
+        // An Android game draws itself.
+        Platform::Android => None,
     }
 }
 
@@ -809,6 +808,7 @@ pub fn builtin_bezel_offered(platform: Platform, panel: (u32, u32)) -> bool {
         // PICO-8 always plays in Integer: bars of 8% beside that picture.
         Platform::Pico8 => own_place(1.0, platform.picture(), VideoMode::Actual, panel,
             crop_limit(platform)).is_some(),
+        Platform::Android => false,
     }
 }
 

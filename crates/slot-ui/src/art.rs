@@ -23,11 +23,6 @@ pub(crate) fn wallpaper_cover(path: &Path, w: u32, h: u32) -> Option<Vec<u8>> {
 /// scan is shown whole, squeezed up to LABEL_SQUEEZE one way to fit, instead
 /// of losing its sides or top (US Super Nintendo scans such as Equinox are
 /// wider than slot.'s well). Only what is left beyond that is cut, evenly.
-pub fn fit_label(path: &Path, w: u32, h: u32) -> Option<Vec<u8>> {
-    let (src, sw, sh) = decode(path)?;
-    fit_label_rgba(&src, sw, sh, w, h)
-}
-
 const LABEL_SQUEEZE: f32 = 1.45;
 
 pub(crate) fn fit_label_rgba(src: &[u8], sw: u32, sh: u32, w: u32, h: u32) -> Option<Vec<u8>> {

@@ -16,8 +16,8 @@ android {
         // Dedicated KONKR ARM64 build; retain the stable package and signing
         // identity so adb install -r preserves existing data and SAF grants.
         // 1.2.3: Frame Pacing NATIVE / RESPONSIVE.
-        versionCode = 757
-        versionName = "3.3.1"
+        versionCode = 810
+        versionName = "3.4.0"
         ndk { abiFilters += listOf("arm64-v8a") }
         // slot.'s ScreenScraper developer credentials for the NES, Super
         // Nintendo and Mega Drive labels, from GitHub secrets at build time
@@ -36,6 +36,8 @@ android {
     // suppress only Play's expired-target submission check, not other lint.
     lint {
         disable += "ExpiredTargetSdkVersion"
+        // A text report too, which Checks prints in its log.
+        textReport = true
     }
 
     // An AVD Emulation Lab must never overwrite the official KONKR

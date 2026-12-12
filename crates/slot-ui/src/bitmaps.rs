@@ -46,8 +46,6 @@ const CHIP_PNG: &[u8] = include_bytes!("../../../assets/chip.png");
 const BEZEL_GB_PNG: &[u8] = include_bytes!("../../../assets/bezel_gb.png");
 const BEZEL_GBC_PNG: &[u8] = include_bytes!("../../../assets/bezel_gbc.png");
 // Watomsk's overlays, cut for 3:2 by tools/watomsk-overlays/make.py.
-const OVERLAY_GB_PNG: &[u8] = include_bytes!("../../../assets/overlay_watomsk_gb.png");
-const OVERLAY_POCKET_PNG: &[u8] = include_bytes!("../../../assets/overlay_watomsk_pocket.png");
 const OVERLAY_COLOR_PNG: &[u8] = include_bytes!("../../../assets/overlay_watomsk_color.png");
 pub const OVERLAY_W: u32 = 960;
 pub const OVERLAY_H: u32 = 640;
@@ -185,15 +183,6 @@ pub fn bezel_gbc() -> &'static [u8] {
     load(BEZEL_GBC_PNG,720,480,&P)
 }
 
-/// Watomsk full-panel overlays, already at the native 960x640.
-pub fn overlay_gb() -> &'static [u8] {
-    static P: OnceLock<Vec<u8>>=OnceLock::new();
-    load(OVERLAY_GB_PNG,OVERLAY_W,OVERLAY_H,&P)
-}
-pub fn overlay_pocket() -> &'static [u8] {
-    static P: OnceLock<Vec<u8>>=OnceLock::new();
-    load(OVERLAY_POCKET_PNG,OVERLAY_W,OVERLAY_H,&P)
-}
 pub fn overlay_color() -> &'static [u8] {
     static P: OnceLock<Vec<u8>>=OnceLock::new();
     load(OVERLAY_COLOR_PNG,OVERLAY_W,OVERLAY_H,&P)
@@ -247,6 +236,7 @@ pub fn home_slot_png(family: usize, theme: usize) -> (&'static [u8], &'static [u
             include_bytes!(concat!("../../../assets/home/slot_", $part, "_p8", $suffix, ".png")).as_slice(),
             include_bytes!(concat!("../../../assets/home/slot_", $part, "_neogeo", $suffix, ".png")).as_slice(),
             include_bytes!(concat!("../../../assets/home/slot_", $part, "_pce", $suffix, ".png")).as_slice(),
+            include_bytes!(concat!("../../../assets/home/slot_", $part, "_android", $suffix, ".png")).as_slice(),
         ]};
     }
     const BACK: [[&[u8]; CONSOLE_SLOTS]; BAR_THEMES] = [bars!("back", ""), bars!("back", "_dark"), bars!("back", "_light")];
@@ -273,7 +263,7 @@ pub fn slot_bar_png(light: bool) -> (&'static [u8], &'static [u8]) {
 pub const BAR_THEMES: usize = 3;
 
 /// How many console slot bars `home_slot` draws.
-pub const CONSOLE_SLOTS: usize = 17;
+pub const CONSOLE_SLOTS: usize = crate::themes::CONSOLES.len();
 
 /// Which console bar a cart goes into (see `home_slot`).
 pub fn console_slot_family(cart: &slot_store::Cart) -> usize {
@@ -292,26 +282,7 @@ pub fn console_slot_takes_dark_ink(family: usize, theme: usize) -> bool {
     match theme {
         1 => false,
         2 => true,
-        _ => !matches!(family, 3 | 6 | 9..=15),
-    }
-}
-
-/// What closes a home slot's hole, at its logical size: the NES flap
-/// (family 1), the Super Nintendo's two flaps (2), the Mega Drive's two
-/// doors (3). The Famicom's slot (0) is open.
-pub fn home_closer(family: usize) -> Vec<(&'static [u8], u32, u32)> {
-    const NES: &[u8] = include_bytes!("../../../assets/home/closer_nes.png");
-    const SNES_TOP: &[u8] = include_bytes!("../../../assets/home/closer_snes_top.png");
-    const SNES_BOTTOM: &[u8] = include_bytes!("../../../assets/home/closer_snes_bottom.png");
-    const MD_LEFT: &[u8] = include_bytes!("../../../assets/home/closer_md_left.png");
-    const MD_RIGHT: &[u8] = include_bytes!("../../../assets/home/closer_md_right.png");
-    static C: [OnceLock<Vec<u8>>; 5] = [const { OnceLock::new() }; 5];
-    match family {
-        1 => vec![(load(NES, 248, 26, &C[0]), 248, 26)],
-        2 => vec![(load(SNES_TOP, 244, 13, &C[1]), 244, 13), (load(SNES_BOTTOM, 244, 13, &C[2]), 244, 13)],
-        // The Neo Geo AES's slot closes with the same two doors.
-        3 | 15 => vec![(load(MD_LEFT, 124, 26, &C[3]), 124, 26), (load(MD_RIGHT, 124, 26, &C[4]), 124, 26)],
-        _ => Vec::new(),
+        _ => !matches!(family, 3 | 6 | 9..=15 | 17),
     }
 }
 
@@ -342,6 +313,8 @@ pub fn home_slot_family(cart: &slot_store::Cart) -> Option<usize> {
         // 3.2.0: the Neo Geo AES's black bar and the PC Engine's white one.
         M::NeoGeo => 15,
         M::Pce => 16,
+        // 3.5.0: the Android cart's graphite bar (tools/android-mould/bar.py).
+        M::Android => 17,
     })
 }
 
@@ -425,26 +398,4 @@ pub(crate) fn dense_shell(mould: Mould, clear: bool) -> Arc<Vec<u8>> {
         }
     };
     dense_png(bytes, w, h)
-}
-
-/// The neutral shell asset for a mould, opaque or the separate clear one. The game's colour is
-/// blended onto it by the caller.
-pub fn shell_asset(mould: Mould, clear: bool) -> &'static [u8] {
-    static GBA: OnceLock<Vec<u8>> = OnceLock::new();
-    static GB: OnceLock<Vec<u8>> = OnceLock::new();
-    static GBC: OnceLock<Vec<u8>> = OnceLock::new();
-    static GBA_CLEAR: OnceLock<Vec<u8>> = OnceLock::new();
-    static GB_CLEAR: OnceLock<Vec<u8>> = OnceLock::new();
-    static GBC_CLEAR: OnceLock<Vec<u8>> = OnceLock::new();
-    let (bytes, w, h, slot) = match (mould, clear) {
-        (Mould::Gba, false) => (GBA_SHELL_PNG, GBA_CART_W, GBA_CART_H, &GBA),
-        (Mould::Notched, false) => (GB_SHELL_PNG, GB_CART_W, GB_CART_H, &GB),
-        (Mould::Rounded, false) => (GBC_SHELL_PNG, GB_CART_W, GB_CART_H, &GBC),
-        (Mould::Gba, true) => (GBA_CLEAR_PNG, GBA_CART_W, GBA_CART_H, &GBA_CLEAR),
-        (Mould::Notched, true) => (GB_CLEAR_PNG, GB_CART_W, GB_CART_H, &GB_CLEAR),
-        (Mould::Rounded, true) => (GBC_CLEAR_PNG, GB_CART_W, GB_CART_H, &GBC_CLEAR),
-        // No clear home shells are drawn: a clear one is the neutral at 80%.
-        (Mould::Home(m), _) => return crate::home::neutral(m),
-    };
-    load(bytes, w, h, slot)
 }
