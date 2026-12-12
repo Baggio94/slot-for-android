@@ -1340,7 +1340,11 @@ impl Settings {
                 let Some(platform) = Self::shader_platform(key) else { return false };
                 self.step_shader(platform, right);
             }
-            NDS_LAYOUT_KEY => self.nds_layout = step_index(self.nds_layout, NDS_LAYOUTS.len() as u8, right),
+            NDS_LAYOUT_KEY => {
+                let at = NDS_OFFERED_LAYOUTS.iter().position(|&l| l == nds_layout(self.nds_layout)).unwrap_or(0);
+                let next = step_index(at as u8, NDS_OFFERED_LAYOUTS.len() as u8, right);
+                self.nds_layout = NDS_OFFERED_LAYOUTS[usize::from(next)];
+            }
             NEOGEO_BIOS_KEY => self.neogeo_bios = step_index(self.neogeo_bios, 4, right),
             NEOGEO_REGION_KEY => self.neogeo_region = step_index(self.neogeo_region, 3, right),
             PCE_PAD_KEY => self.pce_six_buttons = !self.pce_six_buttons,
@@ -1549,6 +1553,15 @@ pub const NDS_LAYOUTS: [(&str, &str); 6] = [
     ("SIDE BY SIDE", "left-right"), ("HYBRID", "hybrid-top"),
     ("TOP ONLY", "top"), ("BOTTOM ONLY", "bottom"),
 ];
+/// The Screens offered, in the order Settings and L2 turn through them:
+/// Top / Bottom, Top Only, Bottom Only (NDS_LAYOUTS indices, kept so a
+/// saved choice keeps its meaning). A layout no longer offered plays as
+/// Top / Bottom.
+pub const NDS_OFFERED_LAYOUTS: [u8; 3] = [0, 4, 5];
+/// A saved Screens value as played: an offered one, else Top / Bottom.
+pub fn nds_layout(value: u8) -> u8 {
+    if NDS_OFFERED_LAYOUTS.contains(&value) { value } else { NDS_OFFERED_LAYOUTS[0] }
+}
 /// Vignette's default codes in CRT_PLATFORMS order (3.2.1): +5 (code 15)
 /// on NES, SNES, Mega Drive, Master System and PC Engine, off on the Neo Geo.
 pub const VIGNETTE_3_2_1: [u8; 6] = [15, 15, 15, 15, 0, 15];
@@ -1692,7 +1705,7 @@ impl CoreExtras {
             }
             (Platform::Nds, Core::MelonDsDs) => vec![
                 ("melonds_screen_layout1",
-                    NDS_LAYOUTS[(self.nds_layout as usize).min(NDS_LAYOUTS.len() - 1)].1),
+                    NDS_LAYOUTS[usize::from(nds_layout(self.nds_layout))].1),
             ],
             _ => Vec::new(),
         }
@@ -1953,5 +1966,29 @@ mod audio_parity_tests {
         let stored = serde_json::to_string(&s).expect("serialized");
         let loaded: Settings = serde_json::from_str(&stored).expect("reloaded");
         assert!(loaded.nes_audio_filter && loaded.md_fm_nuked && loaded.ws_audio_filter);
+    }
+}
+
+#[cfg(test)]
+mod nds_layout_tests {
+    use super::*;
+
+    #[test]
+    fn screens_offer_top_bottom_top_only_and_bottom_only() {
+        let mut s = Settings::default();
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            seen.push(NDS_LAYOUTS[usize::from(s.nds_layout)].1);
+            s.change(NDS_LAYOUT_KEY, true);
+        }
+        assert_eq!(seen, ["top-bottom", "top", "bottom"]);
+        assert_eq!(s.nds_layout, 0, "back to Top / Bottom");
+        s.change(NDS_LAYOUT_KEY, false);
+        assert_eq!(NDS_LAYOUTS[usize::from(s.nds_layout)].1, "bottom");
+        // A layout saved before (Side by Side) plays and steps as Top / Bottom.
+        s.nds_layout = 2;
+        assert_eq!(nds_layout(s.nds_layout), 0);
+        s.change(NDS_LAYOUT_KEY, true);
+        assert_eq!(NDS_LAYOUTS[usize::from(s.nds_layout)].1, "top");
     }
 }

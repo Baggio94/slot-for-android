@@ -911,6 +911,15 @@ impl Engine {
         }
     }
 
+    /// L2 in a DS game: the next Screens (Top Only, Bottom Only, Top /
+    /// Bottom), kept for this game as the paused game's Screens row keeps it.
+    pub(super) fn step_nds_screens(&mut self) {
+        self.change_game_screen_or_gameplay(crate::settings::NDS_LAYOUT_KEY, true);
+        let toast = match crate::settings::nds_layout(self.game_settings().nds_layout) {
+            4 => Toast::ScreensTop, 5 => Toast::ScreensBottom, _ => Toast::ScreensBoth,
+        };
+        self.hud.toast(toast, self.born.elapsed().as_millis() as u64);
+    }
     pub(super) fn change_game_screen_or_gameplay(&mut self, key: usize, right: bool) {
         if key == POKEDAISY_INTRO_KEY {
             if self.pokedaisy_running() { self.toggle_pokedaisy_intro(); }

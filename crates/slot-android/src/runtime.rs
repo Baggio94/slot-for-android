@@ -1417,7 +1417,7 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         crate::settings::SHADER_PCE_KEY => shader(scoped.shader_pce),
         crate::settings::SHADER_NDS_KEY => shader(scoped.shader_nds),
         crate::settings::NDS_LAYOUT_KEY =>
-            NDS_VALUES + 1 + usize::from(scoped.nds_layout).min(crate::settings::NDS_LAYOUTS.len() - 1),
+            NDS_VALUES + 1 + usize::from(crate::settings::nds_layout(scoped.nds_layout)),
         // Auto, AES, MVS, Universe BIOS; AES without aes.zip says so (the
         // game then starts on the MVS BIOS).
         crate::settings::NEOGEO_BIOS_KEY => match scoped.neogeo_bios.min(3) {
