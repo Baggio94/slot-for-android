@@ -347,20 +347,21 @@ impl Engine {
     /// The old system-page ordering remains independent.
     pub(super) fn screen_rank(row: usize) -> usize {
         match row {
-            120 => 0,                         // Screen Ratio
-            181 => 1,                         // PokeDaisy Intro
-            34 | 88 | 89 | 124 | 163 => 2,    // Shader / Pokemon mini LCD Filter
-            136 => 3,                         // Upscaler
-            29 => 4,                          // Color Correction
-            36 | 167 | 171 | 172 => 5,         // Palette
-            131 => 6,                         // LCD Effect
-            166 => 7,                         // LCD Mode
-            187 => 8,                         // Vignette
-            188 => 9,                         // Curvature
-            90 | 173 => 10,                   // Bezel
-            132 => 11,                        // Dither Blending
-            126 => 12,                        // Frame Blending
-            _ => 13,                          // Other system-specific options
+            204 => 0,                         // Nintendo DS Screens: changed most
+            120 => 1,                         // Screen Ratio
+            181 => 2,                         // PokeDaisy Intro
+            34 | 88 | 89 | 124 | 163 => 3,    // Shader / Pokemon mini LCD Filter
+            136 => 4,                         // Upscaler
+            29 => 5,                          // Color Correction
+            36 | 167 | 171 | 172 => 6,        // Palette
+            131 => 7,                         // LCD Effect
+            166 => 8,                         // LCD Mode
+            187 => 9,                         // Vignette
+            188 => 10,                        // Curvature
+            90 | 173 => 11,                   // Bezel
+            132 => 12,                        // Dither Blending
+            126 => 13,                        // Frame Blending
+            _ => 14,                          // Other system-specific options
         }
     }
 
