@@ -278,9 +278,11 @@ static ARTS: [MouldArt; 28] = [
         Some(include_bytes!("../../../assets/home/pce_opacity.png")), false,
         Some(include_bytes!("../../../assets/home/pce_lid.png"))),
     // Drawn by tools/nds-mould/make.py; melonDS DS is its only core.
-    art!("nds", 292, (24, 50, 264, 206),
-        [(44.0, 150.0, 104.0, 52.0), (164.0, 150.0, 104.0, 52.0)],
-        (100.0, 84.0, 112.0, 31.0), [58, 58, 62],
+    // At the real card's shape, its label well at the labels' own (0.9 wide
+    // for 1 tall), measured on ScreenScraper's front renders.
+    art!("nds", 341, (28, 16, 256, 283),
+        [(44.0, 176.0, 104.0, 52.0), (164.0, 176.0, 104.0, 52.0)],
+        (100.0, 104.0, 112.0, 31.0), [58, 58, 62],
         None,
         None,
         None, true),

@@ -17,6 +17,10 @@ spec = importlib.util.spec_from_file_location("p8bar", ROOT / "tools" / "pico8-m
 bar = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bar)
 
+# The card's corners, seated (make.py's CUT 24 and R 8, x 240/312).
+bar.CUT = 18
+bar.ROUND = 6
+
 bar.THEMES = {
     # the default card's own plastic (home_art.rs, nds: [58, 58, 62])
     "": dict(plastic=(62, 62, 67), floor=(26, 26, 29), ink_hi=96, ink_lo=32),

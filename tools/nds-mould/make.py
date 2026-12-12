@@ -9,9 +9,11 @@ the chip.
 writes assets/home/nds_*. The geometry is the mould's row in
 crates/slot-ui/src/home_art.rs; change both together.
 
-The card stands upright, almost square like the real one (35 x 33 mm): grip
-ridges along its top, the label filling the face under them, the top-left
-corner cut, a small arrow moulded under the label pointing the way in.
+The card stands upright as the real one does (33 x 35 mm), measured on
+ScreenScraper's front renders (support-2D): the label fills the face to 4.6%
+from the top and 8.9% from each side, at the labels' own shape (0.9 wide for
+1 tall), a bare lip under it, the bottom-left corner cut, the slot bar's
+opening (bar.py) at its shape.
 """
 import random
 from pathlib import Path
@@ -22,14 +24,16 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "assets" / "home"
 FONT = ROOT / "crates" / "slot-ui" / "assets" / "label.ttf"
 
-W, H = 312, 292          # logical size (HOME_CART_W, the mould's h)
+W, H = 312, 341          # logical size (HOME_CART_W, the mould's h)
 K = 3                    # FRONT_K and BOARD_K
-CUT = 22                 # the top-left corner cut
-R = 12                   # the other corners' radius
-LABEL = (24, 50, 264, 206)          # the label well
-WINDOW = (18, 44, 276, 218)         # the recess around it
-FOOTPRINTS = [(44.0, 150.0, 104.0, 52.0), (164.0, 150.0, 104.0, 52.0)]
-TITLE = (100.0, 84.0, 112.0, 31.0)
+CUT = 24                 # the bottom-left corner cut
+R = 8                    # the other corners' radius
+LABEL = (28, 16, 256, 283)          # the label well
+WINDOW = (24, 12, 264, 291)         # the recess around it
+LIP = 320                           # the step across the bare lip
+FOOTPRINTS = [(44.0, 176.0, 104.0, 52.0), (164.0, 176.0, 104.0, 52.0)]
+TITLE = (100.0, 104.0, 112.0, 31.0)
+POSTS = 40                          # the screw posts' height
 NEUTRAL = 128
 
 
@@ -42,7 +46,7 @@ def outline(k):
     r, cut = R * s, CUT * s
     d.rounded_rectangle([0, 0, W * s - 1, H * s - 1], radius=r, fill=255)
     # the cut corner: a straight chamfer instead of the round one
-    d.polygon([(0, 0), (cut, 0), (0, cut)], fill=0)
+    d.polygon([(0, H * s), (cut, H * s), (0, H * s - cut)], fill=0)
     return m.resize((W * k, H * k), Image.LANCZOS)
 
 
@@ -69,11 +73,6 @@ def neutral():
     lit = Image.linear_gradient("L").rotate(180).resize((w, h))
     body.paste(170, (0, 0), ImageChops.multiply(edge, lit))
     body.paste(80, (0, 0), ImageChops.multiply(edge, lit.rotate(180)))
-    # Grip ridges along the top, clear of the cut corner.
-    for i in range(5):
-        y = (10 + i * 6) * k
-        d.line([(40 * k, y), ((W - 22) * k, y)], fill=88, width=2 * k)
-        d.line([(40 * k, y + 2 * k), ((W - 22) * k, y + 2 * k)], fill=150, width=k)
     # The shallow recess the label sits in.
     x, y, ww, wh = WINDOW
     d.rounded_rectangle([x * k, y * k, (x + ww) * k, (y + wh) * k], radius=6 * k, fill=96)
@@ -82,11 +81,9 @@ def neutral():
     d.line([((x + 6) * k, (y + wh) * k), ((x + ww - 6) * k, (y + wh) * k)], fill=150, width=k)
     lx, ly, lw, lh = LABEL
     d.rectangle([lx * k, ly * k, (lx + lw) * k - 1, (ly + lh) * k - 1], fill=NEUTRAL)
-    # The arrow under the label, pointing down: the way the card goes in.
-    cx, ay = W / 2, 274
-    tri = [((cx - 9) * k, (ay - 6) * k), ((cx + 9) * k, (ay - 6) * k), (cx * k, (ay + 7) * k)]
-    d.polygon([(px, py + k) for px, py in tri], fill=150)
-    d.polygon(tri, fill=92)
+    # The step across the bare lip under the label, clear of the cut corner.
+    d.line([((CUT + 4) * k, LIP * k), ((W - 10) * k, LIP * k)], fill=88, width=k)
+    d.line([((CUT + 4) * k, (LIP + 1) * k), ((W - 10) * k, (LIP + 1) * k)], fill=150, width=k)
     rgba = Image.merge("RGBA", [body, body, body, mask])
     rgba.save(OUT / "nds_neutral.png", optimize=True)
 
@@ -98,21 +95,21 @@ def board(battery):
     d = ImageDraw.Draw(img)
     green, dark, trace = (40, 120, 72), (24, 82, 48), (60, 146, 92)
     gold, silk = (226, 174, 40), (238, 240, 232)
-    x0, y0, x1, y1 = 12 * k, 40 * k, (W - 12) * k, (H - 8) * k
+    x0, y0, x1, y1 = 12 * k, 12 * k, (W - 12) * k, (H - 8) * k
     d.rounded_rectangle([x0, y0, x1, y1], radius=8 * k, fill=green, outline=dark, width=2 * k)
     rnd = random.Random(3)
     # Traces from the contacts up to the footprints.
     for i in range(17):
         x = (40 + i * 14.5) * k
-        top = (206 + rnd.randint(0, 30)) * k
-        d.line([(x, top), (x, 250 * k)], fill=trace, width=k + 1)
+        top = (232 + rnd.randint(0, 30)) * k
+        d.line([(x, top), (x, 298 * k)], fill=trace, width=k + 1)
     for _ in range(30):
-        vx, vy = rnd.randint(30, 280) * k, rnd.randint(60, 240) * k
+        vx, vy = rnd.randint(30, 280) * k, rnd.randint(60, 286) * k
         d.ellipse([vx - 2 * k, vy - 2 * k, vx + 2 * k, vy + 2 * k], fill=dark)
     # The card's 17 contacts along the bottom edge.
     for i in range(17):
         x = (40 + i * 14.5) * k
-        d.rounded_rectangle([x - 4 * k, 252 * k, x + 4 * k, 280 * k], radius=k, fill=gold)
+        d.rounded_rectangle([x - 4 * k, 300 * k, x + 4 * k, 328 * k], radius=k, fill=gold)
     for fx, fy, fw, fh in FOOTPRINTS:
         n = 14
         for i in range(n):
@@ -126,16 +123,16 @@ def board(battery):
         for py in (ty - 5, ty + th + 1):
             d.rectangle([px - 2 * k, py * k, px + 2 * k, (py + 4) * k], fill=silk)
     for hx in (34, W - 34):
-        d.ellipse([(hx - 8) * k, (62 - 8) * k, (hx + 8) * k, (62 + 8) * k], fill=silk)
-        d.ellipse([(hx - 5) * k, (62 - 5) * k, (hx + 5) * k, (62 + 5) * k], fill=(20, 20, 20, 255))
+        d.ellipse([(hx - 8) * k, (POSTS - 8) * k, (hx + 8) * k, (POSTS + 8) * k], fill=silk)
+        d.ellipse([(hx - 5) * k, (POSTS - 5) * k, (hx + 5) * k, (POSTS + 5) * k], fill=(20, 20, 20, 255))
     if battery:
-        bx, by, br = 262, 112, 18
+        bx, by, br = 262, 140, 18
         d.ellipse([(bx - br) * k, (by - br) * k, (bx + br) * k, (by + br) * k],
                   fill=(186, 188, 192), outline=(120, 122, 126), width=2 * k)
         d.ellipse([(bx - br + 5) * k, (by - br + 5) * k, (bx + br - 5) * k, (by + br - 5) * k],
                   outline=(214, 216, 220), width=k)
     else:
-        bx, by = 262, 112
+        bx, by = 262, 140
         for dx in (-12, 12):
             d.rectangle([(bx + dx - 4) * k, (by - 6) * k, (bx + dx + 4) * k, (by + 6) * k], fill=silk)
     name = "nds_board_battery.png" if battery else "nds_board.png"
@@ -147,18 +144,18 @@ def shell_svg():
     def path(inset):
         i = inset
         r, cut = max(R - i / 2, 4), CUT - i / 2
-        return (f"M{i + cut} {i} L{W - i - r} {i} Q{W - i} {i} {W - i} {i + r} "
+        return (f"M{i + r} {i} L{W - i - r} {i} Q{W - i} {i} {W - i} {i + r} "
                 f"L{W - i} {H - i - r} Q{W - i} {H - i} {W - i - r} {H - i} "
-                f"L{i + r} {H - i} Q{i} {H - i} {i} {H - i - r} L{i} {i + cut} Z")
+                f"L{i + cut} {H - i} L{i} {H - i - cut} L{i} {i + r} Q{i} {i} {i + r} {i} Z")
     svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}">
   <defs><linearGradient id="wallShade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity=".6"/><stop offset=".06" stop-color="#000" stop-opacity="0"/></linearGradient></defs>
   <path d="{path(0)}" fill="#ff00ff"/>
   <path d="{path(8)}" fill="#800080"/>
   <path d="{path(8)}" fill="url(#wallShade)"/>
-  <circle cx="34" cy="62" r="9" fill="#ff00ff" stroke="#400040" stroke-width="1.24"/>
-  <circle cx="34" cy="62" r="4" fill="#400040"/>
-  <circle cx="{W - 34}" cy="62" r="9" fill="#ff00ff" stroke="#400040" stroke-width="1.24"/>
-  <circle cx="{W - 34}" cy="62" r="4" fill="#400040"/>
+  <circle cx="34" cy="{POSTS}" r="9" fill="#ff00ff" stroke="#400040" stroke-width="1.24"/>
+  <circle cx="34" cy="{POSTS}" r="4" fill="#400040"/>
+  <circle cx="{W - 34}" cy="{POSTS}" r="9" fill="#ff00ff" stroke="#400040" stroke-width="1.24"/>
+  <circle cx="{W - 34}" cy="{POSTS}" r="4" fill="#400040"/>
 </svg>
 '''
     (OUT / "nds_shell.svg").write_text(svg)

@@ -1349,6 +1349,15 @@ mod real_label_tests {
     }
 
     #[test]
+    fn a_ds_label_scan_fills_its_well_unstretched() {
+        // ScreenScraper's DS scans are all 541x600; the well is their shape.
+        let (_, _, lw, lh) = HomeMould::Nds.art().label;
+        let ratio = (541.0 / 600.0) / (lw as f32 / lh as f32);
+        assert!((ratio - 1.0).abs() < 0.01, "{ratio}");
+        assert!(label_fits(HomeMould::Nds, 541, 600));
+    }
+
+    #[test]
     fn the_plastic_covers_the_game_gear_corners_and_the_pokemon_minis_foot() {
         let (w, h) = (256.0, 185.0);
         let gg = |x, y| label_frame(HomeMould::GameGear, x, y, w, h);
