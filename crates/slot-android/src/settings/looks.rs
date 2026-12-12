@@ -594,6 +594,8 @@ impl Shader {
             Pokemini => &Self::POKEMINI,
             // PICO-8 takes the handhelds' LCD shaders, Off first (Siham 2026-11-27).
             Pico8 => &Self::LCD,
+            // The DS's two screens are LCDs too.
+            Nds => &Self::LCD,
             _ => &Self::HOME,
         }
     }

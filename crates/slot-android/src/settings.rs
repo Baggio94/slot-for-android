@@ -613,7 +613,7 @@ impl Settings {
                     if !Shader::HOME.contains(shader) { *shader = Shader::ZfastCrt; }
                 }
                 use slot_store::Platform as P;
-                for platform in [P::Gg, P::Ngp, P::Ws, P::Lynx, P::Pokemini, P::Pico8] {
+                for platform in [P::Gg, P::Ngp, P::Ws, P::Lynx, P::Pokemini, P::Pico8, P::Nds] {
                     if !Shader::list_3_0(platform).contains(&s.shader_for(platform)) {
                         s.set_shader_for(platform, Shader::Off);
                     }
@@ -1972,6 +1972,20 @@ mod audio_parity_tests {
 #[cfg(test)]
 mod nds_layout_tests {
     use super::*;
+
+    #[test]
+    fn the_ds_takes_the_handhelds_lcd_shaders_and_drops_a_crt_one() {
+        assert_eq!(&Shader::LCD[..], Shader::list_for(slot_store::Platform::Nds));
+        let root = std::env::temp_dir().join(format!("slot-settings-nds-shader-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // A DS shader picked before the DS had its own list.
+        let mut old = Settings::load_for_device(&root, Device::RPC);
+        old.shader_nds = Shader::ZfastCrt;
+        std::fs::write(root.join(NAME), serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!(Shader::Off, Settings::load_for_device(&root, Device::RPC).shader_nds);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn screens_offer_top_bottom_top_only_and_bottom_only() {
