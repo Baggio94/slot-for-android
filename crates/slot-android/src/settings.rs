@@ -55,6 +55,9 @@ pub struct Settings {
     pub shader_neogeo: Shader,
     #[serde(default = "shader_sms_default")]
     pub shader_pce: Shader,
+    /// The Nintendo DS: Off, or one of the LCD shaders, as PICO-8.
+    #[serde(default = "shader_off")]
+    pub shader_nds: Shader,
     // Retain legacy field for old RC1 Settings.json and old desktop Link code;
     // the three platform fields below are authoritative after migration.
     pub colour_correction_gba: bool,
@@ -258,6 +261,10 @@ pub struct Settings {
     /// (Settings > Systems > Android > In Recent Apps OFF; Android 13 and
     /// older, 3.5.0-beta22).
     pub android_hide_recents: bool,
+    /// Settings > Systems > Nintendo DS > Screens: how melonDS DS lays the
+    /// two screens out (NDS_LAYOUTS), Top / Bottom by default.
+    #[serde(default)]
+    pub nds_layout: u8,
     /// Vignette and Curvature of the home consoles' picture, one per
     /// CRT_PLATFORMS system, over every shader (Siham 2026-11-27): a code
     /// (crt_level) for one line from -10 to +10, 0 off, 1-10 GDV's at
@@ -359,6 +366,8 @@ pub struct Settings {
     pub blending_neogeo: Blending,
     #[serde(default)]
     pub blending_pce: Blending,
+    #[serde(default)]
+    pub blending_nds: Blending,
     /// LCD Effect of each supported handheld (Systems > [system] > LCD Effect).
     #[serde(default)]
     pub lcd_effect_gba: LcdEffect,
@@ -420,7 +429,7 @@ impl Default for Settings {
             shader_sms: Shader::ZfastCrt, shader_gg: Shader::Lcd3x,
             shader_ngp: Shader::Lcd3x, shader_ws: Shader::Lcd3x,
             shader_lynx: Shader::Lcd3x, shader_pokemini: Shader::Off, shader_pico8: Shader::Off,
-            shader_neogeo: Shader::ZfastCrt, shader_pce: Shader::ZfastCrt,
+            shader_neogeo: Shader::ZfastCrt, shader_pce: Shader::ZfastCrt, shader_nds: Shader::Off,
             colour_correction_gba: false, colour_correction_gb: false,
             colour_correction_gbc: false,
             bezel_gba: Bezel::None, bezel_gbc: Bezel::Default, bezel_gb: Bezel::Default,
@@ -453,7 +462,7 @@ impl Default for Settings {
             pokemini_no_shake: false, neogeo_bios: 0, neogeo_region: 1, pce_six_buttons: false,
             android_auto: true, android_all_apps: false, android_close_on_eject: false,
             android_slot_press: PRESS_DEFAULT,
-            android_hide_recents: false,
+            android_hide_recents: false, nds_layout: 0,
             crt_vignette: [0; 6], crt_curvature: [0; 6],
             nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false,
             gb_palette_twb64: false, gb_overlays_watomsk: false,
@@ -465,7 +474,7 @@ impl Default for Settings {
             blending_ngp: Blending::Off, blending_ws: Blending::Mix,
             blending_lynx: Blending::Off, blending_pokemini: Blending::Off,
             blending_pico8: Blending::Off,
-            blending_neogeo: Blending::Off, blending_pce: Blending::Off,
+            blending_neogeo: Blending::Off, blending_pce: Blending::Off, blending_nds: Blending::Off,
             lcd_effect_gba: LcdEffect::Off, lcd_effect_gbc: LcdEffect::Off, lcd_effect_gb: LcdEffect::Off,
             lcd_effect_gg: LcdEffect::Off, lcd_effect_ngp: LcdEffect::Off,
             lcd_effect_ws: LcdEffect::Off, lcd_effect_lynx: LcdEffect::Off,
@@ -846,6 +855,7 @@ impl Settings {
             slot_store::Platform::Pico8=>self.shader_pico8,
             slot_store::Platform::NeoGeo=>self.shader_neogeo,
             slot_store::Platform::Pce=>self.shader_pce,
+            slot_store::Platform::Nds=>self.shader_nds,
             // An Android game draws itself: slot. puts no shader on it.
             slot_store::Platform::Android=>Shader::Off,
         }
@@ -867,6 +877,7 @@ impl Settings {
             slot_store::Platform::Pico8=>self.shader_pico8=shader,
             slot_store::Platform::NeoGeo=>self.shader_neogeo=shader,
             slot_store::Platform::Pce=>self.shader_pce=shader,
+            slot_store::Platform::Nds=>self.shader_nds=shader,
             slot_store::Platform::Android=>{}
         }
     }
@@ -911,6 +922,7 @@ impl Settings {
             slot_store::Platform::Pico8=>Some(SHADER_PICO8_KEY),
             slot_store::Platform::NeoGeo=>Some(SHADER_NEOGEO_KEY),
             slot_store::Platform::Pce=>Some(SHADER_PCE_KEY),
+            slot_store::Platform::Nds=>Some(SHADER_NDS_KEY),
             _=>None,
         }
     }
@@ -953,7 +965,7 @@ impl Settings {
             Ngp => BLENDING_NGP_KEY, Ws => BLENDING_WS_KEY,
             Lynx => BLENDING_LYNX_KEY, Pokemini => BLENDING_POKEMINI_KEY,
             Pico8 => BLENDING_PICO8_KEY,
-            NeoGeo => BLENDING_NEOGEO_KEY, Pce => BLENDING_PCE_KEY,
+            NeoGeo => BLENDING_NEOGEO_KEY, Pce => BLENDING_PCE_KEY, Nds => BLENDING_NDS_KEY,
             // No Frame Blending row: a key no row has.
             Android => usize::MAX }
     }
@@ -973,6 +985,7 @@ impl Settings {
             Lynx => &mut self.blending_lynx, Pokemini => &mut self.blending_pokemini,
             Pico8 => &mut self.blending_pico8,
             NeoGeo => &mut self.blending_neogeo, Pce => &mut self.blending_pce,
+            Nds => &mut self.blending_nds,
             // Never shown for Android: PICO-8's, which no Android game reads.
             Android => &mut self.blending_pico8,
         }
@@ -1037,6 +1050,7 @@ impl Settings {
             Lynx => self.blending_lynx, Pokemini => self.blending_pokemini,
             Pico8 => self.blending_pico8,
             NeoGeo => self.blending_neogeo, Pce => self.blending_pce,
+            Nds => self.blending_nds,
             Android => Blending::default(),
         }
     }
@@ -1084,6 +1098,7 @@ impl Settings {
             slot_store::Platform::Pico8=>self.bezel_pico8,
             slot_store::Platform::NeoGeo=>self.bezel_neogeo,
             slot_store::Platform::Pce=>self.bezel_pce,
+            slot_store::Platform::Nds=>Bezel::None,
             slot_store::Platform::Android=>Bezel::None,
         }
     }
@@ -1104,6 +1119,7 @@ impl Settings {
             slot_store::Platform::Pico8=>self.bezel_pico8=value,
             slot_store::Platform::NeoGeo=>self.bezel_neogeo=value,
             slot_store::Platform::Pce=>self.bezel_pce=value,
+            slot_store::Platform::Nds=>{}
             slot_store::Platform::Android=>{}
         }
     }
@@ -1120,6 +1136,7 @@ impl Settings {
             slot_store::Platform::Pico8=>BEZEL_PICO8_KEY,
             slot_store::Platform::NeoGeo=>BEZEL_NEOGEO_KEY,
             slot_store::Platform::Pce=>BEZEL_PCE_KEY,
+            slot_store::Platform::Nds=>BEZEL_NDS_KEY,
             // No Bezel row for Android: a key no row has.
             slot_store::Platform::Android=>usize::MAX,
         }
@@ -1271,7 +1288,7 @@ impl Settings {
             21 => self.step_shader(slot_store::Platform::Gbc,right),
             60..=65 | BLENDING_SMS_KEY | BLENDING_GG_KEY | BLENDING_NGP_KEY | BLENDING_WS_KEY
             | BLENDING_LYNX_KEY | BLENDING_POKEMINI_KEY | BLENDING_PICO8_KEY
-            | BLENDING_NEOGEO_KEY | BLENDING_PCE_KEY => {
+            | BLENDING_NEOGEO_KEY | BLENDING_PCE_KEY | BLENDING_NDS_KEY => {
                 let Some(platform) = Self::blending_platform(key) else { return false };
                 let blending = self.blending_mut(platform);
                 *blending = blending.step(right);
@@ -1319,9 +1336,14 @@ impl Settings {
             }
             47 | 48 | 49 | SHADER_SMS_KEY | SHADER_GG_KEY | SHADER_NGP_KEY | SHADER_WS_KEY
             | SHADER_LYNX_KEY | SHADER_POKEMINI_KEY | SHADER_PICO8_KEY | SHADER_NEOGEO_KEY
-            | SHADER_PCE_KEY => {
+            | SHADER_PCE_KEY | SHADER_NDS_KEY => {
                 let Some(platform) = Self::shader_platform(key) else { return false };
                 self.step_shader(platform, right);
+            }
+            NDS_LAYOUT_KEY => {
+                let at = NDS_OFFERED_LAYOUTS.iter().position(|&l| l == nds_layout(self.nds_layout)).unwrap_or(0);
+                let next = step_index(at as u8, NDS_OFFERED_LAYOUTS.len() as u8, right);
+                self.nds_layout = NDS_OFFERED_LAYOUTS[usize::from(next)];
             }
             NEOGEO_BIOS_KEY => self.neogeo_bios = step_index(self.neogeo_bios, 4, right),
             NEOGEO_REGION_KEY => self.neogeo_region = step_index(self.neogeo_region, 3, right),
@@ -1518,6 +1540,28 @@ pub fn android_options(s: &Settings, slot_cap: bool, centre_button: bool) -> i32
 pub const VIGNETTE_NES_KEY: usize = 165;
 pub const CURVATURE_NES_KEY: usize = 171;
 pub const CURVATURE_PCE_KEY: usize = 176;
+/// The Nintendo DS: Shader, Frame Blending, Bezel (never shown: no
+/// overlay, but every system has one) and Screens.
+pub const SHADER_NDS_KEY: usize = 187;
+pub const BLENDING_NDS_KEY: usize = 188;
+pub const BEZEL_NDS_KEY: usize = 189;
+pub const NDS_LAYOUT_KEY: usize = 190;
+/// melonDS DS's screen layouts (melonds_screen_layout1) for Screens, the
+/// face shown, then the option's value.
+pub const NDS_LAYOUTS: [(&str, &str); 6] = [
+    ("TOP / BOTTOM", "top-bottom"), ("BOTTOM / TOP", "bottom-top"),
+    ("SIDE BY SIDE", "left-right"), ("HYBRID", "hybrid-top"),
+    ("TOP ONLY", "top"), ("BOTTOM ONLY", "bottom"),
+];
+/// The Screens offered, in the order Settings and L2 turn through them:
+/// Top / Bottom, Top Only, Bottom Only (NDS_LAYOUTS indices, kept so a
+/// saved choice keeps its meaning). A layout no longer offered plays as
+/// Top / Bottom.
+pub const NDS_OFFERED_LAYOUTS: [u8; 3] = [0, 4, 5];
+/// A saved Screens value as played: an offered one, else Top / Bottom.
+pub fn nds_layout(value: u8) -> u8 {
+    if NDS_OFFERED_LAYOUTS.contains(&value) { value } else { NDS_OFFERED_LAYOUTS[0] }
+}
 /// Vignette's default codes in CRT_PLATFORMS order (3.2.1): +5 (code 15)
 /// on NES, SNES, Mega Drive, Master System and PC Engine, off on the Neo Geo.
 pub const VIGNETTE_3_2_1: [u8; 6] = [15, 15, 15, 15, 0, 15];
@@ -1560,6 +1604,7 @@ pub struct CoreExtras {
     pub neogeo_bios: u8,
     pub neogeo_region: u8,
     pub pce_six_buttons: bool,
+    pub nds_layout: u8,
 }
 pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(CoreExtras {
     no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
@@ -1567,7 +1612,7 @@ pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(Cor
     hide_left_bar_sms: false, fm_off_sms: false, ws_language: 0, pokemini_no_shake: false,
     hide_left_bar_nes: false,
     nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false, neogeo_bios: 0,
-    neogeo_region: 1, pce_six_buttons: false });
+    neogeo_region: 1, pce_six_buttons: false, nds_layout: 0 });
 
 impl CoreExtras {
     pub fn of(s: &Settings) -> Self {
@@ -1580,7 +1625,8 @@ impl CoreExtras {
             nes_audio_filter: s.nes_audio_filter,
             md_fm_nuked: s.md_fm_nuked,
             ws_audio_filter: s.ws_audio_filter, neogeo_bios: s.neogeo_bios,
-            neogeo_region: s.neogeo_region, pce_six_buttons: s.pce_six_buttons }
+            neogeo_region: s.neogeo_region, pce_six_buttons: s.pce_six_buttons,
+            nds_layout: s.nds_layout }
     }
     pub fn store(s: &Settings) {
         POKEMINI_LCD_FILTER.store(s.pokemini_lcd_filter, std::sync::atomic::Ordering::Release);
@@ -1657,6 +1703,10 @@ impl CoreExtras {
                 let pad = if self.pce_six_buttons { "6 Buttons" } else { "2 Buttons" };
                 vec![("pce_default_joypad_type_p1", pad), ("pce_default_joypad_type_p2", pad)]
             }
+            (Platform::Nds, Core::MelonDsDs) => vec![
+                ("melonds_screen_layout1",
+                    NDS_LAYOUTS[usize::from(nds_layout(self.nds_layout))].1),
+            ],
             _ => Vec::new(),
         }
     }
@@ -1916,5 +1966,29 @@ mod audio_parity_tests {
         let stored = serde_json::to_string(&s).expect("serialized");
         let loaded: Settings = serde_json::from_str(&stored).expect("reloaded");
         assert!(loaded.nes_audio_filter && loaded.md_fm_nuked && loaded.ws_audio_filter);
+    }
+}
+
+#[cfg(test)]
+mod nds_layout_tests {
+    use super::*;
+
+    #[test]
+    fn screens_offer_top_bottom_top_only_and_bottom_only() {
+        let mut s = Settings::default();
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            seen.push(NDS_LAYOUTS[usize::from(s.nds_layout)].1);
+            s.change(NDS_LAYOUT_KEY, true);
+        }
+        assert_eq!(seen, ["top-bottom", "top", "bottom"]);
+        assert_eq!(s.nds_layout, 0, "back to Top / Bottom");
+        s.change(NDS_LAYOUT_KEY, false);
+        assert_eq!(NDS_LAYOUTS[usize::from(s.nds_layout)].1, "bottom");
+        // A layout saved before (Side by Side) plays and steps as Top / Bottom.
+        s.nds_layout = 2;
+        assert_eq!(nds_layout(s.nds_layout), 0);
+        s.change(NDS_LAYOUT_KEY, true);
+        assert_eq!(NDS_LAYOUTS[usize::from(s.nds_layout)].1, "top");
     }
 }

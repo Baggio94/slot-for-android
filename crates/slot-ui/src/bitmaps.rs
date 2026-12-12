@@ -236,6 +236,7 @@ pub fn home_slot_png(family: usize, theme: usize) -> (&'static [u8], &'static [u
             include_bytes!(concat!("../../../assets/home/slot_", $part, "_p8", $suffix, ".png")).as_slice(),
             include_bytes!(concat!("../../../assets/home/slot_", $part, "_neogeo", $suffix, ".png")).as_slice(),
             include_bytes!(concat!("../../../assets/home/slot_", $part, "_pce", $suffix, ".png")).as_slice(),
+            include_bytes!(concat!("../../../assets/home/slot_", $part, "_nds", $suffix, ".png")).as_slice(),
             include_bytes!(concat!("../../../assets/home/slot_", $part, "_android", $suffix, ".png")).as_slice(),
         ]};
     }
@@ -282,7 +283,7 @@ pub fn console_slot_takes_dark_ink(family: usize, theme: usize) -> bool {
     match theme {
         1 => false,
         2 => true,
-        _ => !matches!(family, 3 | 6 | 9..=15 | 17),
+        _ => !matches!(family, 3 | 6 | 9..=15 | 17 | 18),
     }
 }
 
@@ -313,8 +314,10 @@ pub fn home_slot_family(cart: &slot_store::Cart) -> Option<usize> {
         // 3.2.0: the Neo Geo AES's black bar and the PC Engine's white one.
         M::NeoGeo => 15,
         M::Pce => 16,
+        // slot.'s own DS bar (tools/nds-mould/bar.py).
+        M::Nds => 17,
         // 3.5.0: the Android cart's graphite bar (tools/android-mould/bar.py).
-        M::Android => 17,
+        M::Android => 18,
     })
 }
 

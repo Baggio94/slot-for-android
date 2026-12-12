@@ -911,6 +911,15 @@ impl Engine {
         }
     }
 
+    /// L2 in a DS game: the next Screens (Top Only, Bottom Only, Top /
+    /// Bottom), kept for this game as the paused game's Screens row keeps it.
+    pub(super) fn step_nds_screens(&mut self) {
+        self.change_game_screen_or_gameplay(crate::settings::NDS_LAYOUT_KEY, true);
+        let toast = match crate::settings::nds_layout(self.game_settings().nds_layout) {
+            4 => Toast::ScreensTop, 5 => Toast::ScreensBottom, _ => Toast::ScreensBoth,
+        };
+        self.hud.toast(toast, self.born.elapsed().as_millis() as u64);
+    }
     pub(super) fn change_game_screen_or_gameplay(&mut self, key: usize, right: bool) {
         if key == POKEDAISY_INTRO_KEY {
             if self.pokedaisy_running() { self.toggle_pokedaisy_intro(); }
@@ -974,7 +983,7 @@ impl Engine {
         if !save_profile_later(profile, &uri, core) { return; }
         self.game_emulation=Some(profile);
         if (crate::settings::POKEMINI_FILTER_KEY..=crate::settings::POKEMINI_SHAKE_KEY).contains(&key)
-            || key == crate::settings::LEFT_BAR_NES_KEY {
+            || key == crate::settings::LEFT_BAR_NES_KEY || key == crate::settings::NDS_LAYOUT_KEY {
             // The core takes the game's own values at its next frame.
             let extras=crate::settings::CoreExtras::of(&self.game_settings());
             if let Some(session)=self.game.as_mut() { session.apply_core_extras(extras,platform); }
@@ -985,7 +994,8 @@ impl Engine {
             crate::settings::SHADER_SMS_KEY|crate::settings::SHADER_GG_KEY
             |crate::settings::SHADER_NGP_KEY|crate::settings::SHADER_WS_KEY
             |crate::settings::SHADER_LYNX_KEY|crate::settings::SHADER_POKEMINI_KEY
-            |crate::settings::SHADER_PICO8_KEY|SHADER_NEOGEO_KEY|SHADER_PCE_KEY)
+            |crate::settings::SHADER_PICO8_KEY|SHADER_NEOGEO_KEY|SHADER_PCE_KEY
+            |crate::settings::SHADER_NDS_KEY)
             || Settings::crt_platform(key).is_some() {
             self.apply_game_look();
         }

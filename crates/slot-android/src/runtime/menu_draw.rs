@@ -440,10 +440,10 @@ impl Engine {
         Settings::lcd_effect_platform(key).is_some()
             || matches!(key, SPRITE_LIMIT_SMS_KEY | SPRITE_LIMIT_GG_KEY | LEFT_BAR_SMS_KEY | LEFT_BAR_NES_KEY
             | WS_PALETTE_KEY
-            | POKEMINI_PALETTE_KEY | POKEMINI_FILTER_KEY | POKEMINI_LCD_MODE_KEY)
+            | POKEMINI_PALETTE_KEY | POKEMINI_FILTER_KEY | POKEMINI_LCD_MODE_KEY | NDS_LAYOUT_KEY)
             || (SHADER_SMS_KEY..=SHADER_GG_KEY).contains(&key)
             || matches!(key, SHADER_NGP_KEY | SHADER_WS_KEY | SHADER_LYNX_KEY | SHADER_POKEMINI_KEY | SHADER_PICO8_KEY
-                | SHADER_NEOGEO_KEY | SHADER_PCE_KEY)
+                | SHADER_NEOGEO_KEY | SHADER_PCE_KEY | SHADER_NDS_KEY)
     }
 
     pub(super) fn screen_page_sizes(&self) -> bool {
