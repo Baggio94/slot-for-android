@@ -65,6 +65,8 @@ const EXACT: &[(&str, Shell)] = &[
 const CLEAR: Shell = shell([0xd9, 0xdb, 0xd8], Finish::Translucent);
 const YOSHI: Shell = shell([0x2f, 0x8f, 0x4e], Finish::Solid);
 
+/// GBA Video carts' light grey. The library leaves an M code on a GBA cart
+/// only when it is a known GBA Video dump (slot_store::gba_video).
 const FAMILY: &[(u8, Shell)] = &[(b'M', shell([0xc6, 0xc6, 0xc9], Finish::Solid))];
 
 /// Classic NES Series: the NES cartridge's light grey.

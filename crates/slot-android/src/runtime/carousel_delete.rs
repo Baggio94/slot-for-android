@@ -47,9 +47,11 @@ pub(super) struct Triggers {
     pub(super) ejecting: Option<Ejecting>,
 }
 
-/// A GBA Video cart: its game code starts with M.
+/// A GBA Video cart, for its shelf, Screen settings and sharing: the scan
+/// leaves an M game code on a GBA cart only when its ROM is a known GBA
+/// Video dump (library::shelf_code).
 pub(crate) fn is_gba_video(cart: &slot_store::Cart) -> bool {
-    cart.platform == Platform::Gba && cart.code.len() == 4 && cart.code.starts_with('M')
+    cart.platform == Platform::Gba && slot_store::gba_video::video_code(&cart.code)
 }
 
 /// Where the eject animation draws the cart at `t` (0 to 1): bottom-anchored,
@@ -285,8 +287,13 @@ mod tests {
     }
 
     #[test]
-    fn gba_video_carts_are_known_by_their_code() {
+    fn gba_video_carts_are_known_by_the_code_the_scan_left() {
         assert!(is_gba_video(&cart("MSKE")));
+        // The scan left no code on a GBA cart with a made-up M code.
+        let hack = crate::library::shelf_code(Platform::Gba, "MHAK", "12345678");
+        assert!(!is_gba_video(&cart(&hack)));
+        let video = crate::library::shelf_code(Platform::Gba, "MCNF", "FC042F18");
+        assert!(is_gba_video(&cart(&video)));
         assert!(!is_gba_video(&cart("AXVE")));
         assert!(!is_gba_video(&cart("")));
         let mut gb = cart("MSKE");

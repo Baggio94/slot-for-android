@@ -2,6 +2,7 @@ mod atomic;
 pub mod cart_shell;
 mod core;
 pub mod gb;
+pub mod gba_video;
 mod gb_palette;
 pub mod ini;
 pub mod n64;

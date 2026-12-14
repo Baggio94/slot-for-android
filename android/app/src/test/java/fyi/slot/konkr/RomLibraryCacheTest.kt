@@ -29,6 +29,17 @@ class RomLibraryCacheTest {
         org.junit.Assert.assertFalse(RomLibrary.equivalentEntries(listOf(a, a), listOf(a, b)))
     }
 
+    @Test fun aGbaVideoCodeIsCheckedByTheRomsCrc() {
+        assertTrue(RomLibrary.gbaVideoCode("MCNF"))
+        assertFalse(RomLibrary.gbaVideoCode("AXVE"))
+        assertFalse(RomLibrary.gbaVideoCode("M"))
+        assertTrue(RomLibrary.crc32("123456789".byteInputStream()) == "CBF43926")
+        // The CRC read after updating refreshes the shelf: a hack leaves GBA Video.
+        val hack = RomLibrary.IndexEntry("content://rom/hack", "Hack", "Hack.gba", "GBA",
+            "MHAK", false, 1L, 1L)
+        assertFalse(RomLibrary.equivalentEntries(listOf(hack), listOf(hack.copy(crc = "12345678"))))
+    }
+
     @Test fun newlyIndexedGbHeaderRefreshesLegacyShelfOnce() {
         val legacy = RomLibrary.IndexEntry(
             "content://rom/red", "Pokémon Red", "Pokemon Red.gb", "GB",

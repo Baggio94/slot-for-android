@@ -20,6 +20,10 @@ pub struct RomEntry {
     pub uri: String,
     #[serde(default)]
     pub code: String,
+    /// The ROM's CRC32 (hex), read by the scan for GBA carts with an M
+    /// game code only: whether they are GBA Video carts.
+    #[serde(default)]
+    pub crc: String,
     #[serde(default)]
     pub color_only: bool,
     #[serde(default)]
@@ -271,6 +275,16 @@ fn auto_shell(entry: &RomEntry, platform: Platform) -> Option<ShellChoice> {
     }
 }
 
+/// The game code a cart shows on the shelf. A GBA cart keeps an M code (a
+/// GBA Video's) only when its ROM is a known GBA Video dump: a ROM hack or
+/// homebrew that made one up stays on the GBA shelf (Reddit, 2026-12-14).
+pub(crate) fn shelf_code(platform: Platform, code: &str, crc: &str) -> String {
+    let made_up = platform == Platform::Gba
+        && slot_store::gba_video::video_code(code)
+        && !slot_store::gba_video::is_gba_video(code, crc);
+    if made_up { String::new() } else { code.to_owned() }
+}
+
 /// The automatic shell of a cart known only by its name (a RomM game, not
 /// downloaded yet): the home systems' region mould and colour; the Game
 /// Boys' from their header once slot. read it from the server, their plain
@@ -278,7 +292,7 @@ fn auto_shell(entry: &RomEntry, platform: Platform) -> Option<ShellChoice> {
 pub fn remote_shell(platform: Platform, title: &str, gb: Option<RemoteGbHeader>) -> Option<ShellChoice> {
     let gb = gb.unwrap_or_default();
     let entry = RomEntry {
-        title: title.to_owned(), platform: String::new(), uri: String::new(), code: String::new(),
+        title: title.to_owned(), platform: String::new(), uri: String::new(), code: String::new(), crc: String::new(),
         color_only: gb.cgb_flag == Some(0xc0), shell_override: None, gb_title: gb.title,
         gb_code: gb.code, gb_japan: gb.japan, gb_cgb_flag: gb.cgb_flag,
         home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
@@ -398,7 +412,7 @@ pub fn carts_by_platform(entries: &[RomEntry]) -> [Vec<Cart>; Platform::ALL.len(
             platform,
             stem: entry.title.trim().to_owned(),
             title: title.to_owned(),
-            code: entry.code.clone(),
+            code: shelf_code(platform, &entry.code, &entry.crc),
             // Kept as opaque URI for the planned Android ContentResolver bridge.
             // Never pass this through std::fs::File or libc open().
             rom: PathBuf::from(&entry.uri),
@@ -511,7 +525,7 @@ mod tests {
     fn named(platform: &str, filename: &str, uri: &str) -> RomEntry {
         RomEntry {
             platform: platform.into(), title: filename.into(), uri: uri.into(),
-            code: String::new(), color_only: false, shell_override: None,
+            code: String::new(), crc: String::new(), color_only: false, shell_override: None,
             gb_title: String::new(), gb_code: String::new(), gb_japan: false, gb_cgb_flag: None,
             home_region: String::new(), home_battery: false,
             home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: filename.into(),
@@ -654,7 +668,7 @@ mod tests {
             .insert("content://roms/studio-test".into(), Some("chosen".into()));
         let entry = |uri: &str| RomEntry {
             platform: "GBA".into(), title: "Game".into(), uri: uri.into(),
-            code: String::new(), color_only: false, shell_override: Some("old".into()),
+            code: String::new(), crc: String::new(), color_only: false, shell_override: Some("old".into()),
             gb_title: String::new(), gb_code: String::new(),
             gb_japan: false, gb_cgb_flag: None,
             home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
@@ -669,7 +683,7 @@ mod tests {
     fn sorts_and_rejects_non_saf_entries() {
         let example = |platform: &str, title: &str, uri: &str| RomEntry {
             platform: platform.into(), title: title.into(), uri: uri.into(),
-            code: String::new(), color_only: false, shell_override: None,
+            code: String::new(), crc: String::new(), color_only: false, shell_override: None,
             gb_title: String::new(), gb_code: String::new(),
             gb_japan: false, gb_cgb_flag: None,
             home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
@@ -690,7 +704,7 @@ mod tests {
     fn all_six_platforms_are_available_to_recents_and_favorites() {
         let entry = |platform: &str, slug: &str| RomEntry {
             platform: platform.into(), title: slug.into(),
-            uri: format!("content://roms/{slug}"), code: String::new(),
+            uri: format!("content://roms/{slug}"), code: String::new(), crc: String::new(),
             color_only: false, shell_override: None,
             gb_title: String::new(), gb_code: String::new(),
             gb_japan: false, gb_cgb_flag: None,
@@ -726,7 +740,7 @@ mod tests {
         let entry = |platform: &str, name: &str, title: &str, code: &str, flag: i32| {
             RomEntry {
                 platform: platform.into(), title: name.into(),
-                uri: format!("content://roms/{name}"), code: String::new(),
+                uri: format!("content://roms/{name}"), code: String::new(), crc: String::new(),
                 color_only: flag == 0xc0, shell_override: None,
                 gb_title: title.into(), gb_code: code.into(),
                 gb_japan: false, gb_cgb_flag: Some(flag),

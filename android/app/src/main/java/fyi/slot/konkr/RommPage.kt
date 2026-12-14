@@ -384,6 +384,8 @@ internal class RommPage(private val activity: MainActivity, private val romRoot:
             .put("favorite", favorites?.contains(game.id) == true)
         if (header != null) {
             json.put("code", header.code)
+                // A GBA Video is known by its code and its dump (runtime/romm.rs).
+                .put("crc", game.crc)
             if (header.gbCgbFlag != null) {
                 json.put("gb_title", header.gbTitle)
                     .put("gb_code", header.gbCode)

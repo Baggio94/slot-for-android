@@ -51,6 +51,9 @@ pub(crate) struct RommEntry {
     /// code; the Game Boy title, code, destination and CGB flag.
     #[serde(default)]
     pub code: String,
+    /// The file's CRC32 as RomM read it (hex): a GBA Video is known by it.
+    #[serde(default)]
+    pub crc: String,
     #[serde(default)]
     pub gb_title: String,
     #[serde(default)]
@@ -255,7 +258,7 @@ fn cart_of(entry: &RommEntry) -> Option<(Platform, Cart)> {
         platform,
         stem: title.to_owned(),
         title: title.to_owned(),
-        code: entry.code.clone(),
+        code: crate::library::shelf_code(platform, &entry.code, &entry.crc),
         rom: std::path::PathBuf::from(format!("romm://{}", entry.id)),
         label,
         shell: crate::library::remote_shell(platform, title, entry.gb_cgb_flag.map(|flag| {
@@ -1131,7 +1134,7 @@ mod tests {
     fn entry(id: i64, platform: &str, title: &str) -> RommEntry {
         RommEntry {
             id, platform: platform.into(), title: title.into(), label: String::new(),
-            code: String::new(), gb_title: String::new(), gb_code: String::new(),
+            code: String::new(), crc: String::new(), gb_title: String::new(), gb_code: String::new(),
             gb_japan: false, gb_cgb_flag: None, file: String::new(), size: -1, region: String::new(),
             version: String::new(), favorite: false,
         }
@@ -1171,6 +1174,12 @@ mod tests {
         let mut gba = entry(6, "GBA", "Some Game (USA)");
         gba.code = "AXVE".into();
         assert_eq!(cart_of(&gba).unwrap().1.code, "AXVE");
+        // A GBA Video by its code and its dump; a made-up M code is a GBA game's.
+        gba.code = "MCNF".into();
+        gba.crc = "FC042F18".into();
+        assert_eq!(cart_of(&gba).unwrap().1.code, "MCNF");
+        gba.crc = "12345678".into();
+        assert_eq!(cart_of(&gba).unwrap().1.code, "");
     }
 
     #[test]

@@ -86,19 +86,34 @@ fn pokemon_gen3_flash_code(code: &[u8; 4]) -> bool {
 /// Limit the experimental bypass to physical cartridge header V49*, not titles
 /// or filenames; gpSP and all other mGBA games retain their current options.
 ///
-/// GBA Video carts (game code M...) show the Game Boy Player screen and wait
-/// there forever when mGBA says it is one: they never get it (Siham
-/// 2026-11-10, Pokémon Vol. 1), and they have no rumble to lose.
+/// GBA Video carts show the Game Boy Player screen and wait there forever
+/// when mGBA says it is one: they never get it (Siham 2026-11-10, Pokémon
+/// Vol. 1), and they have no rumble to lose. One is known as the shelf
+/// knows it (slot_store::gba_video): an M code and a known dump, whose
+/// CRC is read only for M codes.
 fn drill_dozer_mgba_gbp_bypass(rom: &Path, which: Core, platform: Platform) -> bool {
     if which != Core::Mgba || platform != Platform::Gba { return false; }
     let Ok(mut file) = std::fs::File::open(rom) else { return false; };
     if file.seek(SeekFrom::Start(0xAC)).is_err() { return false; }
     let mut code = [0u8; 4];
-    file.read_exact(&mut code).is_ok() && no_game_boy_player(&code)
+    if file.read_exact(&mut code).is_err() { return false; }
+    if drill_dozer(&code) { return true; }
+    let code = String::from_utf8_lossy(&code);
+    slot_store::gba_video::video_code(&code) && file_crc(rom).is_some_and(slot_store::gba_video::known_crc)
 }
-fn no_game_boy_player(code: &[u8; 4]) -> bool {
-    let video = code[0] == b'M' && code[1..].iter().all(u8::is_ascii_alphanumeric);
-    video || (code.starts_with(b"V49") && code[3].is_ascii_uppercase())
+fn drill_dozer(code: &[u8; 4]) -> bool {
+    code.starts_with(b"V49") && code[3].is_ascii_uppercase()
+}
+/// The CRC32 of a whole file, read in pieces.
+fn file_crc(path: &Path) -> Option<u32> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut crc = flate2::Crc::new();
+    let mut buffer = vec![0u8; 256 * 1024];
+    loop {
+        let n = file.read(&mut buffer).ok()?;
+        if n == 0 { return Some(crc.sum()); }
+        crc.update(&buffer[..n]);
+    }
 }
 
 /// The core's own PCM rate, never altered except for absurd values. mGBA
@@ -954,7 +969,9 @@ mod pokemon_flash_guard_tests {
             assert!(!drill_dozer_mgba_gbp_bypass(&path, Core::Gpsp, Platform::Gba));
             assert!(!drill_dozer_mgba_gbp_bypass(&path, Core::Mgba, Platform::Gb));
         }
-        for code in [*b"AX4E", *b"BPGE", *b"V48E", *b"V49-"] {
+        // A ROM hack's made-up M code is not a GBA Video: the Game Boy
+        // Player stays on (only a known GBA Video dump turns it off).
+        for code in [*b"AX4E", *b"BPGE", *b"V48E", *b"V49-", *b"MHAK"] {
             let mut rom = vec![0u8; 192];
             rom[0xAC..0xB0].copy_from_slice(&code);
             std::fs::write(&path, rom).unwrap();
@@ -1223,12 +1240,10 @@ mod xy_mapping_tests {
     }
 
     #[test]
-    fn gba_video_and_drill_dozer_are_not_told_of_a_game_boy_player() {
-        assert!(super::no_game_boy_player(b"MPAE"));
-        assert!(super::no_game_boy_player(b"MCNF"));
-        assert!(super::no_game_boy_player(b"V49E"));
-        assert!(!super::no_game_boy_player(b"AXVE"));
-        assert!(!super::no_game_boy_player(b"M\0\0\0"));
+    fn drill_dozer_is_not_told_of_a_game_boy_player() {
+        assert!(super::drill_dozer(b"V49E"));
+        assert!(!super::drill_dozer(b"AXVE"));
+        assert!(!super::drill_dozer(b"MCNF"));
     }
 }
 

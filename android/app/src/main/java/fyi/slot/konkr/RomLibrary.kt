@@ -17,6 +17,25 @@ import java.util.Locale
 internal object RomLibrary {
     /** Systems whose cart battery 3.0.0-rc3 learned (entries marked battery_v3). */
     private val BATTERY_V3 = setOf(Systems.WS, Systems.SMS, Systems.GG)
+
+    /** A GBA Video's game code (M then three letters or digits), as
+     *  slot_store::gba_video reads it: such a cart's CRC is read too. */
+    internal fun gbaVideoCode(code: String): Boolean =
+        code.length == 4 && code[0] == 'M' && code.drop(1).all { it in 'A'..'Z' || it in '0'..'9' }
+
+    /** The CRC32 of a whole ROM, upper-case hex, read from a stream. */
+    internal fun crc32(input: java.io.InputStream): String {
+        val crc = java.util.zip.CRC32()
+        val buffer = ByteArray(256 * 1024)
+        while (true) {
+            if (Thread.currentThread().isInterrupted) return ""
+            val n = input.read(buffer)
+            if (n < 0) break
+            crc.update(buffer, 0, n)
+        }
+        return java.lang.Long.toHexString(crc.value).uppercase(java.util.Locale.ROOT).padStart(8, '0')
+    }
+
     /**
      * The most carts a shelf holds (library.rs keeps the same bound). 5,000
      * left a 6,000-game folder with an empty shelf (issue #122). Each cart
@@ -44,7 +63,9 @@ internal object RomLibrary {
         val homeTitle: String = "", val homeRegion: String = "",
         val homeBattery: Boolean = false, val homeMaker: String = "",
         val displayTitle: String = "",
-        val neoSet: String = ""
+        val neoSet: String = "",
+        // A GBA Video is known by it: a new CRC is a new index.
+        val crc: String = ""
     )
     internal fun equivalentEntries(left: List<IndexEntry>, right: List<IndexEntry>): Boolean {
         if (left.size != right.size) return false
@@ -65,7 +86,7 @@ internal object RomLibrary {
                 obj.optBoolean("gb_japan"), obj.optInt("gb_cgb_flag", -1),
                 obj.optString("home_title"), obj.optString("home_region"),
                 obj.optBoolean("home_battery"), obj.optString("home_maker"),
-                obj.optString("display_title"), obj.optString("neo_set"))
+                obj.optString("display_title"), obj.optString("neo_set"), obj.optString("crc"))
         }
     }
     internal fun sameIndex(before: String, after: String): Boolean =
@@ -314,6 +335,9 @@ internal object RomLibrary {
             // 3.0.0-rc3 learns the WonderSwan's, Master System's and Game
             // Gear's batteries: their older entries are read once more.
             (old.optString("platform") !in BATTERY_V3 || old.has("battery_v3")) &&
+            // A GBA cart with a GBA Video's M code is read once more for
+            // its CRC (3.5.0): only known GBA Video dumps are videos.
+            !(old.optString("platform") == "GBA" && gbaVideoCode(old.optString("code")) && !old.has("crc")) &&
             (!Systems.isHome(if (extension == "zip") old.optString("rom_ext") else extension) ||
                 old.optBoolean("header_v2"))
         // ZIP archives remain a single shelf cartridge identified
@@ -356,6 +380,7 @@ internal object RomLibrary {
         val home = Systems.isHome(embeddedExtension)
         var homeHeader = Systems.HomeHeader("", "", false)
         var code: String
+        var crc = ""
         var colorOnly: Boolean
         var platform: String
         var gbTitle = ""
@@ -364,6 +389,7 @@ internal object RomLibrary {
         var gbCgbFlag = -1
         if (reuse && old != null) {
             code = old.optString("code")
+            crc = old.optString("crc")
             colorOnly = old.optBoolean("color_only")
             platform = old.optString("platform")
             gbTitle = old.optString("gb_title")
@@ -406,6 +432,13 @@ internal object RomLibrary {
                     .takeIf { it.all { c -> c in 'A'..'Z' || c in '0'..'9' } }
                     ?: ""
             } else ""
+            // Whether an M code is a GBA Video's is told by the ROM's CRC
+            // (slot_store::gba_video): read for those carts only.
+            if (gba && gbaVideoCode(code)) crc = try {
+                resolver.openInputStream(fileUri)?.use { input ->
+                    RomSource.useRom(input, name) { rom, _ -> crc32(rom) }
+                } ?: ""
+            } catch (_: Exception) { "" }
             colorOnly = !gba && !home && (embeddedExtension == "gbc" ||
                 (header.size > 0x143 && (header[0x143].toInt() and 0xff) == 0xc0))
             val container = folder.lowercase(Locale.ROOT)
@@ -431,6 +464,7 @@ internal object RomLibrary {
             .put("uri", uriText)
             .put("code", code)
             .put("color_only", colorOnly)
+            .apply { if (gba && gbaVideoCode(code)) put("crc", crc) }
             .put("size", size)
             .put("modified", modified)
         // A Neo Geo set's real name, its file keeping the set's (FinalBurn
