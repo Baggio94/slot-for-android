@@ -17,6 +17,10 @@ SYSTEMS = {
     # key: (ScreenScraper id, words its name must hold, game list)
     'PCE': (31, ('pc engine', 'turbografx'), ('nointro', 'NEC - PC Engine - TurboGrafx 16', '.pce')),
     'SGX': (105, ('supergrafx',), ('nointro', 'NEC - PC Engine SuperGrafx', '.sgx')),
+    # Sega 32X and Nintendo 64 (2026-12-14): one rom per No-Intro game, the
+    # first listed (N64: the .z64 dump, before the .v64 one).
+    '32X': (19, ('32x',), ('nointro', 'Sega - 32X', '.32x')),
+    'N64': (14, ('nintendo 64', 'n64'), ('nointro', 'Nintendo - Nintendo 64', '.z64')),
     'NEOGEO': (142, ('neo-geo', 'neo geo', 'neogeo'), ('fbneo', None, '.zip')),
 }
 FBNEO_NEOGEO = ('https://raw.githubusercontent.com/libretro/FBNeo/master/dats/'
@@ -32,8 +36,18 @@ def games(key):
     kind, dat, ext = SYSTEMS[key][2]
     if kind == 'nointro':
         out = []
-        for crc, (name, size) in H.parse_dat(get(NOINTRO + urllib.parse.quote(dat) + '.dat')).items():
-            out.append(dict(crc=crc, romnom=name + ext, romtaille=str(size) if size else None, name=name))
+        for block in re.finditer(r'game\s*\((.*?)\n\)', get(NOINTRO + urllib.parse.quote(dat) + '.dat'), re.S):
+            body = block.group(1)
+            name = re.search(r'^\s*name\s+"([^"]+)"', body, re.M)
+            rom = re.search(r'^\s*rom\s*\((.*)\)\s*$', body, re.M)
+            if not (name and rom):
+                continue
+            fields = re.sub(r'"[^"]*"', '""', rom.group(1))
+            crc = re.search(r'\bcrc\s+([0-9A-Fa-f]{8})\b', fields)
+            size = re.search(r'\bsize\s+(\d+)', fields)
+            if crc:
+                out.append(dict(crc=crc.group(1).upper(), romnom=name.group(1) + ext,
+                                romtaille=size.group(1) if size else None, name=name.group(1)))
         return out
     text = get(FBNEO_NEOGEO)
     out = []

@@ -1,6 +1,7 @@
 name: Cart shells PCE and Neo Geo
 
-# One-off research pass (2026-11-27): every PC Engine / SuperGrafx / Neo Geo
+# Research passes: PC Engine / SuperGrafx / Neo Geo (2026-11-27), now 32X / N64 (2026-12-14):
+# every
 # game's ScreenScraper cart render, pushed to the data branch
 # tools/cart-colours-ng-data. Shares the cart art harvest's queue so the two
 # never use ScreenScraper at the same time.
@@ -23,9 +24,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [PCE, NEOGEO]
+        group: [32X, N64]
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 340
     steps:
       - uses: actions/checkout@v5
       - run: python3 -m pip install --quiet Pillow
@@ -36,7 +37,7 @@ jobs:
           SS_SOFTNAME: ${{ secrets.SCREENSCRAPER_SOFTNAME }}
           SS_SSID: ${{ secrets.SCREENSCRAPER_SSID }}
           SS_SSPASSWORD: ${{ secrets.SCREENSCRAPER_SSPASSWORD }}
-        run: python3 tools/cart-colours-ng/scrape_ng.py out ${{ matrix.group == 'PCE' && 'PCE SGX' || 'NEOGEO' }}
+        run: python3 tools/cart-colours-ng/scrape_ng.py out ${{ matrix.group }}
       - name: Push the data branch
         if: always()
         run: |
