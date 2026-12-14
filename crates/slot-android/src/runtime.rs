@@ -221,7 +221,7 @@ use crate::settings::{CORE_SMS_KEY, CORE_GG_KEY, CORE_NGP_KEY, CORE_LYNX_KEY, CO
     BEZEL_SMS_KEY, BEZEL_GG_KEY, BEZEL_NGP_KEY, BEZEL_WS_KEY,
     BEZEL_LYNX_KEY, BEZEL_POKEMINI_KEY, POKEMINI_FILTER_KEY, SHADER_PICO8_KEY,
     CORE_PCE_KEY, SHADER_NEOGEO_KEY, SHADER_PCE_KEY, BEZEL_NEOGEO_KEY, BEZEL_PCE_KEY,
-    BEZEL_PICO8_KEY};
+    BEZEL_PICO8_KEY, FLIP_SCREEN_KEY};
 /// "INTEGER", "ORIGINAL RATIO", "STRETCH" in the setting value faces.
 const SCREEN_SIZE_VALUE: usize = 67;
 
@@ -699,7 +699,7 @@ enum ShelfOverlay {
     Apps,
 }
 
-const MENU_TEXT: [&str; 203] = [
+const MENU_TEXT: [&str; 204] = [
     "MENU",                             // 0
     "Library",                          // 1
     "Cart Studio",                      // 2
@@ -908,6 +908,7 @@ const MENU_TEXT: [&str; 203] = [
     "In Recent Apps",                     // 200, Android: games in Android's recent apps
     "Slot Cap Press",                     // 201, Android: the slot cap pressed over a game
     "Slot Cap Hold",                      // 202, Android: the slot cap held, and SELECT+START
+    "Flip Screen",                        // 203, Interface: display turned 180 degrees
 ];
 
 /// Settings > Systems, top to bottom: the shelves' own order.
@@ -1210,6 +1211,8 @@ pub(crate) static ROTATE_SLEEP_STATE: AtomicU8 = AtomicU8::new(0);
 /// RG Rotate's dim and sleep delays in s, packed dim << 16 | sleep, bit 30
 /// the black cover with no game, bit 31 animations on.
 pub(crate) static ROTATE_DELAYS: AtomicU32 = AtomicU32::new(15 << 16 | 60 | 1 << 31);
+/// Interface > Flip Screen: Android turns the display 180 degrees (MainActivity).
+pub(crate) static SCREEN_FLIPPED: AtomicBool = AtomicBool::new(false);
 
 /// An Anbernic RG Rotate (ro.product.model "RG Rotate", Siham's, 2026-11-14).
 fn rg_rotate() -> bool {
@@ -1386,6 +1389,7 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
             .position(|theme| theme.id == settings.appearance.id()).unwrap_or(0),
         19 => if settings.show_recents {4}else{5},
         20 => if settings.show_titles {4}else{5},
+        FLIP_SCREEN_KEY => if settings.flip_screen {4}else{5},
         CART_SHADOW_KEY if settings.cart_shadow == 0 => OFF_VALUE,
         CART_SHADOW_KEY => CART_SHADOW_VALUES + usize::from(settings.cart_shadow) - 1,
         SHELVES_LAYOUT_KEY if settings.shelves_off => OFF_VALUE,
@@ -1736,8 +1740,9 @@ fn settings_rows() -> &'static [usize] {
 /// Shelves (Scroll, Grid or Off), Status Bar (its page).
 /// 3.0 Test Shelf (156) left it in 3.0.0-lynxmini1: no test cart is left.
 /// Cart Shadow (189) left it in 3.3.0: always SOFT (Siham 2026-12-06).
-const INTERFACE_PAGE_ROWS: [usize; 6] = [85, 83, 86, 87, 177, 58];
-const INTERFACE_PAGE_KEYS: [usize; 6] = [18, usize::MAX, 19, 20, SHELVES_LAYOUT_KEY, usize::MAX];
+const INTERFACE_PAGE_ROWS: [usize; 7] = [85, 83, 86, 87, 177, 203, 58];
+const INTERFACE_PAGE_KEYS: [usize; 7] = [18, usize::MAX, 19, 20, SHELVES_LAYOUT_KEY,
+    FLIP_SCREEN_KEY, usize::MAX];
 /// Interface > Cart Shadow's value.
 const CART_SHADOW_KEY: usize = 177;
 /// Interface > Shelves' value.
@@ -1746,7 +1751,7 @@ const SHELVES_LAYOUT_KEY: usize = 160;
 /// Interface > 3.0 Test Shelf's value (3.0.0-cartes1).
 const TEST_SHELF_KEY: usize = 107;
 const INTERFACE_WALLPAPER_ROW: usize = 1;
-const INTERFACE_STATUS_ROW: usize = 5;
+const INTERFACE_STATUS_ROW: usize = INTERFACE_PAGE_ROWS.len() - 1;
 /// Settings > Interface > Wallpaper (Engine::wallpaper_rows): Shelf
 /// (General or a shelf), its Wallpaper, Blur, then Halo with Default or
 /// Tint (idle but for an image), Import, Delete.
@@ -2761,6 +2766,7 @@ impl Engine {
         ROTATE_DELAYS.store(u32::from(dim) << 16 | u32::from(sleep)
             | u32::from(self.settings.rotate_shelf_cover == 3) << 30
             | 1 << 31, Ordering::Release);
+        SCREEN_FLIPPED.store(self.settings.flip_screen, Ordering::Release);
         self.refresh_system_status();
         self.refresh_slot_copy_face();
         let missing_mix = self.advance_missing();
