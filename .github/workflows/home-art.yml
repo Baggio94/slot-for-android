@@ -13,6 +13,7 @@ on:
       - 'tools/home-art/label-fixes/**'
       - 'tools/home-art/import_hacks.py'
       - 'tools/home-art/fix_labels.py'
+      - 'tools/home-art/import_oldset.py'
   pull_request:
     paths:
       - 'tools/home-art/**'
@@ -76,7 +77,10 @@ jobs:
         run: python3 -m unittest discover -s tools/home-art -p test_import_manual.py
       - name: Test hack labels and fixes
         id: hack_tests
-        run: python3 -m unittest discover -s tools/home-art -p test_import_hacks.py
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tools/home-art -p test_import_hacks.py
+          python3 -m unittest discover -s tools/home-art -p test_import_oldset.py
       - name: Start from the published set
         id: load_published
         if: env.PUBLISH == 'true'
@@ -117,6 +121,8 @@ jobs:
           set -euo pipefail
           python3 tools/home-art/import_hacks.py --out art
           python3 tools/home-art/fix_labels.py --out art
+          # slot. original's labels where the set has none (Brandon Kowalski's permission).
+          python3 tools/home-art/import_oldset.py --out art
       - name: Trial contributed labels (local empty set)
         if: (github.event_name == 'pull_request' || inputs.manual_only) && env.PUBLISH != 'true'
         run: python3 tools/home-art/import_manual.py --out art --allow-empty

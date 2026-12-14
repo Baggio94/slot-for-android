@@ -53,5 +53,10 @@ A published set carries both attributions.
   Search finds it by name.
 - `fix_labels.py` swaps published labels for cleaned copies kept in `label-fixes/` (a scan that
   kept the white paper around its corners, cleared with `label-fixes/clear_border.py`).
+- `import_oldset.py` adds the Game Boy, Game Boy Color and Game Boy Advance labels of slot.
+  original's art set (art.slot-cfw.fyi, by Brandon Kowalski, with his permission) wherever the
+  set has no label: a dump that only had a logo, a CRC32 in no dat, a hack kept by name. A
+  scan, a contributed label or a hack label is never replaced. What it imported is kept in
+  `.state/OLDSET.json` and put back each run without asking the old set again.
 
-Both run on every publishing run and on a push to main that changes them.
+All three run on every publishing run and on a push to main that changes them.
