@@ -20,6 +20,7 @@ internal object CartLabelTwins {
         "gb", "gbc", "sgb", "gba",
         "ngp", "ngc", "ws", "wsc",
         "neo", "min", "lnx", "lyx",
+        "z64", "n64", "v64",
     )
 
     /** Every other form of [name] (`system/title.ext`), same system and title. */

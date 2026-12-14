@@ -533,6 +533,7 @@ impl Engine {
             self.select_forwarded = true;
             self.buttons |= ButtonMask::SELECT;
         }
+        if self.n64_trigger(code, pressed) { return; }
         // Linked frames are ordered by both players. Never allow
         // local time travel or accelerated single-player frames.
         if self.game.as_ref().is_some_and(GameSession::linked)
@@ -581,7 +582,7 @@ impl Engine {
                 Some(game) if game.has_layouts() =>
                     if cz_key { game.cz_role() } else { game.shoulder_role() },
                 _ if !cz_key && !matches!(platform, Platform::Gba | Platform::Snes | Platform::Md
-                    | Platform::Sega32x) =>
+                    | Platform::Sega32x | Platform::N64) =>
                     Some(Role::ScreenSize),
                 _ => None,
             };

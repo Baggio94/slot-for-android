@@ -19,7 +19,7 @@ include!(concat!(env!("OUT_DIR"), "/themes.rs"));
 
 /// The consoles whose bar a cart goes into, in bitmaps::home_slot's order
 /// (bitmaps::console_slot_family gives a cart's).
-pub const CONSOLES: [&str; 18] = [
+pub const CONSOLES: [&str; 19] = [
     "famicom",
     "nes",
     "super_nintendo",
@@ -38,6 +38,7 @@ pub const CONSOLES: [&str; 18] = [
     "neo_geo",
     "pc_engine",
     "android",
+    "n64",
 ];
 
 /// Which drawings of the console bars a theme shows.
@@ -75,7 +76,7 @@ pub enum Pages {
     /// The same colours whatever is on screen.
     Colours(MenuPalette),
     /// The colours of the console whose bar is on screen, in CONSOLES' order.
-    Console([MenuPalette; 18]),
+    Console([MenuPalette; CONSOLES.len()]),
 }
 
 /// One theme, as its file describes it.
@@ -326,6 +327,12 @@ pub fn parse(id: &str, text: &str) -> Result<ThemeDef, Vec<String>> {
             raw.shelves.insert("32X".into(), mosaic);
         }
     }
+    // Themes written before the N64 shelf (3.6.0): the Super Nintendo's.
+    if !raw.shelves.contains_key("N64") {
+        if let Some(mosaic) = raw.shelves.get("SNES").cloned() {
+            raw.shelves.insert("N64".into(), mosaic);
+        }
+    }
     let mut problems = Problems::default();
     if raw.name.trim().is_empty() {
         problems.0.push("name is empty".into());
@@ -366,7 +373,7 @@ pub fn parse(id: &str, text: &str) -> Result<ThemeDef, Vec<String>> {
                 |p, what, page| p.page(what, page),
                 blank,
             );
-            Pages::Console(all.try_into().unwrap_or([blank; 18]))
+            Pages::Console(all.try_into().unwrap_or([blank; CONSOLES.len()]))
         }
         other => {
             problems.0.push(format!(
@@ -499,11 +506,11 @@ mod tests {
         );
         let unknown = parse(
             "dark",
-            &format!("{dark}\nshelves.N64 = {{ ground = \"#000000\", line = \"#000000\" }}\n"),
+            &format!("{dark}\nshelves.VB = {{ ground = \"#000000\", line = \"#000000\" }}\n"),
         )
         .unwrap_err();
         assert!(
-            unknown[0].starts_with("shelves.N64: no such shelves"),
+            unknown[0].starts_with("shelves.VB: no such shelves"),
             "{unknown:?}"
         );
         assert!(parse("dark", &format!("{dark}\ncolour = 1\n")).is_err());

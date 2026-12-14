@@ -40,10 +40,12 @@ pub enum Outline {
     Android,
     /// The Sega 32X cart.
     Sega32x,
+    /// The Nintendo 64 cart.
+    N64,
 }
 
 impl Outline {
-    pub const NAMES: [(Outline, &'static str); 31] = [
+    pub const NAMES: [(Outline, &'static str); 32] = [
         (Outline::Auto, "auto"),
         (Outline::Notched, "notched"),
         (Outline::Rounded, "rounded"),
@@ -75,6 +77,7 @@ impl Outline {
         (Outline::Pce, "pce"),
         (Outline::Android, "android"),
         (Outline::Sega32x, "sega32x"),
+        (Outline::N64, "n64"),
     ];
 
     pub fn name(self) -> &'static str {
@@ -113,6 +116,7 @@ impl Outline {
             Outline::Pce => Some(Platform::Pce),
             Outline::Android => Some(Platform::Android),
             Outline::Sega32x => Some(Platform::Sega32x),
+            Outline::N64 => Some(Platform::N64),
         }
     }
 }

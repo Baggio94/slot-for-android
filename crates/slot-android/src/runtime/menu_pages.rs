@@ -70,6 +70,11 @@ impl Engine {
             (Platform::Sega32x,true) if fits=>&[124,90],
             (Platform::Sega32x,false)=>&[120,124],
             (Platform::Sega32x,true)=>&[120,124,90],
+            // The N64 likewise (3.6.0).
+            (Platform::N64,false) if fits=>&[124],
+            (Platform::N64,true) if fits=>&[124,90],
+            (Platform::N64,false)=>&[120,124],
+            (Platform::N64,true)=>&[120,124,90],
             // An Android game draws its own screen.
             (Platform::Android,_)=>&[],
         }
@@ -133,6 +138,10 @@ impl Engine {
             (Platform::Sega32x,true) if fits=>&[SHADER_32X_KEY,BEZEL_32X_KEY],
             (Platform::Sega32x,false)=>&[SCREEN_SIZE_KEY,SHADER_32X_KEY],
             (Platform::Sega32x,true)=>&[SCREEN_SIZE_KEY,SHADER_32X_KEY,BEZEL_32X_KEY],
+            (Platform::N64,false) if fits=>&[SHADER_N64_KEY],
+            (Platform::N64,true) if fits=>&[SHADER_N64_KEY,BEZEL_N64_KEY],
+            (Platform::N64,false)=>&[SCREEN_SIZE_KEY,SHADER_N64_KEY],
+            (Platform::N64,true)=>&[SCREEN_SIZE_KEY,SHADER_N64_KEY,BEZEL_N64_KEY],
             (Platform::Android,_)=>&[],
         }
     }
@@ -425,6 +434,11 @@ impl Engine {
             (Platform::Sega32x,true,true)=>&[124,90],
             (Platform::Sega32x,false,false)=>&[120,124],
             (Platform::Sega32x,false,true)=>&[120,124,90],
+            // Mupen64Plus-Next alone plays the N64 for now: no Default Core.
+            (Platform::N64,true,false)=>&[124],
+            (Platform::N64,true,true)=>&[124,90],
+            (Platform::N64,false,false)=>&[120,124],
+            (Platform::N64,false,true)=>&[120,124,90],
             // No emulator rows: Android runs the game.
             (Platform::Android,_,_)=>&[],
         }
@@ -490,6 +504,10 @@ impl Engine {
             (Platform::Sega32x,true,true)=>&[SHADER_32X_KEY,BEZEL_32X_KEY],
             (Platform::Sega32x,false,false)=>&[SCREEN_SIZE_KEY,SHADER_32X_KEY],
             (Platform::Sega32x,false,true)=>&[SCREEN_SIZE_KEY,SHADER_32X_KEY,BEZEL_32X_KEY],
+            (Platform::N64,true,false)=>&[SHADER_N64_KEY],
+            (Platform::N64,true,true)=>&[SHADER_N64_KEY,BEZEL_N64_KEY],
+            (Platform::N64,false,false)=>&[SCREEN_SIZE_KEY,SHADER_N64_KEY],
+            (Platform::N64,false,true)=>&[SCREEN_SIZE_KEY,SHADER_N64_KEY,BEZEL_N64_KEY],
             // No emulator rows: Android runs the game.
             (Platform::Android,_,_)=>&[],
         }

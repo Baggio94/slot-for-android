@@ -320,6 +320,10 @@ fn the_neo_geo_file_and_the_supergrafx_impose_their_core() {
     assert_eq!(Core::default_for(Platform::Sega32x), Core::Picodrive);
     assert_eq!(Core::alternate_for(Platform::Sega32x), Core::Picodrive);
     assert!(Core::Picodrive.runs(Platform::Sega32x) && !Core::GenesisPlusGx.runs(Platform::Sega32x));
+    // Mupen64Plus-Next plays the N64 (its own name and RetroArch's folder).
+    assert_eq!(Core::default_for(Platform::N64), Core::Mupen64PlusNext);
+    assert_eq!(Core::parse("mupen64plus_next"), Some(Core::Mupen64PlusNext));
+    assert_eq!(Core::Mupen64PlusNext.text(), "Mupen64Plus-Next");
     // RetroArch's save folders.
     assert_eq!(Core::FbNeo.text(), "FinalBurn Neo");
     assert_eq!(Core::Geolith.text(), "Geolith");

@@ -78,6 +78,7 @@ internal object BiosLibrary {
         Systems.POKEMINI -> "Pokemon mini"
         Systems.NEOGEO -> "Neo Geo"
         Systems.SEGA32X -> "Sega 32X"
+        Systems.N64 -> "Nintendo 64"
         else -> name
     }
 

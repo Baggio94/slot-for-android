@@ -420,6 +420,9 @@ impl GameSession {
             // fake-08 needs no options: its defaults are PICO-8's.
             // An Android game never opens here: Android starts it.
             Core::Picodrive | Core::Fake08 | Core::Android => {}
+            // Mupen64Plus-Next's options are Settings > Systems' own
+            // (CoreExtras::options, below).
+            Core::Mupen64PlusNext => {}
             // Splore fetches through slot. (cores/pico8real has no HTTP of its own).
             Core::Pico8 => {
                 crate::pico8::install_http();
@@ -926,7 +929,8 @@ impl GameSession {
             gambatte_legacy_export, ring,
             rewind: RewindThread::spawn(REWIND_BYTES), rewind_frames: 0,
             frame_count: 0, palette_live, core_kind: which, core_runahead: 0,
-            full_pad: matches!(platform, Platform::Snes | Platform::Md | Platform::Sega32x | Platform::Ws
+            full_pad: matches!(platform, Platform::Snes | Platform::Md | Platform::Sega32x | Platform::N64
+                | Platform::Ws
                 | Platform::NeoGeo),
             upright: which == Core::BeetleCygne && ws_upright(rom),
             square_listed: crate::square_games::listed(platform, rom),
@@ -943,7 +947,10 @@ impl GameSession {
             // after it, so a predicted picture would be stale: no Run-Ahead.
             // The player's own PICO-8: a 33 MB state, none while Splore downloads.
             // fake-08's state holds its Lua heap: too heavy to run ahead for PICO-8's games.
-            runahead_unavailable: matches!(which, Core::Bsnes | Core::Pico8 | Core::Fake08),
+            // Mupen64Plus-Next draws on slot.'s OpenGL ES: no second copy
+            // of it can run ahead, and its states are too big to replay.
+            runahead_unavailable: matches!(which, Core::Bsnes | Core::Pico8 | Core::Fake08
+                | Core::Mupen64PlusNext),
             runahead_rollback_failed: false,
             runahead_discard_confirm: false,
             runahead_probe: RunaheadProbe::default(),

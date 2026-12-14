@@ -241,7 +241,7 @@ impl Collection {
 /// home consoles, Sega's, SNK's, NEC's, then Atari, Bandai, the Pokemon
 /// mini, PICO-8, Android.
 pub const DEFAULT_SYSTEMS: [Platform; Platform::ALL.len()] = [
-    Platform::Gba, Platform::Gbc, Platform::Gb, Platform::Snes, Platform::Nes,
+    Platform::Gba, Platform::Gbc, Platform::Gb, Platform::N64, Platform::Snes, Platform::Nes,
     Platform::Sega32x, Platform::Md, Platform::Sms, Platform::Gg, Platform::Ngp, Platform::NeoGeo,
     Platform::Pce, Platform::Lynx, Platform::Ws, Platform::Pokemini, Platform::Pico8,
     Platform::Android,

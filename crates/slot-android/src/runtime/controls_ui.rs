@@ -135,6 +135,7 @@ impl Engine {
             Platform::NeoGeo => "neogeo", Platform::Pce => "pce",
             Platform::Android => "android",
             Platform::Sega32x => "32x",
+            Platform::N64 => "n64",
         }
     }
 
@@ -218,9 +219,22 @@ impl Engine {
         }
     }
 
+    /// An N64 game on screen: L2 is its Z trigger and R2 holds its C
+    /// buttons (game/n64.rs), not Rewind and Fast Forward. True when the
+    /// key went to the game so.
+    pub(super) fn n64_trigger(&mut self, code: i32, pressed: bool) -> bool {
+        if !matches!(code, 104 | 105) || !matches!(self.overlay, ShelfOverlay::None) { return false; }
+        if !self.game.as_ref().is_some_and(|game| game.core_kind() == slot_store::Core::Mupen64PlusNext) {
+            return false;
+        }
+        self.slot_bit(if code == 104 { controls::bit::C } else { controls::bit::Z }, pressed);
+        true
+    }
+
     /// Changed hotkeys, in a game: true when the key was a hotkey's (or the
     /// Hotkey Button), so it doesn't reach the game.
     pub(super) fn custom_hotkey(&mut self, code: i32, pressed: bool) -> bool {
+        if self.n64_trigger(code, pressed) { return true; }
         let button = self.controls.hotkeys.hotkey_button();
         // A Hotkey Button that is also a game button (#158): its own joypad
         // bit, 0 for L3 / R3, which no game reads.

@@ -212,7 +212,8 @@ pub fn slot_front_light() -> &'static [u8] {
 /// 3 Mega Drive, 4 Game Boy, 5 Game Boy Color, 6 GBA; the 3.0 systems: 7
 /// Neo Geo Pocket, 8 WonderSwan, 9 WonderSwan Color, 10 Game Gear, 11
 /// Master System, 12 Lynx, 13 Pokémon mini, 14 PICO-8; 3.2.0: 15 Neo
-/// Geo, 16 PC Engine) in a bar theme: 0
+/// Geo, 16 PC Engine; 3.5.0: 17 Android; 3.6.0: 18 Nintendo 64) in a bar
+/// theme: 0
 /// the console's own colours, 1 dark (black and grey), 2 light (light
 /// versions of its colours) (Siham 2026-11-03).
 /// A console's slot bar masters, PNG bytes at 3x (`family`, `theme` as `home_slot`).
@@ -237,6 +238,7 @@ pub fn home_slot_png(family: usize, theme: usize) -> (&'static [u8], &'static [u
             include_bytes!(concat!("../../../assets/home/slot_", $part, "_neogeo", $suffix, ".png")).as_slice(),
             include_bytes!(concat!("../../../assets/home/slot_", $part, "_pce", $suffix, ".png")).as_slice(),
             include_bytes!(concat!("../../../assets/home/slot_", $part, "_android", $suffix, ".png")).as_slice(),
+            include_bytes!(concat!("../../../assets/home/slot_", $part, "_n64", $suffix, ".png")).as_slice(),
         ]};
     }
     const BACK: [[&[u8]; CONSOLE_SLOTS]; BAR_THEMES] = [bars!("back", ""), bars!("back", "_dark"), bars!("back", "_light")];
@@ -282,7 +284,7 @@ pub fn console_slot_takes_dark_ink(family: usize, theme: usize) -> bool {
     match theme {
         1 => false,
         2 => true,
-        _ => !matches!(family, 3 | 6 | 9..=15 | 17),
+        _ => !matches!(family, 3 | 6 | 9..=15 | 17 | 18),
     }
 }
 
@@ -317,6 +319,8 @@ pub fn home_slot_family(cart: &slot_store::Cart) -> Option<usize> {
         M::Pce => 16,
         // 3.5.0: the Android cart's graphite bar (tools/android-mould/bar.py).
         M::Android => 17,
+        // 3.6.0: the N64's charcoal bar, with the Mega Drive's grain.
+        M::N64 => 18,
     })
 }
 

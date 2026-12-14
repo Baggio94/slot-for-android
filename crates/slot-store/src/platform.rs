@@ -35,25 +35,27 @@ pub enum Platform {
     Android,
     /// Sega 32X: PicoDrive only. Last, so every older index keeps its place.
     Sega32x,
+    /// Nintendo 64: drawn by the core on slot.'s OpenGL ES (3.6.0).
+    N64,
 }
 
 impl Platform {
-    pub const ALL: [Platform; 17] = [
+    pub const ALL: [Platform; 18] = [
         Platform::Gba, Platform::Gb, Platform::Gbc,
         Platform::Nes, Platform::Snes, Platform::Md,
         Platform::Sms, Platform::Gg, Platform::Ngp, Platform::Ws,
         Platform::Lynx, Platform::Pokemini, Platform::Pico8,
         Platform::NeoGeo, Platform::Pce, Platform::Android,
-        Platform::Sega32x,
+        Platform::Sega32x, Platform::N64,
     ];
 
     /// The systems slot. emulates: every one but Android's games.
-    pub const EMULATED: [Platform; 16] = [
+    pub const EMULATED: [Platform; 17] = [
         Platform::Gba, Platform::Gb, Platform::Gbc,
         Platform::Nes, Platform::Snes, Platform::Md,
         Platform::Sms, Platform::Gg, Platform::Ngp, Platform::Ws,
         Platform::Lynx, Platform::Pokemini, Platform::Pico8,
-        Platform::NeoGeo, Platform::Pce, Platform::Sega32x,
+        Platform::NeoGeo, Platform::Pce, Platform::Sega32x, Platform::N64,
     ];
 
     /// An Android game: its cart starts an installed app, not a ROM.

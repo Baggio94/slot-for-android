@@ -393,7 +393,7 @@ impl Bezel {
             Platform::NeoGeo => &Self::NEOGEO,
             Platform::Pce => &Self::PCE,
             // The 32X: none of slot.'s yet (the player's own may show).
-            Platform::Sega32x => &[Bezel::None],
+            Platform::Sega32x | Platform::N64 => &[Bezel::None],
             // An Android game draws itself: no overlay.
             Platform::Android => &[Bezel::None],
         }

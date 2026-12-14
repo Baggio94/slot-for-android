@@ -58,6 +58,9 @@ pub struct Settings {
     /// The 32X as the Mega Drive: zfast-crt (3.5.0).
     #[serde(default = "shader_sms_default")]
     pub shader_32x: Shader,
+    /// The N64 draws at 640x480: no shader by default (3.6.0).
+    #[serde(default = "shader_off")]
+    pub shader_n64: Shader,
     // Retain legacy field for old RC1 Settings.json and old desktop Link code;
     // the three platform fields below are authoritative after migration.
     pub colour_correction_gba: bool,
@@ -91,6 +94,9 @@ pub struct Settings {
     /// The 32X has no overlay of slot.'s yet: the player's own only.
     #[serde(default="bezel_32x_default")]
     pub bezel_32x: Bezel,
+    /// No overlay of slot.'s for the N64 yet either.
+    #[serde(default="bezel_32x_default")]
+    pub bezel_n64: Bezel,
     pub gb_palettes: bool, pub gb_palette: u8, pub rewind: bool,
     // Number of historical rewind snapshots restored per 100 ms of game time.
     // Prior Android builds captured 10/s and replayed 10/s (1x). Original
@@ -279,6 +285,11 @@ pub struct Settings {
     pub crt_vignette_32x: u8,
     #[serde(default)]
     pub crt_curvature_32x: u8,
+    /// The N64's Vignette and Curvature (3.6.0), none by default.
+    #[serde(default)]
+    pub crt_vignette_n64: u8,
+    #[serde(default)]
+    pub crt_curvature_n64: u8,
     /// Optional analogue audio colouring per system. Defaults match Libretro.
     #[serde(default)]
     pub nes_audio_filter: bool,
@@ -373,6 +384,8 @@ pub struct Settings {
     pub blending_pce: Blending,
     #[serde(default)]
     pub blending_32x: Blending,
+    #[serde(default)]
+    pub blending_n64: Blending,
     /// LCD Effect of each supported handheld (Systems > [system] > LCD Effect).
     #[serde(default)]
     pub lcd_effect_gba: LcdEffect,
@@ -440,7 +453,7 @@ impl Default for Settings {
             shader_ngp: Shader::Lcd3x, shader_ws: Shader::Lcd3x,
             shader_lynx: Shader::Lcd3x, shader_pokemini: Shader::Off, shader_pico8: Shader::Off,
             shader_neogeo: Shader::ZfastCrt, shader_pce: Shader::ZfastCrt,
-            shader_32x: Shader::ZfastCrt,
+            shader_32x: Shader::ZfastCrt, shader_n64: Shader::Off,
             colour_correction_gba: false, colour_correction_gb: false,
             colour_correction_gbc: false,
             bezel_gba: Bezel::None, bezel_gbc: Bezel::Default, bezel_gb: Bezel::Default,
@@ -448,7 +461,7 @@ impl Default for Settings {
             bezel_sms: Bezel::WatomskMasterSystem, bezel_gg: Bezel::GameGear, bezel_ngp: Bezel::NgpAuto,
             bezel_ws: Bezel::WsAuto, bezel_lynx: Bezel::Lynx, bezel_pokemini: Bezel::PokemonMini,
             bezel_neogeo: Bezel::NeoGeo, bezel_pce: Bezel::PceAuto, bezel_pico8: Bezel::Pico8Pocket,
-            bezel_32x: Bezel::None,
+            bezel_32x: Bezel::None, bezel_n64: Bezel::None,
             gb_palettes: false, gb_palette: 1, rewind: true,
             rewind_speed: 2,
             turbo: true, eject_save: true,
@@ -477,6 +490,7 @@ impl Default for Settings {
             android_hide_recents: false,
             crt_vignette: [0; 6], crt_curvature: [0; 6],
             crt_vignette_32x: vignette_32x_default(), crt_curvature_32x: 0,
+            crt_vignette_n64: 0, crt_curvature_n64: 0,
             nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false,
             gb_palette_twb64: false, gb_overlays_watomsk: false,
             simpletex_gba_colour: false, lcd_3_0: false, lcd3x_3_0: false, side_bars_3_0: false,
@@ -488,7 +502,7 @@ impl Default for Settings {
             blending_lynx: Blending::Off, blending_pokemini: Blending::Off,
             blending_pico8: Blending::Off,
             blending_neogeo: Blending::Off, blending_pce: Blending::Off,
-            blending_32x: Blending::Off,
+            blending_32x: Blending::Off, blending_n64: Blending::Off,
             lcd_effect_gba: LcdEffect::Off, lcd_effect_gbc: LcdEffect::Off, lcd_effect_gb: LcdEffect::Off,
             lcd_effect_gg: LcdEffect::Off, lcd_effect_ngp: LcdEffect::Off,
             lcd_effect_ws: LcdEffect::Off, lcd_effect_lynx: LcdEffect::Off,
@@ -626,6 +640,7 @@ impl Settings {
                     &mut s.shader_sms, &mut s.shader_neogeo, &mut s.shader_pce, &mut s.shader_32x] {
                     if !Shader::HOME.contains(shader) { *shader = Shader::ZfastCrt; }
                 }
+                if !Shader::HOME.contains(&s.shader_n64) { s.shader_n64 = Shader::Off; }
                 use slot_store::Platform as P;
                 for platform in [P::Gg, P::Ngp, P::Ws, P::Lynx, P::Pokemini, P::Pico8] {
                     if !Shader::list_3_0(platform).contains(&s.shader_for(platform)) {
@@ -870,6 +885,7 @@ impl Settings {
             slot_store::Platform::NeoGeo=>self.shader_neogeo,
             slot_store::Platform::Pce=>self.shader_pce,
             slot_store::Platform::Sega32x=>self.shader_32x,
+            slot_store::Platform::N64=>self.shader_n64,
             // An Android game draws itself: slot. puts no shader on it.
             slot_store::Platform::Android=>Shader::Off,
         }
@@ -892,6 +908,7 @@ impl Settings {
             slot_store::Platform::NeoGeo=>self.shader_neogeo=shader,
             slot_store::Platform::Pce=>self.shader_pce=shader,
             slot_store::Platform::Sega32x=>self.shader_32x=shader,
+            slot_store::Platform::N64=>self.shader_n64=shader,
             slot_store::Platform::Android=>{}
         }
     }
@@ -902,6 +919,9 @@ impl Settings {
     pub fn crt_key(platform: slot_store::Platform, curve: bool) -> Option<usize> {
         if platform == slot_store::Platform::Sega32x {
             return Some(if curve { CURVATURE_32X_KEY } else { VIGNETTE_32X_KEY });
+        }
+        if platform == slot_store::Platform::N64 {
+            return Some(if curve { CURVATURE_N64_KEY } else { VIGNETTE_N64_KEY });
         }
         let at = CRT_PLATFORMS.iter().position(|p| *p == platform)?;
         Some(if curve { CURVATURE_NES_KEY } else { VIGNETTE_NES_KEY } + at)
@@ -914,6 +934,8 @@ impl Settings {
             }
             VIGNETTE_32X_KEY => Some((slot_store::Platform::Sega32x, false)),
             CURVATURE_32X_KEY => Some((slot_store::Platform::Sega32x, true)),
+            VIGNETTE_N64_KEY => Some((slot_store::Platform::N64, false)),
+            CURVATURE_N64_KEY => Some((slot_store::Platform::N64, true)),
             _ => None,
         }
     }
@@ -922,6 +944,9 @@ impl Settings {
         if platform == slot_store::Platform::Sega32x {
             return (if curve { self.crt_curvature_32x } else { self.crt_vignette_32x }).min(20);
         }
+        if platform == slot_store::Platform::N64 {
+            return (if curve { self.crt_curvature_n64 } else { self.crt_vignette_n64 }).min(20);
+        }
         let Some(at) = CRT_PLATFORMS.iter().position(|p| *p == platform) else { return 0 };
         (if curve { self.crt_curvature[at] } else { self.crt_vignette[at] }).min(20)
     }
@@ -929,6 +954,10 @@ impl Settings {
         let value = value.min(20);
         if platform == slot_store::Platform::Sega32x {
             if curve { self.crt_curvature_32x = value } else { self.crt_vignette_32x = value }
+            return;
+        }
+        if platform == slot_store::Platform::N64 {
+            if curve { self.crt_curvature_n64 = value } else { self.crt_vignette_n64 = value }
             return;
         }
         let Some(at) = CRT_PLATFORMS.iter().position(|p| *p == platform) else { return };
@@ -949,6 +978,7 @@ impl Settings {
             slot_store::Platform::NeoGeo=>Some(SHADER_NEOGEO_KEY),
             slot_store::Platform::Pce=>Some(SHADER_PCE_KEY),
             slot_store::Platform::Sega32x=>Some(SHADER_32X_KEY),
+            slot_store::Platform::N64=>Some(SHADER_N64_KEY),
             _=>None,
         }
     }
@@ -992,7 +1022,7 @@ impl Settings {
             Lynx => BLENDING_LYNX_KEY, Pokemini => BLENDING_POKEMINI_KEY,
             Pico8 => BLENDING_PICO8_KEY,
             NeoGeo => BLENDING_NEOGEO_KEY, Pce => BLENDING_PCE_KEY,
-            Sega32x => BLENDING_32X_KEY,
+            Sega32x => BLENDING_32X_KEY, N64 => BLENDING_N64_KEY,
             // No Frame Blending row: a key no row has.
             Android => usize::MAX }
     }
@@ -1012,7 +1042,7 @@ impl Settings {
             Lynx => &mut self.blending_lynx, Pokemini => &mut self.blending_pokemini,
             Pico8 => &mut self.blending_pico8,
             NeoGeo => &mut self.blending_neogeo, Pce => &mut self.blending_pce,
-            Sega32x => &mut self.blending_32x,
+            Sega32x => &mut self.blending_32x, N64 => &mut self.blending_n64,
             // Never shown for Android: PICO-8's, which no Android game reads.
             Android => &mut self.blending_pico8,
         }
@@ -1097,7 +1127,7 @@ impl Settings {
             Lynx => self.blending_lynx, Pokemini => self.blending_pokemini,
             Pico8 => self.blending_pico8,
             NeoGeo => self.blending_neogeo, Pce => self.blending_pce,
-            Sega32x => self.blending_32x,
+            Sega32x => self.blending_32x, N64 => self.blending_n64,
             Android => Blending::default(),
         }
     }
@@ -1146,6 +1176,7 @@ impl Settings {
             slot_store::Platform::NeoGeo=>self.bezel_neogeo,
             slot_store::Platform::Pce=>self.bezel_pce,
             slot_store::Platform::Sega32x=>self.bezel_32x,
+            slot_store::Platform::N64=>self.bezel_n64,
             slot_store::Platform::Android=>Bezel::None,
         }
     }
@@ -1167,6 +1198,7 @@ impl Settings {
             slot_store::Platform::NeoGeo=>self.bezel_neogeo=value,
             slot_store::Platform::Pce=>self.bezel_pce=value,
             slot_store::Platform::Sega32x=>self.bezel_32x=value,
+            slot_store::Platform::N64=>self.bezel_n64=value,
             slot_store::Platform::Android=>{}
         }
     }
@@ -1184,6 +1216,7 @@ impl Settings {
             slot_store::Platform::NeoGeo=>BEZEL_NEOGEO_KEY,
             slot_store::Platform::Pce=>BEZEL_PCE_KEY,
             slot_store::Platform::Sega32x=>BEZEL_32X_KEY,
+            slot_store::Platform::N64=>BEZEL_N64_KEY,
             // No Bezel row for Android: a key no row has.
             slot_store::Platform::Android=>usize::MAX,
         }
@@ -1335,7 +1368,7 @@ impl Settings {
             21 => self.step_shader(slot_store::Platform::Gbc,right),
             60..=65 | BLENDING_SMS_KEY | BLENDING_GG_KEY | BLENDING_NGP_KEY | BLENDING_WS_KEY
             | BLENDING_LYNX_KEY | BLENDING_POKEMINI_KEY | BLENDING_PICO8_KEY
-            | BLENDING_NEOGEO_KEY | BLENDING_PCE_KEY | BLENDING_32X_KEY => {
+            | BLENDING_NEOGEO_KEY | BLENDING_PCE_KEY | BLENDING_32X_KEY | BLENDING_N64_KEY => {
                 let Some(platform) = Self::blending_platform(key) else { return false };
                 let blending = self.blending_mut(platform);
                 *blending = blending.step(right);
@@ -1379,13 +1412,13 @@ impl Settings {
             WS_LANGUAGE_KEY => self.ws_language = step_index(self.ws_language, 2, right),
             POKEMINI_SHAKE_KEY => self.pokemini_no_shake = !self.pokemini_no_shake,
             BEZEL_SMS_KEY..=BEZEL_POKEMINI_KEY | BEZEL_NEOGEO_KEY | BEZEL_PCE_KEY | BEZEL_PICO8_KEY
-            | BEZEL_32X_KEY => {
+            | BEZEL_32X_KEY | BEZEL_N64_KEY => {
                 let Some(platform) = Self::bezel_platform(key) else { return false };
                 self.step_bezel(platform,right);
             }
             47 | 48 | 49 | SHADER_SMS_KEY | SHADER_GG_KEY | SHADER_NGP_KEY | SHADER_WS_KEY
             | SHADER_LYNX_KEY | SHADER_POKEMINI_KEY | SHADER_PICO8_KEY | SHADER_NEOGEO_KEY
-            | SHADER_PCE_KEY | SHADER_32X_KEY => {
+            | SHADER_PCE_KEY | SHADER_32X_KEY | SHADER_N64_KEY => {
                 let Some(platform) = Self::shader_platform(key) else { return false };
                 self.step_shader(platform, right);
             }
@@ -1397,7 +1430,8 @@ impl Settings {
             ANDROID_EJECT_KEY => self.android_close_on_eject = !self.android_close_on_eject,
             ANDROID_RECENTS_KEY => self.android_hide_recents = !self.android_hide_recents,
             ANDROID_PRESS_KEY => self.android_slot_press = step_android_press(self.android_press(false), right, true),
-            VIGNETTE_NES_KEY..=CURVATURE_PCE_KEY | VIGNETTE_32X_KEY | CURVATURE_32X_KEY => {
+            VIGNETTE_NES_KEY..=CURVATURE_PCE_KEY | VIGNETTE_32X_KEY | CURVATURE_32X_KEY
+            | VIGNETTE_N64_KEY | CURVATURE_N64_KEY => {
                 let Some((platform, curve)) = Self::crt_platform(key) else { return false };
                 let next = step_crt_level(crt_level(self.crt_look(platform, curve)), right);
                 self.set_crt_look(platform, curve, crt_code(next));
@@ -1560,6 +1594,13 @@ pub const BEZEL_32X_KEY: usize = 189;
 pub const VIGNETTE_32X_KEY: usize = 190;
 pub const CURVATURE_32X_KEY: usize = 191;
 pub const DITHER_32X_KEY: usize = 192;
+/// The Nintendo 64's rows (3.6.0): Shader, Frame Blending, Bezel (the
+/// player's own overlays), Vignette and Curvature.
+pub const SHADER_N64_KEY: usize = 193;
+pub const BLENDING_N64_KEY: usize = 194;
+pub const BEZEL_N64_KEY: usize = 195;
+pub const VIGNETTE_N64_KEY: usize = 196;
+pub const CURVATURE_N64_KEY: usize = 197;
 /// Slot Cap Press's values (Settings::android_press).
 pub const PRESS_NONE: u8 = 0;
 pub const PRESS_KEEP_OPEN: u8 = 1;
@@ -1727,6 +1768,21 @@ impl CoreExtras {
             // Carnage...).
             (Platform::Sega32x, Core::Picodrive) =>
                 vec![("picodrive_input1", "6 button pad"), ("picodrive_input2", "6 button pad")],
+            // The N64 as RetroArch starts Mupen64Plus-Next on a phone:
+            // GLideN64 at 640x480 in 4:3 drawing on slot.'s own thread, the
+            // high-level RSP, the recompiler, the Controller Pak in the
+            // first pad (game saves that live on it), RetroArch's button
+            // map (slot. hands it the stick and C buttons: game/n64.rs).
+            (Platform::N64, Core::Mupen64PlusNext) => vec![
+                ("mupen64plus-rdp-plugin", "gliden64"),
+                ("mupen64plus-rsp-plugin", "hle"),
+                ("mupen64plus-cpucore", "dynamic_recompiler"),
+                ("mupen64plus-43screensize", "640x480"),
+                ("mupen64plus-aspect", "4:3"),
+                ("mupen64plus-ThreadedRenderer", "False"),
+                ("mupen64plus-pak1", "memory"),
+                ("mupen64plus-alt-map", "False"),
+            ],
             // The Neo Geo's Region: FinalBurn Neo's is its BIOS (game.rs).
             (Platform::NeoGeo, Core::Geolith) =>
                 vec![("geolith_region", pick(&["eu", "us", "jp"], self.neogeo_region))],

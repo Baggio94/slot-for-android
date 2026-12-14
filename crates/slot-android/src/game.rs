@@ -382,6 +382,7 @@ mod linked;
 mod ahead;
 mod options;
 mod saves;
+mod n64;
 
 pub struct GameSession {
     /// An incompatible FBNeo auto-state was kept aside; notify on CRT-on.
@@ -726,8 +727,15 @@ impl GameSession {
         self.runahead_video.clear();
         self.follow_light_sensor();
         if self.link.is_none() && !self.preempt_before_frame(buttons, turbo) { return false; }
+        let n64 = self.core_kind == Core::Mupen64PlusNext;
+        let (buttons, c) = if n64 { n64::c_buttons(buttons) } else { (buttons, None) };
         let pressed = ButtonMask(buttons);
-        let mapped = self.pad(0, pressed, turbo, self.frame_count);
+        let mut mapped = self.pad(0, pressed, turbo, self.frame_count);
+        if n64 {
+            let (core, axes) = n64::sticks(mapped.0, c);
+            mapped = ButtonMask(core);
+            self.core.set_analog(0, axes);
+        }
         let port2 = self.port2_at(turbo, self.frame_count);
         self.core.set_port2(port2);
         let core_started = Instant::now();
@@ -740,8 +748,10 @@ impl GameSession {
         self.last_step_timings.core_us = core_started.elapsed().as_micros() as u64;
         if !advanced { return false; }
         self.frame_count = self.frame_count.wrapping_add(1);
-        // The player's own PICO-8's state is 33 MB: no rewind history.
-        if record_rewind && !self.in_multiplayer() && self.core_kind != Core::Pico8 {
+        // The player's own PICO-8's state is 33 MB, an N64's over 16 MB:
+        // no rewind history.
+        if record_rewind && !self.in_multiplayer()
+            && !matches!(self.core_kind, Core::Pico8 | Core::Mupen64PlusNext) {
             self.rewind_frames += 1;
             if self.rewind_frames >= REWIND_CAPTURE_FRAMES {
                 self.rewind_frames = 0;

@@ -32,7 +32,7 @@ pub struct System {
     pub handheld: bool,
 }
 
-pub const SYSTEMS: [System; 17] = [
+pub const SYSTEMS: [System; 18] = [
     System {
         platform: Platform::Gba, name: "Game Boy Advance", dir: "GBA",
         extensions: &["gba"], folders: &["gba"], romm: &["gba"],
@@ -170,6 +170,17 @@ pub const SYSTEMS: [System; 17] = [
         romm: &["sega32", "sega-32x", "sega32x", "32x"],
         retroachievements: 10, screenscraper: 19,
         cores: [Core::Picodrive, Core::Picodrive], picture: (320, 224), handheld: false,
+    },
+    // Nintendo 64: Mupen64Plus-Next (GLideN64 on slot.'s OpenGL ES) in
+    // both sockets for now; ParaLLEl N64 and Joey64 come later. Big-endian
+    // .z64, byte-swapped .v64 and little-endian .n64 (the core reads all
+    // three). ScreenScraper 14, RetroAchievements 2.
+    System {
+        platform: Platform::N64, name: "Nintendo 64", dir: "N64",
+        extensions: &["z64", "n64", "v64"], folders: &["n64"],
+        romm: &["n64", "nintendo-64", "nintendo64"],
+        retroachievements: 2, screenscraper: 14,
+        cores: [Core::Mupen64PlusNext, Core::Mupen64PlusNext], picture: (320, 240), handheld: false,
     },
 ];
 

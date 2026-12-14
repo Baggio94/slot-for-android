@@ -26,6 +26,7 @@ internal object Systems {
     const val NEOGEO = "NEOGEO"
     const val PCE = "PCE"
     const val SEGA32X = "32X"
+    const val N64 = "N64"
 
     /** A Neo Geo game is a whole .zip set (FinalBurn Neo reads it by its
      *  name): "zip" is its cartridge extension, the scan's rom_ext. */
@@ -90,6 +91,8 @@ internal object Systems {
         SystemRow(PCE, listOf("pce", "sgx"), listOf("pcengine", "tg16", "supergrafx"), listOf("turbografx16--1", "pc-engine", "pcengine", "tg16", "supergrafx"), 8, 31, listOf("mednafen_pce_fast", "mednafen_pce"), home = true),
         // Sega 32X: PicoDrive only (the board's two chips are the same core).
         SystemRow(SEGA32X, listOf("32x"), listOf("sega32x", "sega32xjp", "sega32xna"), listOf("sega32", "sega-32x", "sega32x", "32x"), 10, 19, listOf("picodrive", "picodrive"), home = true),
+        // Nintendo 64: Mupen64Plus-Next first (ParaLLEl N64 and Joey64 later).
+        SystemRow(N64, listOf("z64", "n64", "v64"), listOf("n64"), listOf("n64", "nintendo-64", "nintendo64"), 2, 14, listOf("mupen64plus_next", "mupen64plus_next"), home = true),
     )
 
     /** Every shelf key, in the native side's order. */
@@ -159,6 +162,7 @@ internal object Systems {
         "geolith" to "Geolith",
         "mednafen_pce_fast" to "Beetle PCE Fast",
         "mednafen_pce" to "Beetle PCE",
+        "mupen64plus_next" to "Mupen64Plus-Next",
     )
 
     val CORE_FOLDERS: Set<String> = FOLDERS.values.toSet()
@@ -357,6 +361,8 @@ internal object Systems {
             SMS, GG -> HomeHeader("", fromName, segaBattery(filename))
             // A Mega Drive header; only five 32X carts had a battery.
             SEGA32X -> mdHeader(ext, header, fromName).copy(battery = sega32xBattery(filename))
+            // In any of the three byte orders; SRAM carts had the battery.
+            N64 -> N64Rom.header(header, fromName, filename)
             else -> HomeHeader("", fromName, false)
         }
     }

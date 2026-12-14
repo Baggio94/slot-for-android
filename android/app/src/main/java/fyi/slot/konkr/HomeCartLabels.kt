@@ -67,7 +67,7 @@ internal object HomeCartLabels {
      *  System's western, Japanese and card moulds are selected separately. */
     internal val NEW_LABEL_PLATFORMS = setOf(
         Systems.SMS, Systems.GG, Systems.NGP, Systems.WS, Systems.LYNX, Systems.POKEMINI,
-        Systems.PCE, Systems.NEOGEO, Systems.SEGA32X)
+        Systems.PCE, Systems.NEOGEO, Systems.SEGA32X, Systems.N64)
 
     /** The home systems whose real labels slot. fetches. */
     internal val LABEL_PLATFORMS = setOf(Systems.NES, Systems.SNES, Systems.MD) + NEW_LABEL_PLATFORMS
@@ -129,6 +129,7 @@ internal object HomeCartLabels {
         "lynx" to floatArrayOf(5f / 312, 69f / 326, 302f / 312, 211f / 326),
         "pokemini" to floatArrayOf(19f / 312, 107f / 300, 274f / 312, 149f / 300),
         "sega32x" to floatArrayOf(53f / 312, 27f / 208, 206f / 312, 123f / 208),
+        "n64" to floatArrayOf(88f / 312, 22f / 200, 138f / 312, 158f / 200),
     )
 
     internal val ANY_REGION = listOf("us", "wor", "eu", "jp", "ss", "fr", "de", "uk", "sp", "it", "asi", "kr")
@@ -394,7 +395,10 @@ internal object HomeCartLabels {
             RomReads.read(rom.uri) {
                 val stream = context.contentResolver.openInputStream(Uri.parse(rom.uri))
                     ?: throw IllegalStateException("ROM unreadable")
-                RomSource.useRom(stream, rom.filename.ifBlank { rom.title }) { input, _ -> checksums(input) }
+                RomSource.useRom(stream, rom.filename.ifBlank { rom.title }) { input, _ ->
+                    // The art set knows an N64 game by its .z64 bytes.
+                    checksums(if (rom.platform == Systems.N64) N64Rom.bigEndian(input) else input)
+                }
             }
         }
 

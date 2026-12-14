@@ -4,6 +4,7 @@ mod core;
 pub mod gb;
 mod gb_palette;
 pub mod ini;
+pub mod n64;
 mod platform;
 pub mod pokedaisy;
 mod ring;

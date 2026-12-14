@@ -138,7 +138,9 @@ fn every_system_has_a_complete_row() {
         assert!((system.retroachievements > 0 || p == Platform::Pico8) && system.screenscraper > 0, "{p:?}");
         // The WonderSwan's board has one core: Beetle Cygne in both sockets;
         // the 32X's PicoDrive likewise.
-        assert!(system.cores[0] != system.cores[1] || matches!(p, Platform::Ws | Platform::Pokemini | Platform::Sega32x),
+        // The N64's Mupen64Plus-Next too, until its other cores come.
+        assert!(system.cores[0] != system.cores[1]
+            || matches!(p, Platform::Ws | Platform::Pokemini | Platform::Sega32x | Platform::N64),
             "{p:?}: two sockets, one core");
         for core in system.cores {
             assert!(core.runs(p), "{p:?} {core:?}");

@@ -625,6 +625,13 @@ const PCE6: [ConsoleButton; 12] = [DPAD[0], DPAD[1], DPAD[2], DPAD[3],
     cb("V", bit::L), cb("VI", bit::R), cb("SELECT", bit::SELECT), cb("Run", bit::START)];
 /// The PC Engine's controls with the 6-button pad.
 pub const PCE6_SYSTEM: &str = "pce6";
+/// Mupen64Plus-Next reads the N64 pad as RetroArch does: A from B, B from
+/// Y, Z from L2 (slot.'s C: L2 plays it, game/n64.rs), L and R from L1
+/// and R1. The D-pad moves the stick; R2 held makes A, Y, B and X the C
+/// buttons and the D-pad the N64's own (game/n64.rs).
+const N64: [ConsoleButton; 10] = [DPAD[0], DPAD[1], DPAD[2], DPAD[3],
+    cb("A", bit::B), cb("B", bit::Y), cb("Z", bit::C),
+    cb("L", bit::L), cb("R", bit::R), cb("START", bit::START)];
 
 /// A six-button pad's own button for a console button, where it differs
 /// from the four-button default.
@@ -644,8 +651,8 @@ pub fn six_button_slot(system: &str, name: &str) -> Option<u16> {
 
 /// Systems, by the names slot. files their controls under.
 #[cfg(test)]
-pub const SYSTEMS: [&str; 18] = ["gba", "gbc", "gb", "nes", "snes", "md", "sms", "gg", "ngp", "ws", "wsv",
-    "lynx", "pokemini", "pico8", "neogeo", "pce", "pce6", "32x"];
+pub const SYSTEMS: [&str; 19] = ["gba", "gbc", "gb", "nes", "snes", "md", "sms", "gg", "ngp", "ws", "wsv",
+    "lynx", "pokemini", "pico8", "neogeo", "pce", "pce6", "32x", "n64"];
 
 /// Controls of a WonderSwan game made to be held upright.
 pub const WS_UPRIGHT_SYSTEM: &str = "wsv";
@@ -667,6 +674,7 @@ pub fn console_buttons(system: &str) -> &'static [ConsoleButton] {
         "neogeo" => &NEOGEO,
         "pce" => &PCE,
         "pce6" => &PCE6,
+        "n64" => &N64,
         _ => &TWO_BUTTONS,
     }
 }
@@ -762,8 +770,8 @@ pub fn spare_shoulders(system: &str) -> bool {
     matches!(system, "gb" | "gbc" | "nes" | "sms" | "gg" | "ngp" | "neogeo" | "pce" | "pico8")
 }
 /// C / Z row: every system but the Mega Drive and the 32X, whose pad has
-/// them.
-pub fn spare_cz(system: &str) -> bool { !matches!(system, "md" | "32x") }
+/// them, and the N64, whose Z trigger and C buttons take them.
+pub fn spare_cz(system: &str) -> bool { !matches!(system, "md" | "32x" | "n64") }
 
 /// One port's choices at one level. Only what was changed there is kept.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1480,10 +1488,15 @@ mod tests {
     #[test]
     fn c_and_z_play_nothing_unless_controls_map_them() {
         let controls = Controls::default();
-        for system in SYSTEMS {
+        for system in SYSTEMS.into_iter().filter(|s| *s != "n64") {
             let resolved = controls.resolve(system, None, 0, XyRole::BA);
             assert_eq!(resolved.apply(bit::C | bit::Z, 0), 0, "{system}");
         }
+        // The N64's Z trigger is slot.'s C (L2 plays it); Z (R2) holds the
+        // C buttons before Controls and never reaches the core.
+        let n64 = controls.resolve("n64", None, 0, XyRole::BA);
+        assert_eq!(n64.apply(bit::C | bit::Z, 0), bit::C);
+        assert_eq!(n64.apply(bit::B | bit::Y, 0), bit::B | bit::Y, "N64 A and B");
     }
 
     #[test]

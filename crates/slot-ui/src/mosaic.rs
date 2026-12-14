@@ -13,11 +13,11 @@ use crate::themes::{Mosaic, ThemeDef};
 use crate::wallpaper_scale::{self, Crop};
 
 /// The shelves' keys, in wallpaper::SHELF_KEYS's order.
-pub const MOSAIC_KEYS: [&str; 20] =
+pub const MOSAIC_KEYS: [&str; 21] =
     ["GBA", "GB", "GBC", "NES", "SNES", "MD", "SMS", "GG", "NGP", "WS", "LYNX", "POKEMINI", "PICO8",
-     "NEOGEO", "PCE", "ANDROID", "32X", "Recents", "Favorites", "GBAV"];
+     "NEOGEO", "PCE", "ANDROID", "32X", "N64", "Recents", "Favorites", "GBAV"];
 
-const MASKS: [&[u8]; 20] = [
+const MASKS: [&[u8]; 21] = [
     include_bytes!("../../../assets/wallpapers/GBA.png"),
     include_bytes!("../../../assets/wallpapers/GB.png"),
     include_bytes!("../../../assets/wallpapers/GBC.png"),
@@ -41,6 +41,8 @@ const MASKS: [&[u8]; 20] = [
     include_bytes!("../../../assets/wallpapers/ANDROID.png"),
     // The 32X shelf: the Mega Drive's drawing until its own (3.5.0).
     include_bytes!("../../../assets/wallpapers/MD.png"),
+    // The N64 shelf: the Super Nintendo's drawing until its own (3.6.0).
+    include_bytes!("../../../assets/wallpapers/SNES.png"),
     include_bytes!("../../../assets/wallpapers/Recents.png"),
     include_bytes!("../../../assets/wallpapers/Favorites.png"),
     include_bytes!("../../../assets/wallpapers/GBAV.png"),

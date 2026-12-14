@@ -184,7 +184,10 @@ internal object CartStudioCatalog {
                     in Systems.HOME_PLATFORMS -> Systems.platformFor(embeddedExt) == rom.platform
                     else -> false
                 }) { "Unexpected cartridge platform in ZIP" }
-                fingerprintStream(input, copierHeader = rom.platform == Systems.SNES)
+                fingerprintStream(
+                    // The art set knows an N64 game by its .z64 bytes.
+                    if (rom.platform == Systems.N64) N64Rom.bigEndian(input) else input,
+                    copierHeader = rom.platform == Systems.SNES)
             }
         }
         if (rom.size > 0 && rom.modified > 0 && fingerprint.head.size == HEAD_BYTES) synchronized(this) {

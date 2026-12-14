@@ -42,6 +42,7 @@ impl HomeMould {
             HomeMould::Pce => Platform::Pce,
             HomeMould::Android => Platform::Android,
             HomeMould::Sega32x => Platform::Sega32x,
+            HomeMould::N64 => Platform::N64,
         }
     }
 
@@ -71,6 +72,7 @@ impl HomeMould {
             Platform::Pce => Some(HomeMould::Pce),
             Platform::Android => Some(HomeMould::Android),
             Platform::Sega32x => Some(HomeMould::Sega32x),
+            Platform::N64 => Some(HomeMould::N64),
             Platform::Gba | Platform::Gb | Platform::Gbc => None,
         }
     }
@@ -105,6 +107,7 @@ impl HomeMould {
             HomeMould::Pce => Outline::Pce,
             HomeMould::Android => Outline::Android,
             HomeMould::Sega32x => Outline::Sega32x,
+            HomeMould::N64 => Outline::N64,
         }
     }
 
@@ -254,6 +257,7 @@ pub fn home_shell(platform: Platform, stem: &str, region: &str, maker: &str) -> 
         Platform::Pce => HomeSystem::Pce,
         Platform::Android => HomeSystem::Android,
         Platform::Sega32x => HomeSystem::Sega32x,
+        Platform::N64 => HomeSystem::N64,
         Platform::Gba | Platform::Gb | Platform::Gbc => return None,
     };
     let (mould, colour, glitter) = home_pick(system, stem, region, maker);

@@ -128,7 +128,8 @@ pub fn shell_for(cart: &Cart) -> Shell {
         Platform::Gb | Platform::Gbc => gb_shell_for(&cart.rom),
         Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms | Platform::Gg
         | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-        | Platform::NeoGeo | Platform::Pce | Platform::Android | Platform::Sega32x => crate::home::home_mould_of(cart)
+        | Platform::NeoGeo | Platform::Pce | Platform::Android | Platform::Sega32x
+        | Platform::N64 => crate::home::home_mould_of(cart)
             .map_or(DEFAULT_SHELL, |m| shell(m.art().colour, Finish::Solid)),
     }
 }
@@ -389,6 +390,18 @@ const SEGA32X_SWATCHES: &[Swatch] = &[
     swatch("32X black", [18, 18, 19], Finish::Solid),
 ];
 
+/// The N64's grey and the coloured carts of the US and Europe
+/// (ScreenScraper's support-2D, Siham 2026-12-14).
+const N64_SWATCHES: &[Swatch] = &[
+    swatch("N64 grey", [164, 159, 165], Finish::Solid),
+    swatch("Black", [19, 19, 19], Finish::Solid),
+    swatch("Blue", [34, 43, 150], Finish::Solid),
+    swatch("Red", [135, 21, 30], Finish::Solid),
+    swatch("Green", [9, 73, 44], Finish::Solid),
+    swatch("Gold", [109, 92, 8], Finish::Solid),
+    swatch("Yellow", [165, 133, 22], Finish::Solid),
+];
+
 const ANDROID_SWATCHES: &[Swatch] = &[
     swatch("Graphite", [54, 57, 65], Finish::Translucent),
     swatch("Android green", [61, 220, 132], Finish::Solid),
@@ -431,5 +444,6 @@ pub fn system_swatches(platform: Platform) -> &'static [Swatch] {
         Platform::Pce => PCE_SWATCHES,
         Platform::Android => ANDROID_SWATCHES,
         Platform::Sega32x => SEGA32X_SWATCHES,
+        Platform::N64 => N64_SWATCHES,
     }
 }

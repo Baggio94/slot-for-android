@@ -51,6 +51,9 @@ fn pack(platform: Platform) -> &'static [u8] {
         // 32X: PicoDrive's codes (Game Genie, Action Replay), from
         // libretro-database's Sega - 32X cheats.
         Platform::Sega32x => include_bytes!("../cheats/32x.cht.z"),
+        // N64: GameShark codes for Mupen64Plus-Next, from libretro-database's
+        // Nintendo - Nintendo 64 cheats.
+        Platform::N64 => include_bytes!("../cheats/n64.cht.z"),
     }
 }
 
@@ -112,10 +115,14 @@ fn file_safe(name: &str) -> String {
 }
 
 /// The checksums the game may have in No-Intro: the whole file, and
-/// without a NES (iNES), SNES or PC Engine copier header.
+/// without a NES (iNES), SNES or PC Engine copier header; an N64 dump in
+/// the console's own byte order (.z64).
 pub fn rom_checksums(platform: Platform, rom: &[u8]) -> Vec<u32> {
     let crc = |data: &[u8]| { let mut c = flate2::Crc::new(); c.update(data); c.sum() };
     let mut sums = vec![crc(rom)];
+    if platform == Platform::N64 {
+        if let Some(z64) = slot_store::n64::to_z64(rom) { sums.push(crc(&z64)); }
+    }
     if platform == Platform::Nes && rom.len() > 16 && rom.starts_with(b"NES\x1a") {
         sums.push(crc(&rom[16..]));
     }

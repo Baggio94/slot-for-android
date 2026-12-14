@@ -36,6 +36,9 @@ SYSTEMS = {
     "pce": "NEC - PC Engine - TurboGrafx 16",
     # Sega 32X for PicoDrive (3.5.0).
     "32x": "Sega - 32X",
+    # Nintendo 64 for Mupen64Plus-Next (3.6.0): No-Intro's checksums are
+    # of the big-endian .z64 dump; slot. reads every N64 ROM in that order.
+    "n64": "Nintendo - Nintendo 64",
 }
 # Tags naming the cheat device, after the game's own No-Intro name.
 DEVICES = ("Action Replay", "Pro Action Replay", "Game Genie", "GameShark",

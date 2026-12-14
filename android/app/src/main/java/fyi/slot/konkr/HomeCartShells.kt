@@ -93,6 +93,7 @@ internal fun HomeCartLabels.shell(rom: Rom): String {
         Systems.PCE -> "pce"
         Systems.NEOGEO -> "neogeo"
         Systems.SEGA32X -> "sega32x"
+        Systems.N64 -> "n64"
         else -> ""
     }
 }

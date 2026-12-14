@@ -47,6 +47,7 @@ shelves.NEOGEO = { ground = "#e3ecdf", line = "#a9b9a3" }
 shelves.PCE = { ground = "#e3ecdf", line = "#a9b9a3" }
 shelves.ANDROID = { ground = "#e3ecdf", line = "#a9b9a3" }
 shelves.32X = { ground = "#e3ecdf", line = "#a9b9a3" }
+shelves.N64 = { ground = "#e3ecdf", line = "#a9b9a3" }
 shelves.Recents = { ground = "#e3ecdf", line = "#a9b9a3" }
 shelves.Favorites = { ground = "#e3ecdf", line = "#a9b9a3" }
 shelves.GBAV = { ground = "#e3ecdf", line = "#a9b9a3" }
