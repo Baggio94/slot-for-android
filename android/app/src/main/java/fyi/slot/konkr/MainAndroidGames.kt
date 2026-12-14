@@ -57,19 +57,12 @@ internal fun MainActivity.modeServiceEnabled(): Boolean {
         .split(':').any { it.equals(service, ignoreCase = true) }
 }
 
-/** Whether Android lists the slot. button's service at all: some firmwares
- *  (Retroid Pocket Classic build V1.0.0.84) list no downloaded app's
- *  accessibility service (3.4.1-test2). */
-internal fun MainActivity.modeServiceListed(): Boolean = try {
-    val manager = getSystemService(android.view.accessibility.AccessibilityManager::class.java)
-    manager?.installedAccessibilityServiceList.orEmpty().any {
-        val info = it.resolveInfo?.serviceInfo
-        info != null && info.packageName == packageName && info.name == SlotModeService::class.java.name
-    }
-} catch (error: Exception) {
-    SlotLog.w(TAG, "Accessibility services not read", error)
-    false
-}
+/** Retroid Pocket Classic firmware V1.0.0.84 ("RPClassic_V...", newer
+ *  units are "RPClassic_QV...") hides downloaded apps from Android's
+ *  accessibility settings: Back to slot. can't be turned on there (#173),
+ *  but the round centre button pressed twice comes back to slot. */
+private val oldRetroidClassic: Boolean
+    get() = android.os.Build.DISPLAY.orEmpty().startsWith("RPClassic_V")
 
 /** Android's accessibility settings, where Back to slot. is turned on.
  *  (Android's page of one service, ACCESSIBILITY_DETAILS_SETTINGS, needs
@@ -81,17 +74,18 @@ internal fun MainActivity.startBackToSlotSettings() {
 /** BACK TO SLOT., as ROMM SAVE asks: TURN ON (the default) opens Android's
  *  accessibility settings and the game waits for the next insert; PLAY
  *  ANYWAY starts it; DON'T ASK AGAIN starts it and never asks again; B,
- *  no game. */
+ *  no game. On an old Retroid Pocket Classic firmware, the centre button
+ *  hint instead, with PLAY and DON'T ASK AGAIN. */
 private fun MainActivity.askBackToSlot(uri: String) {
     var choice = 0
     val askedAt = android.os.SystemClock.elapsedRealtime()
-    val listed = modeServiceListed()
-    SlotLog.i(TAG, "Back to slot.: service listed by Android: $listed")
+    val oldFirmware = oldRetroidClassic
     val dialog = try {
         SlotModalDialog(this, "BACK TO SLOT.",
-            "To come back to slot. from Android games with the slot. button or SELECT + START, " +
-                "turn on Back to slot. in Android's accessibility settings." +
-                "\n\nTest: Android lists the service: " + (if (listed) "YES" else "NO"),
+            if (oldFirmware) "On this firmware, press the round centre button twice to come back to slot. " +
+                "from Android games."
+            else "To come back to slot. from Android games with the slot. button or SELECT + START, " +
+                "turn on Back to slot. in Android's accessibility settings.",
             onDismiss = {
                 nativeLaunchAsked(android.os.SystemClock.elapsedRealtime() - askedAt)
                 when (choice) {
@@ -120,8 +114,12 @@ private fun MainActivity.askBackToSlot(uri: String) {
         return
     }
     SlotLog.i(TAG, "Back to slot. off: asked before the Android game")
-    dialog.addButton("TURN ON") { choice = 1; dialog.dismiss() }
-    dialog.addButton("PLAY ANYWAY") { choice = 2; dialog.dismiss() }
+    if (oldFirmware) {
+        dialog.addButton("PLAY") { choice = 2; dialog.dismiss() }
+    } else {
+        dialog.addButton("TURN ON") { choice = 1; dialog.dismiss() }
+        dialog.addButton("PLAY ANYWAY") { choice = 2; dialog.dismiss() }
+    }
     dialog.addButton("DON'T ASK AGAIN") { choice = 3; dialog.dismiss() }
     dialog.show()
 }
