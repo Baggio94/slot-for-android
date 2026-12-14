@@ -53,8 +53,10 @@ internal object PortableArtwork {
      *  before the version changed are asked again once (3.3.1's loose names
      *  and dump regions, Siham 2026-12-07); merely installing a new build
      *  no longer asks them all again (Siham 2026-12-10). 2: Game Boy games on
-     *  the Game Boy Color shelf read loosely in both lists (Siham 2026-12-11). */
-    const val SEARCH_REVISION = 2
+     *  the Game Boy Color shelf read loosely in both lists (Siham 2026-12-11).
+     *  3: slot. original's Game Boy family labels joined the set (Siham
+     *  2026-12-14). */
+    const val SEARCH_REVISION = 3
     @Volatile private var searchSinceCache = -1L
     /** When misses must have been recorded to still count, given the search
      *  version and time last stored: the same version keeps its time, a new
