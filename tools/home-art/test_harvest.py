@@ -193,6 +193,23 @@ class HandheldAndLogoTests(unittest.TestCase):
         self.assertEqual(['tex-eu', 'wheel-wor'], self.urls(harvest.select('GBC', 'Spiel (Germany)', self.MEDIAS)))
         self.assertEqual(['tex-us', 'wheel-wor'], self.urls(harvest.select('GB', 'Hack', self.MEDIAS)))
 
+    def test_a_game_boy_cart_takes_a_european_countrys_scan_then_any(self):
+        medias = [{'type': 'support-texture', 'region': 'fr', 'url': 'https://ss/tex-fr'},
+                  {'type': 'wheel', 'region': 'us', 'url': 'https://ss/wheel-us'}]
+        self.assertEqual(['tex-fr', 'wheel-us'],
+                         self.urls(harvest.select('GBC', 'Asterix (Europe) (En,Fr)', medias)))
+        self.assertEqual(['tex-fr', 'wheel-us'], self.urls(harvest.select('GB', 'Game (USA)', medias)))
+        korean = [{'type': 'support-texture', 'region': 'kr', 'url': 'https://ss/tex-kr'}]
+        self.assertEqual(['tex-kr'], self.urls(harvest.select('GBA', 'Game (Korea)', korean)))
+        self.assertEqual([], harvest.select('GBA', 'Game (USA)', [{'type': 'box-2D', 'region': 'us',
+                                                                   'url': 'https://ss/box'}]))
+
+    def test_a_logo_alone_is_no_label(self):
+        self.assertFalse(harvest.labelled([['wheel', 'us', 'files/a.webp']]))
+        self.assertFalse(harvest.labelled([]))
+        self.assertTrue(harvest.labelled([['support-texture', 'fr', 'files/b.webp'], ['wheel', 'us', 'x']]))
+        self.assertTrue(harvest.labelled([['support-2D', 'us', 'files/c.webp']]))
+
     def test_a_home_cart_keeps_every_shells_scan_and_a_logo(self):
         self.assertEqual(['tex-us', 'tex-eu', 'tex-jp', 'wheel-wor'],
                          self.urls(harvest.select('SNES', 'Game (USA)', self.MEDIAS)))

@@ -37,6 +37,10 @@ on:
         description: Also ask again for labelled dumps whose other titles are not known yet
         type: boolean
         default: false
+      retry_missing:
+        description: Ask again for dumps that have no label yet (with match, just those)
+        type: boolean
+        default: false
       manual_only:
         description: Import contributed labels only (no ScreenScraper lookup)
         type: boolean
@@ -104,6 +108,7 @@ jobs:
           [ -n "$LIMIT" ] && args+=(--limit "$LIMIT")
           [ -n "$MATCH" ] && args+=(--match "$MATCH")
           [ "${{ inputs.titles || false }}" = true ] && args+=(--titles)
+          [ "${{ inputs.retry_missing || false }}" = true ] && args+=(--retry-missing)
           python3 tools/home-art/harvest.py "${args[@]}"
       - name: Import contributed labels
         id: manual_labels
