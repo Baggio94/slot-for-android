@@ -316,6 +316,10 @@ fn the_neo_geo_file_and_the_supergrafx_impose_their_core() {
     assert_eq!(Core::imposed_by(Platform::Pce, "sgx"), Some(Core::BeetlePce));
     assert_eq!(Core::imposed_by(Platform::Pce, "pce"), None);
     assert_eq!(Core::imposed_by(Platform::Md, "zip"), None);
+    // PicoDrive is the 32X's only core.
+    assert_eq!(Core::default_for(Platform::Sega32x), Core::Picodrive);
+    assert_eq!(Core::alternate_for(Platform::Sega32x), Core::Picodrive);
+    assert!(Core::Picodrive.runs(Platform::Sega32x) && !Core::GenesisPlusGx.runs(Platform::Sega32x));
     // RetroArch's save folders.
     assert_eq!(Core::FbNeo.text(), "FinalBurn Neo");
     assert_eq!(Core::Geolith.text(), "Geolith");

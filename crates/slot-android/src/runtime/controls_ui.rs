@@ -134,6 +134,7 @@ impl Engine {
             Platform::Pico8 => "pico8",
             Platform::NeoGeo => "neogeo", Platform::Pce => "pce",
             Platform::Android => "android",
+            Platform::Sega32x => "32x",
         }
     }
 

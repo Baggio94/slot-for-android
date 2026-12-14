@@ -23,6 +23,7 @@ shelves.PICO8 = { ground = "#000000", line = "#303036" }
 shelves.NEOGEO = { ground = "#000000", line = "#303036" }
 shelves.PCE = { ground = "#000000", line = "#303036" }
 shelves.ANDROID = { ground = "#000000", line = "#303036" }
+shelves.32X = { ground = "#000000", line = "#323238" }
 shelves.Recents = { ground = "#000000", line = "#303036" }
 shelves.Favorites = { ground = "#000000", line = "#303036" }
 shelves.GBAV = { ground = "#000000", line = "#303036" }

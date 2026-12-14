@@ -43,6 +43,7 @@ shelves.PICO8 = { ground = "#ecd6c8", line = "#bea092" }
 shelves.NEOGEO = { ground = "#333236", line = "#b99c71" }
 shelves.PCE = { ground = "#f2e2ca", line = "#9d7b57" }
 shelves.ANDROID = { ground = "#d7eadf", line = "#97b8a5" }
+shelves.32X = { ground = "#585a60", line = "#868c98" }
 shelves.Recents = { ground = "#d3d8df", line = "#9ba4b1" }
 shelves.Favorites = { ground = "#e5d7ba", line = "#b4a17d" }
 shelves.GBAV = { ground = "#d8cee7", line = "#a397b5" }

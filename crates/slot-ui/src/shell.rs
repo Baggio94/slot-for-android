@@ -128,7 +128,7 @@ pub fn shell_for(cart: &Cart) -> Shell {
         Platform::Gb | Platform::Gbc => gb_shell_for(&cart.rom),
         Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms | Platform::Gg
         | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-        | Platform::NeoGeo | Platform::Pce | Platform::Android => crate::home::home_mould_of(cart)
+        | Platform::NeoGeo | Platform::Pce | Platform::Android | Platform::Sega32x => crate::home::home_mould_of(cart)
             .map_or(DEFAULT_SHELL, |m| shell(m.art().colour, Finish::Solid)),
     }
 }
@@ -385,6 +385,10 @@ const PCE_SWATCHES: &[Swatch] = &[
 ];
 
 /// The Android cart's plastics (the kit's, 2026-12-10).
+const SEGA32X_SWATCHES: &[Swatch] = &[
+    swatch("32X black", [18, 18, 19], Finish::Solid),
+];
+
 const ANDROID_SWATCHES: &[Swatch] = &[
     swatch("Graphite", [54, 57, 65], Finish::Translucent),
     swatch("Android green", [61, 220, 132], Finish::Solid),
@@ -426,5 +430,6 @@ pub fn system_swatches(platform: Platform) -> &'static [Swatch] {
         Platform::NeoGeo => NEOGEO_SWATCHES,
         Platform::Pce => PCE_SWATCHES,
         Platform::Android => ANDROID_SWATCHES,
+        Platform::Sega32x => SEGA32X_SWATCHES,
     }
 }

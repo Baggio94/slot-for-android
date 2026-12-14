@@ -95,7 +95,7 @@ pub struct ThemeDef {
     pub bars: Bars,
     pub pages: Pages,
     /// Each shelf's Default wallpaper, in mosaic::MOSAIC_KEYS' order.
-    pub shelves: [Mosaic; 19],
+    pub shelves: [Mosaic; MOSAIC_KEYS.len()],
 }
 
 impl ThemeDef {
@@ -319,6 +319,13 @@ pub fn parse(id: &str, text: &str) -> Result<ThemeDef, Vec<String>> {
             raw.shelves.insert("ANDROID".into(), mosaic);
         }
     }
+    // Themes written before the 32X shelf (3.5.0): it takes the Mega
+    // Drive's colours, the console it plugs into.
+    if !raw.shelves.contains_key("32X") {
+        if let Some(mosaic) = raw.shelves.get("MD").cloned() {
+            raw.shelves.insert("32X".into(), mosaic);
+        }
+    }
     let mut problems = Problems::default();
     if raw.name.trim().is_empty() {
         problems.0.push("name is empty".into());
@@ -403,7 +410,7 @@ pub fn parse(id: &str, text: &str) -> Result<ThemeDef, Vec<String>> {
         light: raw.light,
         bars,
         pages,
-        shelves: shelves.try_into().unwrap_or([none; 19]),
+        shelves: shelves.try_into().unwrap_or([none; MOSAIC_KEYS.len()]),
     })
 }
 

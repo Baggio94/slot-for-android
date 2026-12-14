@@ -1156,7 +1156,7 @@ fn home_console_hashes_skip_dump_headers_like_rcheevos() {
         std::fs::write(&path, &lnx).unwrap();
         assert_eq!(library::content_hash(&path).unwrap(), format!("{:x}", md5::compute(&lnx)), "{ext}");
     }
-    for console in [8, 11, 13, 14, 15, 24, 27, 53] {
+    for console in [8, 10, 11, 13, 14, 15, 24, 27, 53] {
         assert!(supported_console(console), "{console}");
     }
     // A HuCard without a copier's 512-byte header, else whole; a Neo Geo

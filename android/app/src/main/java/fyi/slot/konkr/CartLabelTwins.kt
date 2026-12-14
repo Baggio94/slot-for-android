@@ -14,7 +14,7 @@ internal object CartLabelTwins {
         "zip", "7z",
         "nes", "unf", "unif", "fds",
         "sfc", "smc", "swc", "fig",
-        "md", "gen", "smd", "bin",
+        "md", "gen", "smd", "bin", "32x",
         "sms", "gg", "sg",
         "pce", "sgx",
         "gb", "gbc", "sgb", "gba",

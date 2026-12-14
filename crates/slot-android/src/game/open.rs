@@ -926,7 +926,8 @@ impl GameSession {
             gambatte_legacy_export, ring,
             rewind: RewindThread::spawn(REWIND_BYTES), rewind_frames: 0,
             frame_count: 0, palette_live, core_kind: which, core_runahead: 0,
-            full_pad: matches!(platform, Platform::Snes | Platform::Md | Platform::Ws | Platform::NeoGeo),
+            full_pad: matches!(platform, Platform::Snes | Platform::Md | Platform::Sega32x | Platform::Ws
+                | Platform::NeoGeo),
             upright: which == Core::BeetleCygne && ws_upright(rom),
             square_listed: crate::square_games::listed(platform, rom),
             colour: colour_cart(platform, rom),

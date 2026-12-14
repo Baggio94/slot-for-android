@@ -11,7 +11,7 @@ pub(crate) fn refined(m: HomeMould) -> bool {
     use HomeMould::*;
     matches!(m, NeoGeoPocket | WonderSwan | WonderSwanColor | GameGear | MasterSystem
         | Lynx | PokemonMini | MasterSystemJp | MasterSystemCard | GameGearCodemasters
-        | NeoGeo | Pce)
+        | NeoGeo | Pce | Sega32x)
 }
 
 /// The moulds whose master is a photo of black or white plastic, recalibrated

@@ -392,6 +392,8 @@ impl Bezel {
             Platform::Pico8 => &Self::PICO8,
             Platform::NeoGeo => &Self::NEOGEO,
             Platform::Pce => &Self::PCE,
+            // The 32X: none of slot.'s yet (the player's own may show).
+            Platform::Sega32x => &[Bezel::None],
             // An Android game draws itself: no overlay.
             Platform::Android => &[Bezel::None],
         }
@@ -477,6 +479,7 @@ pub(super) fn bezel_pokemini_default() -> Bezel { Bezel::PokemonMini }
 pub(super) fn bezel_neogeo_default() -> Bezel { Bezel::NeoGeo }
 pub(super) fn bezel_pce_default() -> Bezel { Bezel::PceAuto }
 pub(super) fn bezel_pico8_default() -> Bezel { Bezel::Pico8Pocket }
+pub(super) fn bezel_32x_default() -> Bezel { Bezel::None }
 
 pub const REWIND_SPEEDS: [u8; 4] = [1, 2, 3, 5];
 

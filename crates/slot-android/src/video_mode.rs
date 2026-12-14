@@ -270,7 +270,7 @@ pub fn home_mode_choices(platform: Platform, aspect: f32, frame: (u32, u32), squ
 /// PC Engine as the Super Nintendo (3.2.0).
 pub fn home_console(platform: Platform) -> bool {
     matches!(platform, Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms
-        | Platform::NeoGeo | Platform::Pce)
+        | Platform::NeoGeo | Platform::Pce | Platform::Sega32x)
 }
 
 /// Representative gameplay geometry for the system settings, before a core
@@ -307,6 +307,8 @@ pub fn launch_frame(platform: Platform, frame: (u32, u32), square: bool, pal: bo
         Platform::Md => (if square { 256 } else { 320 }, if pal { 240 } else { 224 }),
         Platform::Snes => (256, if pal { 239 } else { 224 }),
         Platform::Pce => (frame.0, PCE_LINES),
+        // 32X games draw 320 wide, as the Mega Drive's own.
+        Platform::Sega32x => (320, if pal { 240 } else { 224 }),
         _ => frame,
     }
 }
@@ -432,7 +434,7 @@ pub fn home_aspect(platform: Platform, core: f32, frame: (u32, u32), square: boo
         // 8 columns each side cut (Geolith is given all 320).
         Platform::NeoGeo if (288..320).contains(&frame.0) => 4.0 / 3.0 * frame.0 as f32 / 320.0,
         Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms
-        | Platform::NeoGeo | Platform::Pce if !square => 4.0 / 3.0,
+        | Platform::NeoGeo | Platform::Pce | Platform::Sega32x if !square => 4.0 / 3.0,
         Platform::Md | Platform::Sms => square_shape(platform, frame),
         // NES, SNES and PC Engine square pixels: the frame's own shape, as
         // home_fit draws it (8:7 for 256x224), whatever the core reports
@@ -455,7 +457,7 @@ pub fn home_aspect(platform: Platform, core: f32, frame: (u32, u32), square: boo
 pub fn crop_limit(platform: Platform) -> f32 {
     match platform {
         Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms
-        | Platform::NeoGeo | Platform::Pce => 8.0,
+        | Platform::NeoGeo | Platform::Pce | Platform::Sega32x => 8.0,
         _ => 4.0,
     }
 }
@@ -742,6 +744,8 @@ pub fn watomsk_fit(bezel: Bezel, platform: Platform, mode: VideoMode, panel: (u3
                 None
             }
         }
+        // No overlay of slot.'s for the 32X yet.
+        Platform::Sega32x => None,
         // Their own overlays, above.
         Platform::Gg | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini => None,
         // PICO-8's own overlays, above.
@@ -808,7 +812,8 @@ pub fn builtin_bezel_offered(platform: Platform, panel: (u32, u32)) -> bool {
         // PICO-8 always plays in Integer: bars of 8% beside that picture.
         Platform::Pico8 => own_place(1.0, platform.picture(), VideoMode::Actual, panel,
             crop_limit(platform)).is_some(),
-        Platform::Android => false,
+        // No overlay of slot.'s for the 32X yet (the player's own may fit).
+        Platform::Sega32x | Platform::Android => false,
     }
 }
 

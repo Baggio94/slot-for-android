@@ -1219,6 +1219,10 @@ struct HomeMap {
     /// the console's own order and says so (RETRO_MEMDESC_BIGENDIAN:
     /// Geolith) has each word's two bytes swapped, as RetroArch does.
     host_words: bool,
+    /// A second RAM the core describes only in its memory map: (its bus
+    /// address, where it goes in the snapshot, its length). The 32X's
+    /// 256 KiB SDRAM, after the Mega Drive's own RAM.
+    extra: Option<(usize, usize, usize)>,
 }
 
 /// libretro.h: RETRO_MEMDESC_BIGENDIAN.
@@ -1226,25 +1230,29 @@ const MEMDESC_BIGENDIAN: u64 = 1 << 1;
 
 fn home_map(console: u32) -> Option<HomeMap> {
     match console {
-        7 => Some(HomeMap { ram: 0x800, mirror_to: 0x2000, save_at: 0x6000, save_max: 0x2000, bus: 0, host_words: false }),
-        3 => Some(HomeMap { ram: 0x20000, mirror_to: 0x20000, save_at: 0x20000, save_max: 0x20000, bus: 0x7e0000, host_words: false }),
-        1 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0x10000, bus: 0xff0000, host_words: false }),
+        7 => Some(HomeMap { ram: 0x800, mirror_to: 0x2000, save_at: 0x6000, save_max: 0x2000, bus: 0, host_words: false, extra: None }),
+        3 => Some(HomeMap { ram: 0x20000, mirror_to: 0x20000, save_at: 0x20000, save_max: 0x20000, bus: 0x7e0000, host_words: false, extra: None }),
+        1 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0x10000, bus: 0xff0000, host_words: false, extra: None }),
         // Master System and Game Gear: 8 KiB RAM, cart RAM at 0x2000 (32 KiB).
-        11 | 15 => Some(HomeMap { ram: 0x2000, mirror_to: 0x2000, save_at: 0x2000, save_max: 0x8000, bus: 0xc000, host_words: false }),
+        11 | 15 => Some(HomeMap { ram: 0x2000, mirror_to: 0x2000, save_at: 0x2000, save_max: 0x8000, bus: 0xc000, host_words: false, extra: None }),
         // Neo Geo Pocket: 16 KiB RAM (0x4000 on the bus), nothing after.
-        14 => Some(HomeMap { ram: 0x4000, mirror_to: 0x4000, save_at: 0x4000, save_max: 0, bus: 0x4000, host_words: false }),
+        14 => Some(HomeMap { ram: 0x4000, mirror_to: 0x4000, save_at: 0x4000, save_max: 0, bus: 0x4000, host_words: false, extra: None }),
         // Lynx: its 64 KiB RAM.
-        13 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0, bus: 0, host_words: false }),
+        13 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0, bus: 0, host_words: false, extra: None }),
         // Pokemon mini: 8 KiB, as RetroArch lays PokeMini's RAM.
-        24 => Some(HomeMap { ram: 0x2000, mirror_to: 0x2000, save_at: 0x2000, save_max: 0, bus: 0, host_words: false }),
+        24 => Some(HomeMap { ram: 0x2000, mirror_to: 0x2000, save_at: 0x2000, save_max: 0, bus: 0, host_words: false, extra: None }),
         // WonderSwan: 64 KiB RAM, cart RAM at 0x10000 (as far as the
         // 256 KiB window reaches: 192 KiB).
-        53 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0x30000, bus: 0, host_words: false }),
+        53 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0x30000, bus: 0, host_words: false, extra: None }),
         // PC Engine HuCards: 8 KiB RAM (bank 0xf8 on the bus), nothing after.
-        8 => Some(HomeMap { ram: 0x2000, mirror_to: 0x2000, save_at: 0x2000, save_max: 0, bus: 0x1f0000, host_words: false }),
+        8 => Some(HomeMap { ram: 0x2000, mirror_to: 0x2000, save_at: 0x2000, save_max: 0, bus: 0x1f0000, host_words: false, extra: None }),
         // Arcade (FinalBurn Neo's Neo Geo): its 64 KiB 68000 RAM, as the
         // core hands it to RetroArch.
-        27 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0, bus: 0, host_words: true }),
+        27 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0, bus: 0, host_words: true, extra: None }),
+        // Sega 32X (PicoDrive): the Mega Drive's 64 KiB, the 32X's SDRAM at
+        // 0x10000 (0x06000000 on the SH2s' bus), cart RAM at 0x50000.
+        10 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x50000, save_max: 0x10000, bus: 0xff0000,
+            host_words: false, extra: Some((0x0600_0000, 0x10000, 0x40000)) }),
         _ => None,
     }
 }
@@ -1298,6 +1306,11 @@ impl LibretroCore {
         if map.host_words && big {
             let end = map.mirror_to.min(ram.len());
             swap_words(&mut ram[..end]);
+        }
+        if let Some((bus, at, len)) = map.extra {
+            if let Some(desc) = self.host.memory.iter().find(|d| !d.ptr.is_null() && d.start == bus && d.len >= len) {
+                filled += cover(unsafe { (desc.ptr as *const u8).add(desc.offset) }, len, at, ram, coverage);
+            }
         }
         let save = unsafe { (self.api.get_memory_data)(MEMORY_SAVE_RAM) } as *const u8;
         let save_size = unsafe { (self.api.get_memory_size)(MEMORY_SAVE_RAM) }.min(map.save_max);
@@ -2061,10 +2074,13 @@ mod tests {
 
     #[test]
     fn every_home_map_fits_the_achievement_window() {
-        for console in [1, 3, 7, 8, 11, 13, 14, 15, 24, 27, 53] {
+        for console in [1, 3, 7, 8, 10, 11, 13, 14, 15, 24, 27, 53] {
             let map = home_map(console).expect("mapped console");
             assert!(map.ram <= map.mirror_to && map.mirror_to <= map.save_at, "{console}");
-            assert!(map.save_at + map.save_max <= 0x40000, "{console}");
+            assert!(map.save_at + map.save_max <= 0x60000, "{console}");
+            if let Some((_, at, len)) = map.extra {
+                assert!(map.mirror_to <= at && at + len <= map.save_at, "{console}");
+            }
         }
         assert!(home_map(5).is_none() && home_map(4).is_none());
     }

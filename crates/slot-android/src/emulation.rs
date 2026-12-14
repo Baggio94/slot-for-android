@@ -211,7 +211,7 @@ impl EmulationProfile {
         if let Some(value)=self.blending_override { *settings.blending_mut(platform)=value; }
         if let Some(value)=self.lcd_effect_override { settings.set_lcd_effect_for(platform,value); }
         if let Some(value)=self.dither_override {
-            if platform==Platform::Md { settings.dither_blend_md=value; }
+            settings.set_dither_for(platform,value);
         }
         if let Some(value)=self.upscaler_override {
             if platform==Platform::Gba { settings.upscaler_gbav=value; }
@@ -278,6 +278,7 @@ impl EmulationProfile {
             |settings::SHADER_NGP_KEY|settings::SHADER_WS_KEY
             |settings::SHADER_LYNX_KEY|settings::SHADER_POKEMINI_KEY
             |settings::SHADER_PICO8_KEY|settings::SHADER_NEOGEO_KEY|settings::SHADER_PCE_KEY
+            |settings::SHADER_32X_KEY
                 if platform!=Platform::Gba => {
                 self.screen_shader=Some(view.shader_for(platform));
                 self.screen_custom_shader=Some(view.custom_shader_for(platform)
@@ -285,7 +286,8 @@ impl EmulationProfile {
             }
             2|22|23|24 => self.colour_correction_override=Some(view.colour_for(platform)),
             25..=27|44..=46|settings::BEZEL_SMS_KEY..=settings::BEZEL_POKEMINI_KEY
-            |settings::BEZEL_NEOGEO_KEY|settings::BEZEL_PCE_KEY|settings::BEZEL_PICO8_KEY =>
+            |settings::BEZEL_NEOGEO_KEY|settings::BEZEL_PCE_KEY|settings::BEZEL_PICO8_KEY
+            |settings::BEZEL_32X_KEY =>
             {
                 self.screen_bezel=Some(view.bezel_for(platform));
                 self.screen_overlay=Some(view.custom_overlay_for(platform)
@@ -308,11 +310,14 @@ impl EmulationProfile {
             60..=65|settings::BLENDING_SMS_KEY|settings::BLENDING_GG_KEY
             |settings::BLENDING_NGP_KEY|settings::BLENDING_WS_KEY
             |settings::BLENDING_LYNX_KEY|settings::BLENDING_POKEMINI_KEY
-            |settings::BLENDING_PICO8_KEY|settings::BLENDING_NEOGEO_KEY|settings::BLENDING_PCE_KEY =>
+            |settings::BLENDING_PICO8_KEY|settings::BLENDING_NEOGEO_KEY|settings::BLENDING_PCE_KEY
+            |settings::BLENDING_32X_KEY =>
                 self.blending_override=Some(view.blending_for(platform)),
             k if Settings::lcd_effect_platform(k) == Some(platform) =>
                 self.lcd_effect_override=Some(view.lcd_effect_for(platform)),
             69 if platform==Platform::Md => self.dither_override=Some(view.dither_blend_md),
+            settings::DITHER_32X_KEY if platform==Platform::Sega32x =>
+                self.dither_override=Some(view.dither_blend_32x),
             k if Settings::crt_platform(k).is_some_and(|(p, _)| p == platform) => {
                 let (_, curve) = Settings::crt_platform(k).unwrap_or((platform, false));
                 let value = view.crt_look(platform, curve);

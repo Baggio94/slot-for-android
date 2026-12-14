@@ -77,6 +77,7 @@ internal object BiosLibrary {
         Systems.MD -> "Mega Drive"
         Systems.POKEMINI -> "Pokemon mini"
         Systems.NEOGEO -> "Neo Geo"
+        Systems.SEGA32X -> "Sega 32X"
         else -> name
     }
 

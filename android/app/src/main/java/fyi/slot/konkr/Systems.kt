@@ -25,6 +25,7 @@ internal object Systems {
     const val PICO8 = "PICO8"
     const val NEOGEO = "NEOGEO"
     const val PCE = "PCE"
+    const val SEGA32X = "32X"
 
     /** A Neo Geo game is a whole .zip set (FinalBurn Neo reads it by its
      *  name): "zip" is its cartridge extension, the scan's rom_ext. */
@@ -87,6 +88,8 @@ internal object Systems {
         SystemRow(NEOGEO, listOf("zip", "neo"), listOf("neogeo"), listOf("neogeoaes", "neogeomvs", "neo-geo", "neogeo"), 27, 142, listOf("fbneo", "geolith"), home = true),
         // PC Engine, TurboGrafx-16 and SuperGrafx on one shelf; a .sgx always on Beetle PCE.
         SystemRow(PCE, listOf("pce", "sgx"), listOf("pcengine", "tg16", "supergrafx"), listOf("turbografx16--1", "pc-engine", "pcengine", "tg16", "supergrafx"), 8, 31, listOf("mednafen_pce_fast", "mednafen_pce"), home = true),
+        // Sega 32X: PicoDrive only (the board's two chips are the same core).
+        SystemRow(SEGA32X, listOf("32x"), listOf("sega32x", "sega32xjp", "sega32xna"), listOf("sega32", "sega-32x", "sega32x", "32x"), 10, 19, listOf("picodrive", "picodrive"), home = true),
     )
 
     /** Every shelf key, in the native side's order. */
@@ -278,7 +281,7 @@ internal object Systems {
     fun headerBytes(ext: String): Int = when (platformFor(ext)) {
         // Both LoROM and HiROM headers, behind a possible 512-byte copier header.
         SNES -> 0x10200
-        MD -> 0x200
+        MD, SEGA32X -> 0x200
         else -> RomSource.MIN_ROM_BYTES
     }
 
@@ -352,6 +355,8 @@ internal object Systems {
             // Their headers say nothing of a battery: the games known to
             // keep their save on one (a .srm seen later shows the others).
             SMS, GG -> HomeHeader("", fromName, segaBattery(filename))
+            // A Mega Drive header; only five 32X carts had a battery.
+            SEGA32X -> mdHeader(ext, header, fromName).copy(battery = sega32xBattery(filename))
             else -> HomeHeader("", fromName, false)
         }
     }
@@ -367,6 +372,17 @@ internal object Systems {
     internal fun segaBattery(filename: String): Boolean {
         val title = filename.substringAfterLast('/').lowercase(Locale.ROOT)
         return SEGA_BATTERY.any { title.startsWith(it) }
+    }
+
+    /** The 32X games whose cartridge keeps its save on a battery (by
+     *  No-Intro title). */
+    private val SEGA32X_BATTERY = listOf(
+        "knuckles' chaotix", "chaotix", "virtua racing deluxe", "nfl quarterback club",
+        "world series baseball starring deion sanders", "golf magazine",
+    )
+    internal fun sega32xBattery(filename: String): Boolean {
+        val title = filename.substringAfterLast('/').lowercase(Locale.ROOT)
+        return SEGA32X_BATTERY.any { title.startsWith(it) }
     }
 
     /** A WonderSwan cart keeps its save on a battery when its footer (the

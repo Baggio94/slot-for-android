@@ -28,8 +28,8 @@ typedef struct {
 /* The runtime's event/validation callbacks have no userdata argument. */
 static _Thread_local slot_frame *current;
 
-/* Matches COVERAGE_SIZE in lib.rs: the largest mapped space (SNES). */
-#define SLOT_COVERAGE 0x40000
+/* Matches COVERAGE_SIZE in lib.rs: the largest mapped space (32X). */
+#define SLOT_COVERAGE 0x60000
 
 static int valid_address(uint32_t address) {
     /* Every console but the GBA marks the bytes its core actually mapped. */

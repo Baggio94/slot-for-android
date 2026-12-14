@@ -48,6 +48,9 @@ fn pack(platform: Platform) -> &'static [u8] {
         Platform::NeoGeo => &[],
         // An Android game is its own app: slot. has no cheats for it.
         Platform::Android => &[],
+        // 32X: PicoDrive's codes (Game Genie, Action Replay), from
+        // libretro-database's Sega - 32X cheats.
+        Platform::Sega32x => include_bytes!("../cheats/32x.cht.z"),
     }
 }
 

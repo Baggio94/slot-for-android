@@ -123,7 +123,7 @@ class SystemsTest {
 
     @Test fun everySystemHasOneCompleteRow() {
         assertEquals(listOf("GBA", "GB", "GBC", "NES", "SNES", "MD", "SMS", "GG", "NGP", "WS", "LYNX", "POKEMINI", "PICO8",
-            "NEOGEO", "PCE"), Systems.PLATFORMS)
+            "NEOGEO", "PCE", "32X"), Systems.PLATFORMS)
         for (row in Systems.TABLE) {
             val p = row.platform
             assertTrue(p, row.extensions.isNotEmpty() && row.folders.isNotEmpty() && row.romm.isNotEmpty())
@@ -138,6 +138,25 @@ class SystemsTest {
         }
         assertEquals(Systems.TABLE.size, Systems.TABLE.map { it.retroAchievements }.toSet().size)
         assertEquals(Systems.TABLE.size, Systems.TABLE.map { it.screenScraper }.toSet().size)
+    }
+
+    @Test fun a32xCartIsReadLikeAMegaDriveOneAndOnlyFiveHadABattery() {
+        assertEquals("32X", Systems.platformFor("32x"))
+        assertEquals(0x200, Systems.headerBytes("32x"))
+        val header = ByteArray(0x200) { ' '.code.toByte() }
+        "SEGA 32X".toByteArray().copyInto(header, 0x100)
+        "KNUCKLES CHAOTIX".toByteArray().copyInto(header, 0x150)
+        "JUE".toByteArray().copyInto(header, 0x1f0)
+        // A header claiming SRAM doesn't draw a battery: only the five carts that had one.
+        "RA".toByteArray().copyInto(header, 0x1b0); header[0x1b2] = 0xf8.toByte()
+        val chaotix = Systems.homeHeader("32x", header, "Knuckles' Chaotix (Japan, USA).32x")
+        assertEquals("KNUCKLES CHAOTIX", chaotix.title)
+        assertTrue(chaotix.battery)
+        assertFalse(Systems.homeHeader("32x", header, "Star Wars Arcade (USA).32x").battery)
+        assertTrue(Systems.sega32xBattery("Virtua Racing Deluxe (USA).32x"))
+        assertTrue(Systems.sega32xBattery("Golf Magazine Presents 36 Great Holes Starring Fred Couples (Japan, USA).32x"))
+        assertEquals(listOf("picodrive", "picodrive"), Systems.row("32X")!!.cores)
+        assertEquals("32X", Romm.platformOf("sega32"))
     }
 
     @Test fun theFileDecidesTheNeoGeoAndSuperGrafxCore() {

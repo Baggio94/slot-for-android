@@ -43,6 +43,15 @@ struct Row {
     home: bool,
 }
 
+/// The value of a Kotlin `const val NAME = "value"` (Systems.SEGA32X is "32X").
+fn kotlin_const(name: &str) -> String {
+    SYSTEMS_KT.lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("const val ")?.strip_prefix(name)?.trim_start().strip_prefix('='))
+        .map(|value| value.trim().trim_matches('"').to_string())
+        .unwrap_or_else(|| name.to_string())
+}
+
 fn kotlin_rows() -> Vec<Row> {
     SYSTEMS_KT.lines()
         .map(str::trim)
@@ -51,7 +60,7 @@ fn kotlin_rows() -> Vec<Row> {
             let a = args(line);
             assert_eq!(a.len(), 8, "Systems.TABLE row: {line}");
             Row {
-                dir: a[0].clone(),
+                dir: kotlin_const(&a[0]),
                 extensions: strings(&a[1]),
                 folders: strings(&a[2]),
                 romm: strings(&a[3]),
@@ -127,8 +136,10 @@ fn every_system_has_a_complete_row() {
         assert!(!system.folders.is_empty() && !system.romm.is_empty(), "{p:?}");
         // PICO-8 has no RetroAchievements set (0).
         assert!((system.retroachievements > 0 || p == Platform::Pico8) && system.screenscraper > 0, "{p:?}");
-        // The WonderSwan's board has one core: Beetle Cygne in both sockets.
-        assert!(system.cores[0] != system.cores[1] || matches!(p, Platform::Ws | Platform::Pokemini), "{p:?}: two sockets, one core");
+        // The WonderSwan's board has one core: Beetle Cygne in both sockets;
+        // the 32X's PicoDrive likewise.
+        assert!(system.cores[0] != system.cores[1] || matches!(p, Platform::Ws | Platform::Pokemini | Platform::Sega32x),
+            "{p:?}: two sockets, one core");
         for core in system.cores {
             assert!(core.runs(p), "{p:?} {core:?}");
             assert_eq!(Core::parse(core.as_str()), Some(core));

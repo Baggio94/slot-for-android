@@ -19,10 +19,11 @@ pub use badges::{load_badge, BadgeImage};
 use slot_retro::RetroCore;
 use storage::{Config, Store, Unlock};
 
-const RAM_SIZE: usize = 0x58000;
+const RAM_SIZE: usize = 0x60000;
 // Address-space coverage for every console but the GBA: which bytes of
-// the snapshot a core actually mapped (GB/GBC 0x17000, SNES 0x40000).
-const COVERAGE_SIZE: usize = 0x40000;
+// the snapshot a core actually mapped (GB/GBC 0x17000, SNES 0x40000, 32X
+// 0x60000).
+const COVERAGE_SIZE: usize = 0x60000;
 
 /// RetroAchievements console IDs slot. evaluates: Mega Drive 1, SNES 3,
 /// GB 4, GBA 5, GBC 6, NES 7.
@@ -30,8 +31,8 @@ pub fn supported_console(console: u32) -> bool {
     // Mega Drive, SNES, GB, GBA, GBC, NES, then the 3.0 systems: Master
     // System 11, Lynx 13, Neo Geo Pocket 14, Game Gear 15, Pokemon mini 24,
     // WonderSwan 53, then 3.2's: PC Engine 8, Arcade 27 (Neo Geo sets on
-    // FinalBurn Neo).
-    matches!(console, 1 | 3 | 4..=8 | 11 | 13 | 14 | 15 | 24 | 27 | 53)
+    // FinalBurn Neo), then 3.5's 32X 10.
+    matches!(console, 1 | 3 | 4..=8 | 10 | 11 | 13 | 14 | 15 | 24 | 27 | 53)
 }
 
 /// Whether a ROM run as `rom` can play `game`'s set: the same console, or a

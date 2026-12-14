@@ -32,7 +32,7 @@ pub struct System {
     pub handheld: bool,
 }
 
-pub const SYSTEMS: [System; 16] = [
+pub const SYSTEMS: [System; 17] = [
     System {
         platform: Platform::Gba, name: "Game Boy Advance", dir: "GBA",
         extensions: &["gba"], folders: &["gba"], romm: &["gba"],
@@ -160,6 +160,16 @@ pub const SYSTEMS: [System; 16] = [
         extensions: &[], folders: &[], romm: &[],
         retroachievements: 0, screenscraper: 0,
         cores: [Core::Android, Core::Android], picture: (0, 0), handheld: false,
+    },
+    // Sega 32X: PicoDrive is the only core that plays it (no BIOS needed),
+    // so both sockets hold it and the cart never opens. No-Intro's dumps
+    // are .32x. ScreenScraper 19, RetroAchievements 10.
+    System {
+        platform: Platform::Sega32x, name: "Sega 32X", dir: "32X",
+        extensions: &["32x"], folders: &["sega32x", "sega32xjp", "sega32xna"],
+        romm: &["sega32", "sega-32x", "sega32x", "32x"],
+        retroachievements: 10, screenscraper: 19,
+        cores: [Core::Picodrive, Core::Picodrive], picture: (320, 224), handheld: false,
     },
 ];
 

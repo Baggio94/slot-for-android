@@ -300,6 +300,8 @@ pub fn home_slot_family(cart: &slot_store::Cart) -> Option<usize> {
         | M::MegaDriveCodemasters
         | M::MegaDriveVr
         | M::MegaDriveSk => 3,
+        // 3.5.0: the 32X's carts sit in the Mega Drive's own slot.
+        M::Sega32x => 3,
         M::NeoGeoPocket => 7,
         M::WonderSwan => 8,
         M::WonderSwanColor => 9,

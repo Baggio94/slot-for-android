@@ -33,24 +33,27 @@ pub enum Platform {
     /// The Android games installed on the device (3.5.0): no ROM, no core
     /// of slot.'s; a cart starts the game's own app.
     Android,
+    /// Sega 32X: PicoDrive only. Last, so every older index keeps its place.
+    Sega32x,
 }
 
 impl Platform {
-    pub const ALL: [Platform; 16] = [
+    pub const ALL: [Platform; 17] = [
         Platform::Gba, Platform::Gb, Platform::Gbc,
         Platform::Nes, Platform::Snes, Platform::Md,
         Platform::Sms, Platform::Gg, Platform::Ngp, Platform::Ws,
         Platform::Lynx, Platform::Pokemini, Platform::Pico8,
         Platform::NeoGeo, Platform::Pce, Platform::Android,
+        Platform::Sega32x,
     ];
 
     /// The systems slot. emulates: every one but Android's games.
-    pub const EMULATED: [Platform; 15] = [
+    pub const EMULATED: [Platform; 16] = [
         Platform::Gba, Platform::Gb, Platform::Gbc,
         Platform::Nes, Platform::Snes, Platform::Md,
         Platform::Sms, Platform::Gg, Platform::Ngp, Platform::Ws,
         Platform::Lynx, Platform::Pokemini, Platform::Pico8,
-        Platform::NeoGeo, Platform::Pce,
+        Platform::NeoGeo, Platform::Pce, Platform::Sega32x,
     ];
 
     /// An Android game: its cart starts an installed app, not a ROM.

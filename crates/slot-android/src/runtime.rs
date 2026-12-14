@@ -221,7 +221,7 @@ use crate::settings::{CORE_SMS_KEY, CORE_GG_KEY, CORE_NGP_KEY, CORE_LYNX_KEY, CO
     BEZEL_SMS_KEY, BEZEL_GG_KEY, BEZEL_NGP_KEY, BEZEL_WS_KEY,
     BEZEL_LYNX_KEY, BEZEL_POKEMINI_KEY, POKEMINI_FILTER_KEY, SHADER_PICO8_KEY,
     CORE_PCE_KEY, SHADER_NEOGEO_KEY, SHADER_PCE_KEY, BEZEL_NEOGEO_KEY, BEZEL_PCE_KEY,
-    BEZEL_PICO8_KEY};
+    BEZEL_PICO8_KEY, SHADER_32X_KEY, BEZEL_32X_KEY};
 /// "INTEGER", "ORIGINAL RATIO", "STRETCH" in the setting value faces.
 const SCREEN_SIZE_VALUE: usize = 67;
 
@@ -699,7 +699,7 @@ enum ShelfOverlay {
     Apps,
 }
 
-const MENU_TEXT: [&str; 203] = [
+const MENU_TEXT: [&str; 204] = [
     "MENU",                             // 0
     "Library",                          // 1
     "Cart Studio",                      // 2
@@ -908,21 +908,23 @@ const MENU_TEXT: [&str; 203] = [
     "In Recent Apps",                     // 200, Android: games in Android's recent apps
     "Slot Cap Press",                     // 201, Android: the slot cap pressed over a game
     "Slot Cap Hold",                      // 202, Android: the slot cap held, and SELECT+START
+    "Sega 32X",                           // 203, Systems (3.5.0)
 ];
 
 /// Settings > Systems, top to bottom: the shelves' own order.
-const SYSTEM_ORDER: [Platform; 16] = crate::organizer::DEFAULT_SYSTEMS;
+const SYSTEM_ORDER: [Platform; Platform::ALL.len()] = crate::organizer::DEFAULT_SYSTEMS;
 /// Each system's page title, in SYSTEM_ORDER.
-const SYSTEM_TITLES: [usize; 16] = {
-    let mut titles = [0; 16];
+const SYSTEM_TITLES: [usize; Platform::ALL.len()] = {
+    let mut titles = [0; Platform::ALL.len()];
     let mut i = 0;
-    while i < 16 {
+    while i < Platform::ALL.len() {
         titles[i] = match SYSTEM_ORDER[i] {
             Platform::Gba => 91, Platform::Gbc => 92, Platform::Gb => 93,
             Platform::Nes => 121, Platform::Snes => 122, Platform::Md => 123,
             Platform::Sms => 157, Platform::Gg => 158, Platform::Ngp => 159, Platform::Ws => 160,
             Platform::Lynx => 161, Platform::Pokemini => 162, Platform::Pico8 => 180,
             Platform::NeoGeo => 182, Platform::Pce => 183, Platform::Android => 194,
+            Platform::Sega32x => 203,
         };
         i += 1;
     }
@@ -1404,6 +1406,7 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         crate::settings::SHADER_GG_KEY => shader(scoped.shader_gg),
         crate::settings::SHADER_NEOGEO_KEY => shader(scoped.shader_neogeo),
         crate::settings::SHADER_PCE_KEY => shader(scoped.shader_pce),
+        SHADER_32X_KEY => shader(scoped.shader_32x),
         // Auto, AES, MVS, Universe BIOS; AES without aes.zip says so (the
         // game then starts on the MVS BIOS).
         crate::settings::NEOGEO_BIOS_KEY => match scoped.neogeo_bios.min(3) {
@@ -1421,7 +1424,7 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         46 => bezel_value(scoped.bezel_md),
         crate::settings::BEZEL_SMS_KEY..=crate::settings::BEZEL_POKEMINI_KEY
         | crate::settings::BEZEL_NEOGEO_KEY | crate::settings::BEZEL_PCE_KEY
-        | crate::settings::BEZEL_PICO8_KEY =>
+        | crate::settings::BEZEL_PICO8_KEY | BEZEL_32X_KEY =>
             bezel_value(scoped.bezel_for(Settings::bezel_platform(key)?)),
         crate::settings::NEOGEO_REGION_KEY => SPECIFIC_3_2_VALUES + usize::from(scoped.neogeo_region.min(2)),
         crate::settings::PCE_PAD_KEY => SPECIFIC_3_2_VALUES + 3 + usize::from(scoped.pce_six_buttons),
@@ -1439,7 +1442,8 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
             if ANDROID_STATUS.load(Ordering::Acquire) & 1 != 0 {4} else {5},
         crate::settings::ANDROID_HOME_KEY =>
             if ANDROID_STATUS.load(Ordering::Acquire) & 2 != 0 {SLOT_VALUE} else {ANDROID_VALUES + 2},
-        crate::settings::VIGNETTE_NES_KEY..=crate::settings::CURVATURE_PCE_KEY => {
+        crate::settings::VIGNETTE_NES_KEY..=crate::settings::CURVATURE_PCE_KEY
+        | crate::settings::VIGNETTE_32X_KEY | crate::settings::CURVATURE_32X_KEY => {
             let (platform, curve) = Settings::crt_platform(key)?;
             crt_line_value(scoped.crt_look(platform, curve))
         }
@@ -1488,7 +1492,7 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         | crate::settings::BLENDING_NGP_KEY | crate::settings::BLENDING_WS_KEY
         | crate::settings::BLENDING_LYNX_KEY | crate::settings::BLENDING_POKEMINI_KEY
         | crate::settings::BLENDING_PICO8_KEY | crate::settings::BLENDING_NEOGEO_KEY
-        | crate::settings::BLENDING_PCE_KEY => {
+        | crate::settings::BLENDING_PCE_KEY | crate::settings::BLENDING_32X_KEY => {
             match scoped.blending_for(Settings::blending_platform(key)?) {
                 crate::settings::Blending::Off => 5,
                 crate::settings::Blending::Mix => 96,
@@ -1503,6 +1507,7 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
             }
         }
         69 => if scoped.dither_blend_md { 4 } else { 5 },
+        crate::settings::DITHER_32X_KEY => if scoped.dither_blend_32x { 4 } else { 5 },
         80 => ROTATE_VALUES + usize::from(settings.rotate_game_cover.min(2)),
         81 => match settings.rotate_shelf_cover {
             4 => ROTATE_VALUES + 16, 5 => ROTATE_VALUES + 17,
@@ -3133,7 +3138,7 @@ impl Engine {
         self.apply_layouts(live.turbo);
         let blending = self.game_blending(cart_platform);
         if let Some(game) = self.game.as_mut() { game.set_frame_blending(blending); }
-        let dither = cart_platform == Platform::Md && self.game_dither();
+        let dither = matches!(cart_platform, Platform::Md | Platform::Sega32x) && self.game_dither();
         if self.tilt_on {
             let [x, y] = self.tilt.step(slot_retro::sensors::gravity());
             self.gpu.set_light(x, y);

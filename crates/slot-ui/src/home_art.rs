@@ -26,6 +26,7 @@ pub enum HomeSystem {
     NeoGeo,
     Pce,
     Android,
+    Sega32x,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
@@ -69,6 +70,9 @@ pub enum HomeMould {
     /// slot.'s Android cart (tools/android-mould, 3.5.0): the game's icon
     /// and its name on a band under it, in a translucent shell.
     Android,
+    /// The Sega 32X cart (3.5.0): one core, PicoDrive, soldered on its
+    /// board, so it never opens.
+    Sega32x,
 }
 
 /// A mould's art and where things sit on it, in its logical pixels.
@@ -146,7 +150,7 @@ macro_rules! art {
 }
 
 // Printed by nes-megadrive/export_app.py.
-static ARTS: [MouldArt; 27] = [
+static ARTS: [MouldArt; 28] = [
     art!("nes", 352, (126, 0, 145, 239),
         [(40.6, 234.6, 101.0, 46.5), (170.4, 234.6, 101.0, 46.5)],
         (166.3, 103.6, 121.6, 39.5), [126, 126, 128], None),
@@ -285,11 +289,20 @@ static ARTS: [MouldArt; 27] = [
         None,
         None,
         Some(include_bytes!("../../../assets/home/android_opacity.png")), true),
+    // The Sega 32X cart, from Siham's kit (its label well's corners are
+    // rounded, 7 on top, 13 below: cart::label_frame). PicoDrive is its
+    // only core, drawn on the board itself; the title chip at the top.
+    art!("sega32x", 208, (53, 27, 206, 123),
+        [(0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0)],
+        (152.0, 34.0, 110.0, 30.0), [18, 18, 19],
+        None,
+        Some(include_bytes!("../../../assets/home/sega32x_silhouette.png")),
+        Some(include_bytes!("../../../assets/home/sega32x_opacity.png")), true),
 ];
 
 
 impl HomeMould {
-    pub const ALL: [HomeMould; 27] = [
+    pub const ALL: [HomeMould; 28] = [
         HomeMould::Nes,
         HomeMould::Famicom,
         HomeMould::FamicomNamco,
@@ -317,6 +330,7 @@ impl HomeMould {
         HomeMould::NeoGeo,
         HomeMould::Pce,
         HomeMould::Android,
+        HomeMould::Sega32x,
     ];
 
     pub fn index(self) -> usize {
@@ -356,6 +370,7 @@ impl HomeMould {
             HomeMould::NeoGeo => HomeSystem::NeoGeo,
             HomeMould::Pce => HomeSystem::Pce,
             HomeMould::Android => HomeSystem::Android,
+            HomeMould::Sega32x => HomeSystem::Sega32x,
         }
     }
 
@@ -365,7 +380,7 @@ impl HomeMould {
             | HomeSystem::MasterSystem | HomeSystem::GameGear
             | HomeSystem::NeoGeoPocket | HomeSystem::WonderSwan
             | HomeSystem::Lynx | HomeSystem::PokemonMini | HomeSystem::Pico8
-            | HomeSystem::NeoGeo | HomeSystem::Pce | HomeSystem::Android)
+            | HomeSystem::NeoGeo | HomeSystem::Pce | HomeSystem::Android | HomeSystem::Sega32x)
     }
 
     /// The shell a system's carts get when nothing picks another.
@@ -384,6 +399,7 @@ impl HomeMould {
             HomeSystem::NeoGeo => HomeMould::NeoGeo,
             HomeSystem::Pce => HomeMould::Pce,
             HomeSystem::Android => HomeMould::Android,
+            HomeSystem::Sega32x => HomeMould::Sega32x,
         }
     }
 
@@ -417,6 +433,7 @@ impl HomeMould {
             HomeMould::NeoGeo => "neogeo",
             HomeMould::Pce => "pce",
             HomeMould::Android => "android",
+            HomeMould::Sega32x => "sega32x",
         }
     }
 

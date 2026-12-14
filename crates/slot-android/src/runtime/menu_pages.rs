@@ -65,6 +65,11 @@ impl Engine {
             (Platform::NeoGeo|Platform::Pce,true) if fits=>&[124,90],
             (Platform::NeoGeo|Platform::Pce,false)=>&[120,124],
             (Platform::NeoGeo|Platform::Pce,true)=>&[120,124,90],
+            // The 32X as the Mega Drive (3.5.0).
+            (Platform::Sega32x,false) if fits=>&[124],
+            (Platform::Sega32x,true) if fits=>&[124,90],
+            (Platform::Sega32x,false)=>&[120,124],
+            (Platform::Sega32x,true)=>&[120,124,90],
             // An Android game draws its own screen.
             (Platform::Android,_)=>&[],
         }
@@ -124,6 +129,10 @@ impl Engine {
             (Platform::NeoGeo,true)=>&[SCREEN_SIZE_KEY,SHADER_NEOGEO_KEY,BEZEL_NEOGEO_KEY],
             (Platform::Pce,false)=>&[SCREEN_SIZE_KEY,SHADER_PCE_KEY],
             (Platform::Pce,true)=>&[SCREEN_SIZE_KEY,SHADER_PCE_KEY,BEZEL_PCE_KEY],
+            (Platform::Sega32x,false) if fits=>&[SHADER_32X_KEY],
+            (Platform::Sega32x,true) if fits=>&[SHADER_32X_KEY,BEZEL_32X_KEY],
+            (Platform::Sega32x,false)=>&[SCREEN_SIZE_KEY,SHADER_32X_KEY],
+            (Platform::Sega32x,true)=>&[SCREEN_SIZE_KEY,SHADER_32X_KEY,BEZEL_32X_KEY],
             (Platform::Android,_)=>&[],
         }
     }
@@ -144,7 +153,7 @@ impl Engine {
             keys.extend([vignette, curve]);
         }
         if let Some(key) = Settings::look_key(platform) {
-            rows.push(if platform == Platform::Md { 132 } else { 131 });
+            rows.push(if matches!(platform, Platform::Md | Platform::Sega32x) { 132 } else { 131 });
             keys.push(key);
         }
         if !platform.external() {
@@ -411,6 +420,11 @@ impl Engine {
             (Platform::Pce,true,true)=>&[118,124,90],
             (Platform::Pce,false,false)=>&[118,120,124],
             (Platform::Pce,false,true)=>&[118,120,124,90],
+            // PicoDrive alone plays the 32X: no Default Core row.
+            (Platform::Sega32x,true,false)=>&[124],
+            (Platform::Sega32x,true,true)=>&[124,90],
+            (Platform::Sega32x,false,false)=>&[120,124],
+            (Platform::Sega32x,false,true)=>&[120,124,90],
             // No emulator rows: Android runs the game.
             (Platform::Android,_,_)=>&[],
         }
@@ -472,6 +486,10 @@ impl Engine {
             (Platform::Pce,true,true)=>&[CORE_PCE_KEY,SHADER_PCE_KEY,BEZEL_PCE_KEY],
             (Platform::Pce,false,false)=>&[CORE_PCE_KEY,SCREEN_SIZE_KEY,SHADER_PCE_KEY],
             (Platform::Pce,false,true)=>&[CORE_PCE_KEY,SCREEN_SIZE_KEY,SHADER_PCE_KEY,BEZEL_PCE_KEY],
+            (Platform::Sega32x,true,false)=>&[SHADER_32X_KEY],
+            (Platform::Sega32x,true,true)=>&[SHADER_32X_KEY,BEZEL_32X_KEY],
+            (Platform::Sega32x,false,false)=>&[SCREEN_SIZE_KEY,SHADER_32X_KEY],
+            (Platform::Sega32x,false,true)=>&[SCREEN_SIZE_KEY,SHADER_32X_KEY,BEZEL_32X_KEY],
             // No emulator rows: Android runs the game.
             (Platform::Android,_,_)=>&[],
         }

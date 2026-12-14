@@ -155,8 +155,9 @@ impl Runtime {
     }
 
     pub fn frame(&mut self, ram: &[u8], valid: &[usize; 3], console: u32) -> &[u32] {
-        const GBA_SIZE: usize = 0x58000;
-        assert!(ram.len() >= GBA_SIZE + crate::COVERAGE_SIZE);
+        // The snapshot (RAM_SIZE bytes: the GBA's 0x58000, the 32X's
+        // 0x60000), then the coverage map, as core.rs splits them.
+        assert!(ram.len() >= crate::RAM_SIZE + crate::COVERAGE_SIZE);
         assert!(crate::supported_console(console));
         if console == 5 {
             assert!(valid[0] <= 0x8000 && valid[1] <= 0x40000 && valid[2] <= 0x10000);
@@ -166,7 +167,7 @@ impl Runtime {
                 self.ptr.as_ptr(),
                 ram.as_ptr(),
                 valid.as_ptr(),
-                ram[GBA_SIZE..].as_ptr(),
+                ram[crate::RAM_SIZE..].as_ptr(),
                 console,
                 self.earned.as_mut_ptr(),
                 self.earned.len(),

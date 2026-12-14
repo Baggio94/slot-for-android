@@ -92,6 +92,7 @@ internal fun HomeCartLabels.shell(rom: Rom): String {
         // HuCards and the Neo Geo's AES carts (Siham 2026-11-27).
         Systems.PCE -> "pce"
         Systems.NEOGEO -> "neogeo"
+        Systems.SEGA32X -> "sega32x"
         else -> ""
     }
 }

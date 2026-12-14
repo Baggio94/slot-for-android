@@ -630,12 +630,12 @@ pub const PCE6_SYSTEM: &str = "pce6";
 /// from the four-button default.
 pub fn six_button_slot(system: &str, name: &str) -> Option<u16> {
     match (system, name) {
-        ("md", "A") => Some(bit::A),
-        ("md", "B") => Some(bit::B),
-        ("md", "C") => Some(bit::C),
-        ("md", "X") => Some(bit::X),
-        ("md", "Y") => Some(bit::Y),
-        ("md", "Z") => Some(bit::Z),
+        ("md" | "32x", "A") => Some(bit::A),
+        ("md" | "32x", "B") => Some(bit::B),
+        ("md" | "32x", "C") => Some(bit::C),
+        ("md" | "32x", "X") => Some(bit::X),
+        ("md" | "32x", "Y") => Some(bit::Y),
+        ("md" | "32x", "Z") => Some(bit::Z),
         ("sms" | "gg", "1") => Some(bit::A),
         ("sms" | "gg", "2") => Some(bit::B),
         _ => None,
@@ -644,8 +644,8 @@ pub fn six_button_slot(system: &str, name: &str) -> Option<u16> {
 
 /// Systems, by the names slot. files their controls under.
 #[cfg(test)]
-pub const SYSTEMS: [&str; 17] = ["gba", "gbc", "gb", "nes", "snes", "md", "sms", "gg", "ngp", "ws", "wsv",
-    "lynx", "pokemini", "pico8", "neogeo", "pce", "pce6"];
+pub const SYSTEMS: [&str; 18] = ["gba", "gbc", "gb", "nes", "snes", "md", "sms", "gg", "ngp", "ws", "wsv",
+    "lynx", "pokemini", "pico8", "neogeo", "pce", "pce6", "32x"];
 
 /// Controls of a WonderSwan game made to be held upright.
 pub const WS_UPRIGHT_SYSTEM: &str = "wsv";
@@ -654,7 +654,8 @@ pub fn console_buttons(system: &str) -> &'static [ConsoleButton] {
     match system {
         "gba" => &GBA,
         "snes" => &SNES,
-        "md" => &MD,
+        // The 32X plays with the Mega Drive's pad (3.5.0).
+        "md" | "32x" => &MD,
         "sms" => &SMS,
         "gg" => &GG,
         "ngp" => &NGP,
@@ -682,9 +683,11 @@ pub fn role_label(system: &str, label: &'static str) -> &'static str {
     }
 }
 
-/// Only NES, SNES, Mega Drive, Master System, Neo Geo and PC Engine take a
-/// second player.
-pub fn takes_port2(system: &str) -> bool { matches!(system, "nes" | "snes" | "md" | "sms" | "neogeo" | "pce" | "pce6") }
+/// Only NES, SNES, Mega Drive, 32X, Master System, Neo Geo and PC Engine
+/// take a second player.
+pub fn takes_port2(system: &str) -> bool {
+    matches!(system, "nes" | "snes" | "md" | "32x" | "sms" | "neogeo" | "pce" | "pce6")
+}
 
 /// What X and Y do on a console without them (Game Boys, NES).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -758,8 +761,9 @@ pub fn spare_xy(system: &str) -> bool {
 pub fn spare_shoulders(system: &str) -> bool {
     matches!(system, "gb" | "gbc" | "nes" | "sms" | "gg" | "ngp" | "neogeo" | "pce" | "pico8")
 }
-/// C / Z row: every system but the Mega Drive, whose pad has them.
-pub fn spare_cz(system: &str) -> bool { system != "md" }
+/// C / Z row: every system but the Mega Drive and the 32X, whose pad has
+/// them.
+pub fn spare_cz(system: &str) -> bool { !matches!(system, "md" | "32x") }
 
 /// One port's choices at one level. Only what was changed there is kept.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

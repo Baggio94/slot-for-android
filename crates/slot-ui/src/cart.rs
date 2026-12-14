@@ -88,7 +88,7 @@ pub fn gb_shell_of(cart: &Cart) -> Option<GbShell> {
     match cart.platform {
         Platform::Gba | Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms | Platform::Gg
         | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-        | Platform::NeoGeo | Platform::Pce | Platform::Android => None,
+        | Platform::NeoGeo | Platform::Pce | Platform::Android | Platform::Sega32x => None,
         Platform::Gb | Platform::Gbc => Some(match cart.shell.map(|c| c.outline) {
             Some(Outline::Notched) => GbShell::Notched,
             Some(Outline::Rounded) => GbShell::Rounded,
@@ -117,7 +117,7 @@ pub fn platform_body(platform: Platform) -> Body {
         Platform::Gb | Platform::Gbc => Body::Gb(GbShell::Notched),
         Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms | Platform::Gg
         | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-        | Platform::NeoGeo | Platform::Pce | Platform::Android => {
+        | Platform::NeoGeo | Platform::Pce | Platform::Android | Platform::Sega32x => {
             Body::Home(HomeMould::default_for(platform).unwrap_or(HomeMould::Nes))
         }
     }
@@ -810,6 +810,15 @@ fn label_frame(m: HomeMould, x: f32, y: f32, w: f32, h: f32) -> f32 {
             let (top, bottom, r) = (0.33, h - 0.33, 12.2);
             let cx = x.clamp(r, w - r);
             let cy = y.clamp(top + r, bottom - r);
+            let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+            (d - r + 0.5).clamp(0.0, 1.0)
+        }
+        // The 32X's well: round corners, 7 on top, 13 below (the kit's
+        // label mask, 3.5.0).
+        HomeMould::Sega32x => {
+            let r = if y > h / 2.0 { 13.0 } else { 7.0 };
+            let cx = x.clamp(r, w - r);
+            let cy = y.clamp(r, h - r);
             let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
             (d - r + 0.5).clamp(0.0, 1.0)
         }

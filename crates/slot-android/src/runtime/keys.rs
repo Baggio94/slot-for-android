@@ -580,7 +580,8 @@ impl Engine {
             let role = match session {
                 Some(game) if game.has_layouts() =>
                     if cz_key { game.cz_role() } else { game.shoulder_role() },
-                _ if !cz_key && !matches!(platform, Platform::Gba | Platform::Snes | Platform::Md) =>
+                _ if !cz_key && !matches!(platform, Platform::Gba | Platform::Snes | Platform::Md
+                    | Platform::Sega32x) =>
                     Some(Role::ScreenSize),
                 _ => None,
             };
