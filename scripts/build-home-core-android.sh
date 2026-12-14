@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Reproducible arm64 builds of the NES, SNES, Mega Drive, Master System,
-# Game Gear, Neo Geo Pocket, WonderSwan, Lynx, Pokemon mini, PICO-8, Neo Geo
-# and PC Engine libretro cores,
+# Game Gear, Neo Geo Pocket, WonderSwan, Lynx, Pokemon mini, PICO-8, Neo Geo,
+# PC Engine and N64 libretro cores,
 # each from a pinned upstream commit with the core's own Android recipe
 # (jni/Android.mk). No BIOS or ROMs. Usage: build-home-core-android.sh CORE
 #   fceumm nestopia snes9x bsnes genesis_plus_gx picodrive gearsystem
 #   mednafen_ngp race mednafen_wswan handy mednafen_lynx pokemini fake08
-#   fbneo geolith mednafen_pce_fast mednafen_pce
+#   fbneo geolith mednafen_pce_fast mednafen_pce mupen64plus_next
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NDK="${ANDROID_NDK_HOME:-${ANDROID_SDK_ROOT:?Set ANDROID_NDK_HOME or ANDROID_SDK_ROOT}/ndk/27.2.12479018}"
@@ -22,6 +22,8 @@ LIBNAME=retro
 # A command run in the jni folder after the patches, before ndk-build.
 PREBUILD=""
 EXTRA_CFLAGS=""
+# Extra make variables for ndk-build (they win over the core's own).
+NDK_ARGS=()
 # name | upstream repository | pinned commit | jni folder | licence file
 case "$CORE" in
   fceumm)          REPO=libretro-fceumm;  PIN=fb919fb6fa881aaa6279b765d480220579e5c606; JNI=jni;                         LICENCE=Copying ;;
@@ -62,6 +64,11 @@ case "$CORE" in
   mednafen_pce_fast) REPO=beetle-pce-fast-libretro; PIN=4cf066e22533186d0cfad85a0fec2aced93e4e29; JNI=jni; LICENCE=COPYING
                    EXTRA_CFLAGS='-DUSE_CHEATS' ;;
   mednafen_pce)    REPO=beetle-pce-libretro;   PIN=974fe085a9842be2069afc95beaf469a90e9ae44; JNI=jni;          LICENCE=COPYING ;;
+  # N64 (3.5): Mupen64Plus-Next (2026-11-24) with GLideN64 on OpenGL ES 3
+  # and the arm64 dynarec. Without ParaLLEl-RDP (Vulkan, which slot. doesn't
+  # give) and Angrylion (the software RDP, too slow for a handheld).
+  mupen64plus_next) REPO=mupen64plus-libretro-nx; PIN=8623e490a8773fcb6c10f424cebbdb0ac44e88ea; JNI=libretro/jni; LICENCE=LICENSE
+                   NDK_ARGS=(GLES3=1 HAVE_PARALLEL_RDP=0 HAVE_THR_AL=0) ;;
   *) echo "Unknown home console core: $CORE" >&2; exit 1 ;;
 esac
 OUT="$ROOT/.build/$CORE"
@@ -121,7 +128,8 @@ fi
   APP_SUPPORT_FLEXIBLE_PAGE_SIZES=true \
   NDK_PROJECT_PATH="$SRC/$JNI/.." \
   NDK_OUT="$OUT/obj" NDK_LIBS_OUT="$OUT/libs" \
-  ${EXTRA_CFLAGS:+APP_CFLAGS="$EXTRA_CFLAGS"}
+  ${EXTRA_CFLAGS:+APP_CFLAGS="$EXTRA_CFLAGS"} \
+  ${NDK_ARGS[@]+"${NDK_ARGS[@]}"}
 LIB="$OUT/libs/arm64-v8a/lib$LIBNAME.so"
 [ -s "$LIB" ] || { echo "Missing $CORE libretro library" >&2; exit 1; }
 SYMBOLS="$("$LLVM/llvm-nm" -D --defined-only "$LIB")"
