@@ -175,6 +175,11 @@ def first(medias, kind, regions):
                  if m.get('type') == kind and m.get('region') == region and https(m)), None)
 
 
+def labelled(entry):
+    """Whether an index entry holds a label (a scan or a front render), not only a logo."""
+    return any(item[0] in (SCAN, RENDER) for item in entry or [])
+
+
 def own_regions(name):
     """The region order for a dump: the country its name gives first, then REGIONS."""
     found = re.search(r'\(([^)]*)\)', name or '')
@@ -204,7 +209,11 @@ def select(platform, name, medias):
     if platform in HOME:
         kept = home_labels(medias)
     else:
-        scan = first(medias, SCAN, own_regions(name))
+        # A Europe-only game's scan is often filed under its country (fr, de, uk...), and
+        # some only under another region: any scan beats none (Asterix - Sur la Trace
+        # D'Idefix, Siham 2026-12-14).
+        scan = (first(medias, SCAN, own_regions(name)) or first(medias, SCAN, EUROPE)
+                or next((m for m in medias if m.get('type') == SCAN and https(m)), None))
         kept = [scan] if scan else []
     logo = first(medias, LOGO, own_regions(name))
     return kept + ([logo] if logo else [])
@@ -865,7 +874,7 @@ def main():
             asked_path = out / '.state' / f'{platform}.asked.json'
             asked = load(asked_path, {})
             for crc, entry in index.items():
-                if not entry:
+                if not labelled(entry):
                     asked.setdefault(crc, today)
             # The other titles of every dump asked (published for those with art).
             titles_path = out / '.state' / f'{platform}.titles.json'
@@ -877,7 +886,8 @@ def main():
                     continue
                 untitled = (args.titles and platform not in BY_SET and crc in index and index[crc]
                             and crc not in titles and crc not in derived_before)
-                if crc in index and not untitled and (index[crc] or not (
+                # A dump with only a logo has no label: asked again like one with nothing.
+                if crc in index and not untitled and (labelled(index[crc]) or not (
                         args.retry_missing or (cutoff and asked.get(crc, today) < cutoff))):
                     n['skipped'] += 1
                     continue
