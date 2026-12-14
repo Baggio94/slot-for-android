@@ -107,6 +107,9 @@ impl RetroCore for Tracked {
     fn set_port2(&mut self, input: ButtonMask) {
         self.core.set_port2(input);
     }
+    fn set_analog(&mut self, port: usize, axes: [i16; 4]) {
+        self.core.set_analog(port, axes);
+    }
     fn set_pointer(&mut self, x: i16, y: i16, pressed: bool) {
         self.core.set_pointer(x, y, pressed);
     }

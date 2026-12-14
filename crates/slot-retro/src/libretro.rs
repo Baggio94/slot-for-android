@@ -58,6 +58,9 @@ struct Host {
     /// The finger on the picture, as libretro's pointer reads it: x, y
     /// (-0x7fff to 0x7fff) and whether it is down (PokeDaisy's touch).
     pointer: (i16, i16, bool),
+    /// Each port's sticks for a core that reads them (the N64's): left X,
+    /// left Y, right X, right Y.
+    analog: [[i16; 4]; 2],
     // Borrowed memory descriptors, valid only while game/core are loaded.
     memory: Vec<MemoryDescriptor>,
     system_dir: CString,
@@ -763,7 +766,7 @@ unsafe extern "C" fn audio_batch(data: *const i16, frames: usize) -> usize {
 
 unsafe extern "C" fn input_poll() {}
 
-unsafe extern "C" fn input_state(port: c_uint, device: c_uint, _index: c_uint, id: c_uint) -> i16 {
+unsafe extern "C" fn input_state(port: c_uint, device: c_uint, index: c_uint, id: c_uint) -> i16 {
     if device == DEVICE_POINTER {
         if port != 0 { return 0; }
         return with_host(|h| {
@@ -773,6 +776,15 @@ unsafe extern "C" fn input_state(port: c_uint, device: c_uint, _index: c_uint, i
                 POINTER_X => x,
                 POINTER_Y => y,
                 POINTER_PRESSED => i16::from(pressed),
+                _ => 0,
+            }
+        }).unwrap_or(0);
+    }
+    if device == DEVICE_ANALOG {
+        return with_host(|h| {
+            let Some(axes) = h.analog.get(port as usize) else { return 0 };
+            match (index, id) {
+                (0 | 1, 0 | 1) => axes[(index * 2 + id) as usize],
                 _ => 0,
             }
         }).unwrap_or(0);
@@ -1054,6 +1066,7 @@ impl LibretroCore {
             inputs: [0; 2],
             port2: 0,
             pointer: (0, 0, false),
+            analog: [[0; 4]; 2],
             shut_down: false,
             hw: None,
             hw_refused: false,
@@ -1569,6 +1582,10 @@ impl RetroCore for LibretroCore {
         self.host.port2 = input.0;
     }
 
+    fn set_analog(&mut self, port: usize, axes: [i16; 4]) {
+        if let Some(slot) = self.host.analog.get_mut(port) { *slot = axes; }
+    }
+
     fn shut_down(&self) -> bool { self.host.shut_down }
 
     fn link_step_fault(&self) -> bool {
@@ -1939,6 +1956,7 @@ mod tests {
             inputs: [0; 2],
             port2: 0,
             pointer: (0, 0, false),
+            analog: [[0; 4]; 2],
             shut_down: false,
             hw: None,
             hw_refused: false,
@@ -3126,6 +3144,19 @@ mod tests {
         let mask = |port| unsafe { input_state(port, DEVICE_JOYPAD, 0, JOYPAD_MASK) } as u16;
         assert_eq!(mask(0), ButtonMask::A);
         assert_eq!(mask(1), ButtonMask::B | ButtonMask::START);
+    }
+
+    #[test]
+    fn an_n64_stick_reads_each_axis_of_its_own_port() {
+        let mut host = host_with(HashMap::new(), false);
+        host.analog = [[0x7fff, -0x7fff, 0, 0x4000], [1, 2, 3, 4]];
+        let _active = Active::bind(&mut host);
+        let axis = |port, index, id| unsafe { input_state(port, DEVICE_ANALOG, index, id) };
+        assert_eq!((axis(0, 0, 0), axis(0, 0, 1)), (0x7fff, -0x7fff), "left stick");
+        assert_eq!((axis(0, 1, 0), axis(0, 1, 1)), (0, 0x4000), "right stick");
+        assert_eq!(axis(1, 1, 1), 4);
+        assert_eq!(axis(0, 2, 0), 0, "no analog buttons");
+        assert_eq!(axis(2, 0, 0), 0, "no third port");
     }
 
     #[test]

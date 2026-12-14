@@ -130,6 +130,9 @@ pub trait RetroCore: Send {
     /// A second local player's buttons, used by every following solo frame
     /// (real or speculative) until changed. Cores with one player ignore it.
     fn set_port2(&mut self, _input: ButtonMask) {}
+    /// A port's sticks (left X, left Y, right X, right Y, -0x7fff to
+    /// 0x7fff), for a core that reads them. Cores without sticks ignore it.
+    fn set_analog(&mut self, _port: usize, _axes: [i16; 4]) {}
     /// The finger on the picture for a core that reads a touchscreen
     /// (libretro's pointer): -0x7fff to 0x7fff across, and down or not.
     fn set_pointer(&mut self, _x: i16, _y: i16, _pressed: bool) {}
