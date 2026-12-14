@@ -13,8 +13,9 @@ use crate::Platform;
 /// (PokeDaisy's pd_library.c).
 const GBA_CODES: [&str; 7] = ["AXV", "AXP", "BPR", "BPG", "BPE", "MON", "PUV"];
 
-/// The Game Boy spin-offs whose title starts like a main game's.
-const GB_SPIN_OFFS: [&str; 4] = ["PIN", "PUZ", "CARD", "TCG"];
+/// The Game Boy spin-offs whose title starts like a main game's (Pokemon
+/// Puzzle Challenge is "POKEMONPC", issue #176).
+const GB_SPIN_OFFS: [&str; 5] = ["PIN", "PUZ", "CARD", "TCG", "POKEMONPC"];
 
 /// `code`: the GBA header's 4-letter game code. `gb_title`: the Game Boy
 /// header's title, its first 11 bytes (Red is "POKEMON RED", Gold
@@ -54,7 +55,7 @@ mod tests {
         for code in ["AGBJ", "BPPE", "", "BPR", "AMKE"] {
             assert!(!plays(Platform::Gba, code, ""), "{code:?}");
         }
-        for title in ["POKEMON PIN", "TETRIS", "", "POKEMON PUZ", "ZELDA"] {
+        for title in ["POKEMON PIN", "TETRIS", "", "POKEMON PUZ", "ZELDA", "POKEMONPC"] {
             assert!(!plays(Platform::Gb, "", title), "{title:?}");
         }
         assert!(!plays(Platform::Nes, "BPRE", "POKEMON RED"));
