@@ -105,9 +105,12 @@
             </intent-filter>
         </receiver>
         <!-- The slot. button over an Android game (3.5.0): back to slot.
-             Keys only, while such a game plays, and its last picture. -->
+             Keys only, while such a game plays, and its last picture.
+             Exported as accessibility services usually are (only the
+             system can bind it, BIND_ACCESSIBILITY_SERVICE): some firmwares
+             list no service that is not (3.4.1). -->
         <service android:name=".SlotModeService"
-            android:exported="false"
+            android:exported="true"
             android:label="@string/slot_mode_service_label"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>

@@ -57,6 +57,27 @@ internal fun MainActivity.modeServiceEnabled(): Boolean {
         .split(':').any { it.equals(service, ignoreCase = true) }
 }
 
+/** Whether Android lists the slot. button's service at all: some firmwares
+ *  (Retroid Pocket Classic build V1.0.0.84) list no downloaded app's
+ *  accessibility service (3.4.1-test2). */
+internal fun MainActivity.modeServiceListed(): Boolean = try {
+    val manager = getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+    manager?.installedAccessibilityServiceList.orEmpty().any {
+        val info = it.resolveInfo?.serviceInfo
+        info != null && info.packageName == packageName && info.name == SlotModeService::class.java.name
+    }
+} catch (error: Exception) {
+    SlotLog.w(TAG, "Accessibility services not read", error)
+    false
+}
+
+/** Android's accessibility settings, where Back to slot. is turned on.
+ *  (Android's page of one service, ACCESSIBILITY_DETAILS_SETTINGS, needs
+ *  OPEN_ACCESSIBILITY_DETAILS_SETTINGS, which only system apps get.) */
+internal fun MainActivity.startBackToSlotSettings() {
+    startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+}
+
 /** BACK TO SLOT., as ROMM SAVE asks: TURN ON (the default) opens Android's
  *  accessibility settings and the game waits for the next insert; PLAY
  *  ANYWAY starts it; DON'T ASK AGAIN starts it and never asks again; B,
@@ -64,10 +85,13 @@ internal fun MainActivity.modeServiceEnabled(): Boolean {
 private fun MainActivity.askBackToSlot(uri: String) {
     var choice = 0
     val askedAt = android.os.SystemClock.elapsedRealtime()
+    val listed = modeServiceListed()
+    SlotLog.i(TAG, "Back to slot.: service listed by Android: $listed")
     val dialog = try {
         SlotModalDialog(this, "BACK TO SLOT.",
             "To come back to slot. from Android games with the slot. button or SELECT + START, " +
-                "turn on Back to slot. in Android's accessibility settings.",
+                "turn on Back to slot. in Android's accessibility settings." +
+                "\n\nTest: Android lists the service: " + (if (listed) "YES" else "NO"),
             onDismiss = {
                 nativeLaunchAsked(android.os.SystemClock.elapsedRealtime() - askedAt)
                 when (choice) {
@@ -81,7 +105,7 @@ private fun MainActivity.askBackToSlot(uri: String) {
                     1 -> {
                         nativeGameError(uri, "quiet:Back to slot. turned on first")
                         try {
-                            startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                            startBackToSlotSettings()
                         } catch (error: Exception) {
                             SlotLog.w(TAG, "Accessibility settings not opened", error)
                             SlotToast.makeText(this, "Couldn't open Android's settings.", android.widget.Toast.LENGTH_SHORT).show()
@@ -261,13 +285,10 @@ internal fun MainActivity.androidGamesAction(action: Int) {
         uiHandler.postDelayed({ pushAndroidStatus() }, 300L)
         return
     }
-    val page = when (action) {
-        101 -> Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
-        else -> Intent(android.provider.Settings.ACTION_HOME_SETTINGS)
-    }
     try {
         returnFromSlotChild = true
-        startActivity(page)
+        if (action == 101) startBackToSlotSettings()
+        else startActivity(Intent(android.provider.Settings.ACTION_HOME_SETTINGS))
     } catch (error: Exception) {
         returnFromSlotChild = false
         nativeExternalReturn()
