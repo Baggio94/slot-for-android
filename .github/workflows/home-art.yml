@@ -47,7 +47,7 @@ on:
         default: true
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: cart-art
@@ -153,3 +153,13 @@ jobs:
             art
             !art/.state
           if-no-files-found: warn
+      # WORK BRANCH ONLY (dropped before main): the trial set on a data branch, read with git.
+      - name: Trial set to a data branch
+        if: always() && env.PUBLISH != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd art && rm -rf .state && git init -q -b data && git add -A
+          git -c user.name=Baggio94 -c user.email=sahbito@gmail.com commit -q -m "trial set"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" data:tools/home-art-32x-n64-data
