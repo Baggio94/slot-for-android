@@ -82,6 +82,8 @@ open class MainActivity : Activity() {
         internal const val BIOS_ROOT = "bios_root_uri"
         internal const val SAVE_ROOT = "saves_root_uri"
         internal const val SHARE_GBA_SAVES = "share_gba_saves"
+        /** Interface > Flip Screen: the local mirror of the native setting. */
+        internal const val SCREEN_FLIPPED = "screen_flipped"
         internal const val STATE_ROOT = "states_root_uri"
         internal const val ROM_CACHE_NAME = "rom-library-cache-v1.json"
         internal const val ROM_CACHE_SCHEMA = 1
@@ -200,6 +202,8 @@ open class MainActivity : Activity() {
     /** Settings > Handheld (RG Rotate): [dim after s, sleep after s (0 never),
      *  black cover with no game (1), animations (1)]. */
     external fun nativeRotateDelays(): IntArray
+    /** Settings > Interface > Flip Screen: the display turned 180 degrees. */
+    external fun nativeScreenFlipped(): Boolean
     external fun nativeRotateSleepState(state: Int)
     external fun nativeCarouselQuiet(): Boolean
     external fun nativeWarmRomCandidate(): String?
@@ -703,6 +707,7 @@ open class MainActivity : Activity() {
             romm.poll()
             deleteRequestedGames()
             SlotUi.updateMenuPalette(nativeMenuPalette(), nativeMenuDarkInk())
+            syncScreenFlip()
             when (val action = nativePollUiAction()) {
                 1 -> openRomFolderPicker()
                 2 -> refreshLibrary()
@@ -964,6 +969,33 @@ open class MainActivity : Activity() {
     /** Keys swallowed by the closed RG Rotate, whose releases go too. */
     internal val lidSwallowed = HashSet<Int>()
 
+    /** Interface > Flip Screen: the display turn currently applied. */
+    private var screenFlipped = false
+    /** A square panel (RG Rotate) has no landscape to turn. */
+    private var squarePanel = false
+    /**
+     * Native owns the setting (Settings > Interface > Flip Screen). Apply it
+     * to the display and keep a local mirror, so onCreate starts in the last
+     * chosen orientation before the first native frame.
+     */
+    private fun applyScreenFlip(flipped: Boolean, persist: Boolean) {
+        if (flipped == screenFlipped && !persist) return
+        screenFlipped = flipped
+        if (persist) {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putBoolean(SCREEN_FLIPPED, flipped).apply()
+        }
+        if (squarePanel) return
+        requestedOrientation = if (flipped)
+            ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+        else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+    }
+    /** Cheap per-frame check: the native setting can change from the menu. */
+    private fun syncScreenFlip() {
+        val flipped = nativeScreenFlipped()
+        if (flipped != screenFlipped) applyScreenFlip(flipped, true)
+    }
+
     /** A second slot., sent back to the one running (SlotHome): nothing
      *  of its own starts, and it goes at once. */
     internal var duplicate = false
@@ -1002,7 +1034,12 @@ open class MainActivity : Activity() {
             // A square panel (RG Rotate) has no landscape: asking for one
             // turned the screen 90 degrees for an instant on each unlock.
             if (panel.width() == panel.height()) {
+                squarePanel = true
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_NOSENSOR
+            } else {
+                // Start in the last chosen turn; native owns it from now on.
+                applyScreenFlip(getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .getBoolean(SCREEN_FLIPPED, false), false)
             }
         }
         // App-private A12 A/B marker; no save or ROM folders are touched.
