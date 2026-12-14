@@ -34,6 +34,8 @@ SYSTEMS = {
     # PC Engine / TurboGrafx-16 for Beetle PCE Fast. No SuperGrafx: its
     # games always play on Beetle PCE, which applies no cheats.
     "pce": "NEC - PC Engine - TurboGrafx 16",
+    # Sega 32X for PicoDrive (3.5.0).
+    "32x": "Sega - 32X",
 }
 # Tags naming the cheat device, after the game's own No-Intro name.
 DEVICES = ("Action Replay", "Pro Action Replay", "Game Genie", "GameShark",
