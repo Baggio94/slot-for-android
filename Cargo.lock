@@ -961,7 +961,9 @@ version = "0.1.0"
 name = "slot-retro"
 version = "0.1.0"
 dependencies = [
+ "gl",
  "libloading",
+ "slot-gfx",
 ]
 
 [[package]]

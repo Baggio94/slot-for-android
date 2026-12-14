@@ -9,6 +9,7 @@ use libloading::Library;
 
 use crate::core::{AvInfo, ButtonMask, CoreError, PdHud, RetroCore, Throttle, GBA_H, GBA_W};
 use crate::ffi::*;
+use crate::hw_render::{self, HwRender, HwRenderCallback};
 use crate::link::Link;
 use crate::rumble::Rumble;
 use crate::sensors;
@@ -78,6 +79,10 @@ struct Host {
     pd: PdHost,
     /// The core ended the game (SHUTDOWN).
     shut_down: bool,
+    /// The core draws with OpenGL ES (SET_HW_RENDER): its framebuffer.
+    hw: Option<Box<HwRender>>,
+    /// A Run-Ahead copy never draws on the GPU: it answers SET_HW_RENDER no.
+    hw_refused: bool,
 }
 
 /// What PokeDaisy and slot. say to each other (cores/pokedaisy).
@@ -278,6 +283,22 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
             true
         }).unwrap_or(false),
         SHUTDOWN => with_host(|h| h.shut_down = true).is_some(),
+        SET_HW_RENDER => {
+            if data.is_null() { return false; }
+            let cb = &mut *(data as *mut HwRenderCallback);
+            with_host(|h| {
+                if h.hw_refused || !hw_render::accepts(cb) { return false; }
+                cb.get_current_framebuffer = Some(hw_render::current_framebuffer);
+                cb.get_proc_address = Some(hw_render::proc_address);
+                h.hw = Some(Box::new(HwRender::new(*cb)));
+                true
+            }).unwrap_or(false)
+        }
+        GET_PREFERRED_HW_RENDER => {
+            if data.is_null() { return false; }
+            *(data as *mut c_uint) = hw_render::CONTEXT_OPENGLES3;
+            true
+        }
         GET_CAN_DUPE => {
             if data.is_null() {
                 return false;
@@ -591,6 +612,13 @@ unsafe extern "C" fn video_refresh(
         return;
     }
     with_host(|h| {
+        if data as usize == hw_render::FRAME_BUFFER_VALID {
+            let Some(hw) = h.hw.as_mut() else { return };
+            if let Some(size) = hw.read_frame(width, height, &mut h.video) {
+                h.frame = size;
+            }
+            return;
+        }
         if h.native {
             copy_native_frame(h, data, width, height, pitch);
             return;
@@ -868,7 +896,7 @@ impl LibretroCore {
             return Err(CoreError::Unsupported("a secondary core is already open".into()));
         }
         Self::open_inner(dylib, system_dir, save_dir, options)
-            .map(|mut core| { core.secondary = true; core })
+            .map(|mut core| { core.secondary = true; core.host.hw_refused = true; core })
             .inspect_err(|_| SECONDARY_LIVE.store(false, Ordering::SeqCst))
     }
 
@@ -1027,6 +1055,8 @@ impl LibretroCore {
             port2: 0,
             pointer: (0, 0, false),
             shut_down: false,
+            hw: None,
+            hw_refused: false,
             memory: Vec::new(),
             system_dir: cdir(system_dir)?,
             save_dir: cdir(save_dir)?,
@@ -1091,6 +1121,11 @@ impl LibretroCore {
         {
             let _a = Active::bind(&mut self.host);
             unsafe { (self.api.unload_game)() };
+        }
+        // The core's GL objects go once it stopped drawing.
+        if let Some(mut hw) = self.host.hw.take() {
+            let _a = Active::bind(&mut self.host);
+            hw.stop();
         }
         // This snapshot belongs to the currently loaded ROM and must never
         // be reused when another ROM allocates a different audio queue.
@@ -1456,6 +1491,21 @@ impl RetroCore for LibretroCore {
         };
         self.host.aspect = display_aspect(&av.geometry);
         self.host.timing = None;
+        // A core that draws with OpenGL ES gets its framebuffer now, at its
+        // largest picture, and makes its GL objects (context_reset).
+        if let Some(mut hw) = self.host.hw.take() {
+            let (w, h) = (av.geometry.max_width.max(av.geometry.base_width),
+                av.geometry.max_height.max(av.geometry.base_height));
+            let started = {
+                let _a = Active::bind(&mut self.host);
+                hw.start(w.max(1), h.max(1))
+            };
+            self.host.hw = Some(hw);
+            if !started {
+                self.unload();
+                return Err(CoreError::Load("OpenGL ES framebuffer refused".into()));
+            }
+        }
         if self.host.native && av.geometry.base_width > 0 && av.geometry.base_height > 0 {
             let (w, h) = (av.geometry.base_width.min(NATIVE_MAX), av.geometry.base_height.min(NATIVE_MAX));
             self.host.frame = (w, h);
@@ -1530,10 +1580,12 @@ impl RetroCore for LibretroCore {
             return;
         }
         self.host.inputs = [p1.0, p2.0];
+        if let Some(hw) = self.host.hw.as_ref() { hw.before_run(); }
         {
             let _a = Active::bind(&mut self.host);
             unsafe { (self.api.run)() };
         }
+        if self.host.hw.is_some() { hw_render::restore_frontend_state(); }
         if self.host.pd.pointer_lift && self.host.pd.pointer_read {
             self.host.pointer.2 = false;
             self.host.pd.pointer_lift = false;
@@ -1888,6 +1940,8 @@ mod tests {
             port2: 0,
             pointer: (0, 0, false),
             shut_down: false,
+            hw: None,
+            hw_refused: false,
             memory: Vec::new(),
             system_dir: CString::new(".").unwrap(),
             save_dir: CString::new(".").unwrap(),

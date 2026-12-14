@@ -23,6 +23,9 @@ pub const GET_LOG_INTERFACE: c_uint = 27;
 pub const GET_SAVE_DIRECTORY: c_uint = 31;
 pub const SET_SYSTEM_AV_INFO: c_uint = 32;
 pub const SET_GEOMETRY: c_uint = 37;
+/// The core draws with the frontend's GL context (hw_render.rs).
+pub const SET_HW_RENDER: c_uint = 14;
+pub const GET_PREFERRED_HW_RENDER: c_uint = 56;
 // Libretro memory descriptors are borrowed pointers owned by the native core.
 pub const SET_MEMORY_MAPS: c_uint = 36 | 0x10000;
 
