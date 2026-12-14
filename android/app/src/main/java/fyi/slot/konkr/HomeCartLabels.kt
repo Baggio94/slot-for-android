@@ -67,7 +67,7 @@ internal object HomeCartLabels {
      *  System's western, Japanese and card moulds are selected separately. */
     internal val NEW_LABEL_PLATFORMS = setOf(
         Systems.SMS, Systems.GG, Systems.NGP, Systems.WS, Systems.LYNX, Systems.POKEMINI,
-        Systems.PCE, Systems.NEOGEO)
+        Systems.PCE, Systems.NEOGEO, Systems.NDS)
 
     /** The home systems whose real labels slot. fetches. */
     internal val LABEL_PLATFORMS = setOf(Systems.NES, Systems.SNES, Systems.MD) + NEW_LABEL_PLATFORMS
@@ -128,6 +128,7 @@ internal object HomeCartLabels {
         "sms_card" to floatArrayOf(18f / 312, 21f / 500, 279f / 312, 290f / 500),
         "lynx" to floatArrayOf(5f / 312, 69f / 326, 302f / 312, 211f / 326),
         "pokemini" to floatArrayOf(19f / 312, 107f / 300, 274f / 312, 149f / 300),
+        "nds" to floatArrayOf(28f / 312, 16f / 341, 256f / 312, 283f / 341),
     )
 
     internal val ANY_REGION = listOf("us", "wor", "eu", "jp", "ss", "fr", "de", "uk", "sp", "it", "asi", "kr")

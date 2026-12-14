@@ -552,6 +552,11 @@ impl Engine {
             }
             return;
         }
+        // The DS has no rewind: L2 turns its Screens instead.
+        if code == 104 && self.game.as_ref().is_some_and(|g| g.core_kind() == Core::MelonDsDs) {
+            if pressed { self.step_nds_screens(); }
+            return;
+        }
         if code == 104 {
             self.rewind_key(pressed);
             return;

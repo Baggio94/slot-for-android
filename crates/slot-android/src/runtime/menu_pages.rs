@@ -65,6 +65,10 @@ impl Engine {
             (Platform::NeoGeo|Platform::Pce,true) if fits=>&[124,90],
             (Platform::NeoGeo|Platform::Pce,false)=>&[120,124],
             (Platform::NeoGeo|Platform::Pce,true)=>&[120,124,90],
+            // The DS has no overlays: Screen Size unless the panel fits,
+            // then Shader; its Screens follow in extra_rows.
+            (Platform::Nds,_) if fits=>&[124],
+            (Platform::Nds,_)=>&[120,124],
             // An Android game draws its own screen.
             (Platform::Android,_)=>&[],
         }
@@ -124,6 +128,8 @@ impl Engine {
             (Platform::NeoGeo,true)=>&[SCREEN_SIZE_KEY,SHADER_NEOGEO_KEY,BEZEL_NEOGEO_KEY],
             (Platform::Pce,false)=>&[SCREEN_SIZE_KEY,SHADER_PCE_KEY],
             (Platform::Pce,true)=>&[SCREEN_SIZE_KEY,SHADER_PCE_KEY,BEZEL_PCE_KEY],
+            (Platform::Nds,_) if fits=>&[crate::settings::SHADER_NDS_KEY],
+            (Platform::Nds,_)=>&[SCREEN_SIZE_KEY,crate::settings::SHADER_NDS_KEY],
             (Platform::Android,_)=>&[],
         }
     }
@@ -169,6 +175,8 @@ impl Engine {
             Platform::Gg => (vec![164], vec![SPRITE_LIMIT_GG_KEY]),
             Platform::Nes => (vec![175], vec![LEFT_BAR_NES_KEY]),
             Platform::Ws => (vec![171], vec![WS_PALETTE_KEY]),
+            // How the DS's two screens sit, changed live.
+            Platform::Nds => (vec![204], vec![crate::settings::NDS_LAYOUT_KEY]),
             Platform::Pokemini => (vec![163, 172, 166, 170],
                 vec![POKEMINI_FILTER_KEY, POKEMINI_PALETTE_KEY, POKEMINI_LCD_MODE_KEY, POKEMINI_SHAKE_KEY]),
             _ => (Vec::new(), Vec::new()),
@@ -339,20 +347,21 @@ impl Engine {
     /// The old system-page ordering remains independent.
     pub(super) fn screen_rank(row: usize) -> usize {
         match row {
-            120 => 0,                         // Screen Ratio
-            181 => 1,                         // PokeDaisy Intro
-            34 | 88 | 89 | 124 | 163 => 2,    // Shader / Pokemon mini LCD Filter
-            136 => 3,                         // Upscaler
-            29 => 4,                          // Color Correction
-            36 | 167 | 171 | 172 => 5,         // Palette
-            131 => 6,                         // LCD Effect
-            166 => 7,                         // LCD Mode
-            187 => 8,                         // Vignette
-            188 => 9,                         // Curvature
-            90 | 173 => 10,                   // Bezel
-            132 => 11,                        // Dither Blending
-            126 => 12,                        // Frame Blending
-            _ => 13,                          // Other system-specific options
+            204 => 0,                         // Nintendo DS Screens: changed most
+            120 => 1,                         // Screen Ratio
+            181 => 2,                         // PokeDaisy Intro
+            34 | 88 | 89 | 124 | 163 => 3,    // Shader / Pokemon mini LCD Filter
+            136 => 4,                         // Upscaler
+            29 => 5,                          // Color Correction
+            36 | 167 | 171 | 172 => 6,        // Palette
+            131 => 7,                         // LCD Effect
+            166 => 8,                         // LCD Mode
+            187 => 9,                         // Vignette
+            188 => 10,                        // Curvature
+            90 | 173 => 11,                   // Bezel
+            132 => 12,                        // Dither Blending
+            126 => 13,                        // Frame Blending
+            _ => 14,                          // Other system-specific options
         }
     }
 
@@ -411,6 +420,9 @@ impl Engine {
             (Platform::Pce,true,true)=>&[118,124,90],
             (Platform::Pce,false,false)=>&[118,120,124],
             (Platform::Pce,false,true)=>&[118,120,124,90],
+            // One core: no Default Core row (as the Neo Geo's FinalBurn Neo).
+            (Platform::Nds,true,_)=>&[124],
+            (Platform::Nds,false,_)=>&[120,124],
             // No emulator rows: Android runs the game.
             (Platform::Android,_,_)=>&[],
         }
@@ -472,6 +484,8 @@ impl Engine {
             (Platform::Pce,true,true)=>&[CORE_PCE_KEY,SHADER_PCE_KEY,BEZEL_PCE_KEY],
             (Platform::Pce,false,false)=>&[CORE_PCE_KEY,SCREEN_SIZE_KEY,SHADER_PCE_KEY],
             (Platform::Pce,false,true)=>&[CORE_PCE_KEY,SCREEN_SIZE_KEY,SHADER_PCE_KEY,BEZEL_PCE_KEY],
+            (Platform::Nds,true,_)=>&[crate::settings::SHADER_NDS_KEY],
+            (Platform::Nds,false,_)=>&[SCREEN_SIZE_KEY,crate::settings::SHADER_NDS_KEY],
             // No emulator rows: Android runs the game.
             (Platform::Android,_,_)=>&[],
         }

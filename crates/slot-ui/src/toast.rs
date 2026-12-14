@@ -69,6 +69,10 @@ pub enum Toast {
     RunAhead2,
     /// slot.'s volume from Volume - / Volume + (#157), in 5 % steps: 0..=20.
     Volume(u8),
+    /// The DS's Screens from L2: Top / Bottom, Top Only, Bottom Only.
+    ScreensBoth,
+    ScreensTop,
+    ScreensBottom,
 }
 
 const VOLUME_TEXT: [&str; 21] = [
@@ -101,7 +105,7 @@ const MOTION_TEXT: [&str; 10] = [
 ];
 
 impl Toast {
-    const FIXED: [Toast; 47] = [
+    const FIXED: [Toast; 50] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -149,6 +153,9 @@ impl Toast {
         Toast::RunAheadOff,
         Toast::RunAhead1,
         Toast::RunAhead2,
+        Toast::ScreensBoth,
+        Toast::ScreensTop,
+        Toast::ScreensBottom,
     ];
 
     pub fn all() -> Vec<Toast> {
@@ -236,6 +243,9 @@ impl Toast {
             Toast::RunAhead1 => "Run-Ahead: 1 Frame",
             Toast::RunAhead2 => "Run-Ahead: 2 Frames",
             Toast::Volume(step) => VOLUME_TEXT[usize::from(step.min(20))],
+            Toast::ScreensBoth => "Screens: Top / Bottom",
+            Toast::ScreensTop => "Screens: Top Only",
+            Toast::ScreensBottom => "Screens: Bottom Only",
         }
     }
 }
