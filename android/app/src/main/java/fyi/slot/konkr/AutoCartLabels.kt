@@ -70,8 +70,9 @@ internal object AutoCartLabels {
     private fun artworkTitle(rom: CartStudioCatalog.Rom): String =
         ArtNames.stem(rom.filename.ifBlank { rom.title })
 
-    private fun ownArtwork(context: Context, rom: CartStudioCatalog.Rom, crc: String,
+    private fun ownArtwork(context: Context, rom: CartStudioCatalog.Rom, print: CartStudioCatalog.Fingerprint,
                            shouldContinue: () -> Boolean): OwnArtwork? {
+        val crc = print.hex
         val tried = HashSet<ArtIdentity>()
         fun scan(platform: String, dump: String): OwnArtwork? {
             if (!shouldContinue()) return null
@@ -84,7 +85,8 @@ internal object AutoCartLabels {
         if (alternate != null) scan(alternate, crc)?.let { return it }
         // A ROM hack's own label, found by its file name, before the label
         // of the game it was made from (3.2.0).
-        hackArtwork(context, rom, shouldContinue)?.let { return it }
+        hackArtwork(context, rom, HackLabels.pokemonHeader(rom.platform, print.head), shouldContinue)
+            ?.let { return it }
         if (alternate != null) {
             val title = artworkTitle(rom)
             for ((platform, name) in GbFamilyArtwork.names(rom.platform, title)) {
@@ -112,18 +114,19 @@ internal object AutoCartLabels {
         return null
     }
 
-    private fun hackArtwork(context: Context, rom: CartStudioCatalog.Rom,
+    private fun hackArtwork(context: Context, rom: CartStudioCatalog.Rom, pokemonHeader: Boolean,
                             shouldContinue: () -> Boolean): OwnArtwork? {
         if (!shouldContinue()) return null
-        val (key, entry) = SlotArtSet.hackLabel(context, rom.platform, rom.filename.ifBlank { rom.title })
+        val (key, entry) = SlotArtSet.hackLabel(context, rom.platform, rom.filename.ifBlank { rom.title },
+            pokemonHeader)
             ?: return null
         val png = SlotArtSet.file(context, entry)?.let(SlotArtSet::toPng) ?: return null
         return OwnArtwork(ArtIdentity(rom.platform, "hack:$key"), png)
     }
 
-    private fun ownScan(context: Context, rom: CartStudioCatalog.Rom, crc: String,
+    private fun ownScan(context: Context, rom: CartStudioCatalog.Rom, print: CartStudioCatalog.Fingerprint,
                         shouldContinue: () -> Boolean): ByteArray? =
-        ownArtwork(context, rom, crc, shouldContinue)?.bytes
+        ownArtwork(context, rom, print, shouldContinue)?.bytes
 
     /** Whether our own set holds a label scan for this dump. */
     private fun ownHas(context: Context, platform: String, dump: String): Boolean =
@@ -165,7 +168,7 @@ internal object AutoCartLabels {
                         ?: CartStudioCatalog.identify(context, rom)
                     val shelves = listOfNotNull(rom.platform, GbFamilyArtwork.other(rom.platform))
                     val bytes = if (!ownOnly && rom in ownMisses && SlotArtSet.hasFreshIndexes(context, shelves)) null
-                    else ownScan(context, rom, crc.hex, shouldContinue).also {
+                    else ownScan(context, rom, crc, shouldContinue).also {
                         if (ownOnly && it == null && shouldContinue() && SlotArtSet.hasFreshIndexes(context, shelves)) ownMisses.add(rom)
                     }
                     true to bytes
@@ -285,7 +288,7 @@ internal object AutoCartLabels {
                 // By CRC and by name in our own set first, then by the
                 // No-Intro list's name for a dump we don't know.
                 var bytes: ByteArray? = if (early?.first == true) early.second else try {
-                    ownScan(context, rom, crc.hex, shouldContinue)
+                    ownScan(context, rom, crc, shouldContinue)
                 } catch (error: Exception) {
                     SlotLog.w(TAG, "Own art set lookup failed", error)
                     outcome = "NETWORK_ERROR"
@@ -407,7 +410,7 @@ internal object AutoCartLabels {
     internal fun studioArt(context: Context, rom: CartStudioCatalog.Rom): Pair<ByteArray?, ByteArray?> {
         val crc = CartStudioCatalog.cached(context, rom) ?: CartStudioCatalog.identify(context, rom)
         if (GbFamilyArtwork.other(rom.platform) != null) {
-            val own = try { ownArtwork(context, rom, crc.hex) { true } }
+            val own = try { ownArtwork(context, rom, crc) { true } }
                 catch (error: Exception) {
                     SlotLog.w(TAG, "Own artwork lookup failed for Cart Studio", error); null
                 }
