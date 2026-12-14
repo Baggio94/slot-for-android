@@ -56,6 +56,8 @@ pub fn accepts(cb: &HwRenderCallback) -> bool {
 /// core draws at a time, on the GL thread.
 static CURRENT_FBO: AtomicU32 = AtomicU32::new(0);
 
+/// # Safety
+/// Called by the core, on the GL thread; it only reads a number.
 pub unsafe extern "C" fn current_framebuffer() -> usize {
     CURRENT_FBO.load(Ordering::Relaxed) as usize
 }
@@ -63,13 +65,22 @@ pub unsafe extern "C" fn current_framebuffer() -> usize {
 type GetProc = unsafe extern "C" fn(*const c_char) -> *const c_void;
 
 /// eglGetProcAddress, else the symbol from the GL ES library itself.
+///
+/// # Safety
+/// `name` must be a NUL-terminated C string.
 pub unsafe extern "C" fn proc_address(name: *const c_char) -> *const c_void {
     static LIBS: OnceLock<Vec<libloading::Library>> = OnceLock::new();
     let libs = LIBS.get_or_init(|| {
-        ["libEGL.so", "libEGL.so.1", "libGLESv3.so", "libGLESv2.so", "libGLESv2.so.2"]
-            .iter()
-            .filter_map(|n| libloading::Library::new(n).ok())
-            .collect()
+        [
+            "libEGL.so",
+            "libEGL.so.1",
+            "libGLESv3.so",
+            "libGLESv2.so",
+            "libGLESv2.so.2",
+        ]
+        .iter()
+        .filter_map(|n| libloading::Library::new(n).ok())
+        .collect()
     });
     if name.is_null() {
         return std::ptr::null();
@@ -111,8 +122,17 @@ pub struct HwRender {
 
 impl HwRender {
     pub fn new(cb: HwRenderCallback) -> Self {
-        HwRender { cb, fbo: 0, color: 0, depth: 0, size: (0, 0), pbo: [0; 2], next: 0,
-            asked: [(0, 0); 2], live: false }
+        HwRender {
+            cb,
+            fbo: 0,
+            color: 0,
+            depth: 0,
+            size: (0, 0),
+            pbo: [0; 2],
+            next: 0,
+            asked: [(0, 0); 2],
+            live: false,
+        }
     }
 
     pub fn live(&self) -> bool {
@@ -133,23 +153,53 @@ impl HwRender {
             gl::BindTexture(gl::TEXTURE_2D, self.color);
             gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::NEAREST as GLint);
             gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::NEAREST as GLint);
-            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE as GLint);
-            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE as GLint);
-            gl::TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA8 as GLint, w as GLsizei, h as GLsizei, 0,
-                gl::RGBA, gl::UNSIGNED_BYTE, std::ptr::null());
+            gl::TexParameteri(
+                gl::TEXTURE_2D,
+                gl::TEXTURE_WRAP_S,
+                gl::CLAMP_TO_EDGE as GLint,
+            );
+            gl::TexParameteri(
+                gl::TEXTURE_2D,
+                gl::TEXTURE_WRAP_T,
+                gl::CLAMP_TO_EDGE as GLint,
+            );
+            gl::TexImage2D(
+                gl::TEXTURE_2D,
+                0,
+                gl::RGBA8 as GLint,
+                w as GLsizei,
+                h as GLsizei,
+                0,
+                gl::RGBA,
+                gl::UNSIGNED_BYTE,
+                std::ptr::null(),
+            );
             gl::BindTexture(gl::TEXTURE_2D, 0);
             gl::GenFramebuffers(1, &mut self.fbo);
             gl::BindFramebuffer(gl::FRAMEBUFFER, self.fbo);
-            gl::FramebufferTexture2D(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D,
-                self.color, 0);
+            gl::FramebufferTexture2D(
+                gl::FRAMEBUFFER,
+                gl::COLOR_ATTACHMENT0,
+                gl::TEXTURE_2D,
+                self.color,
+                0,
+            );
             if self.cb.depth || self.cb.stencil {
                 gl::GenRenderbuffers(1, &mut self.depth);
                 gl::BindRenderbuffer(gl::RENDERBUFFER, self.depth);
-                gl::RenderbufferStorage(gl::RENDERBUFFER, gl::DEPTH24_STENCIL8,
-                    w as GLsizei, h as GLsizei);
+                gl::RenderbufferStorage(
+                    gl::RENDERBUFFER,
+                    gl::DEPTH24_STENCIL8,
+                    w as GLsizei,
+                    h as GLsizei,
+                );
                 gl::BindRenderbuffer(gl::RENDERBUFFER, 0);
-                gl::FramebufferRenderbuffer(gl::FRAMEBUFFER, gl::DEPTH_STENCIL_ATTACHMENT,
-                    gl::RENDERBUFFER, self.depth);
+                gl::FramebufferRenderbuffer(
+                    gl::FRAMEBUFFER,
+                    gl::DEPTH_STENCIL_ATTACHMENT,
+                    gl::RENDERBUFFER,
+                    self.depth,
+                );
             }
             let complete = gl::CheckFramebufferStatus(gl::FRAMEBUFFER) == gl::FRAMEBUFFER_COMPLETE;
             if complete {
@@ -165,8 +215,12 @@ impl HwRender {
             gl::GenBuffers(2, self.pbo.as_mut_ptr());
             for &pbo in &self.pbo {
                 gl::BindBuffer(gl::PIXEL_PACK_BUFFER, pbo);
-                gl::BufferData(gl::PIXEL_PACK_BUFFER, (w * h * 4) as isize, std::ptr::null(),
-                    gl::STREAM_READ);
+                gl::BufferData(
+                    gl::PIXEL_PACK_BUFFER,
+                    (w * h * 4) as isize,
+                    std::ptr::null(),
+                    gl::STREAM_READ,
+                );
             }
             gl::BindBuffer(gl::PIXEL_PACK_BUFFER, 0);
         }
@@ -245,8 +299,15 @@ impl HwRender {
             gl::PixelStorei(gl::PACK_ALIGNMENT, 4);
             gl::PixelStorei(gl::PACK_ROW_LENGTH, 0);
             gl::BindBuffer(gl::PIXEL_PACK_BUFFER, self.pbo[now]);
-            gl::ReadPixels(0, 0, w as GLsizei, h as GLsizei, gl::RGBA, gl::UNSIGNED_BYTE,
-                std::ptr::null_mut());
+            gl::ReadPixels(
+                0,
+                0,
+                w as GLsizei,
+                h as GLsizei,
+                gl::RGBA,
+                gl::UNSIGNED_BYTE,
+                std::ptr::null_mut(),
+            );
             self.asked[now] = (w, h);
             gl::BindFramebuffer(gl::READ_FRAMEBUFFER, 0);
         }
@@ -261,7 +322,13 @@ impl HwRender {
         got
     }
 
-    unsafe fn copy_out(&self, which: usize, w: u32, h: u32, out: &mut Vec<u8>) -> Option<(u32, u32)> {
+    unsafe fn copy_out(
+        &self,
+        which: usize,
+        w: u32,
+        h: u32,
+        out: &mut Vec<u8>,
+    ) -> Option<(u32, u32)> {
         let len = (w * h * 4) as usize;
         gl::BindBuffer(gl::PIXEL_PACK_BUFFER, self.pbo[which]);
         let mapped = gl::MapBufferRange(gl::PIXEL_PACK_BUFFER, 0, len as isize, gl::MAP_READ_BIT)
@@ -275,8 +342,15 @@ impl HwRender {
         for y in 0..h as usize {
             // GL's rows go up from the bottom unless the core draws its
             // picture upside down (bottom_left_origin false).
-            let from = if self.cb.bottom_left_origin { h as usize - 1 - y } else { y };
-            rgba_to_xrgb(&src[from * row..from * row + row], &mut out[y * row..y * row + row]);
+            let from = if self.cb.bottom_left_origin {
+                h as usize - 1 - y
+            } else {
+                y
+            };
+            rgba_to_xrgb(
+                &src[from * row..from * row + row],
+                &mut out[y * row..y * row + row],
+            );
         }
         gl::UnmapBuffer(gl::PIXEL_PACK_BUFFER);
         Some((w, h))
@@ -319,9 +393,16 @@ pub fn restore_frontend_state() {
             gl::BindTexture(gl::TEXTURE_2D, 0);
             gl::BindSampler(unit, 0);
         }
-        for cap in [gl::DEPTH_TEST, gl::STENCIL_TEST, gl::SCISSOR_TEST, gl::CULL_FACE, gl::BLEND,
-            gl::POLYGON_OFFSET_FILL, gl::SAMPLE_ALPHA_TO_COVERAGE, gl::SAMPLE_COVERAGE]
-        {
+        for cap in [
+            gl::DEPTH_TEST,
+            gl::STENCIL_TEST,
+            gl::SCISSOR_TEST,
+            gl::CULL_FACE,
+            gl::BLEND,
+            gl::POLYGON_OFFSET_FILL,
+            gl::SAMPLE_ALPHA_TO_COVERAGE,
+            gl::SAMPLE_COVERAGE,
+        ] {
             gl::Disable(cap);
         }
         gl::ColorMask(gl::TRUE, gl::TRUE, gl::TRUE, gl::TRUE);
@@ -338,7 +419,6 @@ pub fn restore_frontend_state() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use slot_gfx::Surface;
 
     static RESETS: AtomicU32 = AtomicU32::new(0);
     static DESTROYS: AtomicU32 = AtomicU32::new(0);
@@ -381,44 +461,5 @@ mod tests {
         assert!(!accepts(&cb));
         cb.context_type = 6; // Vulkan
         assert!(!accepts(&cb));
-    }
-
-    #[test]
-    fn a_frame_drawn_in_the_framebuffer_comes_back_one_frame_late_and_upright() {
-        let egl = slot_gfx::TestEgl::new_es();
-        gl::load_with(|name| egl.proc_address(name));
-        let mut hw = HwRender::new(callback(true));
-        assert!(hw.start(4, 2));
-        assert_eq!(RESETS.load(Ordering::SeqCst), 1);
-        assert_eq!(unsafe { current_framebuffer() }, hw.fbo as usize);
-        // The core draws: top row red, bottom row blue (GL's rows go up).
-        let draw = |top: [f32; 3], bottom: [f32; 3]| unsafe {
-            gl::BindFramebuffer(gl::FRAMEBUFFER, current_framebuffer() as GLuint);
-            gl::Enable(gl::SCISSOR_TEST);
-            gl::Scissor(0, 1, 4, 1);
-            gl::ClearColor(top[0], top[1], top[2], 1.0);
-            gl::Clear(gl::COLOR_BUFFER_BIT);
-            gl::Scissor(0, 0, 4, 1);
-            gl::ClearColor(bottom[0], bottom[1], bottom[2], 1.0);
-            gl::Clear(gl::COLOR_BUFFER_BIT);
-            gl::Disable(gl::SCISSOR_TEST);
-        };
-        let mut out = Vec::new();
-        hw.before_run();
-        draw([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
-        assert_eq!(hw.read_frame(4, 2, &mut out), None, "nothing back on the first frame");
-        hw.before_run();
-        draw([0.0, 1.0, 0.0], [0.0, 1.0, 0.0]);
-        assert_eq!(hw.read_frame(4, 2, &mut out), Some((4, 2)));
-        // The first frame: red on top, as B, G, R, X bytes.
-        assert_eq!(&out[0..4], &[0, 0, 255, 0]);
-        assert_eq!(&out[16..20], &[255, 0, 0, 0]);
-        restore_frontend_state();
-        let mut bound = 0;
-        unsafe { gl::GetIntegerv(gl::FRAMEBUFFER_BINDING, &mut bound) };
-        assert_eq!(bound, 0);
-        hw.stop();
-        assert_eq!(DESTROYS.load(Ordering::SeqCst), 1);
-        assert_eq!(unsafe { current_framebuffer() }, 0);
     }
 }

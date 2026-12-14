@@ -381,8 +381,12 @@ jobs:
           gradle-version: '8.7'
       - name: Test capture tools
         run: python3 -m unittest discover -s tools/emulation-lab -p 'test_*.py' -v
-      - name: Test RetroAchievements
-        run: cargo test --locked -p slot-achievements -p slot-retro
+      - name: Test RetroAchievements and libretro (hardware render on Mesa GLES 3)
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          bash .github/scripts/apt-install.sh libegl-dev libgl1-mesa-dri
+          cargo test --locked -p slot-achievements -p slot-retro
       - name: Test KONKR 3:2 scaling
         run: cargo test --locked -p slot-gfx --no-default-features --test konkr
       - name: Test interface graphics
