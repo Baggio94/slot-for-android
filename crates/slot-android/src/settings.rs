@@ -183,6 +183,11 @@ pub struct Settings {
     /// on a shelf of their own, to put in and take out without a game.
     #[serde(default)]
     pub test_shelf: bool,
+    /// Interface > Group Language Variants (issue #168): the same game's
+    /// language versions (its file name tags) show as one cartridge with a
+    /// language picker. Off by default.
+    #[serde(default)]
+    pub group_language_variants: bool,
     /// The soft shadow under each cart: always 1 (SOFT) since 3.3.0, its
     /// Interface row removed (Siham 2026-12-06). Levels 0 (OFF), 2
     /// (MEDIUM) and 3 (STRONG) are kept for the renderer and its tests; a
@@ -445,7 +450,7 @@ impl Default for Settings {
             wallpaper_look: WallpaperLook::default(),
             wallpaper_shelf_looks: Default::default(),
             wallpaper_tint: WallpaperTint::Off, appearance: Appearance::DARK,
-            show_recents: false, show_titles: false, volume: 100, shelves_grid: false, shelves_off: false, test_shelf: false, cart_shadow: 1, touchscreen: true, home_bezel_three_two: false,
+            show_recents: false, show_titles: false, volume: 100, shelves_grid: false, shelves_off: false, test_shelf: false, group_language_variants: false, cart_shadow: 1, touchscreen: true, home_bezel_three_two: false,
             pokemini_lcd_filter: 0,
             no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
             ws_palette: 0, pokemini_palette: 0, pokemini_lcd_mode: 0,
@@ -1326,6 +1331,7 @@ impl Settings {
             NEOGEO_BIOS_KEY => self.neogeo_bios = step_index(self.neogeo_bios, 4, right),
             NEOGEO_REGION_KEY => self.neogeo_region = step_index(self.neogeo_region, 3, right),
             PCE_PAD_KEY => self.pce_six_buttons = !self.pce_six_buttons,
+            GROUP_LANGUAGE_VARIANTS_KEY => self.group_language_variants = !self.group_language_variants,
             ANDROID_AUTO_KEY => self.android_auto = !self.android_auto,
             ANDROID_ALL_APPS_KEY => self.android_all_apps = !self.android_all_apps,
             ANDROID_EJECT_KEY => self.android_close_on_eject = !self.android_close_on_eject,
@@ -1518,6 +1524,18 @@ pub fn android_options(s: &Settings, slot_cap: bool, centre_button: bool) -> i32
 pub const VIGNETTE_NES_KEY: usize = 165;
 pub const CURVATURE_NES_KEY: usize = 171;
 pub const CURVATURE_PCE_KEY: usize = 176;
+/// Settings > Interface > Group Language Variants (issue #168).
+pub const GROUP_LANGUAGE_VARIANTS_KEY: usize = 179;
+
+/// Reads only the persisted Interface > Group Language Variants choice from
+/// the settings file, before the engine starts: the library groups its
+/// language variants on nativeSetLibrary, which runs first.
+pub fn group_language_variants_saved(root: &Path) -> bool {
+    std::fs::read(root.join(NAME)).ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|json| json.get("group_language_variants").and_then(|v| v.as_bool()))
+        .unwrap_or(false)
+}
 /// Vignette's default codes in CRT_PLATFORMS order (3.2.1): +5 (code 15)
 /// on NES, SNES, Mega Drive, Master System and PC Engine, off on the Neo Geo.
 pub const VIGNETTE_3_2_1: [u8; 6] = [15, 15, 15, 15, 0, 15];

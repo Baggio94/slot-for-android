@@ -31,6 +31,8 @@ impl Engine {
         settings.bezels_3_2_by_room(size);
         settings.bezels_3_2_2_by_room(size);
         crate::settings::CoreExtras::store(&settings);
+        // On at the persisted setting, regrouping the scan if it arrived first.
+        crate::library::set_language_variants_enabled(settings.group_language_variants, theme_root.as_deref());
         ANDROID_OPTIONS.store(crate::settings::android_options(&settings, slot_cap_device(), slot_cap_centre()), Ordering::Release);
         // General's wallpaper too (a blur takes a moment): Default's mosaic
         // follows the shelf on screen, not known yet, and is made once the
@@ -772,6 +774,12 @@ impl Engine {
             picker_clear_shadows: std::collections::HashMap::new(),
             picker: None,
             picker_auto_seat: None,
+            picker_variants: Vec::new(),
+            picker_variant: 0,
+            picker_variant_face: None,
+            picker_variant_label: None,
+            picker_variant_ungroup: None,
+            picker_variant_swap: None,
             socket_textures,
             chip_textures,
             chip_blank,

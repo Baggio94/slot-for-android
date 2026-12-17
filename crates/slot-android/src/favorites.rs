@@ -18,9 +18,15 @@ pub fn load(root: &Path) -> Vec<String> {
 pub fn toggle(root: &Path, uri: &str) -> std::io::Result<bool> {
     if uri.is_empty() { return Ok(false); }
     let name = crate::library::game_key(uri);
+    let mut aliases: Vec<String> = crate::library::hidden_variants_of(uri).into_iter()
+        .flat_map(|(hidden_uri, hidden_key)| [hidden_uri, hidden_key]).collect();
+    // A hidden variant's own name/address toggles its primary cart.
+    if let Some(primary) = crate::library::variant_aliases().get(uri) {
+        aliases.push(primary.clone());
+    }
     let mut list = named(load(root));
     let added = if list.iter().any(|s| *s == name || s == uri) {
-        list.retain(|item| *item != name && item != uri);
+        list.retain(|item| *item != name && item != uri && !aliases.contains(item));
         false
     } else { list.push(name); true };
     store(root,&list)?;
@@ -52,12 +58,14 @@ pub fn named(list: Vec<String>) -> Vec<String> {
     out
 }
 
-/// Whether this cart is in the list, by name or by its 2.4 address.
+/// Whether this cart is in the list, by name or by its 2.4 address. A
+/// grouped cart also holds when one of its hidden variants is in the list.
 pub fn holds(list: &[String], uri: &str) -> bool {
-    list.iter().any(|item| item == uri) || {
-        let name = crate::library::game_key(uri);
-        list.iter().any(|item| *item == name)
-    }
+    if list.iter().any(|item| item == uri) { return true; }
+    let name = crate::library::game_key(uri);
+    if list.iter().any(|item| *item == name) { return true; }
+    crate::library::hidden_variants_of(uri).iter()
+        .any(|(hidden_uri, hidden_key)| list.iter().any(|item| item == hidden_uri || item == hidden_key))
 }
 fn store(root: &Path, list: &[String]) -> std::io::Result<()> {
     std::fs::create_dir_all(root)?;
@@ -74,6 +82,13 @@ pub fn by_uri<'a>(sources: &[&'a [Cart]]) -> std::collections::HashMap<String, &
         // By portable name too (2.5): lists saved on another handheld.
         if let Some(name) = keys.get(&uri) { carts.entry(name.clone()).or_insert(cart); }
         carts.entry(uri).or_insert(cart);
+    }
+    // A hidden language variant resolves to its group's primary cart, so
+    // favourites saved before the group was made stay starred (issue #168).
+    for (alias, primary) in crate::library::variant_aliases() {
+        if let Some(cart) = carts.get(&primary).copied() {
+            carts.entry(alias).or_insert(cart);
+        }
     }
     carts
 }

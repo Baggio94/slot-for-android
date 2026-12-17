@@ -210,7 +210,10 @@ pub(super) fn draw_frame(
             may_apply_library_update(e.game.is_some(), e.inserted, e.awaiting_game)
                 // Library > RomM's page waits: a rebuild of an empty shelf
                 // would close it under the player (ROM folder chosen there).
-                && !matches!(e.overlay, ShelfOverlay::Romm));
+                && !matches!(e.overlay, ShelfOverlay::Romm)
+                // The core picker's cart doesn't change under it (ungrouping
+                // waits until its board has closed, issue #168).
+                && !matches!(e.overlay, ShelfOverlay::Core));
         LIBRARY_UPDATE_SAFE.store(safe, Ordering::Release);
         let current = holder.borrow().as_ref().map(|engine| engine.library_version);
         // A library made ready on a worker: the shelf takes it now.

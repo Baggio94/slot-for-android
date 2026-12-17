@@ -130,10 +130,18 @@ impl Data {
         if self.collections.is_empty() { return racks; }
         let keys = crate::library::LIBRARY.lock().unwrap_or_else(|e| e.into_inner()).keys.clone();
         let mut by_name = HashMap::new();
+        let hidden = crate::library::hidden_variants_map();
         for cart in systems.iter().flat_map(|items| items.iter()) {
             let uri = cart.rom.to_string_lossy();
             by_name.entry(identity(cart.platform, uri.as_ref(),
                 keys.get(uri.as_ref()).map(String::as_str).unwrap_or(uri.as_ref()))).or_insert(cart);
+            // Collections saved before language variants were grouped keep
+            // resolving a hidden variant to its primary cart (issue #168).
+            if let Some(members) = hidden.get(uri.as_ref()) {
+                for (hidden_uri, hidden_key) in members {
+                    by_name.entry(identity(cart.platform, hidden_uri, hidden_key)).or_insert(cart);
+                }
+            }
         }
         // Hidden collections too (beta18): Shelves' edit mode shows them,
         // see-through, with their carts, not as empty. The carousel still
@@ -491,7 +499,8 @@ pub fn request(root: &Path, raw: &str) -> io::Result<Value> {
     if cmd.get("catalog").and_then(Value::as_bool) == Some(true) {
         result["wallpapers"]=json!(crate::wallpaper::list(root));
         let library = crate::library::LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
-        let games: Vec<Value> = library.entries.iter().flat_map(|e| e.iter()).filter_map(|entry| {
+        let games: Vec<Value> = library.entries.iter().flat_map(|e| e.iter())
+            .filter(|entry| entry.variant_of.is_empty()).filter_map(|entry| {
             let platform = Platform::parse(&entry.platform)?;
             let key = identity(platform, &entry.uri, library.keys.get(&entry.uri).unwrap_or(&entry.uri));
             let title = if !entry.display_title.is_empty() { &entry.display_title } else { &entry.title };

@@ -398,6 +398,28 @@ impl Engine {
     fn picker_tap(&mut self, x: f32, y: f32) {
         let now = self.born.elapsed().as_millis() as u64;
         let Some(picker) = self.picker else { return };
+        // The LANGUAGE row of a grouped cart (#168): tap the choices to
+        // change the pending language, or Ungroup to split the cart.
+        if !self.picker_variants.is_empty() {
+            if let Some((label, value, ungroup)) = self.picker_variant_rects() {
+                let left = label.0.min(value.0) - 12.0;
+                let right = ungroup.map_or(value.0 + value.2, |u| (u.0 + u.2).max(value.0 + value.2)) + 12.0;
+                let top = label.1.min(value.1).min(ungroup.map_or(f32::MAX, |u| u.1)) - 8.0;
+                let bottom = (label.1 + label.3).max(value.1 + value.3)
+                    .max(ungroup.map_or(0.0, |u| u.1 + u.3)) + 8.0;
+                if (left..=right).contains(&x) && (top..=bottom).contains(&y) {
+                    if let Some(u) = ungroup {
+                        if (u.0 - 6.0..=u.0 + u.2 + 6.0).contains(&x) && (top..=bottom).contains(&y) {
+                            self.ungroup_picker_variants();
+                            return;
+                        }
+                    }
+                    let middle = value.0 + value.2 / 2.0;
+                    self.step_picker_variant(x >= middle);
+                    return;
+                }
+            }
+        }
         let shelf = &self.shelves[self.active];
         let Some(cart) = shelf.carts.get(shelf.index) else { return };
         let layout = slot_ui::board_layout_body(slot_ui::body_of(cart));
@@ -421,7 +443,7 @@ impl Engine {
             .unwrap_or(0);
         let core = picker.cores().get(nearest).copied().unwrap_or(picker.left());
         let Some(picker) = self.picker.as_mut() else { return };
-        if !on_board || core == picker.seat() {
+        if !on_board || core == picker.seat() || picker.fixed() {
             picker.press(Press::Back, now);
             return;
         }

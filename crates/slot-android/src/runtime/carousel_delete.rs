@@ -222,11 +222,9 @@ impl Engine {
             };
             self.rekey_rack_visuals(rack, &moves);
         }
-        {
-            let text = uri.to_string_lossy();
-            let mut state = crate::library::LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(entries) = state.entries.as_mut() { std::sync::Arc::make_mut(entries).retain(|e| e.uri != text); }
-        }
+        /* Keeps the ungrouped list in step too; a primary cart takes its
+           hidden language variants with it (issue #168). */
+        crate::library::forget_entry(&uri.to_string_lossy());
         if self.shelves.get(self.active).is_none_or(|s| s.carts.is_empty()) {
             let from = self.active;
             self.active = self.next_shelf(from, 1);

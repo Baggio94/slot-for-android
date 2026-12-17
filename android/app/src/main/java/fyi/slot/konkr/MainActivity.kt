@@ -262,6 +262,8 @@ open class MainActivity : Activity() {
     external fun nativeCoreForUri(uri: String): String
     /** A Neo Geo cart's .neo, when its game is also a .zip set, else "". */
     external fun nativeTwinUri(uri: String): String
+    /** A grouped cart's chosen language variant (#168), else "". */
+    external fun nativeVariantUri(uri: String): String
     external fun nativePlayOnPico8(filename: String)
     external fun nativePollSaveFlush(): String?
     external fun nativeSetShareSaves(enabled: Boolean)

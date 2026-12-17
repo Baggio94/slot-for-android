@@ -714,6 +714,16 @@ impl Engine {
                 self.apply_cart_shadow();
                 self.persist_settings();
             }
+            203 => {
+                // One cart per game's language versions (#168): regroup the
+                // ungrouped scan; the frame worker rebuilds the shelves.
+                self.settings.group_language_variants=!self.settings.group_language_variants;
+                let root = PATHS.lock().unwrap_or_else(|e| e.into_inner())
+                    .as_ref().map(|(root, _)| root.clone());
+                crate::library::set_language_variants_enabled(
+                    self.settings.group_language_variants, root.as_deref());
+                self.persist_settings();
+            }
             156 => {
                 self.settings.test_shelf=!self.settings.test_shelf;
                 self.rebuild_test_shelf();
