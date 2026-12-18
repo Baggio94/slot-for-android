@@ -8,7 +8,7 @@ import org.junit.Test
 
 class N64TexturesTest {
     private fun header(name: String): ByteArray = ByteArray(0x40).also { bytes ->
-        bytes[0] = 0x80.toByte(); bytes[1] = 0x37
+        bytes[0] = 0x80.toByte(); bytes[1] = 0x37; bytes[2] = 0x12; bytes[3] = 0x40
         bytes.fill(' '.code.toByte(), 0x20, 0x34)
         name.toByteArray(Charsets.US_ASCII).copyInto(bytes, 0x20)
     }
