@@ -261,6 +261,11 @@ pub struct Settings {
     /// handheld's vibration).
     #[serde(default)]
     pub n64_rumble_pak: bool,
+    /// Settings > Systems > Nintendo 64 > Widescreen (3.6.0): GLideN64's
+    /// wide hack, a 16:9 picture for the 3D games it suits (others stretch
+    /// their 2D parts). Off by default; read when the game starts.
+    #[serde(default)]
+    pub n64_widescreen: bool,
     /// Settings > Systems > Android (3.5.0): the apps Android files as
     /// games on its shelf, every app too, and whether a game is closed
     /// when its cart comes out (left in the background by default).
@@ -495,7 +500,7 @@ impl Default for Settings {
             ws_palette: 0, pokemini_palette: 0, pokemini_lcd_mode: 0,
             hide_left_bar_sms: false, hide_left_bar_nes: false, fm_off_sms: false, ws_language: 0,
             pokemini_no_shake: false, neogeo_bios: 0, neogeo_region: 1, pce_six_buttons: false,
-            n64_resolution: N64_RESOLUTION_DEFAULT, n64_rumble_pak: false,
+            n64_resolution: N64_RESOLUTION_DEFAULT, n64_rumble_pak: false, n64_widescreen: false,
             android_auto: true, android_all_apps: false, android_close_on_eject: false,
             android_slot_press: PRESS_DEFAULT,
             android_hide_recents: false,
@@ -1438,6 +1443,7 @@ impl Settings {
             PCE_PAD_KEY => self.pce_six_buttons = !self.pce_six_buttons,
             N64_RESOLUTION_KEY => self.n64_resolution = step_index(self.n64_resolution, 4, right),
             N64_PAK_KEY => self.n64_rumble_pak = !self.n64_rumble_pak,
+            N64_WIDESCREEN_KEY => self.n64_widescreen = !self.n64_widescreen,
             ANDROID_AUTO_KEY => self.android_auto = !self.android_auto,
             ANDROID_ALL_APPS_KEY => self.android_all_apps = !self.android_all_apps,
             ANDROID_EJECT_KEY => self.android_close_on_eject = !self.android_close_on_eject,
@@ -1617,11 +1623,15 @@ pub const CURVATURE_N64_KEY: usize = 197;
 /// The Nintendo 64's Resolution and Pak (3.6.0), read when a game starts.
 pub const N64_RESOLUTION_KEY: usize = 198;
 pub const N64_PAK_KEY: usize = 199;
+/// The Nintendo 64's Widescreen (3.6.0), read when a game starts.
+pub const N64_WIDESCREEN_KEY: usize = 200;
 /// Resolution's 2x: 640x480, as RetroArch starts the N64 on a phone.
 pub const N64_RESOLUTION_DEFAULT: u8 = 1;
 fn n64_resolution_default() -> u8 { N64_RESOLUTION_DEFAULT }
 /// GLideN64's 4:3 picture for each Resolution: Native, 2x, 3x, 4x.
 pub const N64_SCREEN_SIZES: [&str; 4] = ["320x240", "640x480", "960x720", "1280x960"];
+/// Its 16:9 picture under Widescreen: GLideN64 has none below 640x360.
+pub const N64_WIDE_SIZES: [&str; 4] = ["640x360", "640x360", "960x540", "1280x720"];
 /// Slot Cap Press's values (Settings::android_press).
 pub const PRESS_NONE: u8 = 0;
 pub const PRESS_KEEP_OPEN: u8 = 1;
@@ -1699,6 +1709,7 @@ pub struct CoreExtras {
     pub pce_six_buttons: bool,
     pub n64_resolution: u8,
     pub n64_rumble_pak: bool,
+    pub n64_widescreen: bool,
 }
 pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(CoreExtras {
     no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
@@ -1707,7 +1718,7 @@ pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(Cor
     hide_left_bar_nes: false,
     nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false, neogeo_bios: 0,
     neogeo_region: 1, pce_six_buttons: false, n64_resolution: N64_RESOLUTION_DEFAULT,
-    n64_rumble_pak: false });
+    n64_rumble_pak: false, n64_widescreen: false });
 
 impl CoreExtras {
     pub fn of(s: &Settings) -> Self {
@@ -1721,7 +1732,8 @@ impl CoreExtras {
             md_fm_nuked: s.md_fm_nuked,
             ws_audio_filter: s.ws_audio_filter, neogeo_bios: s.neogeo_bios,
             neogeo_region: s.neogeo_region, pce_six_buttons: s.pce_six_buttons,
-            n64_resolution: s.n64_resolution, n64_rumble_pak: s.n64_rumble_pak }
+            n64_resolution: s.n64_resolution, n64_rumble_pak: s.n64_rumble_pak,
+            n64_widescreen: s.n64_widescreen }
     }
     pub fn store(s: &Settings) {
         POKEMINI_LCD_FILTER.store(s.pokemini_lcd_filter, std::sync::atomic::Ordering::Release);
@@ -1740,6 +1752,11 @@ impl CoreExtras {
     /// GLideN64's 4:3 picture size for Settings > Nintendo 64 > Resolution.
     fn n64_screen_size(&self) -> &'static str {
         N64_SCREEN_SIZES[usize::from(self.n64_resolution).min(N64_SCREEN_SIZES.len() - 1)]
+    }
+
+    /// The same Resolution in 16:9, for Widescreen.
+    fn n64_wide_size(&self) -> &'static str {
+        N64_WIDE_SIZES[usize::from(self.n64_resolution).min(N64_WIDE_SIZES.len() - 1)]
     }
 
     pub fn options(&self, platform: slot_store::Platform, core: slot_store::Core) -> Vec<(&'static str, &'static str)> {
@@ -1811,7 +1828,8 @@ impl CoreExtras {
                 ("mupen64plus-rsp-plugin", "hle"),
                 ("mupen64plus-cpucore", "dynamic_recompiler"),
                 ("mupen64plus-43screensize", self.n64_screen_size()),
-                ("mupen64plus-aspect", "4:3"),
+                ("mupen64plus-169screensize", self.n64_wide_size()),
+                ("mupen64plus-aspect", if self.n64_widescreen { "16:9 adjusted" } else { "4:3" }),
                 ("mupen64plus-ThreadedRenderer", "False"),
                 ("mupen64plus-pak1", if self.n64_rumble_pak { "rumble" } else { "memory" }),
                 ("mupen64plus-alt-map", "False"),
@@ -1823,7 +1841,7 @@ impl CoreExtras {
                 ("parallel-n64-rspplugin", "hle"),
                 ("parallel-n64-cpucore", "dynamic_recompiler"),
                 ("parallel-n64-screensize", self.n64_screen_size()),
-                ("parallel-n64-aspectratiohint", "normal"),
+                ("parallel-n64-aspectratiohint", if self.n64_widescreen { "widescreen" } else { "normal" }),
                 ("parallel-n64-pak1", if self.n64_rumble_pak { "rumble" } else { "memory" }),
                 ("parallel-n64-alt-map", "False"),
             ],

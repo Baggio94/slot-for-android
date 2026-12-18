@@ -298,6 +298,17 @@ fn the_n64_page_offers_resolution_and_pak_read_at_game_start() {
     }
     let options = extras.options(Platform::N64, slot_store::Core::ParallelN64);
     assert!(options.contains(&("parallel-n64-pak1", "rumble")));
+    assert!(options.contains(&("parallel-n64-aspectratiohint", "normal")));
+    assert_eq!(MENU_TEXT[207], "Widescreen");
+    assert_eq!(name(&s, crate::settings::N64_WIDESCREEN_KEY), "OFF");
+    assert!(s.change(crate::settings::N64_WIDESCREEN_KEY, true));
+    assert_eq!(name(&s, crate::settings::N64_WIDESCREEN_KEY), "ON");
+    let wide = crate::settings::CoreExtras::of(&s);
+    let options = wide.options(Platform::N64, slot_store::Core::Mupen64PlusNext);
+    assert!(options.contains(&("mupen64plus-aspect", "16:9 adjusted")));
+    assert!(options.contains(&("mupen64plus-169screensize", "640x360")));
+    let options = wide.options(Platform::N64, slot_store::Core::ParallelN64);
+    assert!(options.contains(&("parallel-n64-aspectratiohint", "widescreen")));
     // Rotate's values stay last.
     assert_eq!(SETTING_VALUE_NAMES[ROTATE_VALUES], "INSERTED CART");
     assert_eq!(SETTING_VALUE_NAMES[CART_SHADOW_VALUES], "SOFT");

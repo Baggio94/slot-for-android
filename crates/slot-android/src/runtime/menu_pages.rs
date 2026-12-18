@@ -207,6 +207,7 @@ impl Engine {
                 Platform::N64 => {
                     rows.push(205); keys.push(crate::settings::N64_RESOLUTION_KEY);
                     rows.push(206); keys.push(crate::settings::N64_PAK_KEY);
+                    rows.push(207); keys.push(crate::settings::N64_WIDESCREEN_KEY);
                 }
                 Platform::Ws => {
                     rows.push(165); keys.push(WS_LANGUAGE_KEY);
