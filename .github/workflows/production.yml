@@ -164,7 +164,7 @@ jobs:
         if: steps.cores.outputs.cache-hit != 'true'
         run: |
           export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
-          for core in fceumm nestopia snes9x bsnes genesis_plus_gx picodrive gearsystem mednafen_ngp race mednafen_wswan handy mednafen_lynx pokemini fake08 fbneo geolith mednafen_pce_fast mednafen_pce mupen64plus_next; do
+          for core in fceumm nestopia snes9x bsnes genesis_plus_gx picodrive gearsystem mednafen_ngp race mednafen_wswan handy mednafen_lynx pokemini fake08 fbneo geolith mednafen_pce_fast mednafen_pce mupen64plus_next parallel_n64 joey64; do
             bash scripts/build-home-core-android.sh "$core"
           done
       - name: Build the PICO-8 arm64 libretro core (loads the player's own PICO-8)
@@ -238,7 +238,7 @@ jobs:
           grep -F "package: name='fyi.slot.konkr.diag' versionCode='$VERSION_CODE'" "$RUNNER_TEMP/mac-lab-badging.txt"
           grep -F "versionName='$VERSION_NAME-mac-lab'" "$RUNNER_TEMP/mac-lab-badging.txt"
           "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" verify "$APK"
-          for core in slot_android mgba_libretro gpsp_libretro gambatte_libretro fceumm_libretro nestopia_libretro snes9x_libretro bsnes_libretro genesis_plus_gx_libretro picodrive_libretro gearsystem_libretro mednafen_ngp_libretro race_libretro mednafen_wswan_libretro handy_libretro mednafen_lynx_libretro pokemini_libretro pokedaisy_libretro fbneo_libretro geolith_libretro mednafen_pce_fast_libretro mednafen_pce_libretro mupen64plus_next_libretro; do
+          for core in slot_android mgba_libretro gpsp_libretro gambatte_libretro fceumm_libretro nestopia_libretro snes9x_libretro bsnes_libretro genesis_plus_gx_libretro picodrive_libretro gearsystem_libretro mednafen_ngp_libretro race_libretro mednafen_wswan_libretro handy_libretro mednafen_lynx_libretro pokemini_libretro pokedaisy_libretro fbneo_libretro geolith_libretro mednafen_pce_fast_libretro mednafen_pce_libretro mupen64plus_next_libretro parallel_n64_libretro joey64_libretro; do
             unzip -Z -1 "$APK" | grep -Fx "lib/arm64-v8a/lib${core}.so"
           done
           if unzip -Z -1 "$APK" | grep -Eq '^lib/(x86_64|x86|armeabi-v7a)/'; then
@@ -263,7 +263,7 @@ jobs:
           grep -F "versionName='$VERSION_NAME'" "$RUNNER_TEMP/badging.txt"
           "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" |
             grep -Fi '4f42b8f0ac98f6a0102804ab51020ea0e7e2de7685c6ce09400a744de0b0fa2f'
-          for core in slot_android mgba_libretro gpsp_libretro gambatte_libretro fceumm_libretro nestopia_libretro snes9x_libretro bsnes_libretro genesis_plus_gx_libretro picodrive_libretro gearsystem_libretro mednafen_ngp_libretro race_libretro mednafen_wswan_libretro handy_libretro mednafen_lynx_libretro pokemini_libretro pokedaisy_libretro fbneo_libretro geolith_libretro mednafen_pce_fast_libretro mednafen_pce_libretro mupen64plus_next_libretro; do
+          for core in slot_android mgba_libretro gpsp_libretro gambatte_libretro fceumm_libretro nestopia_libretro snes9x_libretro bsnes_libretro genesis_plus_gx_libretro picodrive_libretro gearsystem_libretro mednafen_ngp_libretro race_libretro mednafen_wswan_libretro handy_libretro mednafen_lynx_libretro pokemini_libretro pokedaisy_libretro fbneo_libretro geolith_libretro mednafen_pce_fast_libretro mednafen_pce_libretro mupen64plus_next_libretro parallel_n64_libretro joey64_libretro; do
             unzip -Z -1 "$APK" | grep -Fx "lib/arm64-v8a/lib${core}.so"
           done
           if unzip -Z -1 "$APK" | grep -Eq '^lib/(x86_64|x86|armeabi-v7a)/'; then
@@ -299,6 +299,8 @@ jobs:
               "mednafen_pce_fast": "4cf066e22533186d0cfad85a0fec2aced93e4e29",
               "mednafen_pce": "974fe085a9842be2069afc95beaf469a90e9ae44",
               "mupen64plus_next": "8623e490a8773fcb6c10f424cebbdb0ac44e88ea",
+              "parallel_n64": "df52ac47ba39cc9708ce493cd046950d8a51c886",
+              "joey64": "ad57eebf390f01fa7dc7fa1d10d68ed51cd4d180",
               # PokeDaisy 1.7.0 (mGBA 0.10.5 inside).
               "pokedaisy": "aa150a548c4b6f5217c5f7969a4f2e19beb0cc35",
           }

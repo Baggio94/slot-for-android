@@ -6,7 +6,8 @@
 # (jni/Android.mk). No BIOS or ROMs. Usage: build-home-core-android.sh CORE
 #   fceumm nestopia snes9x bsnes genesis_plus_gx picodrive gearsystem
 #   mednafen_ngp race mednafen_wswan handy mednafen_lynx pokemini fake08
-#   fbneo geolith mednafen_pce_fast mednafen_pce mupen64plus_next
+#   fbneo geolith mednafen_pce_fast mednafen_pce mupen64plus_next parallel_n64
+#   joey64
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NDK="${ANDROID_NDK_HOME:-${ANDROID_SDK_ROOT:?Set ANDROID_NDK_HOME or ANDROID_SDK_ROOT}/ndk/27.2.12479018}"
@@ -69,6 +70,16 @@ case "$CORE" in
   # give) and Angrylion (the software RDP, too slow for a handheld).
   mupen64plus_next) REPO=mupen64plus-libretro-nx; PIN=8623e490a8773fcb6c10f424cebbdb0ac44e88ea; JNI=libretro/jni; LICENCE=LICENSE
                    NDK_ARGS=(GLES3=1 HAVE_PARALLEL_RDP=0 HAVE_THR_AL=0) ;;
+  # ParaLLEl N64 (2026-12-10), the N64's second chip: its GLideN64, Glide64
+  # and gln64 on OpenGL ES 3, without parallel-RDP and parallel-RSP
+  # (Vulkan) and Angrylion.
+  parallel_n64)    REPO=parallel-n64;          PIN=df52ac47ba39cc9708ce493cd046950d8a51c886; JNI=jni; LICENCE=mupen64plus-core/LICENSES
+                   NDK_ARGS=(GLES3=1 HAVE_PARALLEL=0 HAVE_PARALLEL_RSP=0 HAVE_THR_AL=0) ;;
+  # Joey64's core (2026-12-15, the one Joey64 0.2.17 bundles), the third:
+  # Mupen64Plus-Next changed for Android handhelds, on its GLideN64 (OpenGL
+  # ES 3) since slot. gives no Vulkan for its parallel-RDP.
+  joey64)          REPO=joey64-core; OWNER=JoeysRetroHandhelds; PIN=ad57eebf390f01fa7dc7fa1d10d68ed51cd4d180; JNI=libretro/jni; LICENCE=LICENSE
+                   NDK_ARGS=(GLES3=1 HAVE_PARALLEL_RDP=0 HAVE_PARALLEL_RSP=0 LLE=0) ;;
   *) echo "Unknown home console core: $CORE" >&2; exit 1 ;;
 esac
 OUT="$ROOT/.build/$CORE"
