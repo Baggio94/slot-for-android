@@ -91,8 +91,8 @@ internal object Systems {
         SystemRow(PCE, listOf("pce", "sgx"), listOf("pcengine", "tg16", "supergrafx"), listOf("turbografx16--1", "pc-engine", "pcengine", "tg16", "supergrafx"), 8, 31, listOf("mednafen_pce_fast", "mednafen_pce"), home = true),
         // Sega 32X: PicoDrive only (the board's two chips are the same core).
         SystemRow(SEGA32X, listOf("32x"), listOf("sega32x", "sega32xjp", "sega32xna"), listOf("sega32", "sega-32x", "sega32x", "32x"), 10, 19, listOf("picodrive", "picodrive"), home = true),
-        // Nintendo 64: Mupen64Plus-Next first (ParaLLEl N64 and Joey64 later).
-        SystemRow(N64, listOf("z64", "n64", "v64"), listOf("n64"), listOf("n64", "nintendo-64", "nintendo64"), 2, 14, listOf("mupen64plus_next", "mupen64plus_next"), home = true),
+        // Nintendo 64: Mupen64Plus-Next, ParaLLEl N64 (Joey64's core is the board's third chip).
+        SystemRow(N64, listOf("z64", "n64", "v64"), listOf("n64"), listOf("n64", "nintendo-64", "nintendo64"), 2, 14, listOf("mupen64plus_next", "parallel_n64"), home = true),
     )
 
     /** Every shelf key, in the native side's order. */
@@ -163,6 +163,9 @@ internal object Systems {
         "mednafen_pce_fast" to "Beetle PCE Fast",
         "mednafen_pce" to "Beetle PCE",
         "mupen64plus_next" to "Mupen64Plus-Next",
+        // The N64's second and third chips.
+        "parallel_n64" to "ParaLLEl N64",
+        "joey64" to "Joey64",
     )
 
     val CORE_FOLDERS: Set<String> = FOLDERS.values.toSet()
@@ -232,12 +235,17 @@ internal object Systems {
         val platform = platformFor(ext)
         val cores = coresFor(platform)
         require(cores.isNotEmpty()) { "Unsupported ROM type" }
-        // PokeDaisy: the native side only picks it for a Pokemon game.
-        val pokeDaisy = if (platform in POKEDAISY_SYSTEMS) listOf("pokedaisy") else emptyList()
+        // The third chip: PokeDaisy, which the native side only picks for a
+        // Pokemon game, and Joey64's core for every N64 game (Core::third_for).
+        val third = when {
+            platform in POKEDAISY_SYSTEMS -> listOf("pokedaisy")
+            platform == N64 -> listOf("joey64")
+            else -> emptyList()
+        }
         // The file decides (Core::imposed_by): a Neo Geo set FinalBurn Neo,
         // a .neo Geolith, a SuperGrafx game Beetle PCE.
         imposedCore(ext)?.let { return FOLDERS.getValue(it) }
-        val chosen = key.lowercase(Locale.ROOT).takeIf { it in cores || it in pokeDaisy } ?: cores.first()
+        val chosen = key.lowercase(Locale.ROOT).takeIf { it in cores || it in third } ?: cores.first()
         return FOLDERS.getValue(chosen)
     }
 

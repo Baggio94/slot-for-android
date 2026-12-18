@@ -420,9 +420,9 @@ impl GameSession {
             // fake-08 needs no options: its defaults are PICO-8's.
             // An Android game never opens here: Android starts it.
             Core::Picodrive | Core::Fake08 | Core::Android => {}
-            // Mupen64Plus-Next's options are Settings > Systems' own
+            // The N64 cores' options are Settings > Systems' own
             // (CoreExtras::options, below).
-            Core::Mupen64PlusNext => {}
+            Core::Mupen64PlusNext | Core::ParallelN64 | Core::Joey64 => {}
             // Splore fetches through slot. (cores/pico8real has no HTTP of its own).
             Core::Pico8 => {
                 crate::pico8::install_http();
@@ -947,10 +947,10 @@ impl GameSession {
             // after it, so a predicted picture would be stale: no Run-Ahead.
             // The player's own PICO-8: a 33 MB state, none while Splore downloads.
             // fake-08's state holds its Lua heap: too heavy to run ahead for PICO-8's games.
-            // Mupen64Plus-Next draws on slot.'s OpenGL ES: no second copy
-            // of it can run ahead, and its states are too big to replay.
-            runahead_unavailable: matches!(which, Core::Bsnes | Core::Pico8 | Core::Fake08
-                | Core::Mupen64PlusNext),
+            // The N64 cores draw on slot.'s OpenGL ES: no second copy of
+            // them can run ahead, and their states are too big to replay.
+            runahead_unavailable: matches!(which, Core::Bsnes | Core::Pico8 | Core::Fake08)
+                || which.n64(),
             runahead_rollback_failed: false,
             runahead_discard_confirm: false,
             runahead_probe: RunaheadProbe::default(),

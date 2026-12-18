@@ -17,8 +17,12 @@ impl Engine {
         let uri = selected.rom.to_string_lossy().into_owned();
         let carried = PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
             .is_some_and(|(_, library)| library.join(format!("lib{}_libretro.so", Core::PokeDaisy.as_str())).is_file());
-        let three = (carried && core_selection::pokedaisy_plays(&uri, selected.platform))
-            .then(|| slot_ui::three_chips(selected)).flatten();
+        // The N64's board has three chips for every game.
+        let three = if slot_ui::three_cores(selected).is_some() { slot_ui::three_chips(selected) } else {
+            (carried && core_selection::pokedaisy_plays(&uri, selected.platform))
+                .then(|| slot_ui::three_chips(selected)).flatten()
+        };
+        let home = matches!(slot_ui::body_of(selected), slot_ui::Body::Home(_));
         let picker_at = Instant::now();
         // PC Engine's board is prepared during an idle carousel frame.
         // Match the complete cart, including its material, title and battery.
@@ -31,7 +35,7 @@ impl Engine {
             cold = if three.is_some() { slot_ui::board_face_three(selected) } else { board_face(selected) };
             &cold
         };
-        if three.as_ref().is_some_and(|t| t.socket.is_none()) && self.pak_three_textures.is_none() {
+        if !home && three.as_ref().is_some_and(|t| t.socket.is_none()) && self.pak_three_textures.is_none() {
             let gpu = &mut self.gpu;
             self.pak_three_textures = Some([Some(Core::PokeDaisy), Some(Core::Mgba), Some(Core::Gambatte), None]
                 .map(|core| gpu.create_face(&slot_ui::three_pak_chip_face(core))));
@@ -86,10 +90,12 @@ impl Engine {
         // The chips drawn to this mould's footprints, not stretched from
         // the system's standard mould's (Siham 2026-11-28).
         self.picker_mould_cores = None;
-        if let (slot_ui::Body::Home(mould), None) = (slot_ui::body_of(selected), three) {
-            let key = (mould,[primary,alternate]);
+        if let slot_ui::Body::Home(mould) = slot_ui::body_of(selected) {
+            // Two chips, or the N64's three; the last face is the empty chip.
+            let cores = three.map_or([primary, alternate, alternate], |t| t.cores);
+            let key = (mould, cores);
             if self.picker_mould_cache != Some(key) {
-                let faces = [Some(primary), Some(alternate), None]
+                let faces = [Some(cores[0]), Some(cores[1]), Some(cores[2]), None]
                     .map(|core| slot_ui::home_mould_chip_face(mould, core));
                 match self.picker_mould_chips {
                     Some(textures) => for (texture, face) in textures.into_iter().zip(&faces) {
@@ -97,12 +103,12 @@ impl Engine {
                     },
                     None => {
                         let gpu = &mut self.gpu;
-                        self.picker_mould_chips = Some([0, 1, 2].map(|i| gpu.create_face(&faces[i])));
+                        self.picker_mould_chips = Some([0, 1, 2, 3].map(|i| gpu.create_face(&faces[i])));
                     }
                 }
                 self.picker_mould_cache = Some(key);
             }
-            self.picker_mould_cores = Some([primary, alternate]);
+            self.picker_mould_cores = Some(cores);
         }
         if selected.platform == Platform::Pce {
             crate::log_info(&format!("PC Engine picker preparation: {} ms, warm board: {warm}",picker_at.elapsed().as_millis()));
@@ -276,10 +282,11 @@ impl Engine {
         let mut tex = chip.seated.map(|core| chips[core.index()]).unwrap_or(blank);
         if let (Some(cores), Some(mould)) = (self.picker_mould_cores, self.picker_mould_chips) {
             tex = chip.seated.and_then(|core| cores.iter().position(|c| *c == core))
-                .map_or(mould[2], |at| mould[at]);
+                .map_or(mould[3], |at| mould[at]);
         }
-        // The three-chip pak board's shorter chips.
-        if let (Some(three), Some(short)) = (self.picker_three.filter(|t| t.socket.is_none()), self.pak_three_textures) {
+        // The three-chip pak board's shorter chips (a home board's are its own).
+        if let (Some(three), Some(short), None) = (self.picker_three.filter(|t| t.socket.is_none()),
+            self.pak_three_textures, self.picker_mould_cores) {
             tex = chip.seated.and_then(|core| three.cores.iter().position(|c| *c == core))
                 .map_or(short[3], |at| short[at]);
         }

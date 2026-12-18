@@ -224,7 +224,7 @@ impl Engine {
     /// key went to the game so.
     pub(super) fn n64_trigger(&mut self, code: i32, pressed: bool) -> bool {
         if !matches!(code, 104 | 105) || !matches!(self.overlay, ShelfOverlay::None) { return false; }
-        if !self.game.as_ref().is_some_and(|game| game.core_kind() == slot_store::Core::Mupen64PlusNext) {
+        if !self.game.as_ref().is_some_and(|game| game.core_kind().n64()) {
             return false;
         }
         self.slot_bit(if code == 104 { controls::bit::C } else { controls::bit::Z }, pressed);

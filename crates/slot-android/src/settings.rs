@@ -1773,7 +1773,9 @@ impl CoreExtras {
             // high-level RSP, the recompiler, the Controller Pak in the
             // first pad (game saves that live on it), RetroArch's button
             // map (slot. hands it the stick and C buttons: game/n64.rs).
-            (Platform::N64, Core::Mupen64PlusNext) => vec![
+            // Joey64's core is a Mupen64Plus-Next: the same options, its
+            // GLideN64 (its parallel-RDP needs Vulkan).
+            (Platform::N64, Core::Mupen64PlusNext | Core::Joey64) => vec![
                 ("mupen64plus-rdp-plugin", "gliden64"),
                 ("mupen64plus-rsp-plugin", "hle"),
                 ("mupen64plus-cpucore", "dynamic_recompiler"),
@@ -1782,6 +1784,17 @@ impl CoreExtras {
                 ("mupen64plus-ThreadedRenderer", "False"),
                 ("mupen64plus-pak1", "memory"),
                 ("mupen64plus-alt-map", "False"),
+            ],
+            // ParaLLEl N64 the same way, on its GLideN64 (its own ParaLLEl
+            // renderer needs Vulkan).
+            (Platform::N64, Core::ParallelN64) => vec![
+                ("parallel-n64-gfxplugin", "gliden64"),
+                ("parallel-n64-rspplugin", "hle"),
+                ("parallel-n64-cpucore", "dynamic_recompiler"),
+                ("parallel-n64-screensize", "640x480"),
+                ("parallel-n64-aspectratiohint", "normal"),
+                ("parallel-n64-pak1", "memory"),
+                ("parallel-n64-alt-map", "False"),
             ],
             // The Neo Geo's Region: FinalBurn Neo's is its BIOS (game.rs).
             (Platform::NeoGeo, Core::Geolith) =>

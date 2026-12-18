@@ -742,7 +742,7 @@ impl GameSession {
         self.runahead_video.clear();
         self.follow_light_sensor();
         if self.link.is_none() && !self.preempt_before_frame(buttons, turbo) { return false; }
-        let n64 = self.core_kind == Core::Mupen64PlusNext;
+        let n64 = self.core_kind.n64();
         let (buttons, c) = if n64 { n64::c_buttons(buttons) } else { (buttons, None) };
         let pressed = ButtonMask(buttons);
         let mut mapped = self.pad(0, pressed, turbo, self.frame_count);
@@ -766,7 +766,7 @@ impl GameSession {
         // The player's own PICO-8's state is 33 MB, an N64's over 16 MB:
         // no rewind history.
         if record_rewind && !self.in_multiplayer()
-            && !matches!(self.core_kind, Core::Pico8 | Core::Mupen64PlusNext) {
+            && self.core_kind != Core::Pico8 && !self.core_kind.n64() {
             self.rewind_frames += 1;
             if self.rewind_frames >= REWIND_CAPTURE_FRAMES {
                 self.rewind_frames = 0;

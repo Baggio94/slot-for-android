@@ -72,7 +72,7 @@ pub use cart::{
     CartFace, CART_H, CART_W, GB_CART_H, GB_CART_W, GB_LABEL_H, GB_LABEL_W, GB_LABEL_X, GB_LABEL_Y,
     LABEL_H, LABEL_W, LABEL_X, LABEL_Y,
 };
-pub use home::{board_cores, cart_opens, home_mould_of, home_shell, is_test_cart, title_key, HomeMould, TEST_CART_SCHEME, HOME_CART_W};
+pub use home::{board_cores, three_cores, cart_opens, home_mould_of, home_shell, is_test_cart, title_key, HomeMould, TEST_CART_SCHEME, HOME_CART_W};
 pub use clock::{clock_label, date_time_text, hhmm, set_clock_hint_face, ClockPicker, Field};
 pub use density::Face;
 pub use drop_shadow::{soft_shadow, soft_shadow_of, DropShadow, SoftShadow};

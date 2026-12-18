@@ -176,8 +176,11 @@ class SystemsTest {
 
     @Test fun anN64CartIsReadInAnyOfItsThreeByteOrders() {
         assertEquals("N64", Systems.platformFor("v64"))
-        assertEquals(listOf("mupen64plus_next", "mupen64plus_next"), Systems.row("N64")!!.cores)
+        assertEquals(listOf("mupen64plus_next", "parallel_n64"), Systems.row("N64")!!.cores)
         assertEquals("Mupen64Plus-Next", Systems.coreFolder("", "z64"))
+        assertEquals("ParaLLEl N64", Systems.coreFolder("parallel_n64", "n64"))
+        assertEquals("Joey64", Systems.coreFolder("joey64", "v64"))
+        assertEquals("Mupen64Plus-Next", Systems.coreFolder("pokedaisy", "z64"))
         assertEquals("N64", Romm.platformOf("n64"))
         // Zelda: Ocarina of Time (USA) keeps its save on battery-backed SRAM.
         val zelda = n64Header("THE LEGEND OF ZELDA", 'E', 0xEC7011B7)

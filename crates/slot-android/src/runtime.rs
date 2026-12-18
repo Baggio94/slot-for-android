@@ -2339,9 +2339,9 @@ struct Engine {
     pak_three_textures: Option<[slot_gfx::TexId; 4]>,
     /// The opened home cart's chips at its own mould's footprints (its two
     /// cores' and the blank one in a hop): each mould's are not one size.
-    picker_mould_chips: Option<[slot_gfx::TexId; 3]>,
-    picker_mould_cores: Option<[Core; 2]>,
-    picker_mould_cache: Option<(slot_ui::HomeMould,[Core;2])>,
+    picker_mould_chips: Option<[slot_gfx::TexId; 4]>,
+    picker_mould_cores: Option<[Core; 3]>,
+    picker_mould_cache: Option<(slot_ui::HomeMould,[Core;3])>,
     picker_pce_ready: Option<(slot_store::Cart,slot_ui::CartFace)>,
     picker_pce_rx: Option<std::sync::mpsc::Receiver<(slot_store::Cart,slot_ui::CartFace)>>,
     /// The front that lifts off a cart that leaves its contacts on the board

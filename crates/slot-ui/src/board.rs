@@ -176,7 +176,8 @@ fn home_board_face(cart: &Cart) -> CartFace {
     let mut face = CartFace { rgba: home::board_rgba(m, cart.battery), w, h };
     let art = m.art();
     if !art.single_core {
-        for (core, (x, y, fw, fh)) in home::board_cores(cart).into_iter().zip(art.footprints) {
+        let cores = home::three_cores(cart).map_or_else(|| home::board_cores(cart).to_vec(), |c| c.to_vec());
+        for (core, &(x, y, fw, fh)) in cores.into_iter().zip(art.footprints) {
             over(&mut face, &home_footprint_face(core, fw as u32, fh as u32), x as u32, y as u32);
         }
     }
@@ -234,7 +235,7 @@ fn preview_mould(core: Core) -> Option<HomeMould> {
         Core::Fake08 | Core::Pico8 => Some(HomeMould::Pico8),
         Core::FbNeo | Core::Geolith => Some(HomeMould::NeoGeo),
         Core::BeetlePceFast | Core::BeetlePce => Some(HomeMould::Pce),
-        Core::Mupen64PlusNext => Some(HomeMould::N64),
+        Core::Mupen64PlusNext | Core::ParallelN64 | Core::Joey64 => Some(HomeMould::N64),
         _ => None,
     }
 }
@@ -609,7 +610,8 @@ pub fn board_layout_body(body: Body) -> BoardLayout {
     let x = lid.x + lid.w + PAK_GAP;
     let unit = |px: f32| px / UNIT_PX;
     if let Body::Home(m) = body {
-        let [(x0, y0, fw, fh), (x1, _, _, _)] = m.art().footprints;
+        let (x0, y0, fw, fh) = m.art().footprints[0];
+        let (x1, _, _, _) = m.art().footprints[1];
         let rest = if opens_upward(body) {
             let (w, h) = fit_in((cw, ch), UP_BOARD);
             Placed { x: (out_w() as f32 - w) / 2.0, y: UP_BOARD_Y, w, h }
@@ -814,6 +816,19 @@ const GBA_TITLE_CHIP: [&str; 4] = [
 /// A Pokemon game's three chips on its board: the GBA's and the GB/GBC
 /// pak's, none on a home console's.
 pub fn three_chips(cart: &Cart) -> Option<ThreeChips> {
+    // The N64's board: its three footprints, one chip each.
+    if let (Some(cores), Body::Home(m)) = (home::three_cores(cart), body_of(cart)) {
+        let unit = |px: f32| px / UNIT_PX;
+        let at = m.art().footprints;
+        let (_, _, w, h) = at[0];
+        return Some(ThreeChips {
+            cores,
+            chip: [0, 1, 2].map(|i| (unit(at[i].0), unit(at[i].1))),
+            socket: None,
+            size: (w, h),
+            shadow_at: (unit(w / 2.0), unit(h + 4.0)),
+        });
+    }
     if !Core::pokedaisy_system(cart.platform) {
         return None;
     }
@@ -847,6 +862,10 @@ pub fn three_chips(cart: &Cart) -> Option<ThreeChips> {
 /// The opened board of a Pokemon game PokeDaisy plays: its title chip
 /// gives way to PokeDaisy's, the title goes on the small chip.
 pub fn board_face_three(cart: &Cart) -> CartFace {
+    // The N64's board already has its three footprints.
+    if home::three_cores(cart).is_some() {
+        return home_board_face(cart);
+    }
     if gb_shell_of(cart).is_some() {
         let alpha = if is_clear(cart) { CLEAR_BACK } else { 255 };
         let mut face = pak_shell_face(cart, alpha);

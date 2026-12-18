@@ -146,6 +146,15 @@ pub fn board_cores(cart: &Cart) -> [Core; 2] {
         .unwrap_or([Core::primary_for(cart.platform), Core::alternate_for(cart.platform)])
 }
 
+/// A board with three chips for every game of its system: the N64's
+/// (Mupen64Plus-Next, ParaLLEl N64, Joey64). PokeDaisy's third chip on the
+/// Pokémon games' boards is board::three_chips'.
+pub fn three_cores(cart: &Cart) -> Option<[Core; 3]> {
+    let third = Core::third_for(cart.platform)?;
+    home_mould_of(cart).filter(|m| m.art().footprints.len() == 3)?;
+    Some([Core::primary_for(cart.platform), Core::alternate_for(cart.platform), third])
+}
+
 /// Whether the cart opens onto its board: not a one-core 3.0 system.
 pub fn cart_opens(cart: &Cart) -> bool {
     !home_mould_of(cart).is_some_and(|m| m.art().single_core)
@@ -382,7 +391,7 @@ mod tests {
             assert_eq!(mask(m).len(), (w * h) as usize, "{m:?}");
             let (lx, ly, lw, lh) = m.art().label;
             assert!(lx + lw <= w && ly + lh <= h, "{m:?} label");
-            for (x, y, fw, fh) in m.art().footprints {
+            for &(x, y, fw, fh) in m.art().footprints {
                 assert!(x + fw <= w as f32 && y + fh <= h as f32, "{m:?} footprint");
             }
         }

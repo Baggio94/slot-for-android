@@ -324,6 +324,12 @@ fn the_neo_geo_file_and_the_supergrafx_impose_their_core() {
     assert_eq!(Core::default_for(Platform::N64), Core::Mupen64PlusNext);
     assert_eq!(Core::parse("mupen64plus_next"), Some(Core::Mupen64PlusNext));
     assert_eq!(Core::Mupen64PlusNext.text(), "Mupen64Plus-Next");
+    // Three chips on the N64 board: ParaLLEl N64 second, Joey64 third.
+    assert_eq!(Core::alternate_for(Platform::N64), Core::ParallelN64);
+    assert_eq!(Core::third_for(Platform::N64), Some(Core::Joey64));
+    assert!(Core::Joey64.runs(Platform::N64) && !Core::Joey64.runs(Platform::Snes));
+    assert_eq!((Core::ParallelN64.socket(), Core::Joey64.socket()), (1, 2));
+    assert!(Core::Joey64.n64() && !Core::Snes9x.n64());
     // RetroArch's save folders.
     assert_eq!(Core::FbNeo.text(), "FinalBurn Neo");
     assert_eq!(Core::Geolith.text(), "Geolith");

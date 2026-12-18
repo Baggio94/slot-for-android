@@ -49,17 +49,22 @@ pub enum Core {
     /// Mupen64Plus-Next (GPLv2): the Nintendo 64, GLideN64 drawing on
     /// slot.'s OpenGL ES.
     Mupen64PlusNext,
+    /// ParaLLEl N64 (GPLv2): the N64's second chip, on its OpenGL renderers.
+    ParallelN64,
+    /// Joey64's core (GPLv2+, a Mupen64Plus-Next made for Android
+    /// handhelds): the N64's third chip.
+    Joey64,
 }
 
 impl Core {
-    pub const ALL: [Core; 25] = [
+    pub const ALL: [Core; 27] = [
         Core::Mgba, Core::Gpsp, Core::Gambatte,
         Core::Fceumm, Core::Nestopia, Core::Snes9x, Core::Bsnes,
         Core::GenesisPlusGx, Core::Picodrive,
         Core::Neopop, Core::Race, Core::Gearsystem, Core::Handy, Core::BeetleLynx,
         Core::BeetleCygne, Core::PokeMini, Core::PokeDaisy, Core::Fake08, Core::Pico8,
         Core::FbNeo, Core::Geolith, Core::BeetlePceFast, Core::BeetlePce,
-        Core::Android, Core::Mupen64PlusNext,
+        Core::Android, Core::Mupen64PlusNext, Core::ParallelN64, Core::Joey64,
     ];
 
     /// libretro's own core name: lib{as_str}_libretro.so, and the key
@@ -91,6 +96,8 @@ impl Core {
             Core::BeetlePce => "mednafen_pce",
             Core::Android => "android",
             Core::Mupen64PlusNext => "mupen64plus_next",
+            Core::ParallelN64 => "parallel_n64",
+            Core::Joey64 => "joey64",
         }
     }
 
@@ -140,6 +147,8 @@ impl Core {
             Core::BeetlePce => "Beetle PCE",
             Core::Android => "Android",
             Core::Mupen64PlusNext => "Mupen64Plus-Next",
+            Core::ParallelN64 => "ParaLLEl N64",
+            Core::Joey64 => "Joey64",
         }
     }
 
@@ -160,6 +169,18 @@ impl Core {
     pub fn runs(self, platform: Platform) -> bool {
         self == Core::primary_for(platform) || self == Core::alternate_for(platform)
             || (self == Core::PokeDaisy && Core::pokedaisy_system(platform))
+            || Core::third_for(platform) == Some(self)
+    }
+
+    /// A system's third chip, for all its games: Joey64's on the N64.
+    pub fn third_for(platform: Platform) -> Option<Core> {
+        (platform == Platform::N64).then_some(Core::Joey64)
+    }
+
+    /// One of the N64's cores: they read the same pad (the D-pad moves the
+    /// stick, R2 the C buttons) and draw on slot.'s OpenGL ES.
+    pub fn n64(self) -> bool {
+        matches!(self, Core::Mupen64PlusNext | Core::ParallelN64 | Core::Joey64)
     }
 
     /// The systems whose Pokemon games PokeDaisy plays: GB, GBC and GBA.
@@ -193,8 +214,8 @@ impl Core {
             | Core::FbNeo | Core::BeetlePceFast | Core::Android | Core::Mupen64PlusNext => 0,
             Core::Gpsp | Core::Gambatte | Core::Nestopia | Core::Bsnes | Core::Picodrive
             | Core::Race | Core::Gearsystem | Core::BeetleLynx | Core::Pico8
-            | Core::Geolith | Core::BeetlePce => 1,
-            Core::PokeDaisy => 2,
+            | Core::Geolith | Core::BeetlePce | Core::ParallelN64 => 1,
+            Core::PokeDaisy | Core::Joey64 => 2,
         }
     }
 

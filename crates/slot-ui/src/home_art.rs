@@ -83,8 +83,9 @@ pub(crate) struct MouldArt {
     pub h: u32,
     /// The label well: x, y, w, h.
     pub label: (u32, u32, u32, u32),
-    /// The two big-chip footprints (left, top, w, h): the cores' sockets.
-    pub footprints: [(f32, f32, f32, f32); 2],
+    /// The big-chip footprints (left, top, w, h): the cores' sockets, two
+    /// (three on the N64's board).
+    pub footprints: &'static [(f32, f32, f32, f32)],
     /// The small chip the game's title is printed on.
     pub title: (f32, f32, f32, f32),
     /// The plain shell's colour when nothing names another.
@@ -119,7 +120,7 @@ macro_rules! art {
         MouldArt {
             h: $h,
             label: $label,
-            footprints: $fp,
+            footprints: &$fp,
             title: $title,
             colour: $colour,
             neutral: include_bytes!(concat!("../../../assets/home/", $name, "_neutral.png")),
@@ -302,14 +303,14 @@ static ARTS: [MouldArt; 29] = [
         Some(include_bytes!("../../../assets/home/sega32x_silhouette.png")),
         Some(include_bytes!("../../../assets/home/sega32x_opacity.png")), true),
     // The Nintendo 64 cart, from Siham's kit (its label's top is an arch:
-    // cart::label_frame). Mupen64Plus-Next alone for now: the board stays
-    // shut until its other cores come.
+    // cart::label_frame). Its board's three footprints (U1-U3): Mupen64Plus-
+    // Next, ParaLLEl N64 and Joey64.
     art!("n64", 200, (88, 22, 138, 158),
-        [(52.0, 75.0, 96.0, 44.0), (164.0, 75.0, 96.0, 44.0)],
+        [(21.0, 52.0, 86.0, 48.0), (113.0, 52.0, 86.0, 48.0), (205.0, 52.0, 86.0, 48.0)],
         (96.0, 110.0, 120.0, 26.0), [164, 159, 165],
         None,
         Some(include_bytes!("../../../assets/home/n64_silhouette.png")),
-        Some(include_bytes!("../../../assets/home/n64_opacity.png")), true),
+        Some(include_bytes!("../../../assets/home/n64_opacity.png")), false),
 ];
 
 

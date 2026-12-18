@@ -180,7 +180,7 @@ pub const SYSTEMS: [System; 18] = [
         extensions: &["z64", "n64", "v64"], folders: &["n64"],
         romm: &["n64", "nintendo-64", "nintendo64"],
         retroachievements: 2, screenscraper: 14,
-        cores: [Core::Mupen64PlusNext, Core::Mupen64PlusNext], picture: (320, 240), handheld: false,
+        cores: [Core::Mupen64PlusNext, Core::ParallelN64], picture: (320, 240), handheld: false,
     },
 ];
 
