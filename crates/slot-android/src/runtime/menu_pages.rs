@@ -341,6 +341,16 @@ impl Engine {
             rows.extend(look_rows); keys.extend(look_keys);
             let (extra_rows, extra_keys) = Self::extra_rows(platform, true);
             rows.extend(extra_rows); keys.extend(extra_keys);
+            // The N64's Widescreen and 60 FPS where this game has one,
+            // taken when the game starts again (Siham 2026-12-18).
+            if let Some(game) = self.game.as_ref().filter(|_| platform == Platform::N64) {
+                if game.n64_widescreen_known && video_mode::widescreen_offered(panel_size()) {
+                    rows.push(207); keys.push(crate::settings::N64_WIDESCREEN_KEY);
+                }
+                if game.n64_sixty_fps_known {
+                    rows.push(209); keys.push(crate::settings::N64_SIXTY_FPS_KEY);
+                }
+            }
             // A 3.0 game's Bezel row only when this game has room for its
             // overlay: on the KPA a WonderSwan game held upright has, one
             // played across has none (Siham 2026-11-22).

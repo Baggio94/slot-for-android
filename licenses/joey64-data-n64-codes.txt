@@ -1,0 +1,14 @@
+Nintendo 64 60 fps and widescreen codes taken from joey64-data
+https://github.com/JoeysRetroHandhelds/joey64-data (dist/joey64/, commit 63b35fa9da26)
+
+These codes were written and play-tested by the Joey64 project
+(JoeysRetroHandhelds) and are licensed under the GNU GPL v3.0 or later.
+slot. keeps them unchanged in crates/slot-store/data/n64_60fps.tsv.
+
+The widescreen codes in crates/slot-store/data/n64_widescreen.tsv come from
+the same place, under the same licence. The list of games with a 16:9 mode
+of their own follows Joey64's (app/.../video/GameExtras.kt, GPL-3.0).
+
+Which games keep GLideN64's "16:9 adjusted" picture follows the game list of
+the LaunchBox "N64 Widescreen Project" by Warped Polygon (names only; none
+of its files are used).

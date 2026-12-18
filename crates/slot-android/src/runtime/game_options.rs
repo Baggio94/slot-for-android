@@ -955,6 +955,14 @@ impl Engine {
             self.persist_settings();
             return;
         }
+        // The N64's Widescreen and 60 FPS: the system's, read when a game
+        // starts (the core takes its picture shape and CPU speed then).
+        if matches!(key, crate::settings::N64_WIDESCREEN_KEY | crate::settings::N64_SIXTY_FPS_KEY) {
+            if !self.settings.change(key,right) { return; }
+            self.persist_settings();
+            set_message("Restart the game to apply.".into());
+            return;
+        }
         // This method is only called from the paused game, not the carousel.
         let mut profile=self.game_emulation
             .unwrap_or_else(|| EmulationProfile::from_settings(&self.settings));

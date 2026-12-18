@@ -517,6 +517,12 @@ pub struct GameSession {
     /// Codes the game gets beside the player's cheats, never listed with
     /// them: the N64's 60 FPS code (Settings > Systems > Nintendo 64).
     built_in_codes: Vec<String>,
+    /// The N64 game has a known way to 16:9 / a 60 fps code: the game
+    /// menu offers Widescreen / 60 FPS only then.
+    pub n64_widescreen_known: bool,
+    pub n64_sixty_fps_known: bool,
+    /// Where the game's own 16:9 mode is turned on, told at launch.
+    pub n64_wide_hint: Option<&'static str>,
     last_sram: Instant,
     // F7: owns at most one immutable periodic SRAM/RTC write per solo session.
     battery_writer: Option<BatteryWriter>,

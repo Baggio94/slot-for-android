@@ -112,12 +112,29 @@ pub(super) fn texture_options(streamed: bool) -> [(&'static str, &'static str); 
     ]
 }
 
-/// The game's 60 fps code, from its cart header (any byte order).
-pub(super) fn sixty_fps_code(rom: &std::path::Path) -> Option<&'static str> {
-    use std::io::Read as _;
-    let mut head = [0u8; 0x40];
-    std::fs::File::open(rom).and_then(|mut file| file.read_exact(&mut head)).ok()?;
-    slot_store::n64::sixty_fps_code(&head)
+/// What the cart header says about the N64 game's 16:9 and 60 fps.
+pub(super) struct Extras {
+    pub widescreen: slot_store::n64::Widescreen,
+    /// Joey64's 60 fps code, for the cores that run it (Mupen64Plus-Next
+    /// and Joey64: ParaLLEl N64 has no CountPerOp).
+    pub sixty_fps: Option<&'static str>,
+}
+
+impl Extras {
+    pub fn of(rom: &std::path::Path, core: slot_store::Core) -> Self {
+        use std::io::Read as _;
+        let mut head = [0u8; 0x40];
+        let read = core.n64()
+            && std::fs::File::open(rom).and_then(|mut file| file.read_exact(&mut head)).is_ok();
+        if !read {
+            return Extras { widescreen: slot_store::n64::Widescreen::None, sixty_fps: None };
+        }
+        let sixty = matches!(core, slot_store::Core::Mupen64PlusNext | slot_store::Core::Joey64);
+        Extras {
+            widescreen: slot_store::n64::widescreen(&head),
+            sixty_fps: sixty.then(|| slot_store::n64::sixty_fps_code(&head)).flatten(),
+        }
+    }
 }
 
 #[cfg(test)]

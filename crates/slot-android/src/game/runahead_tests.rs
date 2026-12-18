@@ -194,6 +194,7 @@ fn session(root: &Path, failure: Failure) -> (GameSession, Arc<Mutex<Calls>>) {
         palette_live: false,
         core_kind: Core::Mgba, core_runahead: 0,
         pending_undo: None, cheat_file: None, cheats: Vec::new(), built_in_codes: Vec::new(),
+        n64_widescreen_known: false, n64_sixty_fps_known: false, n64_wide_hint: None,
         last_sram: Instant::now(),
         battery_writer: None,
         sample_rate: 65536,

@@ -523,9 +523,19 @@ impl GameSession {
         // The 3.0 systems' own options from Settings > Systems (sprite
         // limit, language, palettes, the Pokemon mini's LCD).
         let mut extras = crate::settings::CoreExtras::current();
-        // The N64's Widescreen only where the screen is wide enough for it
-        // (an older choice kept on a narrower screen is not used).
-        extras.n64_widescreen &= crate::video_mode::widescreen_offered(crate::runtime::panel_size());
+        // The N64's Widescreen, game by game (3.6.0): a code, the game's
+        // own 16:9 mode or GLideN64's adjusted picture where it is known to
+        // work, 4:3 for the rest; never on a screen narrower than 16:10.
+        let n64 = super::n64::Extras::of(rom, which);
+        let wide = if extras.n64_widescreen
+            && crate::video_mode::widescreen_offered(crate::runtime::panel_size()) {
+            n64.widescreen
+        } else {
+            slot_store::n64::Widescreen::None
+        };
+        extras.n64_widescreen = wide != slot_store::n64::Widescreen::None;
+        extras.n64_wide_stretch = matches!(wide,
+            slot_store::n64::Widescreen::Code(_) | slot_store::n64::Widescreen::Own(_));
         for (key, value) in extras.options(platform, which) {
             core.set_option(key, value);
         }
@@ -544,10 +554,13 @@ impl GameSession {
         // one, with the CPU counted twice as fast as Joey64 runs them, so
         // the game has the time to draw every frame. Solo games only (the
         // codes are cheats: none in Multiplayer).
-        let sixty_fps = (matches!(which, Core::Mupen64PlusNext | Core::Joey64) && linked_boot.is_none()
-            && crate::settings::CoreExtras::current().n64_sixty_fps)
-            .then(|| super::n64::sixty_fps_code(rom)).flatten();
+        let sixty_fps = (linked_boot.is_none() && crate::settings::CoreExtras::current().n64_sixty_fps)
+            .then_some(n64.sixty_fps).flatten();
         if sixty_fps.is_some() { core.set_option("mupen64plus-CountPerOp", "1"); }
+        let wide_code = match wide {
+            slot_store::n64::Widescreen::Code(code) if linked_boot.is_none() => Some(code),
+            _ => None,
+        };
         // rcheevos shares ONE evaluator, protected against cross-console
         // memory reads. GB=4 / GBA=5 / GBC=6 use their own libretro maps.
         // Speculative frames never reach it (including GB/GBC Run-Ahead).
@@ -994,7 +1007,13 @@ impl GameSession {
             cheat_file: linked_boot.is_none()
                 .then(|| crate::cheats::saved_path(storage, platform, rom_stem)),
             cheats: Vec::new(),
-            built_in_codes: sixty_fps.map(|code| vec![code.to_string()]).unwrap_or_default(),
+            built_in_codes: [wide_code, sixty_fps].into_iter().flatten().map(str::to_string).collect(),
+            n64_widescreen_known: n64.widescreen != slot_store::n64::Widescreen::None,
+            n64_sixty_fps_known: n64.sixty_fps.is_some(),
+            n64_wide_hint: match wide {
+                slot_store::n64::Widescreen::Own(place) => Some(place),
+                _ => None,
+            },
             sample_rate: core_sample_rate(sample_rate),
             fps,
             _pico8_saves: pico8_saves,
@@ -1009,6 +1028,7 @@ impl GameSession {
                 log_launch_timing(&format!("Cheats: {} turned on", session.cheats.len()));
             }
             if sixty_fps.is_some() { log_launch_timing("60 FPS code turned on"); }
+            if wide_code.is_some() { log_launch_timing("Widescreen code turned on"); }
             if session.has_codes() { session.apply_cheats(); }
         }
         Ok(session)

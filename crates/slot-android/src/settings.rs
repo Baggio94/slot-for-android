@@ -1729,6 +1729,9 @@ pub struct CoreExtras {
     pub n64_widescreen: bool,
     pub n64_keep_black_bars: bool,
     pub n64_sixty_fps: bool,
+    /// Not a setting: the game's 16:9 is a code or its own mode, shown
+    /// stretched rather than GLideN64's adjusted picture (game/open.rs).
+    pub n64_wide_stretch: bool,
 }
 pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(CoreExtras {
     no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
@@ -1738,7 +1741,7 @@ pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(Cor
     nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false, neogeo_bios: 0,
     neogeo_region: 1, pce_six_buttons: false, n64_resolution: N64_RESOLUTION_DEFAULT,
     n64_rumble_pak: false, n64_widescreen: false, n64_keep_black_bars: false,
-    n64_sixty_fps: false });
+    n64_sixty_fps: false, n64_wide_stretch: false });
 
 impl CoreExtras {
     pub fn of(s: &Settings) -> Self {
@@ -1754,7 +1757,7 @@ impl CoreExtras {
             neogeo_region: s.neogeo_region, pce_six_buttons: s.pce_six_buttons,
             n64_resolution: s.n64_resolution, n64_rumble_pak: s.n64_rumble_pak,
             n64_widescreen: s.n64_widescreen, n64_keep_black_bars: s.n64_keep_black_bars,
-            n64_sixty_fps: s.n64_sixty_fps }
+            n64_sixty_fps: s.n64_sixty_fps, n64_wide_stretch: false }
     }
     pub fn store(s: &Settings) {
         POKEMINI_LCD_FILTER.store(s.pokemini_lcd_filter, std::sync::atomic::Ordering::Release);
@@ -1850,7 +1853,11 @@ impl CoreExtras {
                 ("mupen64plus-cpucore", "dynamic_recompiler"),
                 ("mupen64plus-43screensize", self.n64_screen_size()),
                 ("mupen64plus-169screensize", self.n64_wide_size()),
-                ("mupen64plus-aspect", if self.n64_widescreen { "16:9 adjusted" } else { "4:3" }),
+                ("mupen64plus-aspect", match (self.n64_widescreen, self.n64_wide_stretch) {
+                    (false, _) => "4:3",
+                    (true, false) => "16:9 adjusted",
+                    (true, true) => "16:9",
+                }),
                 ("mupen64plus-ThreadedRenderer", "False"),
                 ("mupen64plus-pak1", if self.n64_rumble_pak { "rumble" } else { "memory" }),
                 ("mupen64plus-alt-map", "False"),
