@@ -442,6 +442,13 @@ impl Engine {
             .min_by(|a, b| distance(places[*a]).total_cmp(&distance(places[*b])))
             .unwrap_or(0);
         let core = picker.cores().get(nearest).copied().unwrap_or(picker.left());
+        // Touch's A on a grouped cart: the seated chip keeps the core and
+        // the pending language (#168). Tapping elsewhere still backs out.
+        if on_board && !self.picker_variants.is_empty()
+            && (picker.fixed() || core == picker.seat()) {
+            self.seat_core_picker();
+            return;
+        }
         let Some(picker) = self.picker.as_mut() else { return };
         if !on_board || core == picker.seat() || picker.fixed() {
             picker.press(Press::Back, now);

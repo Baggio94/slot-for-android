@@ -168,7 +168,7 @@ fn parse_region(token: &str) -> Option<&'static str> {
 fn parse_language(token: &str) -> Option<&'static str> {
     Some(match token {
         "en" | "eng" | "english" => "EN",
-        "es" | "spa" | "spanish" | "spain" => "ES",
+        "es" | "esp" | "spa" | "spanish" | "spain" => "ES",
         "fr" | "fra" | "fre" | "french" | "france" => "FR",
         "de" | "deu" | "ger" | "german" | "germany" | "deutsch" => "DE",
         "it" | "ita" | "italian" | "italy" => "IT",
@@ -1294,6 +1294,24 @@ mod tests {
         assert_eq!(en.language, "EN");
         assert_eq!(en.variants, ["content://roms/som-en.sfc", "content://roms/som-es.sfc"]);
         assert_eq!(es.variant_of, "content://roms/som-en.sfc");
+        assert_eq!(es.language, "ES");
+    }
+
+    #[test]
+    fn a_spanish_translation_tag_groups_with_its_english_cart() {
+        // Translation sets name their language "(ESP)" (issue #168).
+        let entries = vec![
+            named("NES", "Bomberman (U).nes", "content://roms/bomberman-us.nes"),
+            named("NES", "Bomberman (ESP).nes", "content://roms/bomberman-es.nes"),
+        ];
+        let grouped = group_language_variants_with(&entries, None, true);
+        let us = grouped.iter().find(|e| e.uri.ends_with("bomberman-us.nes")).unwrap();
+        let es = grouped.iter().find(|e| e.uri.ends_with("bomberman-es.nes")).unwrap();
+        assert!(us.variant_of.is_empty());
+        assert_eq!(us.language, "ORIG");
+        assert_eq!(us.variants, ["content://roms/bomberman-us.nes",
+            "content://roms/bomberman-es.nes"]);
+        assert_eq!(es.variant_of, "content://roms/bomberman-us.nes");
         assert_eq!(es.language, "ES");
     }
 

@@ -72,6 +72,7 @@ internal fun MainActivity.loadGameFromSaf(rawUri: String) {
             }
             val source = variant ?: twin ?: uri
             val name = source.lastPathSegment.orEmpty().substringAfterLast('/')
+            if (variant != null) SlotLog.i(TAG, "Language variant: $name")
             // The ROM cache is per variant so switching language doesn't
             // overwrite the other language's copy; saves keep the cart's.
             val cacheKey = if (variant != null) GameKeys.digest(variantText) else GameKeys.digest(rawUri)
