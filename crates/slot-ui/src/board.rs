@@ -953,12 +953,28 @@ fn pak_chip_svg(w: f32, h: f32) -> String {
 fn name_layout(core: Core, max_w: f32) -> Option<text::Layout> {
     let font = text::label_font()?;
     let tracking = |px: f32| (px * 0.10).round();
-    let mut px = NAME_PX;
-    while px > NAME_MIN_PX && text::line_width(font, core.chip_text(), px, tracking(px)) > max_w {
-        px -= 1.0;
+    let name = core.chip_text();
+    let fit = |lines: &[&str]| {
+        let mut px = NAME_PX;
+        while px > NAME_MIN_PX
+            && lines.iter().any(|line| text::line_width(font, line, px, tracking(px)) > max_w)
+        {
+            px -= 1.0;
+        }
+        px
+    };
+    let mut lines = vec![name];
+    let mut px = fit(&lines);
+    // A long name that still overflows its footprint (Mupen64Plus-Next on
+    // the N64's narrow ones) breaks after its hyphen, on two lines.
+    if text::line_width(font, name, px, tracking(px)) > max_w {
+        if let Some(cut) = name.find('-') {
+            lines = vec![&name[..=cut], &name[cut + 1..]];
+            px = fit(&lines);
+        }
     }
     Some(text::Layout {
-        lines: vec![core.chip_text().to_string()],
+        lines: lines.into_iter().map(str::to_string).collect(),
         px,
         tracking: tracking(px),
     })
