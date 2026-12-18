@@ -399,6 +399,14 @@ mod options;
 mod saves;
 mod n64;
 
+/// Android's latest reading of the handheld's sticks (nativeSticks), for
+/// the N64's analog stick and C buttons.
+pub(crate) fn set_handheld_sticks(axes: [i32; 4]) {
+    for (stored, value) in n64::HANDHELD_STICKS.iter().zip(axes) {
+        stored.store(value, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 pub struct GameSession {
     /// An incompatible FBNeo auto-state was kept aside; notify on CRT-on.
     resume_refused: bool,
@@ -747,7 +755,7 @@ impl GameSession {
         let pressed = ButtonMask(buttons);
         let mut mapped = self.pad(0, pressed, turbo, self.frame_count);
         if n64 {
-            let (core, axes) = n64::sticks(mapped.0, c);
+            let (core, axes) = n64::sticks_with(mapped.0, c, n64::handheld_sticks());
             mapped = ButtonMask(core);
             self.core.set_analog(0, axes);
         }

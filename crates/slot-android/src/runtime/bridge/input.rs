@@ -14,6 +14,20 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeKey(
         .push_back(Input::Key(key, pressed != 0));
 }
 
+/// The handheld's own sticks, -32767..32767 (left x, y, right x, y), for
+/// the N64's analog stick and C buttons (3.6.0).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSticks(
+    _env: *mut c_void,
+    _activity: *mut c_void,
+    left_x: i32,
+    left_y: i32,
+    right_x: i32,
+    right_y: i32,
+) {
+    crate::game::set_handheld_sticks([left_x, left_y, right_x, right_y]);
+}
+
 /// A Retroid's centre key pressed twice (Android's Home) during a game.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeRetroidHome(
@@ -31,6 +45,9 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeResetInput(
     _env: *mut c_void,
     _activity: *mut c_void,
 ) {
+    // A stick held when the input is reset (slot. leaving the screen)
+    // must not stay pushed.
+    crate::game::set_handheld_sticks([0; 4]);
     let mut input = INPUT.lock().unwrap_or_else(|poison| poison.into_inner());
     input.clear();
     input.push_back(Input::Reset);

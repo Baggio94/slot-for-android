@@ -35,14 +35,45 @@ pub(super) fn c_buttons(slot: u16) -> (u16, Option<[i16; 2]>) {
 /// The core's buttons and sticks (left X, left Y, right X, right Y) for
 /// a frame: the D-pad becomes the stick unless R2 holds the C buttons.
 pub(super) fn sticks(core: u16, c: Option<[i16; 2]>) -> (u16, [i16; 4]) {
+    sticks_with(core, c, [0; 4])
+}
+
+/// A stick this far off its centre is being pushed (about 20 %): below,
+/// the D-pad (or Android's own stick-to-D-pad keys) moves the N64 stick.
+const STICK_AWAKE: i32 = 6_500;
+
+/// The handheld's own sticks (left x, y, right x, y), as Android last
+/// gave them (nativeSticks): the N64 stick follows the left one as far as
+/// it is pushed, the right one plays the C buttons (3.6.0, NX Redux's
+/// finding: a D-pad alone only gives a full push).
+pub(crate) static HANDHELD_STICKS: [std::sync::atomic::AtomicI32; 4] =
+    [const { std::sync::atomic::AtomicI32::new(0) }; 4];
+
+pub(super) fn handheld_sticks() -> [i16; 4] {
+    HANDHELD_STICKS.each_ref().map(|axis| {
+        axis.load(std::sync::atomic::Ordering::Relaxed).clamp(-FULL as i32, FULL as i32) as i16
+    })
+}
+
+/// [sticks], with the handheld's own sticks: a pushed left stick wins
+/// over the D-pad (whose keys Android also sends for it), the right stick
+/// gives the C buttons unless R2 holds them on the face buttons.
+pub(super) fn sticks_with(core: u16, c: Option<[i16; 2]>, real: [i16; 4]) -> (u16, [i16; 4]) {
+    let awake = |x: i16, y: i16| i32::from(x).abs().max(i32::from(y).abs()) >= STICK_AWAKE;
+    let left_real = awake(real[0], real[1]);
+    let right = if awake(real[2], real[3]) { [real[2], real[3]] } else { [0, 0] };
     if let Some([cx, cy]) = c {
-        return (core, [0, 0, cx, cy]);
+        let stick = if left_real { [real[0], real[1]] } else { [0, 0] };
+        return (core, [stick[0], stick[1], cx, cy]);
     }
     let dpad = bit::UP | bit::DOWN | bit::LEFT | bit::RIGHT;
+    if left_real {
+        return (core & !dpad, [real[0], real[1], right[0], right[1]]);
+    }
     let x = i16::from(core & bit::RIGHT != 0) - i16::from(core & bit::LEFT != 0);
     let y = i16::from(core & bit::DOWN != 0) - i16::from(core & bit::UP != 0);
     let push = if x != 0 && y != 0 { DIAGONAL } else { FULL };
-    (core & !dpad, [x * push, y * push, 0, 0])
+    (core & !dpad, [x * push, y * push, right[0], right[1]])
 }
 
 /// The HD texture pack Android linked for this game (3.6.0): its link in
@@ -138,5 +169,18 @@ mod tests {
             assert_eq!(super::texture_pack(&dir), None);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_handhelds_own_sticks_move_the_n64_stick_as_far_as_pushed() {
+        let half = 16_000;
+        // A half push walks: the D-pad keys Android sends for it are left out.
+        assert_eq!(sticks_with(bit::RIGHT | bit::A, None, [half, 0, 0, 0]), (bit::A, [half, 0, 0, 0]));
+        // A stick at rest lets the D-pad push fully, the right stick plays C.
+        assert_eq!(sticks_with(bit::UP, None, [300, -200, 0, -FULL]), (0, [0, -FULL, 0, -FULL]));
+        assert_eq!(sticks_with(0, None, [0, 0, 2_000, 0]), (0, [0; 4]));
+        // R2 held: the face buttons' C wins, the left stick still walks.
+        let (core, axes) = sticks_with(bit::START, Some([FULL, 0]), [0, half, 0, -FULL]);
+        assert_eq!((core, axes), (bit::START, [0, half, FULL, 0]));
     }
 }
