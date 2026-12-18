@@ -914,9 +914,10 @@ impl Engine {
                     // A pak board's PokeDaisy chip sits over mGBA's.
                     let column = self.picker_three.is_some_and(|t| t.socket.is_none());
                     let has_variants = !self.picker_variants.is_empty();
-                    if has_variants && matches!(code, 21 | 22) {
-                        // L/R move the pending language choice (#168).
-                        self.step_picker_variant(code == 22);
+                    if has_variants && matches!(code, 19 | 20) {
+                        // Up/Down move the pending language choice (#168);
+                        // Left/Right keep moving the core chip, as always.
+                        self.step_picker_variant(code == 20);
                     } else if code == 96 {
                         self.seat_core_picker();
                     } else if code == 99 && has_variants {
@@ -937,18 +938,6 @@ impl Engine {
                             }
                             19 if column => { picker.press(Press::To(0), now); }
                             20 if column => { picker.press(Press::To(1), now); }
-                            // A grouped cart: Up/Down move the core chip, when
-                            // this cart has a core to move to.
-                            19 | 20 if has_variants && !picker.fixed() => {
-                                let press = if code == 19 { Press::Left } else { Press::Right };
-                                let to = if code == 19 { picker.left() } else { picker.right() };
-                                if picker.press(press, now) == crate::core_picker::Outcome::Refused
-                                    && !picker.allows(to) {
-                                    if let Some(only) = picker.only_core() {
-                                        set_message(crate::core_picker::refusal_message(only));
-                                    }
-                                }
-                            }
                             97 | 109 => { picker.press(Press::Back, now); }
                             _ => {}
                         }

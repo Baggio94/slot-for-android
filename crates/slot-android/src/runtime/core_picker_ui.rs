@@ -172,7 +172,7 @@ impl Engine {
         self.picker_variant_face = Some((text, tex, w, h));
     }
 
-    /// L/R on a grouped cart's picker moves the pending language choice.
+    /// Up/Down on a grouped cart's picker moves the pending language choice.
     pub(super) fn step_picker_variant(&mut self, right: bool) -> bool {
         if self.picker_variants.len() < 2 { return false; }
         let n = self.picker_variants.len();
@@ -465,8 +465,10 @@ impl Engine {
         for (at, ((tex, w), (x, scale))) in legends.into_iter().zip(positions).enumerate() {
             // A chip that can't move keeps Swap in its place, greyed: the
             // three keys never shift and it says the chip stays.
-            let dim = if fixed && at == 1 { 0.35 } else { 1.0 };
-            let (tex, w) = if at == 1 && grouped && !fixed {
+            // Grouped carts show U/D Swap in the middle legend: Up/Down
+            // moves the language choice (#168), with one core or many.
+            let dim = if fixed && at == 1 && !grouped { 0.35 } else { 1.0 };
+            let (tex, w) = if at == 1 && grouped {
                 self.picker_variant_swap.map_or((tex, w), |(tex, w, _)| (tex, w))
             } else { (tex, w) };
             let height = HINT_H as f32 * scale;
