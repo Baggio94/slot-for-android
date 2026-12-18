@@ -34,7 +34,10 @@ case "$CORE" in
   # 115.1; libretro's own copy stopped at 115, so neither read the other's).
   bsnes)           REPO=bsnes;            PIN=d217a2c6a465959876c142076a526dac3c9329f4; JNI=bsnes/target-libretro/jni;  LICENCE=LICENSE.txt; OWNER=bsnes-emu ;;
   genesis_plus_gx) REPO=Genesis-Plus-GX;  PIN=b9c2316441978d4015ba30e9a95d9b0e6f8ee981; JNI=libretro/jni;                LICENCE=LICENSE.txt ;;
-  picodrive)       REPO=picodrive;        PIN=1890c2932234c9d30f4cd3851d02228baae8f09e; JNI=jni;                         LICENCE=COPYING; SUBMODULES=1 ;;
+  # PicoDrive from its author's tree (2026-12-13), 80 fixes past libretro's
+  # copy: the 32X's crash switching to 240 lines, SH2 code kept across a
+  # ROM bank switch, CPU sync, FM states, DMA (NX Redux's finding).
+  picodrive)       REPO=picodrive;        PIN=f19ca59df9b8a10540619f28bfb46d26c8aae8e7; JNI=jni;                         LICENCE=COPYING; SUBMODULES=1; OWNER=irixxxx ;;
   # Gearsystem 3.9.26+ (2026-11-28), from its author's repository.
   gearsystem)      REPO=Gearsystem;       PIN=bcf7408f1b6872016d1492536ec9c9cab7ce7b10; JNI=platforms/libretro/jni;      LICENCE=LICENSE; OWNER=drhelius ;;
   # Beetle NeoPop (2026-06-14), RACE (2026-11-16), Beetle Cygne (2026-07-31).
