@@ -65,7 +65,7 @@ impl GameSession {
         if self.runahead_rollback_failed { return Err("Unsafe Run-Ahead state; Link blocked".into()); }
         self.game_link = Some(crate::link::gb_netlink::GameLink::begin(
             self.core.as_mut(), role, host, transport));
-        if !self.cheats.is_empty() { self.apply_cheats(); }
+        if self.has_codes() { self.apply_cheats(); }
         self.runahead_video.clear();
         self.preempt.clear();
         self.rewind_frames = 0;
@@ -112,7 +112,7 @@ impl GameSession {
             .with_balance();
         self.link = Some(link);
         self.home_netplay = Some(HomeNetplay { own, own_options, shared_options: shared });
-        if !self.cheats.is_empty() { self.apply_cheats(); }
+        if self.has_codes() { self.apply_cheats(); }
         self.runahead_video.clear();
         self.preempt.clear();
         self.rewind_frames = 0;
@@ -410,7 +410,7 @@ impl GameSession {
                 }
             }
         }
-        if !self.cheats.is_empty() { self.apply_cheats(); }
+        if self.has_codes() { self.apply_cheats(); }
         self.runahead_video.clear();
         self.preempt.clear();
         self.rewind_frames = 0;

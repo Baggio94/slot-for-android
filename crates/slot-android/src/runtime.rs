@@ -699,7 +699,7 @@ enum ShelfOverlay {
     Apps,
 }
 
-const MENU_TEXT: [&str; 209] = [
+const MENU_TEXT: [&str; 210] = [
     "MENU",                             // 0
     "Library",                          // 1
     "Cart Studio",                      // 2
@@ -914,6 +914,7 @@ const MENU_TEXT: [&str; 209] = [
     "Pak",                                // 206, Nintendo 64: Controller Pak or Rumble Pak
     "Widescreen",                         // 207, Nintendo 64: GLideN64's 16:9 hack
     "Crop Black Bars",                    // 208, Nintendo 64: the bands around the picture cut off
+    "60 FPS",                             // 209, Nintendo 64: Joey64's 60 fps codes
 ];
 
 /// Settings > Systems, top to bottom: the shelves' own order.
@@ -1446,6 +1447,7 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         crate::settings::N64_PAK_KEY => N64_PAK_VALUES + usize::from(scoped.n64_rumble_pak),
         crate::settings::N64_WIDESCREEN_KEY => if scoped.n64_widescreen { 4 } else { OFF_VALUE },
         crate::settings::N64_CROP_KEY => if scoped.n64_keep_black_bars { OFF_VALUE } else { 4 },
+        crate::settings::N64_SIXTY_FPS_KEY => if scoped.n64_sixty_fps { 4 } else { OFF_VALUE },
         crate::settings::ANDROID_AUTO_KEY => if settings.android_auto {4} else {5},
         crate::settings::ANDROID_ALL_APPS_KEY => if settings.android_all_apps {4} else {5},
         crate::settings::ANDROID_EJECT_KEY => ANDROID_VALUES + usize::from(settings.android_close_on_eject),

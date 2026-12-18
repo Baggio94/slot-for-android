@@ -536,6 +536,14 @@ impl GameSession {
                 }
             }
         }
+        // The N64's 60 FPS (3.6.0): Joey64's code for the games that have
+        // one, with the CPU counted twice as fast as Joey64 runs them, so
+        // the game has the time to draw every frame. Solo games only (the
+        // codes are cheats: none in Multiplayer).
+        let sixty_fps = (matches!(which, Core::Mupen64PlusNext | Core::Joey64) && linked_boot.is_none()
+            && crate::settings::CoreExtras::current().n64_sixty_fps)
+            .then(|| super::n64::sixty_fps_code(rom)).flatten();
+        if sixty_fps.is_some() { core.set_option("mupen64plus-CountPerOp", "1"); }
         // rcheevos shares ONE evaluator, protected against cross-console
         // memory reads. GB=4 / GBA=5 / GBC=6 use their own libretro maps.
         // Speculative frames never reach it (including GB/GBC Run-Ahead).
@@ -982,6 +990,7 @@ impl GameSession {
             cheat_file: linked_boot.is_none()
                 .then(|| crate::cheats::saved_path(storage, platform, rom_stem)),
             cheats: Vec::new(),
+            built_in_codes: sixty_fps.map(|code| vec![code.to_string()]).unwrap_or_default(),
             sample_rate: core_sample_rate(sample_rate),
             fps,
             _pico8_saves: pico8_saves,
@@ -994,8 +1003,9 @@ impl GameSession {
             session.cheats = crate::cheats::read_for_start(path);
             if !session.cheats.is_empty() {
                 log_launch_timing(&format!("Cheats: {} turned on", session.cheats.len()));
-                session.apply_cheats();
             }
+            if sixty_fps.is_some() { log_launch_timing("60 FPS code turned on"); }
+            if session.has_codes() { session.apply_cheats(); }
         }
         Ok(session)
     }

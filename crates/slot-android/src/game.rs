@@ -514,6 +514,9 @@ pub struct GameSession {
     cheat_file: Option<PathBuf>,
     /// The cheats turned on (kept off during Multiplayer).
     cheats: Vec<crate::cheats::Cheat>,
+    /// Codes the game gets beside the player's cheats, never listed with
+    /// them: the N64's 60 FPS code (Settings > Systems > Nintendo 64).
+    built_in_codes: Vec<String>,
     last_sram: Instant,
     // F7: owns at most one immutable periodic SRAM/RTC write per solo session.
     battery_writer: Option<BatteryWriter>,

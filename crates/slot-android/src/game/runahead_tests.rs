@@ -193,7 +193,7 @@ fn session(root: &Path, failure: Failure) -> (GameSession, Arc<Mutex<Calls>>) {
         sun_auto_minutes: None,
         palette_live: false,
         core_kind: Core::Mgba, core_runahead: 0,
-        pending_undo: None, cheat_file: None, cheats: Vec::new(),
+        pending_undo: None, cheat_file: None, cheats: Vec::new(), built_in_codes: Vec::new(),
         last_sram: Instant::now(),
         battery_writer: None,
         sample_rate: 65536,

@@ -1,0 +1,6 @@
+Nintendo 64 60 fps codes taken from joey64-data
+https://github.com/JoeysRetroHandhelds/joey64-data (dist/joey64/, commit 63b35fa9da26)
+
+These codes were written and play-tested by the Joey64 project
+(JoeysRetroHandhelds) and are licensed under the GNU GPL v3.0 or later.
+slot. keeps them unchanged in crates/slot-store/data/n64_60fps.tsv.

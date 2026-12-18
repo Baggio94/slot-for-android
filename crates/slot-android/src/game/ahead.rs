@@ -138,7 +138,7 @@ impl GameSession {
                     log_launch_timing(&format!(
                         "Run-Ahead second instance ready in {}ms", started.elapsed().as_millis()));
                     self.runahead_secondary = Some(copy);
-                    if !self.cheats.is_empty() { self.apply_cheats(); }
+                    if self.has_codes() { self.apply_cheats(); }
                     if self.solar.is_some() {
                         let luminance = self.sun_luminance.unwrap_or_else(||
                             crate::emulation::lux_luminance(slot_retro::sensors::illuminance()));

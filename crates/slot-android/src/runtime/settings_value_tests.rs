@@ -313,6 +313,10 @@ fn the_n64_page_offers_resolution_and_pak_read_at_game_start() {
     assert_eq!(name(&s, crate::settings::N64_CROP_KEY), "ON", "on unless turned off");
     assert!(s.change(crate::settings::N64_CROP_KEY, true));
     assert_eq!(name(&s, crate::settings::N64_CROP_KEY), "OFF");
+    assert_eq!(MENU_TEXT[209], "60 FPS");
+    assert_eq!(name(&s, crate::settings::N64_SIXTY_FPS_KEY), "OFF", "off unless turned on");
+    assert!(s.change(crate::settings::N64_SIXTY_FPS_KEY, true));
+    assert_eq!(name(&s, crate::settings::N64_SIXTY_FPS_KEY), "ON");
     // Rotate's values stay last.
     assert_eq!(SETTING_VALUE_NAMES[ROTATE_VALUES], "INSERTED CART");
     assert_eq!(SETTING_VALUE_NAMES[CART_SHADOW_VALUES], "SOFT");

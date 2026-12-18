@@ -39,13 +39,19 @@ impl GameSession {
         Ok(())
     }
 
+    /// Whether the core has codes to be handed: cheats or built-in ones.
+    pub(super) fn has_codes(&self) -> bool {
+        !self.cheats.is_empty() || !self.built_in_codes.is_empty()
+    }
+
     /// Hand the cheats to the core (and Run-Ahead's copy): none while
     /// another console plays along, or the two would drift apart.
     pub(super) fn apply_cheats(&mut self) {
         let codes: Vec<String> = if self.cheat_file.is_none() || self.in_multiplayer() {
             Vec::new()
         } else {
-            self.cheats.iter().map(|cheat| cheat.code.clone()).collect()
+            self.cheats.iter().map(|cheat| cheat.code.clone())
+                .chain(self.built_in_codes.iter().cloned()).collect()
         };
         self.core.set_cheats(&codes);
         if let Some(copy) = self.runahead_secondary.as_mut() { copy.set_cheats(&codes); }

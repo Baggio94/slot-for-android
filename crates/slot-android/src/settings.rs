@@ -271,6 +271,11 @@ pub struct Settings {
     /// (slot_retro::auto_crop). On unless turned off.
     #[serde(default)]
     pub n64_keep_black_bars: bool,
+    /// Settings > Systems > Nintendo 64 > 60 FPS (3.6.0): Joey64's 60 fps
+    /// code for the games that have one (slot_store::n64). Off by default;
+    /// read when the game starts.
+    #[serde(default)]
+    pub n64_sixty_fps: bool,
     /// Settings > Systems > Android (3.5.0): the apps Android files as
     /// games on its shelf, every app too, and whether a game is closed
     /// when its cart comes out (left in the background by default).
@@ -506,7 +511,7 @@ impl Default for Settings {
             hide_left_bar_sms: false, hide_left_bar_nes: false, fm_off_sms: false, ws_language: 0,
             pokemini_no_shake: false, neogeo_bios: 0, neogeo_region: 1, pce_six_buttons: false,
             n64_resolution: N64_RESOLUTION_DEFAULT, n64_rumble_pak: false, n64_widescreen: false,
-            n64_keep_black_bars: false,
+            n64_keep_black_bars: false, n64_sixty_fps: false,
             android_auto: true, android_all_apps: false, android_close_on_eject: false,
             android_slot_press: PRESS_DEFAULT,
             android_hide_recents: false,
@@ -1451,6 +1456,7 @@ impl Settings {
             N64_PAK_KEY => self.n64_rumble_pak = !self.n64_rumble_pak,
             N64_WIDESCREEN_KEY => self.n64_widescreen = !self.n64_widescreen,
             N64_CROP_KEY => self.n64_keep_black_bars = !self.n64_keep_black_bars,
+            N64_SIXTY_FPS_KEY => self.n64_sixty_fps = !self.n64_sixty_fps,
             ANDROID_AUTO_KEY => self.android_auto = !self.android_auto,
             ANDROID_ALL_APPS_KEY => self.android_all_apps = !self.android_all_apps,
             ANDROID_EJECT_KEY => self.android_close_on_eject = !self.android_close_on_eject,
@@ -1634,6 +1640,8 @@ pub const N64_PAK_KEY: usize = 199;
 pub const N64_WIDESCREEN_KEY: usize = 200;
 /// The Nintendo 64's Crop Black Bars (3.6.0), read when a game starts.
 pub const N64_CROP_KEY: usize = 201;
+/// The Nintendo 64's 60 FPS (3.6.0), read when a game starts.
+pub const N64_SIXTY_FPS_KEY: usize = 202;
 /// Resolution's 2x: 640x480, as RetroArch starts the N64 on a phone.
 pub const N64_RESOLUTION_DEFAULT: u8 = 1;
 fn n64_resolution_default() -> u8 { N64_RESOLUTION_DEFAULT }
@@ -1720,6 +1728,7 @@ pub struct CoreExtras {
     pub n64_rumble_pak: bool,
     pub n64_widescreen: bool,
     pub n64_keep_black_bars: bool,
+    pub n64_sixty_fps: bool,
 }
 pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(CoreExtras {
     no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
@@ -1728,7 +1737,8 @@ pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(Cor
     hide_left_bar_nes: false,
     nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false, neogeo_bios: 0,
     neogeo_region: 1, pce_six_buttons: false, n64_resolution: N64_RESOLUTION_DEFAULT,
-    n64_rumble_pak: false, n64_widescreen: false, n64_keep_black_bars: false });
+    n64_rumble_pak: false, n64_widescreen: false, n64_keep_black_bars: false,
+    n64_sixty_fps: false });
 
 impl CoreExtras {
     pub fn of(s: &Settings) -> Self {
@@ -1743,7 +1753,8 @@ impl CoreExtras {
             ws_audio_filter: s.ws_audio_filter, neogeo_bios: s.neogeo_bios,
             neogeo_region: s.neogeo_region, pce_six_buttons: s.pce_six_buttons,
             n64_resolution: s.n64_resolution, n64_rumble_pak: s.n64_rumble_pak,
-            n64_widescreen: s.n64_widescreen, n64_keep_black_bars: s.n64_keep_black_bars }
+            n64_widescreen: s.n64_widescreen, n64_keep_black_bars: s.n64_keep_black_bars,
+            n64_sixty_fps: s.n64_sixty_fps }
     }
     pub fn store(s: &Settings) {
         POKEMINI_LCD_FILTER.store(s.pokemini_lcd_filter, std::sync::atomic::Ordering::Release);

@@ -112,6 +112,14 @@ pub(super) fn texture_options(streamed: bool) -> [(&'static str, &'static str); 
     ]
 }
 
+/// The game's 60 fps code, from its cart header (any byte order).
+pub(super) fn sixty_fps_code(rom: &std::path::Path) -> Option<&'static str> {
+    use std::io::Read as _;
+    let mut head = [0u8; 0x40];
+    std::fs::File::open(rom).and_then(|mut file| file.read_exact(&mut head)).ok()?;
+    slot_store::n64::sixty_fps_code(&head)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
