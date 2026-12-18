@@ -362,6 +362,11 @@ impl GameSession {
                 core.set_option("gpsp_serial", gpsp_serial);
                 core.set_option("gpsp_bios", "auto");
                 core.set_option("gpsp_boot_mode", "bios");
+                // The cartridge clock (Pokémon Ruby/Sapphire/Emerald,
+                // Boktai) reads the device's clock. gpSP's default rebuilds
+                // it from the time stored in the resume state, so it fell
+                // behind by every hour the game was closed.
+                core.set_option("gpsp_rtc_time_source", "system");
                 core.set_option("gpsp_color_correction",
                     if colour_correction { "enabled" } else { "disabled" });
             }
