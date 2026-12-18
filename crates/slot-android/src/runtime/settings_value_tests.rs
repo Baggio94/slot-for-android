@@ -270,6 +270,40 @@ fn home_consoles_show_vignette_and_curvature_under_their_shader() {
 }
 
 #[test]
+fn the_n64_page_offers_resolution_and_pak_read_at_game_start() {
+    use crate::settings::{N64_PAK_KEY, N64_RESOLUTION_KEY};
+    let (rows, keys) = Engine::system_page(Platform::N64);
+    assert!(rows.contains(&205) && keys.contains(&N64_RESOLUTION_KEY), "{rows:?}");
+    assert!(rows.contains(&206) && keys.contains(&N64_PAK_KEY), "{rows:?}");
+    assert!(!Engine::extra_rows(Platform::N64, true).1.contains(&N64_RESOLUTION_KEY));
+    assert_eq!(MENU_TEXT[205], "Resolution");
+    assert_eq!(MENU_TEXT[206], "Pak");
+    let mut s = Settings::default();
+    let name = |s: &Settings, key| SETTING_VALUE_NAMES[face(s, key, Platform::N64, VideoMode::Aspect).unwrap()];
+    assert_eq!(name(&s, N64_RESOLUTION_KEY), "2×", "640x480 unless chosen, as RetroArch");
+    assert_eq!(name(&s, N64_PAK_KEY), "CONTROLLER PAK");
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        assert!(s.change(N64_RESOLUTION_KEY, true));
+        seen.push(name(&s, N64_RESOLUTION_KEY));
+    }
+    assert_eq!(seen, ["3×", "4×", "NATIVE", "2×"]);
+    assert!(s.change(N64_PAK_KEY, true));
+    assert_eq!(name(&s, N64_PAK_KEY), "RUMBLE PAK");
+    let extras = crate::settings::CoreExtras::of(&s);
+    for core in [slot_store::Core::Mupen64PlusNext, slot_store::Core::Joey64] {
+        let options = extras.options(Platform::N64, core);
+        assert!(options.contains(&("mupen64plus-43screensize", "640x480")), "{core:?}");
+        assert!(options.contains(&("mupen64plus-pak1", "rumble")), "{core:?}");
+    }
+    let options = extras.options(Platform::N64, slot_store::Core::ParallelN64);
+    assert!(options.contains(&("parallel-n64-pak1", "rumble")));
+    // Rotate's values stay last.
+    assert_eq!(SETTING_VALUE_NAMES[ROTATE_VALUES], "INSERTED CART");
+    assert_eq!(SETTING_VALUE_NAMES[CART_SHADOW_VALUES], "SOFT");
+}
+
+#[test]
 fn every_settings_row_shows_its_value() {
     for (menu, key, platform) in menu_keys() {
         let mut settings = Settings::default();

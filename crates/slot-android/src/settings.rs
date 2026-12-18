@@ -251,6 +251,16 @@ pub struct Settings {
     /// (III, IV, V, VI on Y, X, L1, R1) instead of the console's 2 buttons.
     #[serde(default)]
     pub pce_six_buttons: bool,
+    /// Settings > Systems > Nintendo 64 > Resolution (3.6.0): GLideN64's
+    /// picture, Native (320x240), 2x (640x480, RetroArch's on a phone),
+    /// 3x or 4x. Read when the game starts.
+    #[serde(default = "n64_resolution_default")]
+    pub n64_resolution: u8,
+    /// Settings > Systems > Nintendo 64 > Pak (3.6.0): the Controller Pak
+    /// (saves of the games that keep them on it) or the Rumble Pak (the
+    /// handheld's vibration).
+    #[serde(default)]
+    pub n64_rumble_pak: bool,
     /// Settings > Systems > Android (3.5.0): the apps Android files as
     /// games on its shelf, every app too, and whether a game is closed
     /// when its cart comes out (left in the background by default).
@@ -485,6 +495,7 @@ impl Default for Settings {
             ws_palette: 0, pokemini_palette: 0, pokemini_lcd_mode: 0,
             hide_left_bar_sms: false, hide_left_bar_nes: false, fm_off_sms: false, ws_language: 0,
             pokemini_no_shake: false, neogeo_bios: 0, neogeo_region: 1, pce_six_buttons: false,
+            n64_resolution: N64_RESOLUTION_DEFAULT, n64_rumble_pak: false,
             android_auto: true, android_all_apps: false, android_close_on_eject: false,
             android_slot_press: PRESS_DEFAULT,
             android_hide_recents: false,
@@ -1425,6 +1436,8 @@ impl Settings {
             NEOGEO_BIOS_KEY => self.neogeo_bios = step_index(self.neogeo_bios, 4, right),
             NEOGEO_REGION_KEY => self.neogeo_region = step_index(self.neogeo_region, 3, right),
             PCE_PAD_KEY => self.pce_six_buttons = !self.pce_six_buttons,
+            N64_RESOLUTION_KEY => self.n64_resolution = step_index(self.n64_resolution, 4, right),
+            N64_PAK_KEY => self.n64_rumble_pak = !self.n64_rumble_pak,
             ANDROID_AUTO_KEY => self.android_auto = !self.android_auto,
             ANDROID_ALL_APPS_KEY => self.android_all_apps = !self.android_all_apps,
             ANDROID_EJECT_KEY => self.android_close_on_eject = !self.android_close_on_eject,
@@ -1601,6 +1614,14 @@ pub const BLENDING_N64_KEY: usize = 194;
 pub const BEZEL_N64_KEY: usize = 195;
 pub const VIGNETTE_N64_KEY: usize = 196;
 pub const CURVATURE_N64_KEY: usize = 197;
+/// The Nintendo 64's Resolution and Pak (3.6.0), read when a game starts.
+pub const N64_RESOLUTION_KEY: usize = 198;
+pub const N64_PAK_KEY: usize = 199;
+/// Resolution's 2x: 640x480, as RetroArch starts the N64 on a phone.
+pub const N64_RESOLUTION_DEFAULT: u8 = 1;
+fn n64_resolution_default() -> u8 { N64_RESOLUTION_DEFAULT }
+/// GLideN64's 4:3 picture for each Resolution: Native, 2x, 3x, 4x.
+pub const N64_SCREEN_SIZES: [&str; 4] = ["320x240", "640x480", "960x720", "1280x960"];
 /// Slot Cap Press's values (Settings::android_press).
 pub const PRESS_NONE: u8 = 0;
 pub const PRESS_KEEP_OPEN: u8 = 1;
@@ -1676,6 +1697,8 @@ pub struct CoreExtras {
     pub neogeo_bios: u8,
     pub neogeo_region: u8,
     pub pce_six_buttons: bool,
+    pub n64_resolution: u8,
+    pub n64_rumble_pak: bool,
 }
 pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(CoreExtras {
     no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
@@ -1683,7 +1706,8 @@ pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(Cor
     hide_left_bar_sms: false, fm_off_sms: false, ws_language: 0, pokemini_no_shake: false,
     hide_left_bar_nes: false,
     nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false, neogeo_bios: 0,
-    neogeo_region: 1, pce_six_buttons: false });
+    neogeo_region: 1, pce_six_buttons: false, n64_resolution: N64_RESOLUTION_DEFAULT,
+    n64_rumble_pak: false });
 
 impl CoreExtras {
     pub fn of(s: &Settings) -> Self {
@@ -1696,7 +1720,8 @@ impl CoreExtras {
             nes_audio_filter: s.nes_audio_filter,
             md_fm_nuked: s.md_fm_nuked,
             ws_audio_filter: s.ws_audio_filter, neogeo_bios: s.neogeo_bios,
-            neogeo_region: s.neogeo_region, pce_six_buttons: s.pce_six_buttons }
+            neogeo_region: s.neogeo_region, pce_six_buttons: s.pce_six_buttons,
+            n64_resolution: s.n64_resolution, n64_rumble_pak: s.n64_rumble_pak }
     }
     pub fn store(s: &Settings) {
         POKEMINI_LCD_FILTER.store(s.pokemini_lcd_filter, std::sync::atomic::Ordering::Release);
@@ -1712,6 +1737,11 @@ impl CoreExtras {
             no_sprite_limit_gg: false, ..*self }
     }
     /// The core options these choices set for a system's core.
+    /// GLideN64's 4:3 picture size for Settings > Nintendo 64 > Resolution.
+    fn n64_screen_size(&self) -> &'static str {
+        N64_SCREEN_SIZES[usize::from(self.n64_resolution).min(N64_SCREEN_SIZES.len() - 1)]
+    }
+
     pub fn options(&self, platform: slot_store::Platform, core: slot_store::Core) -> Vec<(&'static str, &'static str)> {
         use slot_store::{Core, Platform};
         let pick = |list: &[&'static str], at: u8| list[(at as usize).min(list.len() - 1)];
@@ -1775,14 +1805,15 @@ impl CoreExtras {
             // map (slot. hands it the stick and C buttons: game/n64.rs).
             // Joey64's core is a Mupen64Plus-Next: the same options, its
             // GLideN64 (its parallel-RDP needs Vulkan).
+            // Settings > Systems > Nintendo 64: Resolution and Pak.
             (Platform::N64, Core::Mupen64PlusNext | Core::Joey64) => vec![
                 ("mupen64plus-rdp-plugin", "gliden64"),
                 ("mupen64plus-rsp-plugin", "hle"),
                 ("mupen64plus-cpucore", "dynamic_recompiler"),
-                ("mupen64plus-43screensize", "640x480"),
+                ("mupen64plus-43screensize", self.n64_screen_size()),
                 ("mupen64plus-aspect", "4:3"),
                 ("mupen64plus-ThreadedRenderer", "False"),
-                ("mupen64plus-pak1", "memory"),
+                ("mupen64plus-pak1", if self.n64_rumble_pak { "rumble" } else { "memory" }),
                 ("mupen64plus-alt-map", "False"),
             ],
             // ParaLLEl N64 the same way, on its GLideN64 (its own ParaLLEl
@@ -1791,9 +1822,9 @@ impl CoreExtras {
                 ("parallel-n64-gfxplugin", "gliden64"),
                 ("parallel-n64-rspplugin", "hle"),
                 ("parallel-n64-cpucore", "dynamic_recompiler"),
-                ("parallel-n64-screensize", "640x480"),
+                ("parallel-n64-screensize", self.n64_screen_size()),
                 ("parallel-n64-aspectratiohint", "normal"),
-                ("parallel-n64-pak1", "memory"),
+                ("parallel-n64-pak1", if self.n64_rumble_pak { "rumble" } else { "memory" }),
                 ("parallel-n64-alt-map", "False"),
             ],
             // The Neo Geo's Region: FinalBurn Neo's is its BIOS (game.rs).

@@ -203,6 +203,11 @@ impl Engine {
                     rows.push(185); keys.push(crate::settings::NEOGEO_REGION_KEY);
                 }
                 Platform::Pce => { rows.push(186); keys.push(crate::settings::PCE_PAD_KEY); }
+                // Read when the game starts (3.6.0).
+                Platform::N64 => {
+                    rows.push(205); keys.push(crate::settings::N64_RESOLUTION_KEY);
+                    rows.push(206); keys.push(crate::settings::N64_PAK_KEY);
+                }
                 Platform::Ws => {
                     rows.push(165); keys.push(WS_LANGUAGE_KEY);
                     rows.push(176); keys.push(WS_AUDIO_FILTER_KEY);

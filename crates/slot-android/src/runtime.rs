@@ -699,7 +699,7 @@ enum ShelfOverlay {
     Apps,
 }
 
-const MENU_TEXT: [&str; 205] = [
+const MENU_TEXT: [&str; 207] = [
     "MENU",                             // 0
     "Library",                          // 1
     "Cart Studio",                      // 2
@@ -910,6 +910,8 @@ const MENU_TEXT: [&str; 205] = [
     "Slot Cap Hold",                      // 202, Android: the slot cap held, and SELECT+START
     "Sega 32X",                           // 203, Systems (3.5.0)
     "Nintendo 64",                        // 204, Systems (3.6.0)
+    "Resolution",                         // 205, Nintendo 64: Native, 2x, 3x or 4x
+    "Pak",                                // 206, Nintendo 64: Controller Pak or Rumble Pak
 ];
 
 /// Settings > Systems, top to bottom: the shelves' own order.
@@ -966,7 +968,7 @@ fn test_carts() -> Vec<slot_store::Cart> {
 /// SETTING_VALUE_NAMES' "OFF".
 const OFF_VALUE: usize = 5;
 /// Every Settings value face, by index: setting_face gives these indices.
-const SETTING_VALUE_NAMES: [&str; 247] = ["2×", "3×", "4×", "6×", "ON", "OFF",
+const SETTING_VALUE_NAMES: [&str; 249] = ["2×", "3×", "4×", "6×", "ON", "OFF",
                               "LCD3x", "Grid", "Dot", "Simpletex",
                               "STANDARD", "RESPONSIVE", "1 FRAME", "2 FRAMES",
                               "DISPLAY SYNC", "TURBO A/B", "A/B",
@@ -1060,6 +1062,8 @@ const SETTING_VALUE_NAMES: [&str; 247] = ["2×", "3×", "4×", "6×", "ON", "OFF
                                "KEEP OPEN", "CLOSE GAME", "OTHER APP", "SHOW", "HIDE", "NONE",
                                // CART_SHADOW_VALUES: Interface > Cart Shadow's levels after OFF.
                                "SOFT", "MEDIUM", "STRONG",
+                               // N64_PAK_VALUES: the Nintendo 64's Pak.
+                               "CONTROLLER PAK", "RUMBLE PAK",
                                // RG Rotate (ROTATE_VALUES on): keep these 21 last.
                                "INSERTED CART", "FULL CART", "LAST FRAME",
                                "DRIFTING SHELF", "LAST PLAYED", "RANDOM CART", "BLACK",
@@ -1130,7 +1134,9 @@ const LID_DROP: f32 = 0.10;
 const LID_SHADOW: f32 = 0.5;
 /// Interface > Cart Shadow's SOFT, MEDIUM and STRONG in SETTING_VALUE_NAMES, just
 /// before the RG Rotate values.
-const CART_SHADOW_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 3;
+const CART_SHADOW_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 2 - 3;
+/// The Nintendo 64's Pak: Controller Pak, Rumble Pak.
+const N64_PAK_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 2;
 /// The first RG Rotate value in SETTING_VALUE_NAMES.
 const ROTATE_VALUES: usize = SETTING_VALUE_NAMES.len() - 21;
 /// The themes' names come after SETTING_VALUE_NAMES among the value faces,
@@ -1430,6 +1436,12 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
             bezel_value(scoped.bezel_for(Settings::bezel_platform(key)?)),
         crate::settings::NEOGEO_REGION_KEY => SPECIFIC_3_2_VALUES + usize::from(scoped.neogeo_region.min(2)),
         crate::settings::PCE_PAD_KEY => SPECIFIC_3_2_VALUES + 3 + usize::from(scoped.pce_six_buttons),
+        // Native, then 2x, 3x and 4x (SETTING_VALUE_NAMES' first three).
+        crate::settings::N64_RESOLUTION_KEY => match scoped.n64_resolution {
+            0 => 45,
+            n => usize::from(n.min(3)) - 1,
+        },
+        crate::settings::N64_PAK_KEY => N64_PAK_VALUES + usize::from(scoped.n64_rumble_pak),
         crate::settings::ANDROID_AUTO_KEY => if settings.android_auto {4} else {5},
         crate::settings::ANDROID_ALL_APPS_KEY => if settings.android_all_apps {4} else {5},
         crate::settings::ANDROID_EJECT_KEY => ANDROID_VALUES + usize::from(settings.android_close_on_eject),
