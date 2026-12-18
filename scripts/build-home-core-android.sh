@@ -80,10 +80,11 @@ case "$CORE" in
                    EXTRA_CFLAGS='-fcommon'
                    NDK_ARGS=(GLES3=1 HAVE_PARALLEL=0 HAVE_PARALLEL_RSP=0) ;;
   # Joey64's core (2026-12-15, the one Joey64 0.2.17 bundles), the third:
-  # Mupen64Plus-Next changed for Android handhelds, on its GLideN64 (OpenGL
-  # ES 3) since slot. gives no Vulkan for its parallel-RDP.
+  # Mupen64Plus-Next changed for Android handhelds. Built as Joey64 builds
+  # it (its libretro.c calls parallel-RDP whatever plugin draws); slot.
+  # gives no Vulkan, so it draws with its GLideN64 (OpenGL ES 3).
   joey64)          REPO=joey64-core; OWNER=JoeysRetroHandhelds; PIN=ad57eebf390f01fa7dc7fa1d10d68ed51cd4d180; JNI=libretro/jni; LICENCE=LICENSE
-                   NDK_ARGS=(GLES3=1 HAVE_PARALLEL_RDP=0 HAVE_PARALLEL_RSP=0 LLE=0) ;;
+                   NDK_ARGS=(GLES3=1) ;;
   *) echo "Unknown home console core: $CORE" >&2; exit 1 ;;
 esac
 OUT="$ROOT/.build/$CORE"
