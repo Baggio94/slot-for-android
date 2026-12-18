@@ -90,6 +90,8 @@ impl RetroCore for Tracked {
             generation: self.generation,
             path: rom.to_path_buf(),
             console: self.console,
+            core: self.core.identity()
+                .and_then(|(name, version)| network::core_clause(&name, &version)),
         })).is_ok() {
             wake_evaluator(&self.wake);
         }

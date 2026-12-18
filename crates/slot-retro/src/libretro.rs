@@ -1370,6 +1370,17 @@ impl LibretroCore {
 }
 
 impl RetroCore for LibretroCore {
+    fn identity(&self) -> Option<(String, String)> {
+        let info = self.api.get_system_info?;
+        let mut out = SystemInfo {
+            library_name: ptr::null(), library_version: ptr::null(),
+            valid_extensions: ptr::null(), need_fullpath: false, block_extract: false,
+        };
+        unsafe { info(&mut out) };
+        let text = |p: *const c_char| (!p.is_null())
+            .then(|| unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned());
+        Some((text(out.library_name)?, text(out.library_version).unwrap_or_default()))
+    }
     fn achievement_memory_for_console(
         &self, ram: &mut [u8], coverage: &mut [u8], console: u32
     ) -> [usize; 3] {
