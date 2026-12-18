@@ -61,6 +61,8 @@ struct Host {
     /// Each port's sticks for a core that reads them (the N64's): left X,
     /// left Y, right X, right Y.
     analog: [[i16; 4]; 2],
+    /// The black bands cut off OpenGL frames (the N64's Crop Black Bars).
+    auto_crop: Option<crate::auto_crop::AutoCrop>,
     // Borrowed memory descriptors, valid only while game/core are loaded.
     memory: Vec<MemoryDescriptor>,
     system_dir: CString,
@@ -618,7 +620,10 @@ unsafe extern "C" fn video_refresh(
         if data as usize == hw_render::FRAME_BUFFER_VALID {
             let Some(hw) = h.hw.as_mut() else { return };
             if let Some(size) = hw.read_frame(width, height, &mut h.video) {
-                h.frame = size;
+                h.frame = match h.auto_crop.as_mut() {
+                    Some(crop) => crop.apply(&mut h.video, size),
+                    None => size,
+                };
             }
             return;
         }
@@ -1067,6 +1072,7 @@ impl LibretroCore {
             port2: 0,
             pointer: (0, 0, false),
             analog: [[0; 4]; 2],
+            auto_crop: None,
             shut_down: false,
             hw: None,
             hw_refused: false,
@@ -1597,6 +1603,10 @@ impl RetroCore for LibretroCore {
         if let Some(slot) = self.host.analog.get_mut(port) { *slot = axes; }
     }
 
+    fn set_auto_crop(&mut self, on: bool) {
+        self.host.auto_crop = on.then(crate::auto_crop::AutoCrop::new);
+    }
+
     fn shut_down(&self) -> bool { self.host.shut_down }
 
     fn link_step_fault(&self) -> bool {
@@ -1666,7 +1676,8 @@ impl RetroCore for LibretroCore {
     }
 
     fn display_aspect(&self) -> f32 {
-        if self.host.native { self.host.aspect } else { 0.0 }
+        let scale = self.host.auto_crop.as_ref().map_or(1.0, |crop| crop.aspect_scale());
+        if self.host.native { self.host.aspect * scale } else { 0.0 }
     }
 
     fn take_audio(&mut self) -> Vec<i16> {
@@ -1968,6 +1979,7 @@ mod tests {
             port2: 0,
             pointer: (0, 0, false),
             analog: [[0; 4]; 2],
+            auto_crop: None,
             shut_down: false,
             hw: None,
             hw_refused: false,

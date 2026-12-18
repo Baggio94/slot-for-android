@@ -1,5 +1,6 @@
 mod core;
 mod ffi;
+pub mod auto_crop;
 pub mod hw_render;
 mod libretro;
 mod link;

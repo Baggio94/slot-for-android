@@ -112,6 +112,9 @@ impl RetroCore for Tracked {
     fn set_analog(&mut self, port: usize, axes: [i16; 4]) {
         self.core.set_analog(port, axes);
     }
+    fn set_auto_crop(&mut self, on: bool) {
+        self.core.set_auto_crop(on);
+    }
     fn set_pointer(&mut self, x: i16, y: i16, pressed: bool) {
         self.core.set_pointer(x, y, pressed);
     }
