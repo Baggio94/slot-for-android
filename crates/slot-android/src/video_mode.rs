@@ -215,6 +215,14 @@ pub fn write_system_mode(root: &Path, platform: Platform, mode: VideoMode) -> st
     ini::write(root, VIDEO_MODE_FILE, &system_key(platform), mode.as_str())
 }
 
+/// Whether the N64's Widescreen is worth offering: on a screen of 16:10
+/// or wider a 16:9 picture shows more and fills more of it than 4:3 does
+/// (not on the KONKR's 3:2, a 4:3 or a square screen).
+pub fn widescreen_offered(panel: (u32, u32)) -> bool {
+    let (w, h) = (panel.0.max(panel.1) as f32, panel.0.min(panel.1).max(1) as f32);
+    w / h >= 1.59
+}
+
 /// Whether the panel already has this system's shape (within 1%): the
 /// picture then fills it and neither Screen Size nor a bezel is offered,
 /// as GBA on the KONKR's 3:2 screen.
@@ -868,6 +876,17 @@ pub fn source_rect(platform: Platform, mode: VideoMode) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn n64_widescreen_is_offered_on_16_10_screens_and_wider() {
+        assert!(!widescreen_offered((960, 640)), "KONKR 3:2");
+        assert!(!widescreen_offered((1240, 1080)), "Retroid Pocket Classic");
+        assert!(!widescreen_offered((720, 720)), "RG Rotate");
+        assert!(!widescreen_offered((1024, 768)), "4:3");
+        assert!(widescreen_offered((1920, 1200)), "16:10");
+        assert!(widescreen_offered((1920, 1080)), "16:9");
+        assert!(widescreen_offered((1080, 2400)), "a phone held either way");
+    }
+
     #[test]
     fn neo_geo_starts_at_original_ratio() {
         for panel in [(960, 640), (1920, 1080), (720, 720)] {

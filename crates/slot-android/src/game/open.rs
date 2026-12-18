@@ -522,7 +522,11 @@ impl GameSession {
         }
         // The 3.0 systems' own options from Settings > Systems (sprite
         // limit, language, palettes, the Pokemon mini's LCD).
-        for (key, value) in crate::settings::CoreExtras::current().options(platform, which) {
+        let mut extras = crate::settings::CoreExtras::current();
+        // The N64's Widescreen only where the screen is wide enough for it
+        // (an older choice kept on a narrower screen is not used).
+        extras.n64_widescreen &= crate::video_mode::widescreen_offered(crate::runtime::panel_size());
+        for (key, value) in extras.options(platform, which) {
             core.set_option(key, value);
         }
         // The N64's Crop Black Bars, on unless turned off (3.6.0).

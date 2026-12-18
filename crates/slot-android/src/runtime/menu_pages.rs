@@ -207,7 +207,9 @@ impl Engine {
                 Platform::N64 => {
                     rows.push(205); keys.push(crate::settings::N64_RESOLUTION_KEY);
                     rows.push(206); keys.push(crate::settings::N64_PAK_KEY);
-                    rows.push(207); keys.push(crate::settings::N64_WIDESCREEN_KEY);
+                    if video_mode::widescreen_offered(panel_size()) {
+                        rows.push(207); keys.push(crate::settings::N64_WIDESCREEN_KEY);
+                    }
                     rows.push(208); keys.push(crate::settings::N64_CROP_KEY);
                     rows.push(209); keys.push(crate::settings::N64_SIXTY_FPS_KEY);
                 }
