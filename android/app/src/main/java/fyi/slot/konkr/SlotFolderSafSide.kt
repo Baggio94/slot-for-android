@@ -15,6 +15,8 @@ import fyi.slot.konkr.SlotFolder.Companion.SHADER_README
 import fyi.slot.konkr.SlotFolder.Companion.TAG
 import fyi.slot.konkr.SlotFolder.Companion.THEME_HELP
 import fyi.slot.konkr.SlotFolder.Companion.THEME_README
+import fyi.slot.konkr.SlotFolder.Companion.TEXTURE_HELP
+import fyi.slot.konkr.SlotFolder.Companion.TEXTURE_README
 import java.io.IOException
 import java.util.UUID
 import org.json.JSONObject
@@ -243,6 +245,16 @@ internal class SafSide(private val context: Context, private val tree: Uri, priv
         } catch (error: Exception) {
             SlotLog.w(TAG, "Shaders folders not made", error)
             return "Shaders: ${SlotStorageProblem.describe(error)}"
+        }
+        // And the N64's HD texture packs (3.6.0), read where they are.
+        try {
+            val readme = dirOf(TEXTURE_README)
+            if (children(readme).none { !it.dir && it.name == "README.txt" }) {
+                write(TEXTURE_README, TEXTURE_HELP.toByteArray(Charsets.UTF_8))
+            }
+        } catch (error: Exception) {
+            SlotLog.w(TAG, "Textures folder not made", error)
+            return "Textures: ${SlotStorageProblem.describe(error)}"
         }
         // And their own themes (3.4).
         try {

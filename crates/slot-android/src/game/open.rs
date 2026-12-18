@@ -525,6 +525,15 @@ impl GameSession {
         for (key, value) in crate::settings::CoreExtras::current().options(platform, which) {
             core.set_option(key, value);
         }
+        // The N64's HD texture pack, linked by Android where the player
+        // put it (3.6.0); ParaLLEl N64's GLideN64 doesn't look there.
+        if matches!(which, Core::Mupen64PlusNext | Core::Joey64) {
+            if let Some(streamed) = super::n64::texture_pack(&bios) {
+                for (key, value) in super::n64::texture_options(streamed) {
+                    core.set_option(key, value);
+                }
+            }
+        }
         // rcheevos shares ONE evaluator, protected against cross-console
         // memory reads. GB=4 / GBA=5 / GBC=6 use their own libretro maps.
         // Speculative frames never reach it (including GB/GBC Run-Ahead).

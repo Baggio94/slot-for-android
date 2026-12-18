@@ -94,6 +94,10 @@ internal class SlotFolder(private val activity: MainActivity) {
             "the shown ones.\n")
         internal const val SHADER_README = "Shaders/README.txt"
         internal const val THEME_README = "Themes/README.txt"
+        internal const val TEXTURE_README = "Textures/N64/README.txt"
+        internal val TEXTURE_HELP = ("Your N64 HD texture packs, as GLideN64 names them: put the game's " +
+            "pack here, for example THE LEGEND OF ZELDA_HIRESTEXTURES.hts (or .htc). slot. reads it " +
+            "where it is, without copying it, when the game starts on Mupen64Plus-Next or Joey64.\n")
         internal val THEME_HELP = ("Your own themes: put a theme file here, named like my-theme.toml " +
             "(letters, digits, - and _), and choose it in Settings > Interface > Theme.\n\n" +
             "A theme gives its colours to the pages, the shelf and every shelf's Default wallpaper, " +
@@ -164,6 +168,22 @@ internal class SlotFolder(private val activity: MainActivity) {
     }
 
     private fun tree(): Uri? = prefs.getString(TREE, null)?.let(Uri::parse)
+
+    /** The folder's Textures/<system> (3.6.0), as its tree and document,
+     *  when it has one; never made here. */
+    fun textures(system: String): Pair<Uri, String>? {
+        val tree = tree() ?: return null
+        val root = rootDoc() ?: return null
+        return try {
+            val side = SafSide(activity, tree, root)
+            val textures = side.children(root).firstOrNull {
+                it.dir && it.name.equals(N64Textures.FOLDER, ignoreCase = true)
+            } ?: return null
+            val own = side.children(textures.id).firstOrNull { it.dir && it.name.equals(system, ignoreCase = true) }
+                ?: return null
+            tree to own.id
+        } catch (_: Exception) { null }
+    }
     /** The storage the folder is on: `primary`, or the card's id. */
     fun volume(): String? = prefs.getString(ROOT, null)?.substringBefore(':', "")?.takeIf { it.isNotEmpty() }
     private fun rootDoc(): String? = prefs.getString(ROOT, null)

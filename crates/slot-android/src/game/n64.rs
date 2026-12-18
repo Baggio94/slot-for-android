@@ -45,6 +45,42 @@ pub(super) fn sticks(core: u16, c: Option<[i16; 2]>) -> (u16, [i16; 4]) {
     (core & !dpad, [x * push, y * push, 0, 0])
 }
 
+/// The HD texture pack Android linked for this game (3.6.0): its link in
+/// GLideN64's cache folder, <system>/Mupen64plus/cache, to the pack read
+/// where the player put it (N64Textures.kt). Some(true) for a streamed
+/// .hts, Some(false) for a whole .htc, None when the game has none.
+pub(super) fn texture_pack(system_dir: &std::path::Path) -> Option<bool> {
+    let entries = std::fs::read_dir(system_dir.join("Mupen64plus").join("cache")).ok()?;
+    let mut found = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        // A link whose pack can't be read any more is left out.
+        if !std::fs::metadata(entry.path()).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        if name.ends_with("_hirestextures.hts") {
+            return Some(true);
+        }
+        if name.ends_with("_hirestextures.htc") {
+            found = Some(false);
+        }
+    }
+    found
+}
+
+/// Mupen64Plus-Next's and Joey64's options for that pack: GLideN64's HD
+/// textures, its cache read (.htc, gzip) or streamed (.hts, file storage).
+/// The pack is loaded whatever its build options (no texture folder
+/// beside it: TxHiResCache loads it forced).
+pub(super) fn texture_options(streamed: bool) -> [(&'static str, &'static str); 4] {
+    [
+        ("mupen64plus-txHiresEnable", "True"),
+        ("mupen64plus-EnableTextureCache", "True"),
+        ("mupen64plus-txCacheCompression", "True"),
+        ("mupen64plus-EnableEnhancedHighResStorage", if streamed { "True" } else { "False" }),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,5 +115,28 @@ mod tests {
             (bit::Y | bit::B, None),
             "without R2 they are B and A"
         );
+    }
+
+    #[test]
+    fn a_linked_texture_pack_turns_hd_textures_on() {
+        let dir = std::env::temp_dir().join(format!("slot-n64-tex-{}", std::process::id()));
+        let cache = dir.join("Mupen64plus").join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        assert_eq!(super::texture_pack(&dir), None);
+        std::fs::write(cache.join("SUPER MARIO 64_HIRESTEXTURES.htc"), b"x").unwrap();
+        assert_eq!(super::texture_pack(&dir), Some(false));
+        std::fs::write(cache.join("SUPER MARIO 64_HIRESTEXTURES.hts"), b"x").unwrap();
+        assert_eq!(super::texture_pack(&dir), Some(true));
+        assert!(super::texture_options(true).contains(&("mupen64plus-EnableEnhancedHighResStorage", "True")));
+        assert!(super::texture_options(false).contains(&("mupen64plus-txHiresEnable", "True")));
+        // A link to a pack that's gone counts for nothing.
+        std::fs::remove_file(cache.join("SUPER MARIO 64_HIRESTEXTURES.hts")).unwrap();
+        std::fs::remove_file(cache.join("SUPER MARIO 64_HIRESTEXTURES.htc")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("gone"), cache.join("ZELDA_HIRESTEXTURES.hts")).unwrap();
+            assert_eq!(super::texture_pack(&dir), None);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

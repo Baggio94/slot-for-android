@@ -328,6 +328,11 @@ internal fun MainActivity.loadGameFromSaf(rawUri: String) {
                 }
             }
             val rommMs = SystemClock.elapsedRealtime() - rommStartAt
+            // The N64's HD texture pack, read where it is (3.6.0): on the
+            // two cores whose GLideN64 looks in the system folder's cache.
+            if (Systems.platformFor(ext) == Systems.N64 && core != "ParaLLEl N64") {
+                N64Textures.link(this@loadGameFromSaf, target, File(filesDir, "BIOS"))
+            }
             step = "core"
             // Share Saves never silently chooses an old same-core state
             // over freshly imported cross-core SRAM. A direct same-core
