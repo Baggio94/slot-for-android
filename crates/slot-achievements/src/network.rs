@@ -16,6 +16,8 @@ pub(crate) struct Load {
     pub generation: u64,
     pub path: PathBuf,
     pub console: u32,
+    /// The running core as `Name/version`, for the User-Agent.
+    pub core: Option<String>,
 }
 
 pub(crate) struct Prepared {
@@ -47,6 +49,8 @@ pub(crate) enum Failure {
 }
 
 pub(crate) trait Transport {
+    /// The core the next requests come from (`Name/version`), or None.
+    fn set_core(&mut self, _core: Option<&str>) {}
     fn call(&mut self, fields: &[(&str, String)]) -> Result<Value, Failure>;
     fn badge(&mut self, _name: &str) -> Result<Vec<u8>, Failure> {
         Err(Failure::Invalid)
@@ -56,7 +60,33 @@ pub(crate) trait Transport {
     }
 }
 
-pub(crate) struct Http(ureq::Agent);
+pub(crate) struct Http(ureq::Agent, String);
+
+/// RetroAchievements asks emulators to name themselves, the core that runs
+/// the game and rcheevos: `slot/3.5.0 (Android) mGBA/0.11 rcheevos/12.5.0`.
+pub(crate) fn user_agent(core: Option<&str>) -> String {
+    let mut agent = format!("slot/{} (Android)", env!("CARGO_PKG_VERSION"));
+    if let Some(core) = core {
+        agent.push(' ');
+        agent.push_str(core);
+    }
+    agent.push_str(" rcheevos/");
+    agent.push_str(VERSION);
+    agent
+}
+
+/// `Name/version` from a core's own strings: spaces would split it into
+/// several products, and only printable ASCII is valid in a header.
+pub(crate) fn core_clause(name: &str, version: &str) -> Option<String> {
+    let clean = |text: &str, space: &str| text.trim().replace(' ', space)
+        .chars().filter(|c| c.is_ascii_graphic()).take(40).collect::<String>();
+    let name = clean(name, "");
+    if name.is_empty() {
+        return None;
+    }
+    let version = clean(version, "_");
+    Some(if version.is_empty() { name } else { format!("{name}/{version}") })
+}
 
 impl Http {
     pub(crate) fn new() -> Self {
@@ -64,13 +94,9 @@ impl Http {
             ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(5)))
                 .max_redirects(0)
-                .user_agent(concat!(
-                    "slot/",
-                    env!("CARGO_PKG_VERSION"),
-                    " rcheevos/12.5.0"
-                ))
                 .build()
                 .into(),
+            user_agent(None),
         )
     }
 }
@@ -85,6 +111,9 @@ fn image_failure(error: ureq::Error) -> Failure {
 }
 
 impl Transport for Http {
+    fn set_core(&mut self, core: Option<&str>) {
+        self.1 = user_agent(core);
+    }
     fn game_icon(&mut self, id: &str) -> Result<Vec<u8>, Failure> {
         // Strict numeric ImageIcon identifier; never accept caller-supplied URL.
         if id.is_empty() || id.len() > 12 || !id.bytes().all(|b| b.is_ascii_digit()) {
@@ -92,6 +121,7 @@ impl Transport for Http {
         }
         self.0
             .get(format!("https://media.retroachievements.org/Images/{id}.png"))
+            .header("User-Agent", &self.1)
             .call()
             .map_err(image_failure)?
             .body_mut()
@@ -106,6 +136,7 @@ impl Transport for Http {
             .get(format!(
                 "https://media.retroachievements.org/Badge/{name}.png"
             ))
+            .header("User-Agent", &self.1)
             .call()
             .map_err(image_failure)?
             .body_mut()
@@ -119,6 +150,7 @@ impl Transport for Http {
         let mut response = self
             .0
             .post(API)
+            .header("User-Agent", &self.1)
             .send_form(form)
             .map_err(|_| Failure::Network)?;
         response
@@ -493,6 +525,7 @@ pub(crate) fn run(
                 while let Ok(newer) = loads.try_recv() {
                     load = newer;
                 }
+                http.set_core(load.as_ref().and_then(|load| load.core.as_deref()));
                 active = load.and_then(|load| {
                     // GBA identification is the MD5 of the complete uncompressed ROM.
                     // File I/O and hashing happen here, never on the emulator/UI threads.
@@ -1217,5 +1250,23 @@ mod cache_progress_tests {
         assert_eq!(cache_progress(10, 0, false, 100), None);
         assert_eq!(cache_progress(0, 0, true, 62), Some(62));
         assert_eq!(cache_progress(0, 0, false, 100), None);
+    }
+}
+
+#[cfg(test)]
+mod user_agent_tests {
+    use super::{core_clause, user_agent};
+
+    #[test]
+    fn retroachievements_sees_the_core_that_runs_the_game() {
+        let core = core_clause("mGBA", "0.11-dev 7a1b2c3").unwrap();
+        assert_eq!(core, "mGBA/0.11-dev_7a1b2c3");
+        let agent = user_agent(Some(&core));
+        assert!(agent.starts_with("slot/"));
+        assert!(agent.ends_with(" (Android) mGBA/0.11-dev_7a1b2c3 rcheevos/12.5.0"));
+        assert_eq!(core_clause("Genesis Plus GX", "v1.7.4"), Some("GenesisPlusGX/v1.7.4".into()));
+        assert_eq!(core_clause("gpSP", ""), Some("gpSP".into()));
+        assert_eq!(core_clause("  ", "1.0"), None);
+        assert!(user_agent(None).ends_with(" (Android) rcheevos/12.5.0"));
     }
 }

@@ -117,6 +117,11 @@ pub trait RetroCore: Send {
     ) -> [usize; 3] {
         self.achievement_memory(ram)
     }
+    /// The core's own name and version (retro_get_system_info), for the
+    /// RetroAchievements User-Agent. None when the core gives none.
+    fn identity(&self) -> Option<(String, String)> {
+        None
+    }
     fn load(&mut self, rom: &Path) -> Result<(), CoreError>;
     fn run_frame(&mut self, input: ButtonMask);
     /// A speculative video-only frame. Wrappers must not dispatch gameplay events,

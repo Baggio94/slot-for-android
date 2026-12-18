@@ -33,6 +33,20 @@ else
   echo "gpSP Advance Wars safety patch mismatch; aborting" >&2
   exit 1
 fi
+# Fixes from NX Redux (github.com/nx-redux/nx-handheld, workspace/all/cores/
+# patches/gpsp, GPL-2.0 like gpSP): Wireless Adapter disconnect, a 16-packet
+# queue, bounds checks on peer packets, and the PSG clock at 32768 Hz.
+for NX_PATCH in "$ROOT"/cores/gpsp/nx-*.patch; do
+  if git -C "$SRC" apply --reverse --check "$NX_PATCH" >/dev/null 2>&1; then
+    echo "Already applied: $(basename "$NX_PATCH")"
+  elif git -C "$SRC" apply --check "$NX_PATCH"; then
+    git -C "$SRC" apply "$NX_PATCH"
+    echo "Applied: $(basename "$NX_PATCH")"
+  else
+    echo "gpSP patch mismatch: $(basename "$NX_PATCH"); aborting" >&2
+    exit 1
+  fi
+done
 # Mandatory native regression on the very same patched gpSP source that will
 # be cross-compiled into the APK. ASAN validates queue-length safety.
 HOST_CC="${CC_HOST:-cc}"
@@ -77,6 +91,6 @@ for license in COPYING LICENSE LICENSE.txt; do
 done
 # F11: ship pinned-core and safety-patch provenance in the release APK.
 cat > "$ROOT/android/app/src/main/assets/core-build-gpsp.json" <<EOF
-{"core":"gpsp","revision":"$PIN","patches":["aw-session-reset.patch","patch-gpsp-speculative-audio.py","patch-gpsp-backend-diagnostic.py"],"native_aw_harness":"asan-passed"}
+{"core":"gpsp","revision":"$PIN","patches":["aw-session-reset.patch","nx-001-rfu-disconnect.patch","nx-002-rfu-queue-size.patch","nx-006-psg-tick-rate.patch","nx-007-rfu-net-bounds.patch","patch-gpsp-speculative-audio.py","patch-gpsp-backend-diagnostic.py"],"native_aw_harness":"asan-passed"}
 EOF
 echo "gpSP arm64 core: $DEST/libgpsp_libretro.so"
