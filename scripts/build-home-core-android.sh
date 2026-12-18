@@ -72,11 +72,13 @@ case "$CORE" in
                    NDK_ARGS=(GLES3=1 HAVE_PARALLEL_RDP=0 HAVE_THR_AL=0) ;;
   # ParaLLEl N64 (2026-12-10), the N64's second chip: its GLideN64, Glide64
   # and gln64 on OpenGL ES 3, without parallel-RDP and parallel-RSP
-  # (Vulkan) and Angrylion. Its GLideN64 defines renderCallback in a header
-  # read by two C files: -fcommon, as before clang 11, merges the two.
+  # (Vulkan). Angrylion stays in: its HLE display-list emitters are called
+  # from the core whatever plugin draws (slot. picks GLideN64). Its GLideN64
+  # defines renderCallback in a header read by two C files: -fcommon, as
+  # before clang 11, merges the two.
   parallel_n64)    REPO=parallel-n64;          PIN=df52ac47ba39cc9708ce493cd046950d8a51c886; JNI=jni; LICENCE=mupen64plus-core/LICENSES
                    EXTRA_CFLAGS='-fcommon'
-                   NDK_ARGS=(GLES3=1 HAVE_PARALLEL=0 HAVE_PARALLEL_RSP=0 HAVE_THR_AL=0) ;;
+                   NDK_ARGS=(GLES3=1 HAVE_PARALLEL=0 HAVE_PARALLEL_RSP=0) ;;
   # Joey64's core (2026-12-15, the one Joey64 0.2.17 bundles), the third:
   # Mupen64Plus-Next changed for Android handhelds, on its GLideN64 (OpenGL
   # ES 3) since slot. gives no Vulkan for its parallel-RDP.
