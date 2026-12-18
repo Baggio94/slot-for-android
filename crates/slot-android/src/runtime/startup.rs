@@ -253,6 +253,10 @@ impl Engine {
             let face = hint_face("START", "Open Library");
             (gpu.create_face(&face), face.w)
         };
+        let all_hidden_hint = {
+            let face = hint_face("SELECT", "Hold to Show Hidden Games");
+            (gpu.create_face(&face), face.w)
+        };
         // Original Slot keycap typography also describes the actual in-game
         // shortcuts, so users need not guess physical controller buttons.
         let game_menu_hints = [
@@ -747,6 +751,7 @@ impl Engine {
             scan_count_text: String::new(),
             shelf_status_faces,
             shelf_status_start,
+            all_hidden_hint,
             game_menu_hints,
             link_role_faces,
             link_step_faces,

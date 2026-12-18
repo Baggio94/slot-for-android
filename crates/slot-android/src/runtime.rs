@@ -2312,6 +2312,8 @@ struct Engine {
     scan_count_text: String,
     shelf_status_faces: [(slot_gfx::TexId, u32, u32); 10],
     shelf_status_start: (slot_gfx::TexId, u32),
+    /// Under ALL GAMES HIDDEN: hold SELECT to show them again.
+    all_hidden_hint: (slot_gfx::TexId, u32),
     game_menu_hints: [(slot_gfx::TexId, u32); 3],
     // Same centered role, progress and failure faces as original slot.
     link_role_faces: [(slot_gfx::TexId, u32, u32); 2],

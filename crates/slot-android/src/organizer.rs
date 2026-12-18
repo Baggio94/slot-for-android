@@ -359,6 +359,15 @@ fn mutate(shared: &mut Data, local: &mut Data, scopes: &mut Scopes, cmd: &Value)
             let data = if scopes.hidden_games { shared } else { local };
             for key in keys { set(&mut data.hidden_games, &key, enabled); }
         }
+        // Every hidden game and system shown again at once: the way back
+        // when everything is hidden and no cart is left to hold SELECT on
+        // (Reddit, 2026-12-18).
+        "show_all" => {
+            let games = if scopes.hidden_games { &mut *shared } else { &mut *local };
+            games.hidden_games.clear();
+            let systems = if scopes.hidden_systems { &mut *shared } else { &mut *local };
+            systems.hidden_systems.clear();
+        }
         "hide_system" => {
             let key = field(cmd, "key")?;
             let platform = Platform::parse(key).ok_or_else(|| io::Error::other("Unknown system"))?;
@@ -525,6 +534,20 @@ mod tests {
         mutate(&mut shared,&mut local,&mut scopes,&json!({"action":"hide_game","key":"gba/emerald.gba","enabled":false})).unwrap();
         assert!(effective(&shared,&local,&scopes).hidden_games.is_empty());
         assert_eq!(shared.collections[0].games.len(),1);
+    }
+    #[test]
+    fn everything_hidden_comes_back_at_once() {
+        let (mut shared, mut local, mut scopes) = (Data::default(), Data::default(), Scopes::default());
+        let mut apply = |cmd: Value| mutate(&mut shared, &mut local, &mut scopes, &cmd).unwrap();
+        apply(json!({"action":"create","id":"one","name":"Pokemon","key":"gba/emerald.gba"}));
+        apply(json!({"action":"hide_game","key":"gba/emerald.gba"}));
+        apply(json!({"action":"hide_system","key":"gb"}));
+        apply(json!({"action":"show_all"}));
+        drop(apply);
+        let now = effective(&shared, &local, &scopes);
+        assert!(now.hidden_games.is_empty() && now.hidden_systems.is_empty());
+        // Collections are not touched.
+        assert!(shared.collections[0].games.contains("gba/emerald.gba"));
     }
     #[test]
     fn portable_identity_and_visibility_preserve_duplicate_filenames() {

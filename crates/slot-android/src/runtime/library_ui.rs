@@ -360,13 +360,16 @@ impl Engine {
             if self.organizer_hold.is_none() {
                 if let Some(uri) = self.selected_rom_uri() {
                     self.organizer_hold = Some((code, Instant::now(), uri));
+                } else if code == 109 && self.everything_hidden() {
+                    // No cart left: an empty URI stands for the whole library.
+                    self.organizer_hold = Some((code, Instant::now(), String::new()));
                 }
             }
         } else if self.organizer_hold_fired == Some(code) {
             // The long press already acted while held: its release does nothing.
             self.organizer_hold_fired = None;
         } else if let Some((key, since, uri)) = self.organizer_hold.take() {
-            if key == code && self.selected_rom_uri().as_deref() == Some(uri.as_str()) {
+            if key == code && self.still_held_on(&uri) {
                 if since.elapsed() >= Duration::from_millis(organizer_hold_ms(code)) {
                     self.organizer_long(code, uri);
                 } else if code == 100 {
@@ -381,9 +384,33 @@ impl Engine {
         true
     }
 
+    /// Every game and system is hidden: the shelves are empty though the
+    /// library has games (ALL GAMES HIDDEN).
+    pub(super) fn everything_hidden(&self) -> bool {
+        self.library_has_games && self.shelves.iter().all(|s| s.carts.is_empty())
+            && (!self.organization.hidden_games.is_empty() || !self.organization.hidden_systems.is_empty())
+    }
+
+    /// The cart a long press began on is still the one in the middle; an
+    /// empty URI: the library is still all hidden.
+    fn still_held_on(&self, uri: &str) -> bool {
+        if uri.is_empty() { self.everything_hidden() }
+        else { self.selected_rom_uri().as_deref() == Some(uri) }
+    }
+
+    /// SELECT held on ALL GAMES HIDDEN: every hidden game and system shown.
+    fn show_everything(&mut self) {
+        self.open_organizer(serde_json::json!({"page":"native_edit","notice":"Hidden games shown",
+            "command":{"action":"show_all"}}));
+    }
+
     /// Y or SELECT held long enough: as in the original, the action comes
     /// while the button is still down (Y 485 ms, SELECT 600 ms), not on release.
     pub(super) fn organizer_long(&mut self, code: i32, uri: String) {
+        if uri.is_empty() {
+            if code == 109 { self.show_everything(); }
+            return;
+        }
         if code == 99 {
             // Held to the top already: it goes from there.
             self.request_share();
@@ -405,7 +432,7 @@ impl Engine {
                 let still = self.game.is_none() && !self.inserted && self.progress == 0.0
                     && self.overlay == ShelfOverlay::None && self.picker.is_none()
                     && !self.external_pending && !self.lid_covered && self.lid_t <= 0.0
-                    && self.selected_rom_uri().as_deref() == Some(uri.as_str());
+                    && self.still_held_on(&uri);
                 self.organizer_hold = None;
                 if still {
                     self.organizer_hold_fired = Some(code);

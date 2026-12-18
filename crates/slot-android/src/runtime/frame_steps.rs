@@ -426,17 +426,18 @@ impl Engine {
                     }
                 }
             } else if self.shelves.iter().all(|s| s.carts.is_empty()) {
-                if self.library_has_games &&
-                    (!self.organization.hidden_games.is_empty() || !self.organization.hidden_systems.is_empty()) {
+                if self.everything_hidden() {
                     let (tex,w,h)=self.menu_textures[191];
                     commands.push(Draw::Tex {
                         x:(out_w() as f32 - w as f32 * 0.79)/2.0, y:74.0,
                         w:w as f32 * 0.79, h:h as f32 * 0.79, tex, alpha:1.0,
                     });
+                    // The Library has no Visibility page any more: SELECT
+                    // held here shows everything again (organizer_button).
+                    let (tex,w)=self.all_hidden_hint;
                     commands.push(Draw::Tex {
-                        x:(out_w() as f32 - self.shelf_status_start.1 as f32)/2.0, y:110.0,
-                        w:self.shelf_status_start.1 as f32, h:HINT_H as f32,
-                        tex:self.shelf_status_start.0, alpha:1.0,
+                        x:(out_w() as f32 - w as f32)/2.0, y:110.0,
+                        w:w as f32, h:HINT_H as f32, tex, alpha:1.0,
                     });
                 } else {
                 let (tex, w) = self.first_run_hint;
