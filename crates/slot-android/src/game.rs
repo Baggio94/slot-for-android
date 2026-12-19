@@ -400,12 +400,18 @@ mod saves;
 mod n64;
 mod transfer_pak;
 
-/// Android's latest reading of the handheld's sticks (nativeSticks), for
-/// the N64's analog stick and C buttons.
-pub(crate) fn set_handheld_sticks(axes: [i32; 4]) {
-    for (stored, value) in n64::HANDHELD_STICKS.iter().zip(axes) {
+/// Android's latest reading of the sticks of the controller on `port`
+/// (nativeSticks), for that N64 player's analog stick and C buttons.
+pub(crate) fn set_port_sticks(port: usize, axes: [i32; 4]) {
+    let Some(sticks) = n64::PORT_STICKS.get(port) else { return };
+    for (stored, value) in sticks.iter().zip(axes) {
         stored.store(value, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+/// Every port's sticks back to the centre (input reset, a controller gone).
+pub(crate) fn clear_sticks() {
+    for port in 0..n64::PORT_STICKS.len() { set_port_sticks(port, [0; 4]); }
 }
 
 pub struct GameSession {
@@ -768,11 +774,11 @@ impl GameSession {
         let pressed = ButtonMask(buttons);
         let mut mapped = self.pad(0, pressed, turbo, self.frame_count);
         if n64 {
-            let (core, axes) = n64::sticks_with(mapped.0, c, n64::handheld_sticks());
+            let (core, axes) = n64::sticks_with(mapped.0, c, n64::port_sticks(0));
             mapped = ButtonMask(core);
             self.core.set_analog(0, axes);
         }
-        let port2 = self.port2_at(turbo, self.frame_count);
+        let port2 = if n64 { self.n64_port2(turbo) } else { self.port2_at(turbo, self.frame_count) };
         self.core.set_port2(port2);
         let core_started = Instant::now();
         let advanced = if let Some(link) = self.link.as_mut() {

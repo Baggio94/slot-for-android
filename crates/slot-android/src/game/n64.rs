@@ -42,17 +42,17 @@ pub(super) fn sticks(core: u16, c: Option<[i16; 2]>) -> (u16, [i16; 4]) {
 /// the D-pad (or Android's own stick-to-D-pad keys) moves the N64 stick.
 const STICK_AWAKE: i32 = 6_500;
 
-/// The handheld's own sticks (left x, y, right x, y), as Android last
+/// Each port's controller sticks (left x, y, right x, y), as Android last
 /// gave them (nativeSticks): the N64 stick follows the left one as far as
 /// it is pushed, the right one plays the C buttons (3.6.0, NX Redux's
 /// finding: a D-pad alone only gives a full push).
-pub(crate) static HANDHELD_STICKS: [std::sync::atomic::AtomicI32; 4] =
-    [const { std::sync::atomic::AtomicI32::new(0) }; 4];
+pub(crate) static PORT_STICKS: [[std::sync::atomic::AtomicI32; 4]; crate::controls::PORTS] =
+    [const { [const { std::sync::atomic::AtomicI32::new(0) }; 4] }; crate::controls::PORTS];
 
-pub(super) fn handheld_sticks() -> [i16; 4] {
-    HANDHELD_STICKS.each_ref().map(|axis| {
+pub(super) fn port_sticks(port: usize) -> [i16; 4] {
+    PORT_STICKS.get(port).map_or([0; 4], |sticks| sticks.each_ref().map(|axis| {
         axis.load(std::sync::atomic::Ordering::Relaxed).clamp(-FULL as i32, FULL as i32) as i16
-    })
+    }))
 }
 
 /// [sticks], with the handheld's own sticks: a pushed left stick wins

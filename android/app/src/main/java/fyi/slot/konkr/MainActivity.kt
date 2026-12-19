@@ -114,7 +114,7 @@ open class MainActivity : Activity() {
     external fun nativeEglPresentationTick(pressedNs: Long)
     external fun nativeEglPresentationReport(): String
     external fun nativeKey(code: Int, pressed: Boolean)
-    external fun nativeSticks(leftX: Int, leftY: Int, rightX: Int, rightY: Int)
+    external fun nativeSticks(device: Int, leftX: Int, leftY: Int, rightX: Int, rightY: Int)
     external fun nativeTouch(action: Int, x: Float, y: Float, timeMs: Long)
     external fun nativeTwoFingers(gesture: Int)
     external fun nativeAdoptManualStates()
@@ -1516,12 +1516,12 @@ open class MainActivity : Activity() {
         return if (forward) super.onGenericMotionEvent(event) else true
     }
 
-    /** The sticks' last reading sent, so a still stick isn't sent again. */
-    private val sticksSent = IntArray(4)
+    /** Each controller's last sticks sent, so a still stick isn't sent again. */
+    private val sticksSent = HashMap<Int, IntArray>()
 
-    /** The handheld's own sticks, as they are, for the N64's analog stick
-     *  and C buttons (3.6.0): the right stick is Z/RZ on most handhelds,
-     *  RX/RY on the others. */
+    /** A controller's sticks, as they are, for the N64's analog stick and
+     *  C buttons of the player on its port (3.6.0): the right stick is
+     *  Z/RZ on most handhelds, RX/RY on the others. */
     private fun sendSticks(event: MotionEvent, device: InputDevice?) {
         fun axis(id: Int) = (event.getAxisValue(id).coerceIn(-1f, 1f) * 32767f).toInt()
         val rightOnZ = device?.getMotionRange(MotionEvent.AXIS_Z) != null
@@ -1529,9 +1529,10 @@ open class MainActivity : Activity() {
             axis(MotionEvent.AXIS_X), axis(MotionEvent.AXIS_Y),
             axis(if (rightOnZ) MotionEvent.AXIS_Z else MotionEvent.AXIS_RX),
             axis(if (rightOnZ) MotionEvent.AXIS_RZ else MotionEvent.AXIS_RY))
-        if (now.contentEquals(sticksSent)) return
-        now.copyInto(sticksSent)
-        nativeSticks(now[0], now[1], now[2], now[3])
+        val sent = sticksSent.getOrPut(event.deviceId) { IntArray(4) }
+        if (now.contentEquals(sent)) return
+        now.copyInto(sent)
+        nativeSticks(event.deviceId, now[0], now[1], now[2], now[3])
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
@@ -1853,6 +1854,8 @@ open class MainActivity : Activity() {
         // The final SRAM write above can enqueue a RetroArch/Sync export.
         drainPendingSaveFlush()
         nativeResetInput()
+        // The sticks start again from the centre (nativeResetInput let them go).
+        sticksSent.clear()
     }
 
     internal var slotFolderPullDeferred = false

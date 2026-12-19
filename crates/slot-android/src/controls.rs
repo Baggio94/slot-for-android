@@ -691,10 +691,10 @@ pub fn role_label(system: &str, label: &'static str) -> &'static str {
     }
 }
 
-/// Only NES, SNES, Mega Drive, 32X, Master System, Neo Geo and PC Engine
-/// take a second player.
+/// Only NES, SNES, Mega Drive, 32X, Master System, Neo Geo, PC Engine and
+/// N64 take a second player.
 pub fn takes_port2(system: &str) -> bool {
-    matches!(system, "nes" | "snes" | "md" | "32x" | "sms" | "neogeo" | "pce" | "pce6")
+    matches!(system, "nes" | "snes" | "md" | "32x" | "sms" | "neogeo" | "pce" | "pce6" | "n64")
 }
 
 /// What X and Y do on a console without them (Game Boys, NES).
@@ -1881,7 +1881,7 @@ mod tests {
             .all(|r| !matches!(r, LayoutRow::Xy | LayoutRow::Cz | LayoutRow::Shoulders)));
         assert!(layout_rows("gba", false).contains(&LayoutRow::Xy));
         assert!(!layout_rows("gba", false).contains(&LayoutRow::Shoulders));
-        assert!(takes_port2("nes") && !takes_port2("gbc"));
+        assert!(takes_port2("nes") && takes_port2("n64") && !takes_port2("gbc"));
     }
 
     #[test]

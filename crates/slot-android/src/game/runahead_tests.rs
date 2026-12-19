@@ -18,6 +18,8 @@ struct Calls {
     battery: usize,
     // Port 2 as each real / predicted frame saw it.
     port2_real: Vec<u16>,
+    // Port 2's sticks as the core was last given them.
+    analog2: [i16; 4],
     port2_predicted: Vec<u16>,
     // The game ended itself (libretro's SHUTDOWN).
     shut_down: bool,
@@ -61,6 +63,9 @@ impl RetroCore for CoreFixture {
     }
     fn set_port2(&mut self, input: ButtonMask) {
         self.port2 = input.0;
+    }
+    fn set_analog(&mut self, port: usize, axes: [i16; 4]) {
+        if port == 1 { self.calls.lock().unwrap().analog2 = axes; }
     }
     fn shut_down(&self) -> bool {
         self.calls.lock().unwrap().shut_down
@@ -644,4 +649,28 @@ fn empty_pokemon_flash_never_blocks_save_and_eject() {
     assert!(game.state.exists(), "the auto-state is still written");
     assert!(game.take_kept_flash_save());
     assert!(!game.take_kept_flash_save());
+}
+
+#[test]
+fn an_n64_second_player_moves_the_stick_and_plays_c_buttons_with_their_pad() {
+    use crate::controls::bit;
+    let root = tempfile::tempdir().unwrap();
+    let (mut game, calls) = session(root.path(), Failure::None);
+    game.core_kind = Core::Mupen64PlusNext;
+    game.full_pad = true;
+    game.second_player = true;
+    // Their D-pad pushes their stick, not the N64's D-pad.
+    game.set_port2(bit::RIGHT | bit::START);
+    assert!(game.advance(0, false, false));
+    {
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.port2_real.last(), Some(&bit::START));
+        assert_eq!(calls.analog2, [0x7fff, 0, 0, 0]);
+    }
+    // R2 held: A is C right.
+    game.set_port2(bit::Z | bit::A);
+    assert!(game.advance(0, false, false));
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.port2_real.last(), Some(&0));
+    assert_eq!(calls.analog2, [0, 0, 0x7fff, 0]);
 }

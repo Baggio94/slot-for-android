@@ -116,6 +116,20 @@ impl GameSession {
         self.pad(1, ButtonMask(self.port2), turbo, frame)
     }
 
+    /// The N64's second player (3.6.0): their C buttons and stick as port
+    /// 1's (game/n64.rs), from their own controller's buttons and sticks.
+    pub(super) fn n64_port2(&mut self, turbo: bool) -> ButtonMask {
+        if !self.second_player || self.in_multiplayer() {
+            self.core.set_analog(1, [0; 4]);
+            return ButtonMask::default();
+        }
+        let (buttons, c) = super::n64::c_buttons(self.port2);
+        let mapped = self.pad(1, ButtonMask(buttons), turbo, self.frame_count);
+        let (core, axes) = super::n64::sticks_with(mapped.0, c, super::n64::port_sticks(1));
+        self.core.set_analog(1, axes);
+        ButtonMask(core)
+    }
+
     /// Both ports, as Preemptive Frames compares them.
     pub(super) fn both_ports(&self, buttons: u16) -> u32 {
         let port2 = if self.second_player && !self.in_multiplayer() { self.port2 } else { 0 };

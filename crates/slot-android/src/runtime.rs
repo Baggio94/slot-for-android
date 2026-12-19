@@ -97,6 +97,9 @@ enum Input {
     Touch(u8, f32, f32, i64),
     /// A key of one of Android's input devices (Settings > Controls).
     PadKey { device: i32, code: i32, pressed: bool, stick: bool },
+    /// The sticks of one of Android's input devices (-32767..32767: left
+    /// x, y, right x, y), for the N64 player on that controller's port.
+    Sticks { device: i32, axes: [i32; 4] },
     /// Every controller connected now.
     Controllers(Vec<crate::controls::Device>),
     // Predefined shelf UI states from Android: no untrusted or long text on GL.
@@ -2670,6 +2673,7 @@ impl Engine {
                     crate::frame_watch::rom_ready();
                 }
             }
+            Input::Sticks { device, axes } => self.pad_sticks(device, axes),
             Input::PadKey { device, code, pressed, stick } =>
                 self.pad_key(device, code, pressed, stick),
             Input::Controllers(devices) => self.controllers_changed(devices),

@@ -443,6 +443,15 @@ impl Engine {
         }
     }
 
+    /// A controller's sticks: the N64 player on its port moves with them
+    /// (a controller on no port plays nothing, as its buttons).
+    pub(super) fn pad_sticks(&mut self, device: i32, axes: [i32; 4]) {
+        let fp = self.device_fp(device);
+        if let Some(port) = self.controls.port_of(&fp) {
+            crate::game::set_port_sticks(port, axes);
+        }
+    }
+
     /// The button pressed while a Map or Detect waited for one.
     fn listened(&mut self, fp: &str, code: i32) {
         let Some(listen) = self.controls_listen.take() else { return };
@@ -554,6 +563,9 @@ impl Engine {
     pub(super) fn controllers_changed(&mut self, devices: Vec<Device>) {
         let gone: Vec<Device> = self.pad_devices.iter()
             .filter(|old| !devices.iter().any(|d| d.id == old.id)).cloned().collect();
+        // A controller gone leaves no stick pushed (the others send theirs
+        // again as soon as they move).
+        if !gone.is_empty() { crate::game::clear_sticks(); }
         let mut remembered = false;
         for device in &devices { remembered |= self.controls.remember(device); }
         if remembered { self.persist_controls(); }
