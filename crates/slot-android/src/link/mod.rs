@@ -26,6 +26,8 @@ pub(crate) mod resync;
 pub(crate) mod rollback;
 pub(crate) mod balance;
 pub(crate) mod lane;
+// The N64's sticks beside Cable lockstep's buttons.
+pub(crate) mod sticks;
 // The native Link menu consumes the same transitions as discovery and gameplay.
 pub(crate) mod menu;
 pub(crate) mod screen;

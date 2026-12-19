@@ -30,7 +30,8 @@ pub const KIND_RESYNC: u8 = 6;
 pub const KIND_RESYNC_END: u8 = 7;
 
 const CHUNK: usize = 60_000;
-const MAX_STATE: usize = 16 * 1024 * 1024;
+// Mupen64Plus-Next's state is 16.8 MB.
+const MAX_STATE: usize = 20 * 1024 * 1024;
 // Hashes kept while the other side's hash for the same frame is on its way.
 const KEEP: usize = 16;
 

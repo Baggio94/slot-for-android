@@ -114,7 +114,9 @@ impl Core {
             // 3.2.2: the Neo Geo's FinalBurn Neo (made for netplay) and the
             // PC Engine's two Beetle cores. 3.2.3: Geolith, whose libretro
             // core plays RetroArch's netplay too (docs.libretro.com).
-            | Core::FbNeo | Core::Geolith | Core::BeetlePceFast | Core::BeetlePce)
+            | Core::FbNeo | Core::Geolith | Core::BeetlePceFast | Core::BeetlePce
+            // 3.6.0: the N64 on Mupen64Plus-Next (as NX Redux), lockstep.
+            | Core::Mupen64PlusNext)
     }
 
     /// The name RetroArch gives the core, also its save folder name.

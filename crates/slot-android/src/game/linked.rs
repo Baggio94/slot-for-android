@@ -104,12 +104,17 @@ impl GameSession {
         }
         let link = LinkPlay::begin(self.core.as_mut(), role, LinkKind::Cable, transport)?
             .without_bios_check()
-            .with_home_lan_policy()
+            .with_home_lan_policy();
+        let link = if self.core_kind.n64() {
+            // The N64 waits for the other's input at each frame (its 16.8
+            // MB state can't roll back), its sticks beside its buttons on
+            // the TCP link (link/sticks.rs), never on the UDP fast lane.
+            link.with_sticks().with_balance()
+        } else {
             // Always on since 3.3.0 (Siham 2026-12-06): run ahead of the
             // other player's input and correct, as RetroArch's netplay.
-            .with_rollback(true)
-            .with_fast_lane()
-            .with_balance();
+            link.with_rollback(true).with_fast_lane().with_balance()
+        };
         self.link = Some(link);
         self.home_netplay = Some(HomeNetplay { own, own_options, shared_options: shared });
         if self.has_codes() { self.apply_cheats(); }

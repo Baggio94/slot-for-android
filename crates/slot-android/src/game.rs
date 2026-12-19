@@ -782,6 +782,8 @@ impl GameSession {
             let (core, axes) = n64::first_player(mapped.0, c);
             mapped = ButtonMask(core);
             self.core.set_analog(0, axes);
+            // Multiplayer: the link plays both consoles' sticks itself.
+            if let Some(link) = self.link.as_mut() { link.hold_sticks(axes); }
         }
         let port2 = if n64 { self.n64_port2(turbo) } else { self.port2_at(turbo, self.frame_count) };
         if n64 { self.n64_ports34(turbo); }
