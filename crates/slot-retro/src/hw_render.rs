@@ -4,15 +4,17 @@
 //!
 //! The core runs on the GL thread (GameSession on the renderer's thread), so
 //! it shares slot.'s context. It draws into a framebuffer of slot.'s, whose
-//! picture is copied back to the host's frame through two pixel buffers:
-//! each frame asks the GPU for its copy and takes the one before, so the
-//! game never waits on the GPU, one frame late. Everything after that (the
-//! shaders, overlays, save state pictures, Run-Ahead off) sees an ordinary
-//! frame, as from any other core.
+//! picture is copied back to the host's frame through a pixel buffer, the
+//! same frame (3.6.0: one frame less lag, what Run-Ahead 1 would win). A
+//! handheld whose frames then run too long waits no more on the GPU: each
+//! frame asks for its copy and takes the one before, one frame late, as
+//! before. Everything after that (the shaders, overlays, save state
+//! pictures) sees an ordinary frame, as from any other core.
 
 use std::ffi::{c_char, c_uint, c_void};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use gl::types::{GLint, GLsizei, GLuint};
 
@@ -118,6 +120,32 @@ pub struct HwRender {
     asked: [(u32, u32); 2],
     /// The context was given to the core (context_reset called).
     live: bool,
+    /// The picture is read back the frame it is drawn (false: one late).
+    same_frame: bool,
+    /// When this frame's retro_run started, and how many recent frames ran
+    /// too long while waiting on the GPU (falls by one on a frame in time).
+    run_started: Option<Instant>,
+    too_long: u32,
+}
+
+/// A frame's run and copy past this leaves too little of a 60 Hz frame for
+/// the rest (slot.'s drawing, audio).
+const FRAME_TOO_LONG: Duration = Duration::from_millis(14);
+/// A wait on the GPU this short isn't what makes the frame long.
+const WAIT_THAT_COUNTS: Duration = Duration::from_millis(1);
+/// About half a second of long frames, more than the odd hiccup.
+const TOO_LONG_FRAMES: u32 = 30;
+
+/// Whether the frame's copy stops waiting on the GPU: after enough frames
+/// that ran too long, each with a wait that counted. `too_long` goes up
+/// on such a frame and down on one in time.
+fn give_up_same_frame(too_long: &mut u32, frame: Duration, wait: Duration) -> bool {
+    if frame > FRAME_TOO_LONG && wait > WAIT_THAT_COUNTS {
+        *too_long += 1;
+    } else {
+        *too_long = too_long.saturating_sub(1);
+    }
+    *too_long >= TOO_LONG_FRAMES
 }
 
 impl HwRender {
@@ -132,6 +160,9 @@ impl HwRender {
             next: 0,
             asked: [(0, 0); 2],
             live: false,
+            same_frame: true,
+            run_started: None,
+            too_long: 0,
         }
     }
 
@@ -275,13 +306,20 @@ impl HwRender {
     }
 
     /// Before retro_run: the core's framebuffer is the one it draws into.
-    pub fn before_run(&self) {
+    pub fn before_run(&mut self) {
         CURRENT_FBO.store(self.fbo, Ordering::Relaxed);
+        self.run_started = Some(Instant::now());
+    }
+
+    /// Whether the picture still comes back the frame it is drawn.
+    pub fn same_frame(&self) -> bool {
+        self.same_frame
     }
 
     /// A frame the core drew (width x height, from the framebuffer's
-    /// corner): asked into this frame's pixel buffer, and the frame before
-    /// read into `out` as XRGB8888 (B, G, R, X bytes) from the top row.
+    /// corner): asked into this frame's pixel buffer, and read into `out`
+    /// as XRGB8888 (B, G, R, X bytes) from the top row, this frame's, or
+    /// the frame before's once the handheld can't wait for the GPU.
     /// Returns the size written, None while no frame is back yet.
     pub fn read_frame(&mut self, width: u32, height: u32, out: &mut Vec<u8>) -> Option<(u32, u32)> {
         if self.fbo == 0 {
@@ -310,6 +348,22 @@ impl HwRender {
             );
             self.asked[now] = (w, h);
             gl::BindFramebuffer(gl::READ_FRAMEBUFFER, 0);
+        }
+        if self.same_frame {
+            let waited = Instant::now();
+            let got = unsafe { self.copy_out(now, w, h, out) };
+            unsafe { gl::BindBuffer(gl::PIXEL_PACK_BUFFER, 0) };
+            let wait = waited.elapsed();
+            let frame = self.run_started.map_or(Duration::ZERO, |start| start.elapsed());
+            if give_up_same_frame(&mut self.too_long, frame, wait) {
+                // From the next frame on, one frame late: this one is
+                // asked again in the other buffer's turn.
+                self.same_frame = false;
+                self.asked[before] = (0, 0);
+                self.next = before;
+                eprintln!("slot-retro: GL picture read one frame late ({} ms frames)", frame.as_millis());
+            }
+            return got;
         }
         self.next = before;
         let (bw, bh) = self.asked[before];
@@ -444,6 +498,22 @@ mod tests {
             context_destroy: Some(destroy),
             debug_context: false,
         }
+    }
+
+    #[test]
+    fn the_picture_comes_back_late_only_after_many_long_frames() {
+        let ms = Duration::from_millis;
+        let mut too_long = 0;
+        // Long frames whose GPU wait is tiny: waiting isn't the cause.
+        for _ in 0..100 { assert!(!give_up_same_frame(&mut too_long, ms(20), Duration::ZERO)); }
+        // A few long ones among frames in time: kept.
+        for _ in 0..100 {
+            assert!(!give_up_same_frame(&mut too_long, ms(15), ms(3)));
+            assert!(!give_up_same_frame(&mut too_long, ms(10), ms(3)));
+        }
+        // Half a second of them: one frame late from then on.
+        let gave_up = (0..TOO_LONG_FRAMES).any(|_| give_up_same_frame(&mut too_long, ms(15), ms(3)));
+        assert!(gave_up);
     }
 
     #[test]

@@ -1637,7 +1637,7 @@ impl RetroCore for LibretroCore {
             return;
         }
         self.host.inputs = [p1.0, p2.0, self.host.ports34[0], self.host.ports34[1]];
-        if let Some(hw) = self.host.hw.as_ref() { hw.before_run(); }
+        if let Some(hw) = self.host.hw.as_mut() { hw.before_run(); }
         {
             let _a = Active::bind(&mut self.host);
             unsafe { (self.api.run)() };

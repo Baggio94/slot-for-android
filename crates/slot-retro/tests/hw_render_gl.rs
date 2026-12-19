@@ -32,7 +32,7 @@ fn callback() -> HwRenderCallback {
 }
 
 #[test]
-fn a_frame_drawn_in_the_framebuffer_comes_back_one_frame_late_and_upright() {
+fn a_frame_drawn_in_the_framebuffer_comes_back_the_same_frame_and_upright() {
     let egl = slot_gfx::TestEgl::new_es();
     gl::load_with(|name| egl.proc_address(name));
     let mut hw = HwRender::new(callback());
@@ -54,17 +54,15 @@ fn a_frame_drawn_in_the_framebuffer_comes_back_one_frame_late_and_upright() {
     let mut out = Vec::new();
     hw.before_run();
     draw([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
-    assert_eq!(
-        hw.read_frame(4, 2, &mut out),
-        None,
-        "nothing back on the first frame"
-    );
+    assert_eq!(hw.read_frame(4, 2, &mut out), Some((4, 2)), "back the frame it is drawn");
+    assert!(hw.same_frame());
+    // Red on top, as B, G, R, X bytes.
+    assert_eq!(&out[0..4], &[0, 0, 255, 0]);
+    assert_eq!(&out[16..20], &[255, 0, 0, 0]);
     hw.before_run();
     draw([0.0, 1.0, 0.0], [0.0, 1.0, 0.0]);
     assert_eq!(hw.read_frame(4, 2, &mut out), Some((4, 2)));
-    // The first frame: red on top, as B, G, R, X bytes.
-    assert_eq!(&out[0..4], &[0, 0, 255, 0]);
-    assert_eq!(&out[16..20], &[255, 0, 0, 0]);
+    assert_eq!(&out[0..4], &[0, 255, 0, 0], "the second frame's own picture");
     restore_frontend_state();
     let mut bound = 0;
     unsafe { gl::GetIntegerv(gl::FRAMEBUFFER_BINDING, &mut bound) };
