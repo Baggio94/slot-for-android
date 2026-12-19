@@ -4212,14 +4212,17 @@ fn core_cheats_offered(platform: Platform, core: Core) -> bool {
     }
 }
 /// A system one of whose cores makes the handheld rumble (mGBA, gpSP,
-/// Gambatte, PokeDaisy, PokeMini ask for rumble; the others never do).
+/// Gambatte, PokeDaisy, PokeMini ask for rumble, and the N64's three
+/// with the Rumble Pak; the others never do).
 fn rumble_offered(platform: Platform) -> bool {
-    matches!(platform, Platform::Gb | Platform::Gbc | Platform::Gba | Platform::Pokemini)
+    matches!(platform, Platform::Gb | Platform::Gbc | Platform::Gba | Platform::Pokemini
+        | Platform::N64)
 }
 /// A core that never runs ahead: bsnes (its first frame after a load),
-/// PokeDaisy (its map past the edges), PICO-8's two (their states' size).
+/// PokeDaisy (its map past the edges), PICO-8's two (their states' size),
+/// the N64's three (they draw on slot.'s OpenGL ES: game/open.rs).
 fn core_runs_ahead(core: Core) -> bool {
-    !matches!(core, Core::Bsnes | Core::PokeDaisy | Core::Pico8 | Core::Fake08)
+    !matches!(core, Core::Bsnes | Core::PokeDaisy | Core::Pico8 | Core::Fake08) && !core.n64()
 }
 /// The paused game's Emulation page: rows and the Settings key of each,
 /// one for one (3.2.0-beta9 drew Run-Ahead's value under two rows).
@@ -4232,11 +4235,12 @@ fn pause_emulation_page(core: Option<Core>, platform: Platform, solar: bool, mot
     page.into_iter().unzip()
 }
 /// The paused game's Gameplay page: no Rumble where no core rumbles, no
-/// Rewind on the player's own PICO-8 (its 33 MB state).
+/// Rewind on the player's own PICO-8 (its 33 MB state) nor on the N64
+/// (over 16 MB: game.rs keeps no history for either).
 fn pause_gameplay_page(core: Option<Core>, platform: Platform) -> (Vec<usize>, Vec<usize>) {
     GAMEPLAY_ROWS.into_iter().zip(GAMEPLAY_KEYS)
         .filter(|&(label, _)| label != 30 || rumble_offered(platform))
-        .filter(|&(label, _)| label != 37 || core != Some(Core::Pico8))
+        .filter(|&(label, _)| label != 37 || !core.is_some_and(|core| core == Core::Pico8 || core.n64()))
         .unzip()
 }
 fn pause_rows(linked: bool, requires_relaunch: bool, offered: bool) -> &'static [PauseRow] {

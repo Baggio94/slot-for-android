@@ -51,6 +51,10 @@ fn a_paused_game_offers_only_what_its_core_does() {
     }
     assert!(pause_emulation_page(Some(Core::Snes9x), Platform::Snes, false, false).0.contains(&55));
     assert!(!pause_emulation_page(None, Platform::Pico8, false, false).0.contains(&55));
+    for core in [Core::Mupen64PlusNext, Core::ParallelN64, Core::Joey64] {
+        assert!(!pause_emulation_page(Some(core), Platform::N64, false, false).0.contains(&55), "{core:?}");
+        assert!(!pause_gameplay_page(Some(core), Platform::N64).0.contains(&37), "{core:?}");
+    }
     // Sun and Sensitivity keep their own values.
     let (rows, keys) = pause_emulation_page(Some(Core::Mgba), Platform::Gba, true, false);
     assert_eq!((rows.last(), keys.last()), (Some(&119), Some(&SUN_KEY)));
@@ -61,7 +65,7 @@ fn a_paused_game_offers_only_what_its_core_does() {
         Platform::Ngp, Platform::Ws, Platform::Lynx, Platform::Pico8] {
         assert!(!pause_gameplay_page(None, platform).0.contains(&30), "{platform:?}");
     }
-    for platform in [Platform::Gb, Platform::Gbc, Platform::Gba, Platform::Pokemini] {
+    for platform in [Platform::Gb, Platform::Gbc, Platform::Gba, Platform::Pokemini, Platform::N64] {
         assert!(pause_gameplay_page(None, platform).0.contains(&30), "{platform:?}");
     }
     // Rewind: not on the player's own PICO-8.
