@@ -93,7 +93,7 @@ internal object Systems {
         SystemRow(SEGA32X, listOf("32x"), listOf("sega32x", "sega32xjp", "sega32xna"), listOf("sega32", "sega-32x", "sega32x", "32x"), 10, 19, listOf("picodrive", "picodrive"), home = true),
         // Nintendo 64: Mupen64Plus-Next, ParaLLEl N64 (Joey64's core is the board's third chip);
         // a 64DD .ndd disk plays on ParaLLEl N64 alone.
-        SystemRow(N64, listOf("z64", "n64", "v64", "ndd"), listOf("n64"), listOf("n64", "nintendo-64", "nintendo64"), 2, 14, listOf("mupen64plus_next", "parallel_n64"), home = true),
+        SystemRow(N64, listOf("z64", "n64", "v64", "ndd"), listOf("n64", "n64dd"), listOf("n64", "nintendo-64", "nintendo64"), 2, 14, listOf("mupen64plus_next", "parallel_n64"), home = true),
     )
 
     /** Every shelf key, in the native side's order. */

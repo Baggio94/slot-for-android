@@ -624,7 +624,7 @@ internal object RomLibrary {
         "gc", "gmaster", "gx4000", "intellivision", "j2me", "kodi", "laserdisc",
         "lcdgames", "lowresnx", "lutro", "macintosh", "mame", "mame-advmame",
         "megacd", "megacdjp", "megaduck", "mess", "model2", "model3", "moto", "msx", "msx1",
-        "msx2", "msxturbor", "mugen", "multivision", "n3ds", "n64dd", "naomi",
+        "msx2", "msxturbor", "mugen", "multivision", "n3ds", "naomi",
         "naomi2", "naomigd", "nds", "neogeocd", "neogeocdjp", "ngage",
         "odyssey2", "openbor", "oric", "palm", "pc", "pc88", "pc98", "pcarcade",
         "pcenginecd", "pcfx", "plus4", "ports", "ps2", "ps3",

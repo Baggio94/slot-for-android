@@ -171,14 +171,14 @@ pub const SYSTEMS: [System; 18] = [
         retroachievements: 10, screenscraper: 19,
         cores: [Core::Picodrive, Core::Picodrive], picture: (320, 224), handheld: false,
     },
-    // Nintendo 64: Mupen64Plus-Next (GLideN64 on slot.'s OpenGL ES) in
-    // both sockets for now; ParaLLEl N64 and Joey64 come later. Big-endian
+    // Nintendo 64: Mupen64Plus-Next and ParaLLEl N64 (both on GLideN64,
+    // slot.'s OpenGL ES), Joey64's core the third chip. Big-endian
     // .z64, byte-swapped .v64 and little-endian .n64 (the core reads all
     // three), and 64DD disks (.ndd, ParaLLEl N64 only, Core::imposed_by).
     // ScreenScraper 14, RetroAchievements 2.
     System {
         platform: Platform::N64, name: "Nintendo 64", dir: "N64",
-        extensions: &["z64", "n64", "v64", "ndd"], folders: &["n64"],
+        extensions: &["z64", "n64", "v64", "ndd"], folders: &["n64", "n64dd"],
         romm: &["n64", "nintendo-64", "nintendo64"],
         retroachievements: 2, screenscraper: 14,
         cores: [Core::Mupen64PlusNext, Core::ParallelN64], picture: (320, 240), handheld: false,
