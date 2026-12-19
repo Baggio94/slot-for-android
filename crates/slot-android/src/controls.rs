@@ -361,6 +361,8 @@ pub enum Sink {
     Slot(i32),
     /// The second player's buttons in a NES, SNES or Mega Drive game.
     Port2(i32),
+    /// The N64's third (0) or fourth (1) player's buttons.
+    Player34(usize, i32),
     /// Consumed (a Map or Detect), or ignored.
     Nowhere,
 }

@@ -509,6 +509,8 @@ pub struct GameSession {
     second_player: bool,
     /// Port 2's buttons as slot. read them (Settings > Controls).
     port2: u16,
+    /// The N64's third and fourth local players' buttons (3.6.0).
+    ports34: [u16; 2],
     /// Each port's Controls (system, then game): which slot. button plays
     /// which console button. None: the X/Y Buttons setting alone, as before.
     layouts: [Option<crate::controls::Resolved>; 2],
@@ -779,6 +781,7 @@ impl GameSession {
             self.core.set_analog(0, axes);
         }
         let port2 = if n64 { self.n64_port2(turbo) } else { self.port2_at(turbo, self.frame_count) };
+        if n64 { self.n64_ports34(turbo); }
         self.core.set_port2(port2);
         let core_started = Instant::now();
         let advanced = if let Some(link) = self.link.as_mut() {
@@ -822,6 +825,8 @@ impl GameSession {
     /// A second local player plays now: a home console game outside
     /// Multiplayer (Settings > Controls, Port 2).
     pub fn takes_port2(&self) -> bool { self.second_player && !self.in_multiplayer() }
+    /// An N64 game played here: players 3 and 4 (runtime/more_players.rs).
+    pub fn takes_ports34(&self) -> bool { self.takes_port2() && self.core_kind.n64() }
 
     /// A WonderSwan game held upright (turned on screen).
     pub fn upright(&self) -> bool { self.upright }

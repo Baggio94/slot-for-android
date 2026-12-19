@@ -46,8 +46,11 @@ const STICK_AWAKE: i32 = 6_500;
 /// gave them (nativeSticks): the N64 stick follows the left one as far as
 /// it is pushed, the right one plays the C buttons (3.6.0, NX Redux's
 /// finding: a D-pad alone only gives a full push).
-pub(crate) static PORT_STICKS: [[std::sync::atomic::AtomicI32; 4]; crate::controls::PORTS] =
-    [const { [const { std::sync::atomic::AtomicI32::new(0) }; 4] }; crate::controls::PORTS];
+pub(crate) static PORT_STICKS: [[std::sync::atomic::AtomicI32; 4]; PLAYERS] =
+    [const { [const { std::sync::atomic::AtomicI32::new(0) }; 4] }; PLAYERS];
+
+/// The N64's four controller ports.
+pub(crate) const PLAYERS: usize = 4;
 
 pub(super) fn port_sticks(port: usize) -> [i16; 4] {
     PORT_STICKS.get(port).map_or([0; 4], |sticks| sticks.each_ref().map(|axis| {

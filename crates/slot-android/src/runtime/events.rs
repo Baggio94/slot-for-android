@@ -137,6 +137,7 @@ impl Engine {
         self.buttons2 = 0;
         self.unseen2 = 0;
         self.held_releases2 = 0;
+        self.more_players.let_go_all();
         self.controls_listen = None;
         self.hk_mod_down = false;
         self.hk_releases.clear();

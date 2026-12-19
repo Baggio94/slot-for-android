@@ -52,15 +52,17 @@ struct Host {
     timing: Option<(f64, f64)>,
     format: PixelFormat,
     audio: Vec<i16>,
-    inputs: [u16; 2],
+    inputs: [u16; 4],
     /// A second local player's buttons (NES, SNES, Mega Drive) for solo frames.
     port2: u16,
+    /// The third and fourth players' buttons (the N64's), every frame.
+    ports34: [u16; 2],
     /// The finger on the picture, as libretro's pointer reads it: x, y
     /// (-0x7fff to 0x7fff) and whether it is down (PokeDaisy's touch).
     pointer: (i16, i16, bool),
     /// Each port's sticks for a core that reads them (the N64's): left X,
     /// left Y, right X, right Y.
-    analog: [[i16; 4]; 2],
+    analog: [[i16; 4]; 4],
     /// The black bands cut off OpenGL frames (the N64's Crop Black Bars).
     auto_crop: Option<crate::auto_crop::AutoCrop>,
     // Borrowed memory descriptors, valid only while game/core are loaded.
@@ -1068,10 +1070,10 @@ impl LibretroCore {
             timing: None,
             format: PixelFormat::default(),
             audio: Vec::new(),
-            inputs: [0; 2],
-            port2: 0,
+            inputs: [0; 4],
+            port2: 0, ports34: [0; 2],
             pointer: (0, 0, false),
-            analog: [[0; 4]; 2],
+            analog: [[0; 4]; 4],
             auto_crop: None,
             shut_down: false,
             hw: None,
@@ -1612,6 +1614,10 @@ impl RetroCore for LibretroCore {
         self.host.port2 = input.0;
     }
 
+    fn set_ports34(&mut self, input: [ButtonMask; 2]) {
+        self.host.ports34 = input.map(|mask| mask.0);
+    }
+
     fn set_analog(&mut self, port: usize, axes: [i16; 4]) {
         if let Some(slot) = self.host.analog.get_mut(port) { *slot = axes; }
     }
@@ -1630,7 +1636,7 @@ impl RetroCore for LibretroCore {
         if !self.loaded {
             return;
         }
-        self.host.inputs = [p1.0, p2.0];
+        self.host.inputs = [p1.0, p2.0, self.host.ports34[0], self.host.ports34[1]];
         if let Some(hw) = self.host.hw.as_ref() { hw.before_run(); }
         {
             let _a = Active::bind(&mut self.host);
@@ -1988,10 +1994,10 @@ mod tests {
             timing: None,
             format: PixelFormat::Xrgb8888,
             audio: Vec::new(),
-            inputs: [0; 2],
-            port2: 0,
+            inputs: [0; 4],
+            port2: 0, ports34: [0; 2],
             pointer: (0, 0, false),
-            analog: [[0; 4]; 2],
+            analog: [[0; 4]; 4],
             auto_crop: None,
             shut_down: false,
             hw: None,
@@ -3174,31 +3180,33 @@ mod tests {
     #[test]
     fn input_state_answers_each_port_from_its_own_mask() {
         let mut host = host_with(HashMap::new(), false);
-        host.inputs = [ButtonMask::A, ButtonMask::B | ButtonMask::START];
+        host.inputs = [ButtonMask::A, ButtonMask::B | ButtonMask::START, ButtonMask::UP, ButtonMask::L];
         let _active = Active::bind(&mut host);
 
         let mask = |port| unsafe { input_state(port, DEVICE_JOYPAD, 0, JOYPAD_MASK) } as u16;
         assert_eq!(mask(0), ButtonMask::A);
         assert_eq!(mask(1), ButtonMask::B | ButtonMask::START);
+        assert_eq!((mask(2), mask(3)), (ButtonMask::UP, ButtonMask::L), "the N64's third and fourth");
     }
 
     #[test]
     fn an_n64_stick_reads_each_axis_of_its_own_port() {
         let mut host = host_with(HashMap::new(), false);
-        host.analog = [[0x7fff, -0x7fff, 0, 0x4000], [1, 2, 3, 4]];
+        host.analog = [[0x7fff, -0x7fff, 0, 0x4000], [1, 2, 3, 4], [0; 4], [0, 0, 0, 7]];
         let _active = Active::bind(&mut host);
         let axis = |port, index, id| unsafe { input_state(port, DEVICE_ANALOG, index, id) };
         assert_eq!((axis(0, 0, 0), axis(0, 0, 1)), (0x7fff, -0x7fff), "left stick");
         assert_eq!((axis(0, 1, 0), axis(0, 1, 1)), (0, 0x4000), "right stick");
         assert_eq!(axis(1, 1, 1), 4);
         assert_eq!(axis(0, 2, 0), 0, "no analog buttons");
-        assert_eq!(axis(2, 0, 0), 0, "no third port");
+        assert_eq!(axis(3, 1, 1), 7, "the fourth player's");
+        assert_eq!(axis(4, 0, 0), 0, "no fifth port");
     }
 
     #[test]
     fn input_state_answers_single_buttons_on_port_1() {
         let mut host = host_with(HashMap::new(), false);
-        host.inputs = [0, ButtonMask::B];
+        host.inputs = [0, ButtonMask::B, 0, 0];
         let _active = Active::bind(&mut host);
 
         let button = |id| unsafe { input_state(1, DEVICE_JOYPAD, 0, id) };
@@ -3207,12 +3215,12 @@ mod tests {
     }
 
     #[test]
-    fn input_state_answers_nothing_past_port_1() {
+    fn input_state_answers_nothing_past_port_4() {
         let mut host = host_with(HashMap::new(), false);
-        host.inputs = [u16::MAX, u16::MAX];
+        host.inputs = [u16::MAX; 4];
         let _active = Active::bind(&mut host);
 
-        assert_eq!(unsafe { input_state(2, DEVICE_JOYPAD, 0, JOYPAD_MASK) }, 0);
+        assert_eq!(unsafe { input_state(4, DEVICE_JOYPAD, 0, JOYPAD_MASK) }, 0);
     }
 
     #[test]

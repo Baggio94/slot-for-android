@@ -130,6 +130,29 @@ impl GameSession {
         ButtonMask(core)
     }
 
+    /// The N64's third and fourth players (3.6.0), as its second: Port 2's
+    /// Controls, their own sticks. None during Multiplayer.
+    pub(super) fn n64_ports34(&mut self, turbo: bool) {
+        let local = self.second_player && !self.in_multiplayer();
+        let mut masks = [ButtonMask::default(); 2];
+        for (player, mask) in masks.iter_mut().enumerate() {
+            let held = if local { self.ports34[player] } else { 0 };
+            let (buttons, c) = super::n64::c_buttons(held);
+            let mapped = self.pad(1, ButtonMask(buttons), turbo, self.frame_count);
+            let sticks = if local { super::n64::port_sticks(2 + player) } else { [0; 4] };
+            let (core, axes) = super::n64::sticks_with(mapped.0, c, sticks);
+            self.core.set_analog(2 + player, axes);
+            *mask = ButtonMask(core);
+        }
+        self.core.set_ports34(masks);
+    }
+
+    /// The N64's third and fourth local players' buttons for the next
+    /// frames (runtime/more_players.rs).
+    pub fn set_ports34(&mut self, buttons: [u16; 2]) {
+        self.ports34 = if self.second_player && self.core_kind.n64() { buttons } else { [0; 2] };
+    }
+
     /// Both ports, as Preemptive Frames compares them.
     pub(super) fn both_ports(&self, buttons: u16) -> u32 {
         let port2 = if self.second_player && !self.in_multiplayer() { self.port2 } else { 0 };

@@ -20,6 +20,9 @@ struct Calls {
     port2_real: Vec<u16>,
     // Port 2's sticks as the core was last given them.
     analog2: [i16; 4],
+    // The fourth player's sticks, and players 3 and 4's buttons.
+    analog4: [i16; 4],
+    ports34: [u16; 2],
     port2_predicted: Vec<u16>,
     // The game ended itself (libretro's SHUTDOWN).
     shut_down: bool,
@@ -66,6 +69,10 @@ impl RetroCore for CoreFixture {
     }
     fn set_analog(&mut self, port: usize, axes: [i16; 4]) {
         if port == 1 { self.calls.lock().unwrap().analog2 = axes; }
+        if port == 3 { self.calls.lock().unwrap().analog4 = axes; }
+    }
+    fn set_ports34(&mut self, input: [ButtonMask; 2]) {
+        self.calls.lock().unwrap().ports34 = input.map(|mask| mask.0);
     }
     fn shut_down(&self) -> bool {
         self.calls.lock().unwrap().shut_down
@@ -172,7 +179,7 @@ fn session(root: &Path, failure: Failure) -> (GameSession, Arc<Mutex<Calls>>) {
         frame_count: 0,
         full_pad: false,
         upright: false, square_listed: false, colour: false,
-        second_player: false,
+        second_player: false, ports34: [0; 2],
         port2: 0,
         layouts: [None, None],
         blending: None,
@@ -673,4 +680,22 @@ fn an_n64_second_player_moves_the_stick_and_plays_c_buttons_with_their_pad() {
     let calls = calls.lock().unwrap();
     assert_eq!(calls.port2_real.last(), Some(&0));
     assert_eq!(calls.analog2, [0, 0, 0x7fff, 0]);
+}
+
+#[test]
+fn n64_players_3_and_4_play_with_their_own_pads_but_not_in_other_games() {
+    use crate::controls::bit;
+    let root = tempfile::tempdir().unwrap();
+    let (mut game, calls) = session(root.path(), Failure::None);
+    game.full_pad = true;
+    game.second_player = true;
+    // Not an N64 game: nobody plays 3 and 4.
+    game.set_ports34([bit::A, bit::B]);
+    assert_eq!(game.ports34, [0; 2]);
+    game.core_kind = Core::Mupen64PlusNext;
+    game.set_ports34([bit::A, bit::DOWN | bit::START]);
+    assert!(game.advance(0, false, false));
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.ports34, [bit::A, bit::START]);
+    assert_eq!(calls.analog4, [0, 0x7fff, 0, 0], "player 4's D-pad pushes their stick");
 }

@@ -377,6 +377,7 @@ impl Engine {
             match self.pad_held.release(device, held) {
                 Some(Sink::Slot(slot)) => self.handle(Input::Key(slot, false)),
                 Some(Sink::Port2(slot)) => self.release_port2(slot),
+                Some(Sink::Player34(player, slot)) => self.more_players.let_go(player, controls_mask(slot)),
                 Some(Sink::Nowhere) | None => {}
             }
             return;
@@ -426,11 +427,24 @@ impl Engine {
         // shelf and the shelves grid too, as Android's pages (menu_key).
         let moment = self.controls_moment();
         let slot = controls::menu_action(slot, !moment.playing && self.controls.menu_swap_ab);
-        let sink = controls::sink(port, slot, moment);
+        let mut sink = controls::sink(port, slot, moment);
+        // In an N64 game, a controller on neither port plays player 3 or 4.
+        if port.is_some() { self.more_players.release(&fp); }
+        else if moment.playing && slot != MODE
+            && self.game.as_ref().is_some_and(GameSession::takes_ports34)
+        {
+            if let Some((player, newly)) = self.more_players.player_for(&fp) {
+                if newly {
+                    set_message(format!("Controller {}: {}", player + 3, self.pad_name(Some(fp.as_str()))));
+                }
+                sink = Sink::Player34(player, slot);
+            }
+        }
         self.pad_held.press(device, held, sink);
         match sink {
             Sink::Slot(slot) => self.handle(Input::Key(slot, true)),
             Sink::Port2(slot) => self.press_port2(slot),
+            Sink::Player34(player, slot) => self.more_players.press(player, controls_mask(slot)),
             Sink::Nowhere => {
                 if port == Some(1) && self.controls_moment().playing
                     && self.game.as_ref().is_some_and(GameSession::port2_is_remote)
@@ -444,10 +458,10 @@ impl Engine {
     }
 
     /// A controller's sticks: the N64 player on its port moves with them
-    /// (a controller on no port plays nothing, as its buttons).
+    /// (players 3 and 4 too; a controller playing nobody, nothing).
     pub(super) fn pad_sticks(&mut self, device: i32, axes: [i32; 4]) {
         let fp = self.device_fp(device);
-        if let Some(port) = self.controls.port_of(&fp) {
+        if let Some(port) = self.controls.port_of(&fp).or_else(|| self.more_players.port_of(&fp)) {
             crate::game::set_port_sticks(port, axes);
         }
     }
@@ -580,6 +594,7 @@ impl Engine {
                 match sink {
                     Sink::Slot(slot) => self.handle(Input::Key(slot, false)),
                     Sink::Port2(slot) => self.release_port2(slot),
+                    Sink::Player34(player, slot) => self.more_players.let_go(player, controls_mask(slot)),
                     Sink::Nowhere => {}
                 }
             }

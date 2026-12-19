@@ -572,6 +572,7 @@ impl Engine {
             buttons2: 0,
             unseen2: 0,
             held_releases2: 0,
+            more_players: Default::default(),
             controls_listen: None,
             controls_faces: Default::default(),
             controls_spare_faces: Vec::new(),

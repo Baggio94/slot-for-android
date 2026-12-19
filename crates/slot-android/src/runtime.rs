@@ -2033,6 +2033,8 @@ struct Engine {
     buttons2: u16,
     unseen2: u16,
     held_releases2: u16,
+    /// The N64's third and fourth players (runtime/more_players.rs).
+    more_players: more_players::MorePlayers,
     controls_listen: Option<crate::controls::Listen>,
     controls_faces: std::collections::HashMap<String, (slot_gfx::TexId, u32, u32)>,
     controls_spare_faces: Vec<slot_gfx::TexId>,
@@ -3353,6 +3355,7 @@ impl Engine {
                     // the remote frame has not arrived. NEVER invent a solo
                     // frame or perform speculative Run-Ahead on a held link.
                     session.set_port2(self.buttons2);
+                    session.set_ports34(self.more_players.buttons);
                     let advanced = session.advance(self.buttons, live.turbo,
                         live.rewind && !session.linked());
                     let timing = session.last_step_timings();
@@ -3411,6 +3414,7 @@ impl Engine {
                     self.unseen2 = 0;
                     self.buttons2 &= !self.held_releases2;
                     self.held_releases2 = 0;
+                    self.more_players.frame_read();
                     self.perf_emulated = self.perf_emulated.saturating_add(1);
                     frame_phases.core_steps = frame_phases.core_steps.saturating_add(1);
                     self.game_accum -= period;
@@ -4556,6 +4560,7 @@ mod link_hardware_tests;
 
 mod bridge;
 mod controls_ui;
+mod more_players;
 mod menu_look;
 mod cheats_ui;
 mod cart_studio;

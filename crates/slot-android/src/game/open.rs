@@ -992,7 +992,7 @@ impl GameSession {
             second_player: !platform.handheld() && !matches!(platform,
                 Platform::Gg | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini
                 | Platform::Pico8),
-            port2: 0, layouts: [None, None],
+            port2: 0, ports34: [0; 2], layouts: [None, None],
             blending: None, slot_blending: crate::frame_blend::Mode::Off,
             runahead_video: Vec::new(), runahead_size: (0, 0), runahead_state: Vec::new(),
             // bsnes shows the frame before an unserialize on the first run
