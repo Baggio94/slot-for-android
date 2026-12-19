@@ -132,8 +132,8 @@ internal fun MainActivity.trackTwoFingers(event: MotionEvent) {
 
 /** Touch on the carousel (runtime/touch.rs): one finger, its position
  *  from 0 to 1 across the view. The native side ignores it anywhere but
- *  on the carousel and in a PokeDaisy game (its touchscreen). A second
- *  finger cancels. */
+ *  on the carousel, in a PokeDaisy game (its touchscreen) and in an N64
+ *  game (its touch stick). A second finger cancels. */
 internal fun MainActivity.sendTouch(event: MotionEvent) {
     if (!hasView) return
     trackTwoFingers(event)

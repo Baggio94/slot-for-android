@@ -138,6 +138,7 @@ impl Engine {
         self.unseen2 = 0;
         self.held_releases2 = 0;
         self.more_players.let_go_all();
+        self.touch_stick.let_go();
         self.controls_listen = None;
         self.hk_mod_down = false;
         self.hk_releases.clear();
@@ -372,6 +373,7 @@ impl Engine {
         }
         // The reversed cart animation will emit the original eject sound.
         if self.progress > 0.0 || self.inserted { self.eject_sound_armed = true; }
+        self.touch_stick.let_go();
         if let Some(session) = self.game.take() {
             // A durable checkpoint was verified BEFORE taking/drop-
             // ping the session. Never report a false success from a

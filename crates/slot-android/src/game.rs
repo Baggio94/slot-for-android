@@ -409,6 +409,9 @@ pub(crate) fn set_port_sticks(port: usize, axes: [i32; 4]) {
     }
 }
 
+/// The touch stick's push (runtime/touch_stick.rs), None when let go.
+pub(crate) fn set_touch_stick(axes: Option<[i16; 2]>) { n64::set_touch_stick(axes); }
+
 /// Every port's sticks back to the centre (input reset, a controller gone).
 pub(crate) fn clear_sticks() {
     for port in 0..n64::PORT_STICKS.len() { set_port_sticks(port, [0; 4]); }
@@ -776,7 +779,7 @@ impl GameSession {
         let pressed = ButtonMask(buttons);
         let mut mapped = self.pad(0, pressed, turbo, self.frame_count);
         if n64 {
-            let (core, axes) = n64::sticks_with(mapped.0, c, n64::port_sticks(0));
+            let (core, axes) = n64::first_player(mapped.0, c);
             mapped = ButtonMask(core);
             self.core.set_analog(0, axes);
         }

@@ -2172,6 +2172,8 @@ struct Engine {
     disk_fill: (usize, usize, usize, usize),
     /// PokeDaisy's HUD, drawn by slot. over the picture.
     pokedaisy_hud: pokedaisy_hud::PokedaisyHud,
+    /// The N64's touch stick (runtime/touch_stick.rs).
+    touch_stick: touch_stick::TouchStick,
     /// PokeDaisy's companion is over the game: no shader, LCD Effect or
     /// Frame Blending on it. Its quick menu comes as its own picture (with
     /// the HUD, cores/pokedaisy/13-slot-quick-menu-own-picture.patch): the
@@ -3587,6 +3589,9 @@ impl Engine {
             if session.core_kind() == Core::PokeDaisy {
                 self.pokedaisy_hud.draw(self.gpu.game_rect(), session.frame_size(), &mut commands);
             }
+            if session.core_kind().n64() {
+                self.touch_stick.draw(&mut self.gpu, &mut commands);
+            }
             commands.extend_from_slice(&footer_draws);
             commands.append(&mut low_battery);
             self.hud.draw_in(self.born.elapsed().as_millis() as u64, self.gpu.hud_game_rect(), &mut commands);
@@ -4569,6 +4574,7 @@ mod apps_page;
 mod romm;
 mod carousel_delete;
 mod touch;
+mod touch_stick;
 mod pokedaisy_hud;
 mod shelves_grid;
 mod label_scene;

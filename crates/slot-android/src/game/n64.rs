@@ -58,6 +58,39 @@ pub(super) fn port_sticks(port: usize) -> [i16; 4] {
     }))
 }
 
+/// The touch stick (runtime/touch_stick.rs): x, y, and 1 while a finger
+/// holds it.
+static TOUCH_STICK: [std::sync::atomic::AtomicI32; 3] =
+    [const { std::sync::atomic::AtomicI32::new(0) }; 3];
+
+/// The finger on the screen moves the first player's stick (None: lifted).
+pub(crate) fn set_touch_stick(axes: Option<[i16; 2]>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let [x, y] = axes.unwrap_or([0, 0]);
+    TOUCH_STICK[0].store(i32::from(x), Relaxed);
+    TOUCH_STICK[1].store(i32::from(y), Relaxed);
+    TOUCH_STICK[2].store(i32::from(axes.is_some()), Relaxed);
+}
+
+fn touch_stick() -> Option<[i16; 2]> {
+    use std::sync::atomic::Ordering::Relaxed;
+    (TOUCH_STICK[2].load(Relaxed) != 0)
+        .then(|| [TOUCH_STICK[0].load(Relaxed) as i16, TOUCH_STICK[1].load(Relaxed) as i16])
+}
+
+/// The first player's buttons and sticks: [sticks_with] their controller's,
+/// and a finger on the touch stick moves the stick however little it is
+/// pushed (the D-pad is then the N64's own only with R2 held, as always).
+pub(super) fn first_player(core: u16, c: Option<[i16; 2]>) -> (u16, [i16; 4]) {
+    let real = port_sticks(0);
+    let Some(touch) = touch_stick() else { return sticks_with(core, c, real) };
+    let (core, mut axes) = sticks_with(core, c, real);
+    axes[0] = touch[0];
+    axes[1] = touch[1];
+    let dpad = bit::UP | bit::DOWN | bit::LEFT | bit::RIGHT;
+    (if c.is_some() { core } else { core & !dpad }, axes)
+}
+
 /// [sticks], with the handheld's own sticks: a pushed left stick wins
 /// over the D-pad (whose keys Android also sends for it), the right stick
 /// gives the C buttons unless R2 holds them on the face buttons.

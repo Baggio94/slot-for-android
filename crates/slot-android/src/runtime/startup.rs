@@ -659,6 +659,7 @@ impl Engine {
             screen_ready: None,
             disk_fill: (0, 0, 0, 0),
             pokedaisy_hud: Default::default(),
+            touch_stick: Default::default(),
             pokedaisy_menu: false,
             wallpaper_texture,
             wallpaper_personal,

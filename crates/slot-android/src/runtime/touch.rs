@@ -371,9 +371,16 @@ impl Engine {
     }
 
     /// In a game: PokeDaisy reads the finger on its picture (its HUD, its
-    /// companion's tabs and buttons), as the touchscreen of its own app.
-    /// Nothing else in a game takes touch; a menu over it lets go.
+    /// companion's tabs and buttons), as the touchscreen of its own app; an
+    /// N64 game moves its stick (runtime/touch_stick.rs). Nothing else in a
+    /// game takes touch; a menu over it lets go.
     fn game_touch(&mut self, action: u8, x: f32, y: f32) {
+        if self.game.as_ref().is_some_and(|session| session.core_kind().n64()) {
+            let on = self.settings.touchscreen && matches!(self.overlay, ShelfOverlay::None)
+                && !self.lid_covered && self.lid_t <= 0.0;
+            self.touch_stick.touch(action, x, y, on);
+            return;
+        }
         let playing = self.settings.touchscreen && self.pokedaisy_running()
             && matches!(self.overlay, ShelfOverlay::None)
             && !self.lid_covered && self.lid_t <= 0.0;
