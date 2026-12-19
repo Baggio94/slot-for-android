@@ -805,7 +805,7 @@ fn dropped_frames_and_rewinds_reset_partial_hit_counts() {
             generation: 1,
             hash: "hash".into(),
             console: 5,
-            runtime,
+            runtime: Arc::new(Mutex::new(runtime)),
             achievements: [(7, a)].into(),
             previous: None,
             warned_gap: false,
@@ -930,7 +930,7 @@ fn unsaved_unlocks_retry_with_the_original_time_after_storage_recovers() {
         generation: 1,
         hash: "hash".into(),
         console: 5,
-        runtime,
+        runtime: Arc::new(Mutex::new(runtime)),
         achievements: [(7, a)].into(),
         previous: None,
         warned_gap: false,
@@ -1141,7 +1141,7 @@ fn home_console_hashes_skip_dump_headers_like_rcheevos() {
     assert_eq!(library::content_hash(&root.path().join("a.md")).unwrap(),
         format!("{:x}", md5::compute(&snes)));
     assert!(supported_console(7) && supported_console(3) && supported_console(1));
-    assert!(!supported_console(2) && !supported_console(9));
+    assert!(supported_console(2) && !supported_console(9));
     // A .lnx Lynx cart without its 64-byte header; a raw .lyx, a Game Gear,
     // Master System, Neo Geo Pocket, WonderSwan or Pokemon mini cart whole.
     let mut lnx = b"LYNX\0".to_vec();
@@ -1193,7 +1193,7 @@ fn unlocking_the_last_achievement_shows_the_game_completed() {
         generation: 1,
         hash: "hash".into(),
         console: 5,
-        runtime,
+        runtime: Arc::new(Mutex::new(runtime)),
         achievements: [(7, a)].into(),
         previous: None,
         warned_gap: false,
@@ -1206,4 +1206,101 @@ fn unlocking_the_last_achievement_shows_the_game_completed() {
     evaluate(frame(2, 0, 1), &mut playing, &store, &notices, &mut unsaved);
     let kinds: Vec<NoticeKind> = received.try_iter().map(|n| n.kind).collect();
     assert_eq!(kinds, [NoticeKind::Earned, NoticeKind::Completed]);
+}
+
+#[test]
+fn a_nintendo_64_cart_hashes_in_its_native_order_like_rcheevos() {
+    let root = tempfile::tempdir().unwrap();
+    // A .z64 cart, as the cart stores it (big-endian), an odd tail included.
+    let mut z64: Vec<u8> = vec![0x80, 0x37, 0x12, 0x40];
+    z64.extend((0..0x30002u32).map(|i| (i * 13) as u8));
+    let digest = format!("{:x}", md5::compute(&z64));
+    let v64: Vec<u8> = z64.chunks(2)
+        .flat_map(|p| if p.len() == 2 { vec![p[1], p[0]] } else { p.to_vec() }).collect();
+    let n64: Vec<u8> = z64.chunks(4)
+        .flat_map(|w| if w.len() == 4 { w.iter().rev().copied().collect() } else { w.to_vec() }).collect();
+    for (ext, bytes) in [("z64", &z64), ("v64", &v64), ("n64", &n64)] {
+        let path = root.path().join(format!("a.{ext}"));
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(library::content_hash(&path).unwrap(), digest, "{ext}");
+    }
+    // A file in no N64 order is no N64 cart.
+    std::fs::write(root.path().join("b.z64"), b"not a cart").unwrap();
+    assert!(library::content_hash(&root.path().join("b.z64")).is_err());
+}
+
+/// Mupen64Plus-Next as achievements see it: its RDRAM appears in its first
+/// frame and is read in place, a word's bytes in host order.
+#[derive(Default)]
+struct N64Core {
+    ram: Vec<u8>,
+}
+impl RetroCore for N64Core {
+    fn load(&mut self, _: &Path) -> Result<(), CoreError> {
+        Ok(())
+    }
+    fn run_frame(&mut self, input: ButtonMask) {
+        self.ram.resize(0x1000, 0);
+        self.ram[3] = u8::from(input.0 != 0);
+    }
+    fn video_xrgb8888(&self) -> &[u8] {
+        &[]
+    }
+    fn take_audio(&mut self) -> Vec<i16> {
+        vec![]
+    }
+    fn serialize(&mut self) -> Result<Vec<u8>, CoreError> {
+        Ok(vec![])
+    }
+    fn unserialize(&mut self, _: &[u8]) -> Result<(), CoreError> {
+        Ok(())
+    }
+    fn save_ram(&self) -> Option<Vec<u8>> {
+        None
+    }
+    fn load_save_ram(&mut self, _: &[u8]) -> Result<(), CoreError> {
+        Ok(())
+    }
+    fn av_info(&self) -> AvInfo {
+        AvInfo { fps: 60.0, sample_rate: 48000.0 }
+    }
+    fn achievement_memory_for_console(&self, _: &mut [u8], _: &mut [u8], _: u32) -> [usize; 3] {
+        panic!("the N64 is never copied")
+    }
+    fn achievement_ram(&self) -> &[u8] {
+        &self.ram
+    }
+}
+
+#[test]
+fn the_nintendo_64_is_evaluated_in_place_and_its_awards_are_recorded() {
+    let root = configured();
+    std::fs::create_dir_all(root.path().join("Games/N64")).unwrap();
+    let rom = root.path().join("Games/N64/Test.z64");
+    std::fs::write(&rom, [0x80, 0x37, 0x12, 0x40, 1, 2, 3, 4]).unwrap();
+    let store = Store::open(root.path(), "Player").unwrap();
+    let hash = library::hash(&store.dir, &rom).unwrap();
+    storage::write(&store.dir.join("auth.json"),
+        &Auth { username: "Player".into(), token: "fixture-token".into() }).unwrap();
+    let n64 = Game { console: 2, achievements: vec![achievement("0xH000003=1")], ..game() };
+    storage::write(&store.dir.join(format!("{hash}.json")),
+        &(n64, std::collections::BTreeSet::<u32>::new())).unwrap();
+    let service = Service::start_with(root.path().into(), Offline);
+    let mut core = service.wrap_for_console(Box::<N64Core>::default(), 2);
+    // No RDRAM yet: nothing is read before the core's first frame.
+    core.load(&rom).unwrap();
+    wait_for(|| service.take_notice()
+        .is_some_and(|n| n.title == "Test game" && n.detail.contains(" achievements unlocked")));
+    wait_for(|| service.status.in_place.lock().unwrap().is_some());
+    core.run_frame(ButtonMask(0));
+    core.run_frame(ButtonMask(1));
+    wait_for(|| service.take_notice().is_some_and(|n| n.kind == NoticeKind::Earned));
+    let saved = Store::open(root.path(), "Player").unwrap();
+    assert_eq!(saved.unlocks[&7].hash, hash);
+    // Earned once: it is retired at once on the libretro thread.
+    core.run_frame(ButtonMask(0));
+    core.run_frame(ButtonMask(1));
+    drop(core);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(std::iter::from_fn(|| service.take_notice()).all(|n| n.kind != NoticeKind::Earned));
 }

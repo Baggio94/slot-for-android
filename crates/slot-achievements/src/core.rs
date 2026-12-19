@@ -4,7 +4,7 @@ use std::sync::{mpsc, Arc};
 
 use slot_retro::{AvInfo, ButtonMask, CoreError, Link, RetroCore, Rumble};
 
-use crate::{network, wake_evaluator, Control, Frame, Service, QUEUE_SIZE, RAM_SIZE, COVERAGE_SIZE};
+use crate::{network, wake_evaluator, Control, Frame, InPlace, Service, QUEUE_SIZE, RAM_SIZE, COVERAGE_SIZE};
 
 static NEXT_GAME: AtomicU64 = AtomicU64::new(1);
 
@@ -22,6 +22,9 @@ pub(crate) struct Tracked {
     console: u32,
     timeline: u64,
     allocated: usize,
+    in_place: InPlace,
+    /// The last frame evaluated in place (sequence, timeline).
+    in_place_last: Option<(u64, u64)>,
 }
 
 impl Tracked {
@@ -41,6 +44,49 @@ impl Tracked {
             console,
             timeline: 0,
             allocated: 0,
+            in_place: service.status.in_place.clone(),
+            in_place_last: None,
+        }
+    }
+
+    /// The N64's frame, evaluated here against the core's own RDRAM, as
+    /// RetroArch and NX Redux do: no 8 MB copy, nothing queued. Only the
+    /// achievements it earned go to the worker, which records them.
+    fn evaluate_in_place(&mut self) {
+        let slot = self.in_place.lock().unwrap();
+        let Some(runtime) = slot.as_ref()
+            .filter(|(generation, _)| *generation == self.generation)
+            .map(|(_, runtime)| runtime.clone())
+        else {
+            // The set is still loading: tracking starts at a live frame.
+            self.in_place_last = None;
+            return;
+        };
+        drop(slot);
+        // Mupen64Plus-Next sets up its RDRAM in its first frame.
+        let ram = self.core.achievement_ram();
+        if ram.is_empty() {
+            self.in_place_last = None;
+            return;
+        }
+        let mut runtime = runtime.lock().unwrap();
+        // A loaded state, a rewind or a reset starts the hits over, as a
+        // gap does for a copied console.
+        if self.in_place_last.is_some_and(|(sequence, timeline)| {
+            timeline != self.timeline || sequence + 1 != self.sequence
+        }) {
+            runtime.reset();
+        }
+        self.in_place_last = Some((self.sequence, self.timeline));
+        let earned = runtime.frame_in_place(ram, self.console).to_vec();
+        for id in &earned {
+            runtime.deactivate(*id);
+        }
+        drop(runtime);
+        if !earned.is_empty()
+            && self.controls.send(Control::Earned(self.generation, earned, network::now())).is_ok()
+        {
+            wake_evaluator(&self.wake);
         }
     }
 
@@ -48,6 +94,9 @@ impl Tracked {
         self.sequence += 1;
         if !self.enabled.load(Ordering::Acquire) {
             return;
+        }
+        if crate::evaluated_in_place(self.console) {
+            return self.evaluate_in_place();
         }
         let mut ram = match self.recycled.try_recv() {
             Ok(ram) => ram,
@@ -254,6 +303,9 @@ impl RetroCore for Tracked {
         self.core.achievement_memory(ram)
     }
 
+    fn achievement_ram(&self) -> &[u8] {
+        self.core.achievement_ram()
+    }
     fn achievement_memory_for_console(&self, ram: &mut [u8], cover: &mut [u8], console: u32) -> [usize; 3] {
         self.core.achievement_memory_for_console(ram, cover, console)
     }

@@ -117,6 +117,13 @@ pub trait RetroCore: Send {
     ) -> [usize; 3] {
         self.achievement_memory(ram)
     }
+    /// The core's whole system RAM, read in place for achievements: the
+    /// N64's 8 MB RDRAM is too big to copy every frame. Empty until the core
+    /// shows it (Mupen64Plus-Next sets its RDRAM up in its first frame).
+    /// Called only on the libretro/GL thread between frames.
+    fn achievement_ram(&self) -> &[u8] {
+        &[]
+    }
     /// The core's own name and version (retro_get_system_info), for the
     /// RetroAchievements User-Agent. None when the core gives none.
     fn identity(&self) -> Option<(String, String)> {

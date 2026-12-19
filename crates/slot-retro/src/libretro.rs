@@ -1387,6 +1387,19 @@ impl RetroCore for LibretroCore {
             .then(|| unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned());
         Some((text(out.library_name)?, text(out.library_version).unwrap_or_default()))
     }
+    fn achievement_ram(&self) -> &[u8] {
+        if !self.loaded {
+            return &[];
+        }
+        let data = unsafe { (self.api.get_memory_data)(MEMORY_SYSTEM_RAM) } as *const u8;
+        let size = unsafe { (self.api.get_memory_size)(MEMORY_SYSTEM_RAM) };
+        if data.is_null() || size == 0 {
+            return &[];
+        }
+        // The core's memory lives as long as its game; &self keeps the core
+        // from running while the slice is read.
+        unsafe { std::slice::from_raw_parts(data, size) }
+    }
     fn achievement_memory_for_console(
         &self, ram: &mut [u8], coverage: &mut [u8], console: u32
     ) -> [usize; 3] {

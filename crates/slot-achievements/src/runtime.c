@@ -1,4 +1,5 @@
-/* Small C ABI around the unmodified rcheevos runtime. Only the RA worker calls it. */
+/* Small C ABI around the unmodified rcheevos runtime. The RA worker calls it,
+   and the libretro thread for a console evaluated in place (the N64). */
 #include "rc_runtime.h"
 #include "rc_runtime_types.h"
 #include <string.h>
@@ -32,6 +33,10 @@ static _Thread_local slot_frame *current;
 #define SLOT_COVERAGE 0x60000
 
 static int valid_address(uint32_t address) {
+    /* The N64 is read in place: its whole RDRAM, valid[0] bytes, as the
+       core lays it out (32-bit words in host order, as in RetroArch). */
+    if (current->console == 2)
+        return address < current->valid[0];
     /* Every console but the GBA marks the bytes its core actually mapped. */
     if (current->console != 5) {
         return address < SLOT_COVERAGE && current->coverage != NULL &&
