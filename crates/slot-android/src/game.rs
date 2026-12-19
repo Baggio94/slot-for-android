@@ -538,6 +538,8 @@ pub struct GameSession {
     /// The N64 ROM whose Transfer Pak holds a Game Boy cart: its save goes
     /// back to the Game Boy game when the session ends.
     transfer_pak: Option<PathBuf>,
+    /// Opened for N64 Multiplayer (GameSession::open_n64).
+    n64_netplay: bool,
     last_sram: Instant,
     // F7: owns at most one immutable periodic SRAM/RTC write per solo session.
     battery_writer: Option<BatteryWriter>,
@@ -830,6 +832,8 @@ impl GameSession {
     /// A second local player plays now: a home console game outside
     /// Multiplayer (Settings > Controls, Port 2).
     pub fn takes_port2(&self) -> bool { self.second_player && !self.in_multiplayer() }
+    /// The core runs with N64 Multiplayer's options (GameSession::open_n64).
+    pub fn opened_for_n64_netplay(&self) -> bool { self.n64_netplay }
     /// An N64 game played here: players 3 and 4 (runtime/more_players.rs).
     pub fn takes_ports34(&self) -> bool { self.takes_port2() && self.core_kind.n64() }
 

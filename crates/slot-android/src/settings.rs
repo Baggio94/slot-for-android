@@ -1734,6 +1734,9 @@ pub struct CoreExtras {
     pub n64_wide_stretch: bool,
     /// Not a setting: a Game Boy cart is in the Transfer Pak (game/transfer_pak.rs).
     pub n64_transfer_pak: bool,
+    /// Not a setting: the core opened for Multiplayer, with the options
+    /// that run the same on two consoles (GameSession::open_n64).
+    pub n64_netplay: bool,
 }
 pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(CoreExtras {
     no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
@@ -1743,7 +1746,7 @@ pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(Cor
     nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false, neogeo_bios: 0,
     neogeo_region: 1, pce_six_buttons: false, n64_resolution: N64_RESOLUTION_DEFAULT,
     n64_rumble_pak: false, n64_widescreen: false, n64_keep_black_bars: false,
-    n64_sixty_fps: false, n64_wide_stretch: false, n64_transfer_pak: false });
+    n64_sixty_fps: false, n64_wide_stretch: false, n64_transfer_pak: false, n64_netplay: false });
 
 impl CoreExtras {
     pub fn of(s: &Settings) -> Self {
@@ -1759,7 +1762,8 @@ impl CoreExtras {
             neogeo_region: s.neogeo_region, pce_six_buttons: s.pce_six_buttons,
             n64_resolution: s.n64_resolution, n64_rumble_pak: s.n64_rumble_pak,
             n64_widescreen: s.n64_widescreen, n64_keep_black_bars: s.n64_keep_black_bars,
-            n64_sixty_fps: s.n64_sixty_fps, n64_wide_stretch: false, n64_transfer_pak: false }
+            n64_sixty_fps: s.n64_sixty_fps, n64_wide_stretch: false, n64_transfer_pak: false,
+            n64_netplay: false }
     }
     pub fn store(s: &Settings) {
         POKEMINI_LCD_FILTER.store(s.pokemini_lcd_filter, std::sync::atomic::Ordering::Release);
@@ -1868,7 +1872,7 @@ impl CoreExtras {
                 ("mupen64plus-ThreadedRenderer", "False"),
                 ("mupen64plus-pak1", self.n64_pak()),
                 ("mupen64plus-alt-map", "False"),
-            ],
+            ].into_iter().chain(if self.n64_netplay { N64_NETPLAY.as_slice() } else { &[] }.iter().copied()).collect(),
             // ParaLLEl N64 the same way, on its GLideN64 (its own ParaLLEl
             // renderer needs Vulkan).
             (Platform::N64, Core::ParallelN64) => vec![
@@ -1895,6 +1899,21 @@ impl CoreExtras {
         }
     }
 }
+
+/// Mupen64Plus-Next's options that two consoles playing together need
+/// alike, set when its core opens (it reads them only then), as NX Redux's
+/// netplay: no copy of GLideN64's picture back into the N64's memory (each
+/// GPU draws it a little differently), the CPU counted as the core does by
+/// default (60 FPS changes it), the rest as RetroArch has them.
+pub const N64_NETPLAY: [(&str, &str); 7] = [
+    ("mupen64plus-EnableCopyColorToRDRAM", "Off"),
+    ("mupen64plus-EnableCopyDepthToRDRAM", "Off"),
+    ("mupen64plus-CountPerOp", "0"),
+    ("mupen64plus-CountPerOpDenomPot", "0"),
+    ("mupen64plus-ForceDisableExtraMem", "False"),
+    ("mupen64plus-IgnoreTLBExceptions", "False"),
+    ("mupen64plus-Framerate", "Original"),
+];
 
 /// FinalBurn Neo's Neo-Geo mode for a BIOS choice (0 Auto, 1 AES, 2 MVS,
 /// 3 Universe BIOS) and Region (0 Europe, 1 USA, 2 Japan). FinalBurn Neo

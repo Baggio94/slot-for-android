@@ -1282,3 +1282,20 @@ fn old_settings_get_the_gba_video_defaults() {
     assert_eq!(Settings::load(&dir).upscaler_gbav, Upscaler::Anime4k);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_n64_opened_for_multiplayer_runs_the_options_both_consoles_share() {
+    use slot_store::{Core, Platform as P};
+    let mut s = Settings::default();
+    s.change(N64_SIXTY_FPS_KEY, true);
+    let solo = CoreExtras::of(&s);
+    let mut online = CoreExtras::of(&s);
+    online.n64_netplay = true;
+    let option = |extras: &CoreExtras, key: &str| extras.options(P::N64, Core::Mupen64PlusNext)
+        .into_iter().rev().find(|(name, _)| *name == key).map(|(_, value)| value);
+    assert_eq!(option(&solo, "mupen64plus-EnableCopyColorToRDRAM"), None, "solo keeps the core's own");
+    for (key, value) in N64_NETPLAY {
+        assert_eq!(option(&online, key), Some(value), "{key}");
+    }
+    assert_eq!(option(&online, "mupen64plus-CountPerOp"), Some("0"), "the 60 FPS speed-up is off online");
+}

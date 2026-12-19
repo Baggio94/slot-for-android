@@ -2,6 +2,11 @@
 //! solo or linked.
 use super::*;
 
+thread_local! {
+    /// open_n64's choice, for open_internal on the same (GL) thread.
+    static N64_NETPLAY_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl GameSession {
     pub fn open(rom: &Path, core_file: &Path, storage: &Path,
                 which: Core, platform: Platform, resume_state: bool,
@@ -11,6 +16,21 @@ impl GameSession {
         Self::open_internal(rom, core_file, storage, which, platform, resume_state,
             rom_stem, gb_palette, colour_correction, achievements, None, "auto", None, None,
             &crate::link::net::PeerBios::Same)
+    }
+
+    /// An N64 game on Mupen64Plus-Next opened again, for Multiplayer
+    /// (`netplay`: the options two consoles need alike, settings::N64_NETPLAY)
+    /// or back to solo, resuming the state just kept (the one-shot guard of
+    /// preserve_solo_for_link). Its options are read only as it opens.
+    pub fn open_n64(rom: &Path, core_file: &Path, storage: &Path, rom_stem: &str,
+                    achievements: Option<&slot_achievements::Service>,
+                    netplay: bool) -> Result<Self, String> {
+        N64_NETPLAY_OPEN.with(|flag| flag.set(netplay));
+        let session = Self::open_internal(rom, core_file, storage, Core::Mupen64PlusNext, Platform::N64,
+            true, rom_stem, None, false, achievements, None, "auto", None, None,
+            &crate::link::net::PeerBios::Same);
+        N64_NETPLAY_OPEN.with(|flag| flag.set(false));
+        session
     }
 
     /// Slot upstream treats GBA Cable/Wireless as a gpSP core option fixed
@@ -544,7 +564,9 @@ impl GameSession {
             slot_store::n64::Widescreen::Code(_) | slot_store::n64::Widescreen::Own(_));
         // The Transfer Pak (3.6.0): a Game Boy cart Android put beside the
         // ROM, solo only (both consoles of a Multiplayer game must match).
-        let transfer_pak = which.n64() && linked_boot.is_none()
+        let n64_netplay = which == Core::Mupen64PlusNext && N64_NETPLAY_OPEN.with(std::cell::Cell::get);
+        extras.n64_netplay = n64_netplay;
+        let transfer_pak = which.n64() && linked_boot.is_none() && !n64_netplay
             && super::transfer_pak::open(rom, which);
         extras.n64_transfer_pak = transfer_pak;
         for (key, value) in extras.options(platform, which) {
@@ -565,7 +587,8 @@ impl GameSession {
         // one, with the CPU counted twice as fast as Joey64 runs them, so
         // the game has the time to draw every frame. Solo games only (the
         // codes are cheats: none in Multiplayer).
-        let sixty_fps = (linked_boot.is_none() && crate::settings::CoreExtras::current().n64_sixty_fps)
+        let sixty_fps = (linked_boot.is_none() && !n64_netplay
+            && crate::settings::CoreExtras::current().n64_sixty_fps)
             .then_some(n64.sixty_fps).flatten();
         if sixty_fps.is_some() { core.set_option("mupen64plus-CountPerOp", "1"); }
         let wide_code = match wide {
@@ -1029,6 +1052,7 @@ impl GameSession {
             n64_widescreen_known: n64.widescreen != slot_store::n64::Widescreen::None,
             n64_sixty_fps_known: n64.sixty_fps.is_some(),
             transfer_pak: transfer_pak.then(|| rom.to_path_buf()),
+            n64_netplay,
             n64_wide_hint: match wide {
                 slot_store::n64::Widescreen::Own(place) => Some(place),
                 _ => None,

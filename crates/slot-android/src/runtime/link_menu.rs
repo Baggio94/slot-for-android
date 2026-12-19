@@ -79,7 +79,7 @@ impl Engine {
             set_message("WAN Multiplayer not in this build.".into());
             return;
         };
-        if let Err(error) = self.ensure_gpsp_link_serial() {
+        if let Err(error) = self.ensure_gpsp_link_serial().and_then(|()| self.reopen_n64(true)) {
             self.link_worked_at = self.link_millis();
             self.fail_multiplayer(&error, LinkFail::Radio);
             return;
@@ -265,10 +265,58 @@ impl Engine {
         Ok(())
     }
 
+    /// An N64 game opens again with Multiplayer's options (`netplay`) or
+    /// its player's own, where it plays: Mupen64Plus-Next reads them only as
+    /// it opens (settings::N64_NETPLAY, as NX Redux's netplay relaunch).
+    /// Nothing to do for another core, or one already so.
+    pub(super) fn reopen_n64(&mut self, netplay: bool) -> Result<(), String> {
+        let game = self.game.as_mut().ok_or("No game active")?;
+        if game.core_kind() != Core::Mupen64PlusNext || game.opened_for_n64_netplay() == netplay {
+            return Ok(());
+        }
+        let (storage, library) = PATHS.lock().unwrap_or_else(|e| e.into_inner())
+            .clone().ok_or("Slot storage not mounted")?;
+        let (rom, stem) = (game.rom_path().to_path_buf(), game.rom_stem().to_owned());
+        let core_file = library.join(format!("lib{}_libretro.so", Core::Mupen64PlusNext.as_str()));
+        // The game as it is now, kept on disk with its save: the core that
+        // opens next resumes it (the one-shot solo guard), as gpSP does.
+        game.preserve_solo_for_link()?;
+        drop(self.game.take());
+        let reopen = |netplay| GameSession::open_n64(&rom, &core_file, &storage, &stem,
+            self.ra_service.as_ref(), netplay);
+        let game = match reopen(netplay) {
+            Ok(game) => game,
+            Err(error) => match reopen(!netplay) {
+                Ok(game) => {
+                    SAMPLE_RATE.store(game.sample_rate, Ordering::Release);
+                    self.game = Some(game);
+                    crate::game::log_launch_timing(&format!("N64 reopen (netplay={netplay}) failed: {error}"));
+                    return Err("Couldn't get the game ready for Multiplayer. Your game is unchanged.".into());
+                }
+                Err(recovery) => {
+                    SAMPLE_RATE.store(0, Ordering::Release);
+                    PLAYING.store(false, Ordering::Release);
+                    self.handle(Input::Exit);
+                    crate::game::log_launch_timing(&format!(
+                        "N64 reopen failed: {error}; recovery requires cartridge relaunch ({recovery})"));
+                    return Err("Couldn't reopen the game. Reinsert the cartridge; your saves are safe.".into());
+                }
+            },
+        };
+        SAMPLE_RATE.store(game.sample_rate, Ordering::Release);
+        AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        clear_rumble();
+        self.game_accum = 0.0;
+        self.buttons = 0;
+        self.game = Some(game);
+        crate::game::log_launch_timing(&format!("N64 core reopened, Multiplayer options {netplay}"));
+        Ok(())
+    }
+
     pub(super) fn request_multiplayer_network(&mut self) {
         if !matches!(self.overlay, ShelfOverlay::Multiplayer) { return; }
         if matches!(self.link_phase, LinkMenu::Working {..} | LinkMenu::Linked {..}) { return; }
-        if let Err(error) = self.ensure_gpsp_link_serial() {
+        if let Err(error) = self.ensure_gpsp_link_serial().and_then(|()| self.reopen_n64(true)) {
             if self.game.is_some() {
                 self.link_worked_at = self.link_millis();
                 self.fail_multiplayer(&error, LinkFail::Radio);
@@ -475,7 +523,8 @@ impl Engine {
             }
             self.game_accum = 0.0;
             self.buttons = 0;
-            return Ok(());
+            // The N64 goes on with its player's own options.
+            return self.reopen_n64(false);
         }
         let serial = linked.loaded_serial();
         let rom = linked.rom_path().to_path_buf();
@@ -692,6 +741,11 @@ impl Engine {
 
     pub(super) fn dismiss_link(&mut self) {
         self.cancel_link_discovery();
+        // Nobody played: an N64 opened for Multiplayer goes back to its
+        // player's own options.
+        if !self.game.as_ref().is_some_and(|game| game.linked() || game.home_netplay()) {
+            if let Err(error) = self.reopen_n64(false) { set_message(error); }
+        }
         match self.link_phase {
             LinkMenu::Working { since, .. } => self.show_unplug(ReleaseFrom::Search { worked: since }),
             LinkMenu::Failed { worked, since, .. } => self.show_unplug(ReleaseFrom::Failure { worked, failed: since }),
