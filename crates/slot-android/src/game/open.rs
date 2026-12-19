@@ -536,6 +536,11 @@ impl GameSession {
         extras.n64_widescreen = wide != slot_store::n64::Widescreen::None;
         extras.n64_wide_stretch = matches!(wide,
             slot_store::n64::Widescreen::Code(_) | slot_store::n64::Widescreen::Own(_));
+        // The Transfer Pak (3.6.0): a Game Boy cart Android put beside the
+        // ROM, solo only (both consoles of a Multiplayer game must match).
+        let transfer_pak = which.n64() && linked_boot.is_none()
+            && super::transfer_pak::open(rom, which);
+        extras.n64_transfer_pak = transfer_pak;
         for (key, value) in extras.options(platform, which) {
             core.set_option(key, value);
         }
@@ -1010,6 +1015,7 @@ impl GameSession {
             built_in_codes: [wide_code, sixty_fps].into_iter().flatten().map(str::to_string).collect(),
             n64_widescreen_known: n64.widescreen != slot_store::n64::Widescreen::None,
             n64_sixty_fps_known: n64.sixty_fps.is_some(),
+            transfer_pak: transfer_pak.then(|| rom.to_path_buf()),
             n64_wide_hint: match wide {
                 slot_store::n64::Widescreen::Own(place) => Some(place),
                 _ => None,

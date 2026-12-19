@@ -398,6 +398,7 @@ mod ahead;
 mod options;
 mod saves;
 mod n64;
+mod transfer_pak;
 
 /// Android's latest reading of the handheld's sticks (nativeSticks), for
 /// the N64's analog stick and C buttons.
@@ -523,6 +524,9 @@ pub struct GameSession {
     pub n64_sixty_fps_known: bool,
     /// Where the game's own 16:9 mode is turned on, told at launch.
     pub n64_wide_hint: Option<&'static str>,
+    /// The N64 ROM whose Transfer Pak holds a Game Boy cart: its save goes
+    /// back to the Game Boy game when the session ends.
+    transfer_pak: Option<PathBuf>,
     last_sram: Instant,
     // F7: owns at most one immutable periodic SRAM/RTC write per solo session.
     battery_writer: Option<BatteryWriter>,
@@ -929,6 +933,9 @@ impl Drop for GameSession {
     fn drop(&mut self) {
         // Closed as it should: cheats being tried worked.
         crate::cheats::end_trial(true);
+        if let Some(rom) = self.transfer_pak.take() {
+            transfer_pak::close(&rom);
+        }
         // Ejection, Android lifecycle teardown and failed launches must tell
         // the remote console the link ended, not leave an orphaned TCP session.
         self.end_multiplayer();

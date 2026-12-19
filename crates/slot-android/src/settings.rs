@@ -1732,6 +1732,8 @@ pub struct CoreExtras {
     /// Not a setting: the game's 16:9 is a code or its own mode, shown
     /// stretched rather than GLideN64's adjusted picture (game/open.rs).
     pub n64_wide_stretch: bool,
+    /// Not a setting: a Game Boy cart is in the Transfer Pak (game/transfer_pak.rs).
+    pub n64_transfer_pak: bool,
 }
 pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(CoreExtras {
     no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
@@ -1741,7 +1743,7 @@ pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(Cor
     nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false, neogeo_bios: 0,
     neogeo_region: 1, pce_six_buttons: false, n64_resolution: N64_RESOLUTION_DEFAULT,
     n64_rumble_pak: false, n64_widescreen: false, n64_keep_black_bars: false,
-    n64_sixty_fps: false, n64_wide_stretch: false });
+    n64_sixty_fps: false, n64_wide_stretch: false, n64_transfer_pak: false });
 
 impl CoreExtras {
     pub fn of(s: &Settings) -> Self {
@@ -1757,13 +1759,18 @@ impl CoreExtras {
             neogeo_region: s.neogeo_region, pce_six_buttons: s.pce_six_buttons,
             n64_resolution: s.n64_resolution, n64_rumble_pak: s.n64_rumble_pak,
             n64_widescreen: s.n64_widescreen, n64_keep_black_bars: s.n64_keep_black_bars,
-            n64_sixty_fps: s.n64_sixty_fps, n64_wide_stretch: false }
+            n64_sixty_fps: s.n64_sixty_fps, n64_wide_stretch: false, n64_transfer_pak: false }
     }
     pub fn store(s: &Settings) {
         POKEMINI_LCD_FILTER.store(s.pokemini_lcd_filter, std::sync::atomic::Ordering::Release);
         *CORE_EXTRAS.lock().unwrap_or_else(|e| e.into_inner()) = Self::of(s);
     }
     pub fn current() -> Self { *CORE_EXTRAS.lock().unwrap_or_else(|e| e.into_inner()) }
+    /// Player 1's pak: the Transfer Pak when a Game Boy cart is in it, else
+    /// the Pak row's (Controller Pak or Rumble Pak).
+    fn n64_pak(&self) -> &'static str {
+        if self.n64_transfer_pak { "transfer" } else if self.n64_rumble_pak { "rumble" } else { "memory" }
+    }
     /// The same choices for a game played by two consoles at once: what
     /// changes how the console runs is the same on both (Siham 2026-12-10),
     /// the Mega Drive's FM chip, the Master System's FM and the sprite limit
@@ -1859,7 +1866,7 @@ impl CoreExtras {
                     (true, true) => "16:9",
                 }),
                 ("mupen64plus-ThreadedRenderer", "False"),
-                ("mupen64plus-pak1", if self.n64_rumble_pak { "rumble" } else { "memory" }),
+                ("mupen64plus-pak1", self.n64_pak()),
                 ("mupen64plus-alt-map", "False"),
             ],
             // ParaLLEl N64 the same way, on its GLideN64 (its own ParaLLEl
@@ -1870,7 +1877,7 @@ impl CoreExtras {
                 ("parallel-n64-cpucore", "dynamic_recompiler"),
                 ("parallel-n64-screensize", self.n64_screen_size()),
                 ("parallel-n64-aspectratiohint", if self.n64_widescreen { "widescreen" } else { "normal" }),
-                ("parallel-n64-pak1", if self.n64_rumble_pak { "rumble" } else { "memory" }),
+                ("parallel-n64-pak1", self.n64_pak()),
                 ("parallel-n64-alt-map", "False"),
             ],
             // The Neo Geo's Region: FinalBurn Neo's is its BIOS (game.rs).

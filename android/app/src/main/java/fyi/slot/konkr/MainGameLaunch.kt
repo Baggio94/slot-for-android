@@ -333,6 +333,8 @@ internal fun MainActivity.loadGameFromSaf(rawUri: String) {
             if (Systems.platformFor(ext) == Systems.N64 && core != "ParaLLEl N64") {
                 N64Textures.link(this@loadGameFromSaf, target, File(filesDir, "BIOS"))
             }
+            // The Transfer Pak's Game Boy cart (3.6.0), for the N64 games that read one.
+            if (Systems.platformFor(ext) == Systems.N64) N64TransferPak.plug(this@loadGameFromSaf, target)
             step = "core"
             // Share Saves never silently chooses an old same-core state
             // over freshly imported cross-core SRAM. A direct same-core
