@@ -870,6 +870,13 @@ impl GameSession {
             } else { (external.or_else(local), false) };
             let source = if from_retroarch && !used_private { "RetroArch" } else { "slot." };
             if let Some(bytes) = chosen {
+                // The N64's three cores refuse a state until their emulation
+                // has started, at their first frame (Mupen64Plus' own
+                // `initializing`): one runs first, silent, before resuming.
+                if which.n64() {
+                    core.run_frame(ButtonMask(0));
+                    drop(core.take_audio());
+                }
                 // Keep all other cores' existing resume policy. FBNeo's raw
                 // scan has no self-describing layout and may partially mutate
                 // the freshly loaded game before refusing an older state.
