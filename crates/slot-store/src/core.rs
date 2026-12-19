@@ -226,13 +226,16 @@ impl Core {
     /// The core a cart's file imposes, whatever was picked: a Neo Geo
     /// .zip set is FinalBurn Neo's and a .neo file Geolith's (neither plays
     /// the other's), a SuperGrafx .sgx Beetle PCE's (Beetle PCE FAST has
-    /// no SuperGrafx). `ext` is the cart's extension, any case.
+    /// no SuperGrafx), a 64DD .ndd disk ParaLLEl N64's. `ext` is the cart's
+    /// extension, any case.
     pub fn imposed_by(platform: Platform, ext: &str) -> Option<Core> {
         let ext = ext.to_ascii_lowercase();
         match (platform, ext.as_str()) {
             (Platform::NeoGeo, "zip") => Some(Core::FbNeo),
             (Platform::NeoGeo, "neo") => Some(Core::Geolith),
             (Platform::Pce, "sgx") => Some(Core::BeetlePce),
+            // A 64DD disk alone: only ParaLLEl N64 boots the drive without a cart.
+            (Platform::N64, "ndd") => Some(Core::ParallelN64),
             _ => None,
         }
     }

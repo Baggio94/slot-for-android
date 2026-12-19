@@ -91,8 +91,9 @@ internal object Systems {
         SystemRow(PCE, listOf("pce", "sgx"), listOf("pcengine", "tg16", "supergrafx"), listOf("turbografx16--1", "pc-engine", "pcengine", "tg16", "supergrafx"), 8, 31, listOf("mednafen_pce_fast", "mednafen_pce"), home = true),
         // Sega 32X: PicoDrive only (the board's two chips are the same core).
         SystemRow(SEGA32X, listOf("32x"), listOf("sega32x", "sega32xjp", "sega32xna"), listOf("sega32", "sega-32x", "sega32x", "32x"), 10, 19, listOf("picodrive", "picodrive"), home = true),
-        // Nintendo 64: Mupen64Plus-Next, ParaLLEl N64 (Joey64's core is the board's third chip).
-        SystemRow(N64, listOf("z64", "n64", "v64"), listOf("n64"), listOf("n64", "nintendo-64", "nintendo64"), 2, 14, listOf("mupen64plus_next", "parallel_n64"), home = true),
+        // Nintendo 64: Mupen64Plus-Next, ParaLLEl N64 (Joey64's core is the board's third chip);
+        // a 64DD .ndd disk plays on ParaLLEl N64 alone.
+        SystemRow(N64, listOf("z64", "n64", "v64", "ndd"), listOf("n64"), listOf("n64", "nintendo-64", "nintendo64"), 2, 14, listOf("mupen64plus_next", "parallel_n64"), home = true),
     )
 
     /** Every shelf key, in the native side's order. */
@@ -243,7 +244,7 @@ internal object Systems {
             else -> emptyList()
         }
         // The file decides (Core::imposed_by): a Neo Geo set FinalBurn Neo,
-        // a .neo Geolith, a SuperGrafx game Beetle PCE.
+        // a .neo Geolith, a SuperGrafx game Beetle PCE, a 64DD disk ParaLLEl N64.
         imposedCore(ext)?.let { return FOLDERS.getValue(it) }
         val chosen = key.lowercase(Locale.ROOT).takeIf { it in cores || it in third } ?: cores.first()
         return FOLDERS.getValue(chosen)
@@ -254,6 +255,7 @@ internal object Systems {
         NEOGEO_SET -> "fbneo"
         "neo" -> "geolith"
         "sgx" -> "mednafen_pce"
+        "ndd" -> "parallel_n64"
         else -> null
     }
 

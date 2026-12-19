@@ -44,6 +44,10 @@ internal object BiosLibrary {
         // Universe BIOS, also FinalBurn Neo's), aes.zip (the AES, Geolith).
         Kind("neogeo.zip", NEOGEO_BIOS_MAX, Systems.NEOGEO, ::isZip),
         Kind("aes.zip", NEOGEO_BIOS_MAX, Systems.NEOGEO, ::isZip),
+        // The 64DD's IPL (3.6.0), 4 MB, in any of the N64's byte orders:
+        // ParaLLEl N64 boots a .ndd disk with it.
+        Kind("64DD_IPL.bin", 4_194_304, Systems.N64) { bytes ->
+            bytes.size == 4_194_304 && (bytes[0].toInt() and 0xff) in setOf(0x80, 0x40, 0x27) },
     )
 
     /** A Neo Geo BIOS set is a few MB (neogeo.zip with every Universe BIOS). */
@@ -225,7 +229,7 @@ internal object BiosLibrary {
         require(allowEmpty || found.isNotEmpty() || pico8) {
             "No BIOS slot. knows found (gba_bios.bin, gb_bios.bin, gbc_bios.bin, " +
                 "lynxboot.img, bios.gg, bios_U.sms, bios_E.sms, bios_J.sms, bios_MD.bin, bios.min, " +
-                "neogeo.zip, aes.zip, PICO-8)"
+                "neogeo.zip, aes.zip, 64DD_IPL.bin, PICO-8)"
         }
         val dest = File(context.filesDir, "BIOS").apply { mkdirs() }
         check(dest.isDirectory) { "BIOS destination unavailable" }

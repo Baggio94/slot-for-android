@@ -36,6 +36,13 @@ impl GameSession {
     }
 
     pub(super) fn save_sram(&mut self) -> bool {
+        // A 64DD disk's save is the whole 70 MB disk (ParaLLEl N64, as in
+        // RetroArch): it is written when the game is put away or the
+        // handheld sleeps, never copied every 30 seconds while it plays.
+        if self.rom_path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ndd")) {
+            self.last_sram = Instant::now();
+            return false;
+        }
         if let Some(writer) = self.battery_writer.as_mut() {
             // Poll only every ~30 seconds; one pending snapshot maximum.
             // When disk is slow, skip this OPTIONAL generation, never wait

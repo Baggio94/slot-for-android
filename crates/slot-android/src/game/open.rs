@@ -249,6 +249,12 @@ impl GameSession {
             && !(which == Core::Geolith && neogeo_system(extras.neogeo_bios, geolith_aes) == "aes") {
             return Err("Neo Geo needs neogeo.zip (BIOS folder or next to the games)".into());
         }
+        // A 64DD disk boots the drive's own IPL (3.6.0), which ParaLLEl N64
+        // reads as 64DD_IPL.bin in the system folder.
+        if rom.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ndd"))
+            && !bios.join("64DD_IPL.bin").is_file() {
+            return Err("64DD needs 64DD_IPL.bin (BIOS folder)".into());
+        }
         // Gambatte decides on the boot ROM in retro_init, before the
         // options below are set.
         let init_options = match which {
