@@ -97,7 +97,11 @@ impl Engine {
                         recents_started.elapsed().as_millis()));
                 }
                 Err(error) => {
-                    set_error_message(&format!("Couldn't start {}.", core.text()), &error);
+                    if core == Core::MelonDsDs {
+                        set_error_message("DS launch failed. Check ROM and system files.", &error);
+                    } else {
+                        set_error_message(&format!("Couldn't start {}.", core.text()), &error);
+                    }
                     self.inserted = false;
                     self.requested_uri = None;
                 }
