@@ -911,7 +911,7 @@ impl Engine {
         }
     }
 
-    /// L2 in a DS game: the next Screens (Top Only, Bottom Only, Top /
+    /// Select + L2 in a DS game: the next Screens (Top Only, Bottom Only, Top /
     /// Bottom), kept for this game as the paused game's Screens row keeps it.
     pub(super) fn step_nds_screens(&mut self) {
         self.change_game_screen_or_gameplay(crate::settings::NDS_LAYOUT_KEY, true);

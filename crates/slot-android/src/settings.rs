@@ -1554,16 +1554,16 @@ pub const NDS_LAYOUTS: [(&str, &str); 6] = [
     ("SIDE BY SIDE", "left-right"), ("HYBRID", "hybrid-top"),
     ("TOP ONLY", "top"), ("BOTTOM ONLY", "bottom"),
 ];
-/// The Screens offered, in the order Settings and L2 turn through them:
+/// The Screens offered, in the order Settings and Select + L2 turn through them:
 /// Top / Bottom, Top Only, Bottom Only (NDS_LAYOUTS indices, kept so a
 /// saved choice keeps its meaning). A layout no longer offered plays as
 /// Top / Bottom.
 pub const NDS_OFFERED_LAYOUTS: [u8; 3] = [0, 4, 5];
-/// Select + L2 reverses stacked screens or toggles the visible single screen.
+/// L2 reverses stacked screens or toggles the visible single screen.
 pub fn swap_nds_layout(value: u8) -> u8 {
     match nds_layout(value) { 0 => 1, 1 => 0, 4 => 5, _ => 4 }
 }
-/// A saved Screens value as played: an offered one, else Top / Bottom.
+/// Also accept the reversed stack saved by L2. Retired layouts use Top / Bottom.
 pub fn nds_layout(value: u8) -> u8 {
     if value == 1 || NDS_OFFERED_LAYOUTS.contains(&value) { value } else { NDS_OFFERED_LAYOUTS[0] }
 }

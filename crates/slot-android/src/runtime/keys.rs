@@ -552,9 +552,9 @@ impl Engine {
             }
             return;
         }
-        // The DS has no rewind: L2 turns its Screens instead.
+        // The DS has no rewind: L2 swaps the two screens instead.
         if code == 104 && self.game.as_ref().is_some_and(|g| matches!(g.core_kind(), Core::MelonDsDs | Core::Dsperate)) {
-            if pressed { self.step_nds_screens(); }
+            if pressed { self.swap_nds_screens(); }
             return;
         }
         if code == 104 {

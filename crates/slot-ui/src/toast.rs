@@ -69,7 +69,7 @@ pub enum Toast {
     RunAhead2,
     /// slot.'s volume from Volume - / Volume + (#157), in 5 % steps: 0..=20.
     Volume(u8),
-    /// The DS's Screens from L2: Top / Bottom, Top Only, Bottom Only.
+    /// The DS's Screens from Select + L2: Top / Bottom, Top Only, Bottom Only.
     ScreensBoth,
     ScreensTop,
     ScreensBottom,
