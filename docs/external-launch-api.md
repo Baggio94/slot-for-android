@@ -8,6 +8,7 @@ the selected core, saves, states, cheats, and per-game settings remain Slot-mana
 
 - Action: `fyi.slot.konkr.action.PLAY_GAME`
 - Required string extra: `fyi.slot.konkr.extra.GAME_ID`
+- Optional string extra: `fyi.slot.konkr.extra.RETURN_PACKAGE`
 - Target package: `fyi.slot.konkr`
 
 The ID is the portable key used by Slot's library: lower-case
@@ -21,6 +22,7 @@ startActivity(
     Intent("fyi.slot.konkr.action.PLAY_GAME")
         .setPackage("fyi.slot.konkr")
         .putExtra("fyi.slot.konkr.extra.GAME_ID", "gba/pokemon emerald (usa).gba")
+        .putExtra("fyi.slot.konkr.extra.RETURN_PACKAGE", "com.example.frontend")
 )
 ```
 

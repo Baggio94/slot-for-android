@@ -1440,6 +1440,7 @@ open class MainActivity : Activity() {
             SlotToast.makeText(this, "Invalid Slot game ID.", Toast.LENGTH_LONG).show()
             return
         }
+        AndroidGames.externalReturnPackage = ExternalGameLaunch.returnPackage(intent)
         nativeExternalLaunchGame(gameId)
         wakeCarouselRender()
     }

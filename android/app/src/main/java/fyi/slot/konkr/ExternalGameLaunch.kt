@@ -5,6 +5,7 @@ import android.content.Intent
 internal object ExternalGameLaunch {
     const val ACTION = "fyi.slot.konkr.action.PLAY_GAME"
     const val EXTRA_GAME_ID = "fyi.slot.konkr.extra.GAME_ID"
+    const val EXTRA_RETURN_PACKAGE = "fyi.slot.konkr.extra.RETURN_PACKAGE"
     private const val MAX_GAME_ID_BYTES = 4096
 
     fun gameId(intent: Intent?): String? =
@@ -16,6 +17,16 @@ internal object ExternalGameLaunch {
         return id.takeIf {
             it.isNotEmpty() && it.toByteArray(Charsets.UTF_8).size <= MAX_GAME_ID_BYTES &&
                 it.none { character -> Character.isISOControl(character) }
+        }
+    }
+
+    fun returnPackage(intent: Intent?): String? {
+        val value = intent?.extras?.get(EXTRA_RETURN_PACKAGE) as? String
+        val packageName = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return packageName.takeIf {
+            it.length <= 255 &&
+                it.none { character -> Character.isISOControl(character) } &&
+                it.all { character -> character.isLetterOrDigit() || character == '.' || character == '_' }
         }
     }
 }

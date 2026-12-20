@@ -185,6 +185,22 @@ internal fun MainActivity.androidGameReturned() {
     // Its cart's eject comes in a second: Android's audio output awake by then.
     cartSounds.wakeOutput()
     nativeAndroidReturn()
+    AndroidGames.externalReturnPackage?.let { returnPackage ->
+        AndroidGames.externalReturnPackage = null
+        uiHandler.postDelayed({
+            val returnIntent = packageManager.getLaunchIntentForPackage(returnPackage)
+                ?: Intent(Intent.ACTION_MAIN).setPackage(returnPackage)
+            runCatching {
+                startActivity(returnIntent.addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                ))
+            }.onFailure {
+                SlotLog.w(TAG, "External frontend could not be brought back: $returnPackage", it)
+            }
+        }, CLOSE_AFTER_MS)
+    }
     // Once it is in the background (Android closes only those), after
     // its cart's eject has begun.
     if (close && pkg != null) uiHandler.postDelayed({

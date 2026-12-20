@@ -15,4 +15,17 @@ class ExternalGameLaunchTest {
         assertNull(ExternalGameLaunch.parse(ExternalGameLaunch.ACTION, "a".repeat(4097)))
         assertNull(ExternalGameLaunch.parse(ExternalGameLaunch.ACTION, "gba/\u0001rom.gba"))
     }
+
+    @Test fun parsesOptionalReturnPackage() {
+        val intent = Intent(ExternalGameLaunch.ACTION)
+            .putExtra(ExternalGameLaunch.EXTRA_RETURN_PACKAGE, "com.example.frontend")
+
+        assertEquals("com.example.frontend", ExternalGameLaunch.returnPackage(intent))
+        assertNull(ExternalGameLaunch.returnPackage(
+            Intent(ExternalGameLaunch.ACTION).putExtra(
+                ExternalGameLaunch.EXTRA_RETURN_PACKAGE,
+                "com/example/invalid"
+            )
+        ))
+    }
 }
