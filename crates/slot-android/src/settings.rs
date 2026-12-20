@@ -1559,9 +1559,13 @@ pub const NDS_LAYOUTS: [(&str, &str); 6] = [
 /// saved choice keeps its meaning). A layout no longer offered plays as
 /// Top / Bottom.
 pub const NDS_OFFERED_LAYOUTS: [u8; 3] = [0, 4, 5];
+/// Select + L2 reverses stacked screens or toggles the visible single screen.
+pub fn swap_nds_layout(value: u8) -> u8 {
+    match nds_layout(value) { 0 => 1, 1 => 0, 4 => 5, _ => 4 }
+}
 /// A saved Screens value as played: an offered one, else Top / Bottom.
 pub fn nds_layout(value: u8) -> u8 {
-    if NDS_OFFERED_LAYOUTS.contains(&value) { value } else { NDS_OFFERED_LAYOUTS[0] }
+    if value == 1 || NDS_OFFERED_LAYOUTS.contains(&value) { value } else { NDS_OFFERED_LAYOUTS[0] }
 }
 /// Vignette's default codes in CRT_PLATFORMS order (3.2.1): +5 (code 15)
 /// on NES, SNES, Mega Drive, Master System and PC Engine, off on the Neo Geo.
@@ -1986,6 +1990,14 @@ mod nds_layout_tests {
         std::fs::write(root.join(NAME), serde_json::to_vec(&old).unwrap()).unwrap();
         assert_eq!(Shader::Off, Settings::load_for_device(&root, Device::RPC).shader_nds);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn swapping_twice_returns_to_the_same_screens() {
+        for (from, to) in [(0, 1), (1, 0), (4, 5), (5, 4)] {
+            assert_eq!(swap_nds_layout(from), to);
+            assert_eq!(swap_nds_layout(to), from);
+        }
     }
 
     #[test]

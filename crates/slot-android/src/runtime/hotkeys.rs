@@ -257,6 +257,7 @@ impl Engine {
                     }, time);
                 }
             }
+            104 if self.current_cart_platform() == Platform::Nds => self.swap_nds_screens(),
             // Boktai's sun, like L3 / R3, for handhelds without stick clicks.
             104 | 105 if self.game.as_ref().is_some_and(GameSession::solar) => {
                 self.nudge_sun(code == 105);

@@ -920,7 +920,15 @@ impl Engine {
         };
         self.hud.toast(toast, self.born.elapsed().as_millis() as u64);
     }
+    pub(super) fn swap_nds_screens(&mut self) {
+        self.change_game_option(crate::settings::NDS_LAYOUT_KEY, true, true);
+    }
+
     pub(super) fn change_game_screen_or_gameplay(&mut self, key: usize, right: bool) {
+        self.change_game_option(key, right, false);
+    }
+
+    fn change_game_option(&mut self, key: usize, right: bool, swap: bool) {
         if key == POKEDAISY_INTRO_KEY {
             if self.pokedaisy_running() { self.toggle_pokedaisy_intro(); }
             return;
@@ -973,7 +981,9 @@ impl Engine {
             view.change(3,right);
             view.gb_palette
         });
-        if !profile.change_visual_and_gameplay(&self.cart_globals(),platform,key,right) { return; }
+        if swap {
+            profile.nds_layout_override = Some(crate::settings::swap_nds_layout(self.game_settings().nds_layout));
+        } else if !profile.change_visual_and_gameplay(&self.cart_globals(),platform,key,right) { return; }
         if let Some(index)=palette {
             if self.settings.gb_palette!=index {
                 self.settings.gb_palette=index;
