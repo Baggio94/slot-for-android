@@ -338,14 +338,20 @@ impl Engine {
                 Err(error) => {
                     crate::game::log_launch_timing(&format!(
                         "Save & Eject cancelled; core preserved: {error}"));
-                    set_error_message("Couldn't save. Try Save and Eject again.", &error);
-                    self.overlay = ShelfOverlay::GameMenu { row: 0 };
+                    set_error_message("Couldn't save.", &error);
+                    self.overlay = ShelfOverlay::EjectFailed { row: 0 };
                     self.game_accum = 0.0;
                     return;
                 }
             },
             None => false,
         };
+        self.finish_game_eject(eject_saved, eject_save_took);
+    }
+
+    // Explicit discard takes the normal teardown path without attempting
+    // another checkpoint or publishing a successful save to sync.
+    pub(super) fn finish_game_eject(&mut self, eject_saved: bool, eject_save_took: Option<Duration>) {
         self.hud.set_link(LinkBadge::Off);
         self.cancel_link_discovery();
         self.link_identity = None;
@@ -375,9 +381,8 @@ impl Engine {
         if self.progress > 0.0 || self.inserted { self.eject_sound_armed = true; }
         self.touch_stick.let_go();
         if let Some(session) = self.game.take() {
-            // A durable checkpoint was verified BEFORE taking/drop-
-            // ping the session. Never report a false success from a
-            // battery error masked by an unrelated RTC/state write.
+            // Only sync a successful checkpoint. A failed attempt may
+            // already have written battery data before state capture.
             let event = (eject_saved && !session.is_link_sandbox()).then(|| {
                 self.requested_uri.as_deref().map(|uri| serde_json::json!(
                     {"uri": uri, "core": session.core_kind().as_str()}).to_string())

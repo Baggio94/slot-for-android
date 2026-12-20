@@ -687,6 +687,7 @@ enum ShelfOverlay {
     About { row: usize },
     Core,
     GameMenu { row: usize },
+    EjectFailed { row: usize },
     Multiplayer,
     States,
     /// Game menu > Cheats: the game's cheat files, each cheat on or off.
@@ -702,7 +703,7 @@ enum ShelfOverlay {
     Apps,
 }
 
-const MENU_TEXT: [&str; 210] = [
+const MENU_TEXT: [&str; 214] = [
     "MENU",                             // 0
     "Library",                          // 1
     "Cart Studio",                      // 2
@@ -918,7 +919,13 @@ const MENU_TEXT: [&str; 210] = [
     "Widescreen",                         // 207, Nintendo 64: GLideN64's 16:9 hack
     "Crop Black Bars",                    // 208, Nintendo 64: the bands around the picture cut off
     "60 FPS",                             // 209, Nintendo 64: Joey64's 60 fps codes
+    "SAVE FAILED",                        // 210, Save and Eject couldn't save
+    "Retry",                              // 211
+    "Cancel",                             // 212
+    "Eject without saving",               // 213
 ];
+
+const EJECT_FAILURE_ROWS: [usize; 3] = [211, 212, 213];
 
 /// Settings > Systems, top to bottom: the shelves' own order.
 const SYSTEM_ORDER: [Platform; Platform::ALL.len()] = crate::organizer::DEFAULT_SYSTEMS;
@@ -2951,6 +2958,7 @@ impl Engine {
             ShelfOverlay::Menu { row } => (1u8, row, 6usize),
             ShelfOverlay::Library { row } => (2u8, row, LIBRARY_ROWS.len()),
             ShelfOverlay::SavesStates { row } => (33u8, row, SAVES_ROWS.len()),
+            ShelfOverlay::EjectFailed { row } => (35u8, row, EJECT_FAILURE_ROWS.len()),
             ShelfOverlay::GameMenu { row } => (3u8, row, self.game_menu_rows().len()),
             ShelfOverlay::PauseSettings { row } => (13u8, row, self.pause_settings_rows().len()),
             ShelfOverlay::PauseScreenSettings { row } =>
@@ -3088,7 +3096,7 @@ impl Engine {
             return;
         }
         if self.game.is_some() && matches!(self.overlay,
-            ShelfOverlay::GameMenu { .. } | ShelfOverlay::Multiplayer |
+            ShelfOverlay::GameMenu { .. } | ShelfOverlay::EjectFailed { .. } | ShelfOverlay::Multiplayer |
             ShelfOverlay::PauseSettings { .. } | ShelfOverlay::PauseScreenSettings { .. } |
             ShelfOverlay::PauseGameplaySettings { .. } | ShelfOverlay::PauseEmulationSettings { .. } |
             ShelfOverlay::LayoutPorts { game: true, .. } | ShelfOverlay::LayoutPort { game: true, .. } |
