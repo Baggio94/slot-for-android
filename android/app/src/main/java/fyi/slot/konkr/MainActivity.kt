@@ -265,6 +265,7 @@ open class MainActivity : Activity() {
     external fun nativeTwinUri(uri: String): String
     external fun nativePlayOnPico8(filename: String)
     external fun nativePollSaveFlush(): String?
+    external fun nativePollEjectSaveStatus(): Int
     external fun nativeSetShareSaves(enabled: Boolean)
     external fun nativeSetNextResumeMode(mode: Int)
     // The renderer requests LAN only when Host/Join is selected. It never
@@ -857,7 +858,7 @@ open class MainActivity : Activity() {
                     raLaunchPending = false
                     raPendingGameNotice = null
                     raAchievementOverlay.dismissGameLaunchNotices()
-                    returnToExternalFrontend()
+                    returnToExternalFrontendAfterEject()
                 } else if (!gameActive && raLaunchPending &&
                     SystemClock.elapsedRealtime() - raLaunchRequestedAt > 12_000L) {
                     // Failed or cancelled launches must not preserve a stale

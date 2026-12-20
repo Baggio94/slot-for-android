@@ -133,6 +133,13 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativePollSaveFlush(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativePollEjectSaveStatus(
+    _env: *mut c_void, _this: *mut c_void,
+) -> jint {
+    crate::game::poll_eject_save_result()
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativePollCartSfx(
     _env: *mut c_void, _this: *mut c_void,
 ) -> jint {

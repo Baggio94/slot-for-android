@@ -28,7 +28,8 @@ startActivity(
 )
 ```
 
-When supplied, Slot returns to that activity after eject instead of resolving the package's default launcher activity.
+When supplied, Slot returns to that activity as soon as the eject save completes, instead of resolving
+the package's default launcher activity. If an asynchronous eject save fails, Slot stays visible.
 Slot reports invalid or unknown IDs in its UI. If another game is currently running,
 eject it before requesting a different one. This API currently accepts library IDs;
 direct ROM content URIs are not part of this contract.

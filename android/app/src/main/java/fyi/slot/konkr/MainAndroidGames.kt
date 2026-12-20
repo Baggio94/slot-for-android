@@ -201,7 +201,7 @@ internal fun MainActivity.androidGameReturned() {
 private const val CLOSE_AFTER_MS = 1200L
 
 /** Return to the app that launched Slot after its external game ejects. */
-internal fun MainActivity.returnToExternalFrontend() {
+internal fun MainActivity.returnToExternalFrontend(delayMillis: Long = CLOSE_AFTER_MS) {
     val returnPackage = AndroidGames.externalReturnPackage ?: return
     AndroidGames.externalReturnPackage = null
     val returnActivity = AndroidGames.externalReturnActivity
@@ -222,7 +222,27 @@ internal fun MainActivity.returnToExternalFrontend() {
         }.onFailure {
             SlotLog.w(TAG, "External frontend could not be brought back: $returnPackage", it)
         }
-    }, CLOSE_AFTER_MS)
+    }, delayMillis)
+}
+
+/** Leave Slot as soon as the ejected game's save has finished writing. */
+internal fun MainActivity.returnToExternalFrontendAfterEject() {
+    if (AndroidGames.externalReturnPackage == null) return
+    val waitForSave = object : Runnable {
+        override fun run() {
+            if (isDestroyed) return
+            when (nativePollEjectSaveStatus()) {
+                1 -> returnToExternalFrontend(delayMillis = 0L)
+                -1 -> {
+                    AndroidGames.externalReturnPackage = null
+                    AndroidGames.externalReturnActivity = null
+                    SlotLog.w(TAG, "External frontend return cancelled because the eject save failed")
+                }
+                else -> uiHandler.postDelayed(this, 16L)
+            }
+        }
+    }
+    uiHandler.post(waitForSave)
 }
 
 /** Android closes a game only in the background, as it is here. */
