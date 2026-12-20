@@ -20,5 +20,16 @@ class ExternalGameLaunchTest {
         assertEquals("com.example.frontend", ExternalGameLaunch.parseReturnPackage("com.example.frontend"))
         assertNull(ExternalGameLaunch.parseReturnPackage("com/example/invalid"))
         assertNull(ExternalGameLaunch.parseReturnPackage(4))
+        assertEquals(
+            "com.example.frontend.MainActivity",
+            ExternalGameLaunch.parseReturnActivity(
+                "com.example.frontend",
+                "com.example.frontend.MainActivity"
+            )
+        )
+        assertNull(ExternalGameLaunch.parseReturnActivity(
+            "com.example.frontend",
+            "com.example.other.MainActivity"
+        ))
     }
 }

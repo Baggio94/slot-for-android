@@ -857,6 +857,7 @@ open class MainActivity : Activity() {
                     raLaunchPending = false
                     raPendingGameNotice = null
                     raAchievementOverlay.dismissGameLaunchNotices()
+                    returnToExternalFrontend()
                 } else if (!gameActive && raLaunchPending &&
                     SystemClock.elapsedRealtime() - raLaunchRequestedAt > 12_000L) {
                     // Failed or cancelled launches must not preserve a stale
@@ -1441,6 +1442,7 @@ open class MainActivity : Activity() {
             return
         }
         AndroidGames.externalReturnPackage = ExternalGameLaunch.returnPackage(intent)
+        AndroidGames.externalReturnActivity = ExternalGameLaunch.returnActivity(intent)
         nativeExternalLaunchGame(gameId)
         wakeCarouselRender()
     }

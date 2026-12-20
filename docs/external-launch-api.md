@@ -9,6 +9,7 @@ the selected core, saves, states, cheats, and per-game settings remain Slot-mana
 - Action: `fyi.slot.konkr.action.PLAY_GAME`
 - Required string extra: `fyi.slot.konkr.extra.GAME_ID`
 - Optional string extra: `fyi.slot.konkr.extra.RETURN_PACKAGE`
+- Optional string extra: `fyi.slot.konkr.extra.RETURN_ACTIVITY` (fully qualified activity name in that package)
 - Target package: `fyi.slot.konkr`
 
 The ID is the portable key used by Slot's library: lower-case
@@ -23,9 +24,11 @@ startActivity(
         .setPackage("fyi.slot.konkr")
         .putExtra("fyi.slot.konkr.extra.GAME_ID", "gba/pokemon emerald (usa).gba")
         .putExtra("fyi.slot.konkr.extra.RETURN_PACKAGE", "com.example.frontend")
+        .putExtra("fyi.slot.konkr.extra.RETURN_ACTIVITY", "com.example.frontend.MainActivity")
 )
 ```
 
+When supplied, Slot returns to that activity after eject instead of resolving the package's default launcher activity.
 Slot reports invalid or unknown IDs in its UI. If another game is currently running,
 eject it before requesting a different one. This API currently accepts library IDs;
 direct ROM content URIs are not part of this contract.
