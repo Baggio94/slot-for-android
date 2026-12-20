@@ -911,6 +911,8 @@ impl Engine {
             }
             // Waiting out a second slot. tap: the paused game, no menu yet.
             ShelfOverlay::GameMenu { .. } if self.menu_reveal_at.is_some_and(|at| Instant::now() < at) => {}
+            ShelfOverlay::EjectFailed { row } =>
+                self.draw_original_style_menu(203, &EJECT_FAILURE_ROWS, row, out),
             ShelfOverlay::GameMenu { row } => {
                 let relaunch = self.game.as_ref().is_some_and(GameSession::requires_relaunch);
                 let indices: Vec<usize> = self.game_menu_rows().iter()
