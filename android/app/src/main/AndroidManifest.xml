@@ -46,6 +46,10 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="fyi.slot.konkr.action.PLAY_GAME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
         <!-- slot. as the Home app: slot. itself in an activity of its own,
              as ES-DE's Home entry: alone in Android's home task, out of the

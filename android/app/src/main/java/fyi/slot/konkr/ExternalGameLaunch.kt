@@ -1,0 +1,21 @@
+package fyi.slot.konkr
+
+import android.content.Intent
+
+internal object ExternalGameLaunch {
+    const val ACTION = "fyi.slot.konkr.action.PLAY_GAME"
+    const val EXTRA_GAME_ID = "fyi.slot.konkr.extra.GAME_ID"
+    private const val MAX_GAME_ID_BYTES = 4096
+
+    fun gameId(intent: Intent?): String? =
+        parse(intent?.action, intent?.extras?.get(EXTRA_GAME_ID))
+
+    fun parse(action: String?, value: Any?): String? {
+        if (action != ACTION) return null
+        val id = (value as? String)?.trim() ?: return null
+        return id.takeIf {
+            it.isNotEmpty() && it.toByteArray(Charsets.UTF_8).size <= MAX_GAME_ID_BYTES &&
+                it.none { character -> Character.isISOControl(character) }
+        }
+    }
+}

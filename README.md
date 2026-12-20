@@ -60,6 +60,8 @@ Touch: swipe to browse, tap the middle cartridge to play, hold one finger for th
 
 The [Wiki](https://github.com/Baggio94/slot-for-android/wiki) covers everything, from installing to every setting, and [Troubleshooting & FAQ](https://github.com/Baggio94/slot-for-android/wiki/Troubleshooting-and-FAQ) lists common problems.
 
+[External game launch API](docs/external-launch-api.md) for Android frontends.
+
 ## Credits & License
 
 

@@ -184,6 +184,7 @@ open class MainActivity : Activity() {
     external fun nativeLaunchWaiting(): Boolean
     external fun nativeGameReady(uri: String, path: String)
     external fun nativeGameError(uri: String, message: String)
+    external fun nativeExternalLaunchGame(gameId: String)
     external fun nativeExitGame()
     external fun nativeSuspend()
     external fun nativePresentationResume()
@@ -1296,6 +1297,7 @@ open class MainActivity : Activity() {
         }
         pico8Favourites = Pico8Favourites.watch(this) { syncPico8Favourites() }
         syncPico8Favourites()
+        acceptExternalGameLaunch(intent)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -1395,6 +1397,7 @@ open class MainActivity : Activity() {
         super.onNewIntent(intent)
         if (duplicate) return
         setIntent(intent)
+        acceptExternalGameLaunch(intent)
         // Brought back as the Home app (Home, or the RG Rotate's side
         // button): no transition. Up to Android 13 only: Android 14 can't
         // apply it between apps, and it replaced the full-screen scale-up
@@ -1428,6 +1431,17 @@ open class MainActivity : Activity() {
             nativeRetroidHome()
             wakeCarouselRender()
         }
+    }
+
+    private fun acceptExternalGameLaunch(intent: Intent?) {
+        if (intent?.action != ExternalGameLaunch.ACTION) return
+        val gameId = ExternalGameLaunch.gameId(intent)
+        if (gameId == null) {
+            SlotToast.makeText(this, "Invalid Slot game ID.", Toast.LENGTH_LONG).show()
+            return
+        }
+        nativeExternalLaunchGame(gameId)
+        wakeCarouselRender()
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
