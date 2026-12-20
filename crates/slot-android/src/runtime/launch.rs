@@ -98,7 +98,7 @@ impl Engine {
                 }
                 Err(error) => {
                     if core == Core::MelonDsDs {
-                        set_error_message("DS launch failed. Check ROM and system files.", &error);
+                        set_error_message(&crate::nds::launch_error(&storage.join("BIOS")), &error);
                     } else {
                         set_error_message(&format!("Couldn't start {}.", core.text()), &error);
                     }

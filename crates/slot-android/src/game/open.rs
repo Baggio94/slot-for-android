@@ -466,6 +466,9 @@ impl GameSession {
                 for (key, value) in crate::nds::options() {
                     core.set_option(key, value);
                 }
+                if let Some((key, value)) = crate::nds::firmware_option(&bios) {
+                    core.set_option(key, value);
+                }
             }
             // PokeMini runs on its own defaults, as RetroArch starts it (the
             // cart's rumble on the device), its LCD Filter the player's

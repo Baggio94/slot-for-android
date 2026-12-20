@@ -44,6 +44,11 @@ internal object BiosLibrary {
         // Universe BIOS, also FinalBurn Neo's), aes.zip (the AES, Geolith).
         Kind("neogeo.zip", NEOGEO_BIOS_MAX, Systems.NEOGEO, ::isZip),
         Kind("aes.zip", NEOGEO_BIOS_MAX, Systems.NEOGEO, ::isZip),
+        // The DS's ARM7 and ARM9 BIOS and its firmware (128, 256 or 512 KB):
+        // melonDS DS needs all three to boot an encrypted card.
+        Kind("bios7.bin", 16_384, Systems.NDS, sized(16_384)),
+        Kind("bios9.bin", 4_096, Systems.NDS, sized(4_096)),
+        Kind("firmware.bin", 524_288, Systems.NDS, sized(131_072, 262_144, 524_288)),
     )
 
     /** A Neo Geo BIOS set is a few MB (neogeo.zip with every Universe BIOS). */
@@ -77,6 +82,7 @@ internal object BiosLibrary {
         Systems.MD -> "Mega Drive"
         Systems.POKEMINI -> "Pokemon mini"
         Systems.NEOGEO -> "Neo Geo"
+        Systems.NDS -> "DS"
         else -> name
     }
 
@@ -223,7 +229,7 @@ internal object BiosLibrary {
         require(allowEmpty || found.isNotEmpty() || pico8) {
             "No BIOS slot. knows found (gba_bios.bin, gb_bios.bin, gbc_bios.bin, " +
                 "lynxboot.img, bios.gg, bios_U.sms, bios_E.sms, bios_J.sms, bios_MD.bin, bios.min, " +
-                "neogeo.zip, aes.zip, PICO-8)"
+                "neogeo.zip, aes.zip, bios7.bin, bios9.bin, firmware.bin, PICO-8)"
         }
         val dest = File(context.filesDir, "BIOS").apply { mkdirs() }
         check(dest.isDirectory) { "BIOS destination unavailable" }
