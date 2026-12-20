@@ -17,15 +17,8 @@ class ExternalGameLaunchTest {
     }
 
     @Test fun parsesOptionalReturnPackage() {
-        val intent = Intent(ExternalGameLaunch.ACTION)
-            .putExtra(ExternalGameLaunch.EXTRA_RETURN_PACKAGE, "com.example.frontend")
-
-        assertEquals("com.example.frontend", ExternalGameLaunch.returnPackage(intent))
-        assertNull(ExternalGameLaunch.returnPackage(
-            Intent(ExternalGameLaunch.ACTION).putExtra(
-                ExternalGameLaunch.EXTRA_RETURN_PACKAGE,
-                "com/example/invalid"
-            )
-        ))
+        assertEquals("com.example.frontend", ExternalGameLaunch.parseReturnPackage("com.example.frontend"))
+        assertNull(ExternalGameLaunch.parseReturnPackage("com/example/invalid"))
+        assertNull(ExternalGameLaunch.parseReturnPackage(4))
     }
 }

@@ -21,7 +21,11 @@ internal object ExternalGameLaunch {
     }
 
     fun returnPackage(intent: Intent?): String? {
-        val value = intent?.extras?.get(EXTRA_RETURN_PACKAGE) as? String
+        return parseReturnPackage(intent?.extras?.get(EXTRA_RETURN_PACKAGE))
+    }
+
+    fun parseReturnPackage(value: Any?): String? {
+        val value = value as? String
         val packageName = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         return packageName.takeIf {
             it.length <= 255 &&
