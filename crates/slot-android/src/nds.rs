@@ -26,6 +26,9 @@ pub fn options() -> &'static [(&'static str, &'static str)] {
         ("melonds_number_of_screen_layouts", "1"),
         ("melonds_mic_input", "silence"),
         ("melonds_network_mode", "disabled"),
+        // The player's firmware keeps the language it was set to on their
+        // DS; slot. is in English, as is melonDS's built-in firmware.
+        ("melonds_firmware_language", "en"),
     ]
 }
 
