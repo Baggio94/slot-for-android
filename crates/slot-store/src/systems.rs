@@ -152,7 +152,7 @@ pub const SYSTEMS: [System; 17] = [
         retroachievements: 8, screenscraper: 31,
         cores: [Core::BeetlePceFast, Core::BeetlePce], picture: (256, 224), handheld: false,
     },
-    // Nintendo DS: melonDS DS is its only core, both sockets hold it. The
+    // Nintendo DS: melonDS DS by default, DSperate in the second socket. The
     // picture is both screens, the top one above the touch screen.
     // ScreenScraper's Nintendo DS is 15, RetroAchievements' 18.
     System {
@@ -160,7 +160,7 @@ pub const SYSTEMS: [System; 17] = [
         extensions: &["nds"], folders: &["nds"],
         romm: &["nds", "nintendo-ds"],
         retroachievements: 18, screenscraper: 15,
-        cores: [Core::MelonDsDs, Core::MelonDsDs], picture: (256, 384), handheld: false,
+        cores: [Core::MelonDsDs, Core::Dsperate], picture: (256, 384), handheld: false,
     },
     // The installed Android games (3.5.0): their own apps play them. No
     // files, folders, RomM, RetroAchievements or ScreenScraper; Core::Android

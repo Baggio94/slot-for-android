@@ -327,10 +327,12 @@ fn the_neo_geo_file_and_the_supergrafx_impose_their_core() {
 }
 
 #[test]
-fn the_ds_plays_on_melonds_ds_alone() {
+fn ds_defaults_to_melonds_with_dsperate_as_alternate() {
     use slot_store::{Core, Platform};
     assert_eq!(Core::default_for(Platform::Nds), Core::MelonDsDs);
-    assert_eq!(Core::alternate_for(Platform::Nds), Core::MelonDsDs);
+    assert_eq!(Core::alternate_for(Platform::Nds), Core::Dsperate);
+    assert_eq!(Core::parse("DSperate"), Some(Core::Dsperate));
+    assert_eq!(Core::Dsperate.socket(), 1);
     assert_eq!(Core::MelonDsDs.text(), "melonDS DS");
     assert_eq!(Core::parse("melondsds"), Some(Core::MelonDsDs));
 }

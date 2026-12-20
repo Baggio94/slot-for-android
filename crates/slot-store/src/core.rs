@@ -48,10 +48,11 @@ pub enum Core {
     /// An Android game's own app (3.5.0): not a libretro core, never
     /// loaded; it only names the Android shelf's board.
     Android,
+    Dsperate,
 }
 
 impl Core {
-    pub const ALL: [Core; 25] = [
+    pub const ALL: [Core; 26] = [
         Core::Mgba, Core::Gpsp, Core::Gambatte,
         Core::Fceumm, Core::Nestopia, Core::Snes9x, Core::Bsnes,
         Core::GenesisPlusGx, Core::Picodrive,
@@ -59,7 +60,7 @@ impl Core {
         Core::BeetleCygne, Core::PokeMini, Core::PokeDaisy, Core::Fake08, Core::Pico8,
         Core::FbNeo, Core::Geolith, Core::BeetlePceFast, Core::BeetlePce,
         Core::MelonDsDs,
-        Core::Android,
+        Core::Android, Core::Dsperate,
     ];
 
     /// libretro's own core name: lib{as_str}_libretro.so, and the key
@@ -90,6 +91,7 @@ impl Core {
             Core::BeetlePceFast => "mednafen_pce_fast",
             Core::BeetlePce => "mednafen_pce",
             Core::MelonDsDs => "melondsds",
+            Core::Dsperate => "dsperate",
             Core::Android => "android",
         }
     }
@@ -139,6 +141,7 @@ impl Core {
             Core::BeetlePceFast => "Beetle PCE Fast",
             Core::BeetlePce => "Beetle PCE",
             Core::MelonDsDs => "melonDS DS",
+            Core::Dsperate => "DSperate",
             Core::Android => "Android",
         }
     }
@@ -193,7 +196,7 @@ impl Core {
             | Core::FbNeo | Core::BeetlePceFast | Core::MelonDsDs | Core::Android => 0,
             Core::Gpsp | Core::Gambatte | Core::Nestopia | Core::Bsnes | Core::Picodrive
             | Core::Race | Core::Gearsystem | Core::BeetleLynx | Core::Pico8
-            | Core::Geolith | Core::BeetlePce => 1,
+            | Core::Geolith | Core::BeetlePce | Core::Dsperate => 1,
             Core::PokeDaisy => 2,
         }
     }

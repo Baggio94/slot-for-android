@@ -743,7 +743,7 @@ impl GameSession {
         // The player's own PICO-8's state is 33 MB, melonDS DS's 19 MB and
         // ~15 ms to take on rpc (a dropped frame every capture): no rewind
         // history.
-        if record_rewind && !self.in_multiplayer() && !matches!(self.core_kind, Core::Pico8 | Core::MelonDsDs) {
+        if record_rewind && !self.in_multiplayer() && !matches!(self.core_kind, Core::Pico8 | Core::MelonDsDs | Core::Dsperate) {
             self.rewind_frames += 1;
             if self.rewind_frames >= REWIND_CAPTURE_FRAMES {
                 self.rewind_frames = 0;

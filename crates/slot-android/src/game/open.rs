@@ -462,6 +462,7 @@ impl GameSession {
             // ones. The touch screen is the panel's own (the pointer),
             // its cursor shown while touched; the layout is the player's
             // (Settings > Systems > Nintendo DS > Screens).
+            Core::Dsperate => {} // Screen layout is applied with the other per-game options.
             Core::MelonDsDs => {
                 for (key, value) in crate::nds::options() {
                     core.set_option(key, value);
@@ -959,7 +960,7 @@ impl GameSession {
             // The player's own PICO-8: a 33 MB state, none while Splore downloads.
             // fake-08's state holds its Lua heap: too heavy to run ahead for PICO-8's games.
             // melonDS DS: a multi-megabyte state and a JIT; run ahead is too heavy.
-            runahead_unavailable: matches!(which, Core::Bsnes | Core::Pico8 | Core::Fake08 | Core::MelonDsDs),
+            runahead_unavailable: matches!(which, Core::Bsnes | Core::Pico8 | Core::Fake08 | Core::MelonDsDs | Core::Dsperate),
             runahead_rollback_failed: false,
             runahead_discard_confirm: false,
             runahead_probe: RunaheadProbe::default(),

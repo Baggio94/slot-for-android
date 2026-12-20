@@ -411,6 +411,7 @@ mod tests {
         assert_eq!(board_cores(&test_cart(HomeMould::GameGear)), [Core::GenesisPlusGx, Core::Gearsystem]);
         assert!(!cart_opens(&test_cart(HomeMould::WonderSwanColor)));
         assert!(cart_opens(&test_cart(HomeMould::Lynx)));
+        assert!(cart_opens(&test_cart(HomeMould::Nds)));
     }
 
     #[test]

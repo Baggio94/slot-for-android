@@ -1546,6 +1546,7 @@ pub const SHADER_NDS_KEY: usize = 187;
 pub const BLENDING_NDS_KEY: usize = 188;
 pub const BEZEL_NDS_KEY: usize = 189;
 pub const NDS_LAYOUT_KEY: usize = 190;
+pub const CORE_NDS_KEY: usize = 191;
 /// melonDS DS's screen layouts (melonds_screen_layout1) for Screens, the
 /// face shown, then the option's value.
 pub const NDS_LAYOUTS: [(&str, &str); 6] = [
@@ -1703,7 +1704,7 @@ impl CoreExtras {
                 let pad = if self.pce_six_buttons { "6 Buttons" } else { "2 Buttons" };
                 vec![("pce_default_joypad_type_p1", pad), ("pce_default_joypad_type_p2", pad)]
             }
-            (Platform::Nds, Core::MelonDsDs) => vec![
+            (Platform::Nds, Core::MelonDsDs | Core::Dsperate) => vec![
                 ("melonds_screen_layout1",
                     NDS_LAYOUTS[usize::from(nds_layout(self.nds_layout))].1),
             ],

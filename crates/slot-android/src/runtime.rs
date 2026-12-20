@@ -966,7 +966,7 @@ fn test_carts() -> Vec<slot_store::Cart> {
 /// SETTING_VALUE_NAMES' "OFF".
 const OFF_VALUE: usize = 5;
 /// Every Settings value face, by index: setting_face gives these indices.
-const SETTING_VALUE_NAMES: [&str; 254] = ["2×", "3×", "4×", "6×", "ON", "OFF",
+const SETTING_VALUE_NAMES: [&str; 255] = ["2×", "3×", "4×", "6×", "ON", "OFF",
                               "LCD3x", "Grid", "Dot", "Simpletex",
                               "STANDARD", "RESPONSIVE", "1 FRAME", "2 FRAMES",
                               "DISPLAY SYNC", "TURBO A/B", "A/B",
@@ -1062,7 +1062,7 @@ const SETTING_VALUE_NAMES: [&str; 254] = ["2×", "3×", "4×", "6×", "ON", "OFF
                                // (settings::NDS_LAYOUTS).
                                "melonDS DS",
                                "TOP / BOTTOM", "BOTTOM / TOP", "SIDE BY SIDE", "HYBRID",
-                               "TOP ONLY", "BOTTOM ONLY",
+                               "TOP ONLY", "BOTTOM ONLY", "DSperate",
                                // CART_SHADOW_VALUES: Interface > Cart Shadow's levels after OFF.
                                "SOFT", "MEDIUM", "STRONG",
                                // RG Rotate (ROTATE_VALUES on): keep these 21 last.
@@ -1493,7 +1493,7 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
             {35}else{36},
         29..=31 | 41..=43 | crate::settings::CORE_SMS_KEY | crate::settings::CORE_GG_KEY
         | crate::settings::CORE_NGP_KEY | crate::settings::CORE_LYNX_KEY
-        | crate::settings::CORE_PICO8_KEY | crate::settings::CORE_PCE_KEY =>
+        | crate::settings::CORE_PICO8_KEY | crate::settings::CORE_PCE_KEY | crate::settings::CORE_NDS_KEY =>
             core_value(Engine::core_key_platform(key)
             .map_or(Core::Mgba, |platform| cores[platform as usize])),
         // Frame Blending, LCD Effect and Dither Blending: the game's own in
@@ -1666,6 +1666,7 @@ fn core_value(core: Core) -> usize {
         Core::FbNeo => NEOGEO_PCE_CORE_VALUES, Core::Geolith => NEOGEO_PCE_CORE_VALUES + 1,
         Core::BeetlePceFast => NEOGEO_PCE_CORE_VALUES + 2, Core::BeetlePce => NEOGEO_PCE_CORE_VALUES + 3,
         Core::MelonDsDs => NDS_VALUES,
+        Core::Dsperate => NDS_VALUES + 7,
         other => 70 + other.index() - Core::Fceumm.index(),
     }
 }
@@ -4206,7 +4207,7 @@ fn rumble_offered(platform: Platform) -> bool {
 /// PokeDaisy (its map past the edges), PICO-8's two and melonDS DS (their
 /// states' size).
 fn core_runs_ahead(core: Core) -> bool {
-    !matches!(core, Core::Bsnes | Core::PokeDaisy | Core::Pico8 | Core::Fake08 | Core::MelonDsDs)
+    !matches!(core, Core::Bsnes | Core::PokeDaisy | Core::Pico8 | Core::Fake08 | Core::MelonDsDs | Core::Dsperate)
 }
 /// The paused game's Emulation page: rows and the Settings key of each,
 /// one for one (3.2.0-beta9 drew Run-Ahead's value under two rows).
@@ -4223,7 +4224,7 @@ fn pause_emulation_page(core: Option<Core>, platform: Platform, solar: bool, mot
 fn pause_gameplay_page(core: Option<Core>, platform: Platform) -> (Vec<usize>, Vec<usize>) {
     GAMEPLAY_ROWS.into_iter().zip(GAMEPLAY_KEYS)
         .filter(|&(label, _)| label != 30 || rumble_offered(platform))
-        .filter(|&(label, _)| label != 37 || !matches!(core, Some(Core::Pico8 | Core::MelonDsDs)))
+        .filter(|&(label, _)| label != 37 || !matches!(core, Some(Core::Pico8 | Core::MelonDsDs | Core::Dsperate)))
         .unzip()
 }
 fn pause_rows(linked: bool, requires_relaunch: bool, offered: bool) -> &'static [PauseRow] {

@@ -420,9 +420,8 @@ impl Engine {
             (Platform::Pce,true,true)=>&[118,124,90],
             (Platform::Pce,false,false)=>&[118,120,124],
             (Platform::Pce,false,true)=>&[118,120,124,90],
-            // One core: no Default Core row (as the Neo Geo's FinalBurn Neo).
-            (Platform::Nds,true,_)=>&[124],
-            (Platform::Nds,false,_)=>&[120,124],
+            (Platform::Nds,true,_)=>&[118,124],
+            (Platform::Nds,false,_)=>&[118,120,124],
             // No emulator rows: Android runs the game.
             (Platform::Android,_,_)=>&[],
         }
@@ -484,8 +483,8 @@ impl Engine {
             (Platform::Pce,true,true)=>&[CORE_PCE_KEY,SHADER_PCE_KEY,BEZEL_PCE_KEY],
             (Platform::Pce,false,false)=>&[CORE_PCE_KEY,SCREEN_SIZE_KEY,SHADER_PCE_KEY],
             (Platform::Pce,false,true)=>&[CORE_PCE_KEY,SCREEN_SIZE_KEY,SHADER_PCE_KEY,BEZEL_PCE_KEY],
-            (Platform::Nds,true,_)=>&[crate::settings::SHADER_NDS_KEY],
-            (Platform::Nds,false,_)=>&[SCREEN_SIZE_KEY,crate::settings::SHADER_NDS_KEY],
+            (Platform::Nds,true,_)=>&[crate::settings::CORE_NDS_KEY,crate::settings::SHADER_NDS_KEY],
+            (Platform::Nds,false,_)=>&[crate::settings::CORE_NDS_KEY,SCREEN_SIZE_KEY,crate::settings::SHADER_NDS_KEY],
             // No emulator rows: Android runs the game.
             (Platform::Android,_,_)=>&[],
         }
@@ -501,6 +500,7 @@ impl Engine {
             crate::settings::CORE_LYNX_KEY=>Some(Platform::Lynx),
             crate::settings::CORE_PICO8_KEY=>Some(Platform::Pico8),
             crate::settings::CORE_PCE_KEY=>Some(Platform::Pce),
+            crate::settings::CORE_NDS_KEY=>Some(Platform::Nds),
             _=>None,
         }
     }

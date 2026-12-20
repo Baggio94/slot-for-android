@@ -88,8 +88,8 @@ internal object Systems {
         SystemRow(NEOGEO, listOf("zip", "neo"), listOf("neogeo"), listOf("neogeoaes", "neogeomvs", "neo-geo", "neogeo"), 27, 142, listOf("fbneo", "geolith"), home = true),
         // PC Engine, TurboGrafx-16 and SuperGrafx on one shelf; a .sgx always on Beetle PCE.
         SystemRow(PCE, listOf("pce", "sgx"), listOf("pcengine", "tg16", "supergrafx"), listOf("turbografx16--1", "pc-engine", "pcengine", "tg16", "supergrafx"), 8, 31, listOf("mednafen_pce_fast", "mednafen_pce"), home = true),
-        // The Nintendo DS: melonDS DS only (its BIOS and firmware optional, in the BIOS folder).
-        SystemRow(NDS, listOf("nds"), listOf("nds"), listOf("nds", "nintendo-ds"), 18, 15, listOf("melondsds", "melondsds"), home = true),
+        // The Nintendo DS: melonDS DS or DSperate (its BIOS and firmware optional, in the BIOS folder).
+        SystemRow(NDS, listOf("nds"), listOf("nds"), listOf("nds", "nintendo-ds"), 18, 15, listOf("melondsds", "dsperate"), home = true),
     )
 
     /** Every shelf key, in the native side's order. */
@@ -160,6 +160,7 @@ internal object Systems {
         "mednafen_pce_fast" to "Beetle PCE Fast",
         "mednafen_pce" to "Beetle PCE",
         "melondsds" to "melonDS DS",
+        "dsperate" to "DSperate",
     )
 
     val CORE_FOLDERS: Set<String> = FOLDERS.values.toSet()
