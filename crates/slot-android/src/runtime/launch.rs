@@ -25,7 +25,7 @@ impl Engine {
             let platform = self.shelves[self.active].carts
                 .get(self.shelves[self.active].index)
                 .map_or(Platform::Gba, |cart|cart.platform);
-            let mut core = core_selection::selected_for(&storage, uri, platform);
+            let mut core = self.core_for_launch(&storage, uri, platform);
             if core == Core::Gambatte && crate::game::gambatte_cannot_run(Path::new(local)) {
                 crate::game::log_launch_timing("MBC7 tilt cartridge: mGBA instead of Gambatte");
                 core = Core::Mgba;

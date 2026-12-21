@@ -135,6 +135,8 @@ enum Input {
     AndroidReturn,
     /// A folder was chosen from Library: back to the shelf, to see it fill.
     ExternalClose,
+    /// A frontend handed slot. a game (runtime/frontend.rs).
+    FrontendLaunch(frontend::FrontendAsk),
     /// Library > RomM (runtime/romm.rs): the server's games, a status (0
     /// loading, 1 a message, 3 close), a label fetched, a download's
     /// progress and each download's end; a Game Boy family game's header,
@@ -703,7 +705,7 @@ enum ShelfOverlay {
     Apps,
 }
 
-const MENU_TEXT: [&str; 214] = [
+const MENU_TEXT: [&str; 215] = [
     "MENU",                             // 0
     "Library",                          // 1
     "Cart Studio",                      // 2
@@ -923,6 +925,7 @@ const MENU_TEXT: [&str; 214] = [
     "Retry",                              // 211
     "Cancel",                             // 212
     "Eject without saving",               // 213
+    "Frontend Animation",                 // 214, Android: a frontend's game goes in with the animation
 ];
 
 const EJECT_FAILURE_ROWS: [usize; 3] = [211, 212, 213];
@@ -1460,6 +1463,7 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         crate::settings::N64_SIXTY_FPS_KEY => if scoped.n64_sixty_fps { 4 } else { OFF_VALUE },
         crate::settings::ANDROID_AUTO_KEY => if settings.android_auto {4} else {5},
         crate::settings::ANDROID_ALL_APPS_KEY => if settings.android_all_apps {4} else {5},
+        crate::settings::FRONTEND_ANIMATION_KEY => if settings.frontend_animation {4} else {5},
         crate::settings::ANDROID_EJECT_KEY => ANDROID_VALUES + usize::from(settings.android_close_on_eject),
         crate::settings::ANDROID_RECENTS_KEY => ANDROID_VALUES + 3 + usize::from(settings.android_hide_recents),
         crate::settings::ANDROID_PRESS_KEY => match settings.android_press(slot_cap_centre()) {
@@ -2181,6 +2185,8 @@ struct Engine {
     pokedaisy_hud: pokedaisy_hud::PokedaisyHud,
     /// The N64's touch stick (runtime/touch_stick.rs).
     touch_stick: touch_stick::TouchStick,
+    /// A game asked by a frontend, from its launch to the way back.
+    frontend: frontend::Frontend,
     /// PokeDaisy's companion is over the game: no shader, LCD Effect or
     /// Frame Blending on it. Its quick menu comes as its own picture (with
     /// the HUD, cores/pokedaisy/13-slot-quick-menu-own-picture.patch): the
@@ -2621,6 +2627,7 @@ impl Engine {
             Input::GameDeleted(uri, ok) => self.game_deleted(uri, ok),
             Input::RommFilter(filter) => self.romm_filter(filter),
             Input::ExternalClose => self.on_external_close(),
+            Input::FrontendLaunch(ask) => self.frontend_asked(ask),
             Input::ExternalReturn => {
                 if self.external_pending {
                     self.external_pending = false;
@@ -3067,6 +3074,7 @@ impl Engine {
                 self.a_down_at = None;
             }
         }
+        self.step_frontend();
         self.open_core_during_insert();
         if self.step_android_lid() { return; }
         if self.game.is_some() && (self.lid_covered || self.lid_t > 0.0) {
@@ -4609,6 +4617,7 @@ mod library_ui;
 mod lid;
 mod states_ui;
 mod launch;
+mod frontend;
 use startup::StartPicture;
 use carousel_delete::VIDEO_RACK;
 #[cfg(all(test, target_os = "linux"))]

@@ -138,6 +138,7 @@ internal object SlotHome {
      *  Siham 2026-12-11). Finished, it goes once that slot. is in front, as
      *  SlotHomeActivity did before 3.5.0-beta8. */
     private fun forward(activity: MainActivity, to: Intent, where: String): Boolean {
+        carryFrontendFile(activity.intent, to)
         try {
             activity.startActivity(to, if (AndroidGames.playing != null) AndroidGames.noTransition(activity) else null)
             SlotLog.i(TAG, "A second slot. went: $where")

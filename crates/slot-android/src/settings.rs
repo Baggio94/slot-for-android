@@ -282,6 +282,11 @@ pub struct Settings {
     pub android_auto: bool,
     pub android_all_apps: bool,
     pub android_close_on_eject: bool,
+    /// Settings > Systems > Android > Frontend Animation (3.5.0): a game a
+    /// frontend starts goes in, and comes out, with the cart's animation;
+    /// off, at once (runtime/frontend.rs).
+    #[serde(default)]
+    pub frontend_animation: bool,
     /// Slot Cap Press (3.5.0-rc1): what a press of the handheld's slot cap
     /// does over an Android game, PRESS_NONE (nothing, as over a ROM),
     /// PRESS_KEEP_OPEN or PRESS_CLOSE_GAME (slot. back), PRESS_DEFAULT until
@@ -513,6 +518,7 @@ impl Default for Settings {
             n64_resolution: N64_RESOLUTION_DEFAULT, n64_rumble_pak: false, n64_widescreen: false,
             n64_keep_black_bars: false, n64_sixty_fps: false,
             android_auto: true, android_all_apps: false, android_close_on_eject: false,
+            frontend_animation: false,
             android_slot_press: PRESS_DEFAULT,
             android_hide_recents: false,
             crt_vignette: [0; 6], crt_curvature: [0; 6],
@@ -1461,6 +1467,7 @@ impl Settings {
             ANDROID_ALL_APPS_KEY => self.android_all_apps = !self.android_all_apps,
             ANDROID_EJECT_KEY => self.android_close_on_eject = !self.android_close_on_eject,
             ANDROID_RECENTS_KEY => self.android_hide_recents = !self.android_hide_recents,
+            FRONTEND_ANIMATION_KEY => self.frontend_animation = !self.frontend_animation,
             ANDROID_PRESS_KEY => self.android_slot_press = step_android_press(self.android_press(false), right, true),
             VIGNETTE_NES_KEY..=CURVATURE_PCE_KEY | VIGNETTE_32X_KEY | CURVATURE_32X_KEY
             | VIGNETTE_N64_KEY | CURVATURE_N64_KEY => {
@@ -1617,6 +1624,8 @@ pub const ANDROID_RECENTS_KEY: usize = 185;
 /// Slot Cap Press (3.5.0-rc1), on the handhelds with a slot cap; their Slot
 /// Cap Hold is On Eject's key.
 pub const ANDROID_PRESS_KEY: usize = 186;
+/// Frontend Animation (3.5.0), the Android page's last row.
+pub const FRONTEND_ANIMATION_KEY: usize = 203;
 /// The Sega 32X's rows (3.5.0): Shader, Frame Blending, Bezel (the player's
 /// own overlays), Vignette, Curvature and Dither Blending, as the Mega
 /// Drive's.

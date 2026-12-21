@@ -380,6 +380,8 @@ impl Engine {
         // The reversed cart animation will emit the original eject sound.
         if self.progress > 0.0 || self.inserted { self.eject_sound_armed = true; }
         self.touch_stick.let_go();
+        // A frontend's game: back to the frontend once its save is written.
+        let to_frontend = self.frontend_ejecting(eject_saved && self.game.is_some());
         if let Some(session) = self.game.take() {
             // Only sync a successful checkpoint. A failed attempt may
             // already have written battery data before state capture.
@@ -402,10 +404,14 @@ impl Engine {
                 *STATE_WRITTEN_FOR.lock().unwrap_or_else(|e| e.into_inner()) = self.requested_uri.clone();
             }
             crate::game::after_state_writes(move |written| match written {
-                Ok(()) => if let Some(event) = event {
-                    SAVE_SYNC.lock().unwrap_or_else(|e| e.into_inner()).push_back(event);
-                },
+                Ok(()) => {
+                    if let Some(event) = event {
+                        SAVE_SYNC.lock().unwrap_or_else(|e| e.into_inner()).push_back(event);
+                    }
+                    if to_frontend { Engine::frontend_saved(true); }
+                }
                 Err(error) => {
+                    if to_frontend { Engine::frontend_saved(false); }
                     crate::game::log_launch_timing(&format!("Save & Eject's state not written: {error}"));
                     set_message("Couldn't save the game's state.".into());
                 }

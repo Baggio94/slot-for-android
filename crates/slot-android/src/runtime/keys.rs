@@ -1097,7 +1097,7 @@ impl Engine {
                     *LAUNCH_CORE.lock().unwrap_or_else(|e| e.into_inner()) =
                         PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
                             .map(|(storage, _)| (uri.clone(),
-                                core_selection::selected_for(storage, &uri, platform)));
+                                self.core_for_launch(storage, &uri, platform)));
                     self.requested_uri = Some(uri.clone());
                     self.awaiting_game = true;
                     *REQUEST.lock().unwrap_or_else(|e| e.into_inner()) = Some(uri);
@@ -1126,6 +1126,7 @@ impl Engine {
                 self.prepared_rom = None;
                 self.pending_game = None; self.screen_ready = None;
                 self.requested_uri = None;
+                self.frontend_cart_out();
                             *REQUEST.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 return true;
             }

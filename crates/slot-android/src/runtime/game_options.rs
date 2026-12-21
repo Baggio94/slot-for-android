@@ -852,7 +852,7 @@ impl Engine {
         let platform = self.current_cart_platform();
         let Some(uri) = self.selected_rom_uri() else { return Core::default_for(platform); };
         PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-            .map(|(root, _)| core_selection::selected_for(root, &uri, platform))
+            .map(|(root, _)| self.core_for_launch(root, &uri, platform))
             .unwrap_or_else(|| Core::default_for(platform))
     }
 

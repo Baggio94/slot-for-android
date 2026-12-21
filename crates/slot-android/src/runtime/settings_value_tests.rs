@@ -384,25 +384,26 @@ fn androids_page_holds_its_own_settings_only() {
     use crate::settings::*;
     // A handheld without a slot cap: On Eject, for SELECT+START.
     let (rows, keys) = Engine::android_page(false, true);
-    assert_eq!(rows, [195, 196, 197, 200, 198, 199]);
+    assert_eq!(rows, [195, 196, 197, 200, 198, 199, 214]);
     assert_eq!(keys, [ANDROID_AUTO_KEY, ANDROID_ALL_APPS_KEY, ANDROID_EJECT_KEY, ANDROID_RECENTS_KEY,
-        ANDROID_MODE_KEY, ANDROID_HOME_KEY]);
+        ANDROID_MODE_KEY, ANDROID_HOME_KEY, FRONTEND_ANIMATION_KEY]);
     // With a slot cap: its press and its hold, the hold on On Eject's key.
     let (rows, keys) = Engine::android_page(true, true);
-    assert_eq!(rows, [195, 196, 201, 202, 200, 198, 199]);
+    assert_eq!(rows, [195, 196, 201, 202, 200, 198, 199, 214]);
     assert_eq!(keys, [ANDROID_AUTO_KEY, ANDROID_ALL_APPS_KEY, ANDROID_PRESS_KEY, ANDROID_EJECT_KEY,
-        ANDROID_RECENTS_KEY, ANDROID_MODE_KEY, ANDROID_HOME_KEY]);
+        ANDROID_RECENTS_KEY, ANDROID_MODE_KEY, ANDROID_HOME_KEY, FRONTEND_ANIMATION_KEY]);
     assert_eq!(MENU_TEXT[201], "Slot Cap Press");
     assert_eq!(MENU_TEXT[202], "Slot Cap Hold");
+    assert_eq!(MENU_TEXT[214], "Frontend Animation");
     // Android 14 and later: no app stops another, so neither On Eject nor
     // In Recent Apps; the slot cap's press only, KEEP OPEN or NONE.
     let (rows, keys) = Engine::android_page(false, false);
-    assert_eq!(rows, [195, 196, 198, 199]);
-    assert_eq!(keys, [ANDROID_AUTO_KEY, ANDROID_ALL_APPS_KEY, ANDROID_MODE_KEY, ANDROID_HOME_KEY]);
+    assert_eq!(rows, [195, 196, 198, 199, 214]);
+    assert_eq!(keys, [ANDROID_AUTO_KEY, ANDROID_ALL_APPS_KEY, ANDROID_MODE_KEY, ANDROID_HOME_KEY, FRONTEND_ANIMATION_KEY]);
     let (rows, keys) = Engine::android_page(true, false);
-    assert_eq!(rows, [195, 196, 201, 198, 199]);
+    assert_eq!(rows, [195, 196, 201, 198, 199, 214]);
     assert_eq!(keys, [ANDROID_AUTO_KEY, ANDROID_ALL_APPS_KEY, ANDROID_PRESS_KEY, ANDROID_MODE_KEY,
-        ANDROID_HOME_KEY]);
+        ANDROID_HOME_KEY, FRONTEND_ANIMATION_KEY]);
     assert_eq!(step_android_press(PRESS_KEEP_OPEN, true, true), PRESS_CLOSE_GAME);
     assert_eq!(step_android_press(PRESS_CLOSE_GAME, true, true), PRESS_NONE);
     assert_eq!(step_android_press(PRESS_NONE, true, true), PRESS_KEEP_OPEN);
@@ -439,4 +440,9 @@ fn androids_page_holds_its_own_settings_only() {
     for key in [ANDROID_MODE_KEY, ANDROID_HOME_KEY] {
         assert!(!s.clone().change(key, true));
     }
+    // Frontend Animation: off (straight in) until chosen.
+    assert!(!s.frontend_animation);
+    let mut animated = s.clone();
+    assert!(animated.change(FRONTEND_ANIMATION_KEY, true));
+    assert!(animated.frontend_animation);
 }

@@ -279,8 +279,8 @@ impl Engine {
             rows.push(200);
             keys.push(ANDROID_RECENTS_KEY);
         }
-        rows.extend([198, 199]);
-        keys.extend([ANDROID_MODE_KEY, ANDROID_HOME_KEY]);
+        rows.extend([198, 199, 214]);
+        keys.extend([ANDROID_MODE_KEY, ANDROID_HOME_KEY, FRONTEND_ANIMATION_KEY]);
         (rows, keys)
     }
 

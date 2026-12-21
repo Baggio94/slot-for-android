@@ -1,6 +1,32 @@
 //! A game: its launch, its end, the lid, sleep and the hand-over to other apps.
 use super::*;
 
+/// A frontend handed slot. a game (MainActivity.acceptFrontendLaunch): its
+/// address, its file name, a library key and the core it asks for.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeFrontendLaunch(
+    mut env: JNIEnv<'_>, _activity: JObject<'_>,
+    uri: JString<'_>, name: JString<'_>, key: JString<'_>, core: JString<'_>,
+) {
+    let mut text = |value: &JString<'_>| env.get_string(value).ok()
+        .map(|value| value.to_string_lossy().trim().chars().filter(|c| !c.is_control()).take(4096).collect::<String>())
+        .unwrap_or_default();
+    let ask = crate::runtime::frontend::FrontendAsk {
+        uri: text(&uri), name: text(&name), key: text(&key), core: text(&core),
+    };
+    if ask.uri.is_empty() && ask.key.is_empty() { return; }
+    push(Input::FrontendLaunch(ask));
+}
+
+/// The frontend's game is ejected and saved: slot. goes back to the
+/// frontend (once: taken).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeTakeFrontendLeave(
+    _env: *mut c_void, _activity: *mut c_void,
+) -> jni::sys::jboolean {
+    u8::from(crate::runtime::frontend::LEAVE.swap(false, Ordering::AcqRel))
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeExternalReturn(
     _env: *mut c_void, _activity: *mut c_void,

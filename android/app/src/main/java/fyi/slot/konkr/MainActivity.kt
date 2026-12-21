@@ -151,6 +151,8 @@ open class MainActivity : Activity() {
     external fun nativeControllers(json: String)
     external fun nativeResetInput()
     external fun nativeExternalReturn()
+    external fun nativeFrontendLaunch(uri: String, name: String, key: String, core: String)
+    external fun nativeTakeFrontendLeave(): Boolean
     /** The Android game handed over came back (MainAndroidGames). */
     external fun nativeAndroidReturn()
     /** The Android game's last picture, before nativeAndroidReturn. */
@@ -701,6 +703,7 @@ open class MainActivity : Activity() {
                 pendingUpdateInstall.take(resumed, hasWindowFocus(), playing = true)
             }
             pollLaunch()
+            pollFrontendLeave()
             romm.poll()
             deleteRequestedGames()
             SlotUi.updateMenuPalette(nativeMenuPalette(), nativeMenuDarkInk())
@@ -1297,6 +1300,7 @@ open class MainActivity : Activity() {
         }
         pico8Favourites = Pico8Favourites.watch(this) { syncPico8Favourites() }
         syncPico8Favourites()
+        acceptFrontendLaunch(intent)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -1429,6 +1433,7 @@ open class MainActivity : Activity() {
             nativeRetroidHome()
             wakeCarouselRender()
         }
+        acceptFrontendLaunch(intent)
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
