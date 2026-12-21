@@ -18,6 +18,16 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeFrontendLaunch(
     push(Input::FrontendLaunch(ask));
 }
 
+/// Whether slot. is to go back to the frontend, read after each frame
+/// (MainActivity's renderer): the way back taken at once, not at the next
+/// 100 ms pulse.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeFrontendLeaveWaiting(
+    _env: *mut c_void, _activity: *mut c_void,
+) -> jni::sys::jboolean {
+    u8::from(crate::runtime::frontend::LEAVE.load(Ordering::Acquire))
+}
+
 /// The frontend's game is ejected and saved: slot. goes back to the
 /// frontend (once: taken).
 #[unsafe(no_mangle)]

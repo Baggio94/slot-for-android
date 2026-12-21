@@ -35,6 +35,8 @@ pub(super) struct Frontend {
     eject_asked: bool,
     /// Its game ejected: back to the frontend once the save is written.
     leaving: bool,
+    /// When slot. told Android to go back to the frontend.
+    left_at: Option<Instant>,
 }
 
 /// The eject's save, for the way back: 0 being written, 1 written, 2 failed.
@@ -48,6 +50,10 @@ const ASK_WAIT: Duration = Duration::from_secs(30);
 /// How long a game the library doesn't hold is looked for: a just-started
 /// slot. may still be reading its library.
 const NOT_FOUND_WAIT: Duration = Duration::from_secs(4);
+/// Frontend Animation off: the screen stays dark, the cart in, this long
+/// after slot. asked to go back (Android takes a moment to switch), so the
+/// cart is never seen coming out.
+const DARK_UNTIL_GONE: Duration = Duration::from_millis(1500);
 
 impl Engine {
     /// MainActivity's frontend launch (Input::FrontendLaunch).
@@ -98,11 +104,14 @@ impl Engine {
 
     /// Each frame: the ask waiting for its turn, the way back.
     pub(super) fn step_frontend(&mut self) {
+        let animated = self.settings.frontend_animation;
         if self.frontend.leaving {
             match SAVED.load(Ordering::Acquire) {
-                1 if !self.settings.frontend_animation
-                    || (self.progress <= 0.0 && !self.exiting_screen) => {
+                // The screen's power-off seen whole, then (with the
+                // animation) the cart out too.
+                1 if !self.exiting_screen && (!animated || self.progress <= 0.0) => {
                     self.frontend.leaving = false;
+                    self.frontend.left_at = Some(Instant::now());
                     crate::log_info("Frontend game ejected and saved: back to the frontend");
                     LEAVE.store(true, Ordering::Release);
                 }
@@ -110,6 +119,14 @@ impl Engine {
                 2 => self.frontend.leaving = false,
                 _ => {}
             }
+        }
+        // Without the animation, the dark screen over the seated cart holds
+        // until slot. is gone: no cart coming out.
+        let going = self.frontend.leaving
+            || self.frontend.left_at.is_some_and(|at| at.elapsed() < DARK_UNTIL_GONE);
+        if !going { self.frontend.left_at = None; }
+        if going && !animated && self.game.is_none() && !self.inserted && self.progress > 0.0 {
+            self.eject_hold_remaining = self.eject_hold_remaining.max(0.05);
         }
         let Some((ask, at)) = self.frontend.ask.clone() else { return };
         if at.elapsed() > ASK_WAIT {
@@ -467,6 +484,7 @@ mod tests {
         assert!(engine.frontend.core.is_none());
         engine.step_frontend();
         assert!(LEAVE.swap(false, Ordering::AcqRel), "slot. goes back to the frontend");
+        assert!(engine.eject_hold_remaining > 0.0, "the screen stays dark, the cart in, until slot. is gone");
         // With the animation, the cart slides in.
         engine.settings.frontend_animation = true;
         engine.frontend.ask = Some((asked.clone(), Instant::now()));

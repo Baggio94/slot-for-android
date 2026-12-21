@@ -9,9 +9,10 @@ starts RetroArch or a standalone emulator: it hands slot. the ROM file.
   on, it goes in and comes out with the cart's animation.
 - The game plays as from the shelf: game menu, settings, save states, cheats,
   RetroAchievements, multiplayer.
-- **Save and Eject** saves the game, then slot. goes back to the frontend. slot. waits up
-  to 4 seconds for the save's copies (RetroArch folders, RomM); the rest goes on in the
-  background.
+- The screen comes on and goes off as from the shelf. **Save and Eject** saves the game;
+  once the screen is off, slot. goes back to the frontend, the cart still in (it comes out
+  unseen). slot. waits up to 1 second for the save's copies (RetroArch folders, RomM); the
+  rest goes on in the background.
 - A game started while another one plays: the first is saved and ejected, then the second
   goes in. The same game asked again just goes on. During Multiplayer, slot. asks you to
   leave Multiplayer first.

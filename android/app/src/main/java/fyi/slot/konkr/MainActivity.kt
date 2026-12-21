@@ -153,6 +153,7 @@ open class MainActivity : Activity() {
     external fun nativeExternalReturn()
     external fun nativeFrontendLaunch(uri: String, name: String, key: String, core: String)
     external fun nativeTakeFrontendLeave(): Boolean
+    external fun nativeFrontendLeaveWaiting(): Boolean
     /** The Android game handed over came back (MainAndroidGames). */
     external fun nativeAndroidReturn()
     /** The Android game's last picture, before nativeAndroidReturn. */
@@ -919,6 +920,12 @@ open class MainActivity : Activity() {
         }
     }
 
+    internal val frontendLeavePosted = java.util.concurrent.atomic.AtomicBoolean(false)
+    internal val frontendLeaveSoon = Runnable {
+        frontendLeavePosted.set(false)
+        if (!isDestroyed && resumed) pollFrontendLeave()
+    }
+
     internal val launchSoonPosted = java.util.concurrent.atomic.AtomicBoolean(false)
     internal val launchSoon = Runnable {
         launchSoonPosted.set(false)
@@ -1122,6 +1129,10 @@ open class MainActivity : Activity() {
                     // at the next 100 ms pulse (3.2 perf).
                     if (nativeLaunchWaiting() && launchSoonPosted.compareAndSet(false, true)) {
                         uiHandler.post(launchSoon)
+                    }
+                    // The frontend's game out and saved: back to it now.
+                    if (nativeFrontendLeaveWaiting() && frontendLeavePosted.compareAndSet(false, true)) {
+                        uiHandler.post(frontendLeaveSoon)
                     }
                     // Drain on the render thread for frame-accurate insert/eject clicks.
                     var kind = nativePollCartSfx()

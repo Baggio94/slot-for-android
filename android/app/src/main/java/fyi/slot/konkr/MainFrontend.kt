@@ -20,8 +20,9 @@ internal object FrontendLaunch {
     /** The frontend's file, when a second slot. hands it to the first. */
     const val EXTRA_URI = "fyi.slot.konkr.extra.FRONTEND_URI"
     /** How long slot. waits for the save's copies (RetroArch folders,
-     *  RomM) before it goes back: they go on in the background after. */
-    const val COPIES_WAIT_MS = 4_000L
+     *  RomM) before it goes back, its screen dark: they go on in the
+     *  background after. Short, so the way back stays smooth. */
+    const val COPIES_WAIT_MS = 1_000L
 
     /** The app that started the game, to go back to. */
     @Volatile var returnPackage: String? = null
