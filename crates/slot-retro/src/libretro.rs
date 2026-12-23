@@ -1236,7 +1236,11 @@ fn copy_gb_achievement_map(
         if desc.ptr.is_null() || desc.disconnect != 0 { continue; }
         let start = desc.start;
         if start >= LIMIT { continue; }
-        let len = desc.len.min(LIMIT - start);
+        // PokeDaisy's mGBA gives the battery its whole size (32 KiB) at
+        // A000, but the console sees 8 KiB of it there: the rest would
+        // cover the work RAM and the GBC's extended banks.
+        let window = if start == 0xa000 { 0x2000 } else { LIMIT - start };
+        let len = desc.len.min(window);
         if len == 0 { continue; }
         if desc.offset.checked_add(len).is_none_or(|end| end > isize::MAX as usize) {
             continue;
@@ -2119,6 +2123,33 @@ mod tests {
         assert_eq!(coverage[0xff7f], 0);
         assert_eq!(coverage[0xff80], 1);
         assert_eq!(coverage[0x16fff], 0);
+    }
+
+    #[test]
+    fn a_whole_battery_at_a000_never_covers_the_work_ram() {
+        // In PokeDaisy's order: the work RAM, the battery, the GBC banks.
+        let mut wram = vec![0x15u8; 0x8000];
+        let mut hram = vec![0x87u8; 0x7f];
+        let mut battery = vec![0xffu8; 0x8000];
+        let regions = [
+            test_ra_descriptor(&mut wram, 0xc000, 0, 0x1000),
+            test_ra_descriptor(&mut wram, 0xd000, 0x1000, 0x1000),
+            test_ra_descriptor(&mut hram, 0xff80, 0, 0x7f),
+            test_ra_descriptor(&mut battery, 0xa000, 0, 0x8000),
+            test_ra_descriptor(&mut wram, 0x10000, 0x2000, 0x6000),
+        ];
+        // The GBC banks, then the same Game Boy game without them.
+        for (regions, bank) in [(&regions[..], 0x15), (&regions[..4], 0xcc)] {
+            let mut ram = vec![0xCC; 0x58000];
+            let mut coverage = vec![0; 0x17000];
+            assert!(copy_gb_achievement_map(regions, &mut ram, &mut coverage) > 0);
+            assert!(ram[0xa000..0xc000].iter().all(|b| *b == 0xff));
+            assert!(ram[0xc000..0xe000].iter().all(|b| *b == 0x15));
+            assert!(ram[0xff80..0xffff].iter().all(|b| *b == 0x87));
+            assert!(ram[0x10000..0x16000].iter().all(|b| *b == bank));
+            assert_eq!(coverage[0xe000], 0);
+            assert_eq!(coverage[0x10000] == 1, bank == 0x15);
+        }
     }
 
     #[test]
