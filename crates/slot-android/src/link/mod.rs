@@ -28,6 +28,8 @@ pub(crate) mod balance;
 pub(crate) mod lane;
 // The N64's sticks beside Cable lockstep's buttons.
 pub(crate) mod sticks;
+// The battery beside the states of cores that leave it out.
+pub(crate) mod battery;
 // The native Link menu consumes the same transitions as discovery and gameplay.
 pub(crate) mod menu;
 pub(crate) mod screen;

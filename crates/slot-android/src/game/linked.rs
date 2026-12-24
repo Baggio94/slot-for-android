@@ -89,9 +89,11 @@ impl GameSession {
         if self.runahead_rollback_failed { return Err("Unsafe Run-Ahead state; Link blocked".into()); }
         // Both sides keep a durable copy of their own progress first.
         self.save_for_eject(true)?;
+        let battery = self.core_kind.battery_outside_state();
         let own = match role {
             Role::Host => None,
-            Role::Join => Some(self.core.serialize().map_err(|e| e.to_string())?),
+            Role::Join => Some(crate::link::battery::capture(self.core.as_mut(), battery)
+                .map_err(|e| e.to_string())?),
         };
         // Both consoles run with the same options from Host's state on. A
         // core takes them at its next frame: one runs now (Host's own game,
@@ -102,7 +104,7 @@ impl GameSession {
             for (key, value) in &shared { self.set_core_option(key, value); }
             self.core.run_frame(ButtonMask(0));
         }
-        let link = LinkPlay::begin(self.core.as_mut(), role, LinkKind::Cable, transport)?
+        let link = LinkPlay::begin_with(self.core.as_mut(), role, LinkKind::Cable, transport, battery)?
             .without_bios_check()
             .with_home_lan_policy();
         let link = if self.core_kind.n64() {
@@ -403,7 +405,9 @@ impl GameSession {
                 if net.own.is_some() { self.core.run_frame(ButtonMask(0)); }
             }
             if let Some(own) = net.own {
-                if let Err(error) = self.core.unserialize(&own) {
+                // Its own battery too, where the core's state leaves it out.
+                let battery = self.core_kind.battery_outside_state();
+                if let Err(error) = crate::link::battery::restore(self.core.as_mut(), &own, battery) {
                     // The core still holds Host's game: it must never reach
                     // Join's battery, state or RetroArch files. Stop it as an
                     // ended Link: no frame runs and nothing is saved until the

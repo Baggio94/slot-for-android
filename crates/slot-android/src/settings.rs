@@ -1914,7 +1914,7 @@ impl CoreExtras {
 /// netplay: no copy of GLideN64's picture back into the N64's memory (each
 /// GPU draws it a little differently), the CPU counted as the core does by
 /// default (60 FPS changes it), the rest as RetroArch has them.
-pub const N64_NETPLAY: [(&str, &str); 7] = [
+pub const N64_NETPLAY: [(&str, &str); 8] = [
     ("mupen64plus-EnableCopyColorToRDRAM", "Off"),
     ("mupen64plus-EnableCopyDepthToRDRAM", "Off"),
     ("mupen64plus-CountPerOp", "0"),
@@ -1922,6 +1922,8 @@ pub const N64_NETPLAY: [(&str, &str); 7] = [
     ("mupen64plus-ForceDisableExtraMem", "False"),
     ("mupen64plus-IgnoreTLBExceptions", "False"),
     ("mupen64plus-Framerate", "Original"),
+    // The game sees which Pak is in: the same one on both consoles.
+    ("mupen64plus-pak1", "memory"),
 ];
 
 /// FinalBurn Neo's Neo-Geo mode for a BIOS choice (0 Auto, 1 AES, 2 MVS,

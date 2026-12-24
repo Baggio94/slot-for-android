@@ -860,6 +860,10 @@ pub struct LibretroCore {
     gpsp_last_backend: i32,
     gpsp_backend_check_frames: u16,
     is_mgba: bool,
+    /// PicoDrive's battery size at load: it reports none once the game runs
+    /// until the game writes to it, though the RAM is there.
+    is_picodrive: bool,
+    picodrive_battery: usize,
     mgba_audio_exports: Option<(AudioSidecarSizeFn, AudioSidecarFn)>,
     mgba_audio: Option<AudioSidecar>,
     mgba_active_battery: Option<ActiveBatteryFn>,
@@ -1116,6 +1120,8 @@ impl LibretroCore {
             gpsp_last_backend: -1,
             gpsp_backend_check_frames: 0,
             is_mgba,
+            is_picodrive: name == Some("libpicodrive_libretro.so"),
+            picodrive_battery: 0,
             mgba_audio_exports,
             mgba_audio: None,
             mgba_active_battery,
@@ -1525,6 +1531,9 @@ impl RetroCore for LibretroCore {
         self.gpsp_last_backend = -1;
         self.gpsp_backend_check_frames = 0;
         self.mgba_runahead_size_age = 0;
+        self.picodrive_battery = if self.is_picodrive {
+            unsafe { (self.api.get_memory_size)(MEMORY_SAVE_RAM) }
+        } else { 0 };
         self.try_init_mgba_audio();
         let mut av = SystemAvInfo::default();
         {
@@ -1901,7 +1910,10 @@ impl RetroCore for LibretroCore {
 
     fn load_save_ram(&mut self, data: &[u8]) -> Result<(), CoreError> {
         let dst = unsafe { (self.api.get_memory_data)(MEMORY_SAVE_RAM) };
-        let len = unsafe { (self.api.get_memory_size)(MEMORY_SAVE_RAM) };
+        let len = match unsafe { (self.api.get_memory_size)(MEMORY_SAVE_RAM) } {
+            0 => self.picodrive_battery,
+            len => len,
+        };
         if dst.is_null() || len == 0 {
             return Err(CoreError::Unsupported("core exposes no save ram".into()));
         }

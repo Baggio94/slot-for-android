@@ -174,7 +174,9 @@ impl GameSession {
 
     /// The 3.0 systems' own options changed in game: the core takes them
     /// at its next frame, without restarting.
-    pub fn apply_core_extras(&mut self, extras: crate::settings::CoreExtras, platform: Platform) {
+    pub fn apply_core_extras(&mut self, mut extras: crate::settings::CoreExtras, platform: Platform) {
+        // An N64 opened for Multiplayer keeps the options both consoles share.
+        extras.n64_netplay = self.n64_netplay;
         // Two consoles playing: what both must share stays shared, the
         // player's choice comes when the session ends.
         let core = self.core_kind;
