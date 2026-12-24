@@ -71,6 +71,25 @@ mod tests {
         out
     }
 
+    /// Kotlin draws a paused menu at rest less often until PAUSE_QUIET
+    /// goes: every way a key comes in must say it.
+    #[test]
+    fn any_key_wakes_a_paused_menu_at_rest() {
+        use super::super::{Ordering, LAST_INPUT_AT, PAUSE_QUIET};
+        use std::ptr::null_mut;
+        let keys: [fn(); 2] = [
+            || super::input::Java_fyi_slot_konkr_MainActivity_nativeKey(null_mut(), null_mut(), 0, 0),
+            || super::input::Java_fyi_slot_konkr_MainActivity_nativePadKey(null_mut(), null_mut(), 0, 0, 0, 0),
+        ];
+        for key in keys {
+            PAUSE_QUIET.store(true, Ordering::Release);
+            LAST_INPUT_AT.store(0, Ordering::Release);
+            key();
+            assert!(!PAUSE_QUIET.load(Ordering::Acquire));
+            assert!(LAST_INPUT_AT.load(Ordering::Acquire) > 0);
+        }
+    }
+
     #[test]
     fn every_kotlin_native_function_has_its_rust_side_and_back() {
         let (kotlin, rust) = (kotlin_externals(), rust_exports());

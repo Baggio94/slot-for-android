@@ -8,10 +8,7 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeKey(
     key: i32,
     pressed: u8,
 ) {
-    INPUT
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .push_back(Input::Key(key, pressed != 0));
+    push(Input::Key(key, pressed != 0));
 }
 
 /// A controller's sticks, -32767..32767 (left x, y, right x, y), for the
@@ -38,10 +35,7 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeRetroidHome(
     _env: *mut c_void,
     _activity: *mut c_void,
 ) {
-    INPUT
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .push_back(Input::RetroidHome);
+    push(Input::RetroidHome);
 }
 
 #[unsafe(no_mangle)]
@@ -103,6 +97,8 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSensorEvent(
     }
 }
 
+/// A key, a finger or a button: a menu at rest draws every frame again
+/// (pause_rests).
 pub(super) fn push(input: Input) {
     LAST_INPUT_AT.store(uptime_ms(), Ordering::Release);
     PAUSE_QUIET.store(false, Ordering::Release);
@@ -122,8 +118,7 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativePadKey(
     _env: *mut c_void, _activity: *mut c_void,
     device: i32, key: i32, pressed: u8, stick: u8,
 ) {
-    INPUT.lock().unwrap_or_else(|poison| poison.into_inner())
-        .push_back(Input::PadKey { device, code: key, pressed: pressed != 0, stick: stick != 0 });
+    push(Input::PadKey { device, code: key, pressed: pressed != 0, stick: stick != 0 });
 }
 
 /// A controller key as slot.'s menus read it (Settings > Controls), for
