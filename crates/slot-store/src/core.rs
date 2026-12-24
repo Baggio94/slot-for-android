@@ -180,10 +180,11 @@ impl Core {
     }
 
     /// Cores whose states leave the cartridge's battery out: Multiplayer
-    /// sends it beside them. Mupen64Plus-Next (its Controller Paks too)
-    /// and PicoDrive.
+    /// sends it beside them. Checked on every netplay core by loading a
+    /// state over another battery (2026-12-24): Genesis Plus GX, PicoDrive
+    /// and Mupen64Plus-Next (its Controller Paks too).
     pub fn battery_outside_state(self) -> bool {
-        matches!(self, Core::Mupen64PlusNext | Core::Picodrive)
+        matches!(self, Core::GenesisPlusGx | Core::Picodrive | Core::Mupen64PlusNext)
     }
 
     /// One of the N64's cores: they read the same pad (the D-pad moves the

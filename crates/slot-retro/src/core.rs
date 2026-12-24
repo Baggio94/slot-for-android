@@ -230,6 +230,12 @@ pub trait RetroCore: Send {
         Ok(self.save_ram())
     }
     fn load_save_ram(&mut self, data: &[u8]) -> Result<(), CoreError>;
+    /// The battery at its full size. [RetroCore::save_ram] is what goes to
+    /// the save file: some cores cut it at the last byte the game wrote, or
+    /// report none until it writes.
+    fn whole_battery(&self) -> Option<Vec<u8>> { self.save_ram() }
+    /// Puts back what [RetroCore::whole_battery] gave.
+    fn load_whole_battery(&mut self, data: &[u8]) -> Result<(), CoreError> { self.load_save_ram(data) }
     /// Optional libretro RETRO_MEMORY_RTC (Game Boy / Color battery clock).
     fn save_rtc(&self) -> Option<Vec<u8>> { None }
     fn load_rtc(&mut self, _data: &[u8]) -> Result<(), CoreError> {
