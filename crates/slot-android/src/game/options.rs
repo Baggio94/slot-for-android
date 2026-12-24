@@ -299,6 +299,10 @@ impl GameSession {
         self.slot_blending
     }
 
+    /// Whether a state was loaded (or undone) since the last picture: Frame
+    /// Blending then starts afresh. True once.
+    pub fn take_jump(&mut self) -> bool { std::mem::take(&mut self.jumped) }
+
     pub fn set_colour_correction(&mut self, enabled: bool) {
         let (key, value) = match self.core_kind {
             Core::Mgba | Core::PokeDaisy => ("mgba_color_correction",

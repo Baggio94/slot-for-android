@@ -183,7 +183,7 @@ fn session(root: &Path, failure: Failure) -> (GameSession, Arc<Mutex<Calls>>) {
         port2: 0,
         layouts: [None, None],
         blending: None,
-        slot_blending: crate::frame_blend::Mode::Off,
+        slot_blending: crate::frame_blend::Mode::Off, jumped: false,
         runahead_video: vec![],
         runahead_size: (0, 0),
         runahead_state: vec![],
@@ -698,4 +698,19 @@ fn n64_players_3_and_4_play_with_their_own_pads_but_not_in_other_games() {
     let calls = calls.lock().unwrap();
     assert_eq!(calls.ports34, [bit::A, bit::START]);
     assert_eq!(calls.analog4, [0, 0x7fff, 0, 0], "player 4's D-pad pushes their stick");
+}
+
+#[test]
+fn a_loaded_state_and_its_undo_start_frame_blending_afresh() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut game, _) = session(root.path(), Failure::None);
+    assert!(game.advance(0, false, false));
+    let stamp = game.save_manual().unwrap();
+    assert!(!game.take_jump(), "saving leaves the picture where it is");
+    assert!(game.advance(0, false, false));
+    game.load_manual(&stamp).unwrap();
+    assert!(game.take_jump());
+    assert!(!game.take_jump(), "only the first picture after the jump");
+    game.undo_manual().unwrap();
+    assert!(game.take_jump());
 }

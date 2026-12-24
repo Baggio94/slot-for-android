@@ -521,6 +521,9 @@ pub struct GameSession {
     /// mixing slot. does itself for cores without an option for it.
     blending: Option<crate::settings::Blending>,
     slot_blending: crate::frame_blend::Mode,
+    /// The game jumped to another moment (a state loaded, or its undo): the
+    /// next picture must not mix with the one shown before the jump.
+    jumped: bool,
     pending_undo: Option<(Instant, PendingUndo)>,
     /// Solo only: where this game's cheats turned on are kept.
     cheat_file: Option<PathBuf>,

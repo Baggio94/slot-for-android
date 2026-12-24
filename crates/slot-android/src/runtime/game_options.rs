@@ -899,6 +899,7 @@ impl Engine {
         // as in play: the paused picture mixes with its own game's frames,
         // not with what was shown before the change.
         let (mode, blend) = (session.slot_blending(), &mut self.frame_blend);
+        if session.take_jump() { blend.reset(); }
         if !session.redraw_paused(|frame, size| { blend.apply(mode, frame, size); }) { return; }
         if session.frame_size() == (slot_retro::GBA_W, slot_retro::GBA_H)
             && session.display_aspect() <= 0.0 {

@@ -3544,6 +3544,7 @@ impl Engine {
                     // NES, SNES and Mega Drive Frame Blending: mixed here,
                     // before any shader draws the picture.
                     let size = session.frame_size();
+                    if session.take_jump() { self.frame_blend.reset(); }
                     let picture = self.frame_blend.apply(session.slot_blending(), session.frame(), size);
                     let picture = if dither { self.dither_blend.apply(picture, size) } else { picture };
                     self.gpu.upload_game_sized(picture, size);

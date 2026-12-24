@@ -389,6 +389,7 @@ impl GameSession {
         self.flush_periodic_battery();
         self.preempt.clear();
         self.core.unserialize(&bytes).map_err(|e|e.to_string())?;
+        self.jumped = true;
         self.pending_undo=Some((Instant::now(), PendingUndo::Loaded {prior}));
         Ok(())
     }
@@ -418,8 +419,11 @@ impl GameSession {
         let (_, pending)=self.pending_undo.take().unwrap();
         self.preempt.clear();
         match pending {
-            PendingUndo::Loaded {prior} =>
-                self.core.unserialize(&prior).map(|()| None).map_err(|e|e.to_string()),
+            PendingUndo::Loaded {prior} => {
+                self.core.unserialize(&prior).map_err(|e|e.to_string())?;
+                self.jumped = true;
+                Ok(None)
+            }
             PendingUndo::Saved {stamp,evicted} => {
                 self.ring.remove(&stamp).map_err(|e|e.to_string())?;
                 if let Some((name,state,thumb))=evicted {
