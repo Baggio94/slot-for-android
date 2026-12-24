@@ -5,9 +5,5 @@ https://github.com/nx-redux/nx-mobile (cores/patches)
 NX Redux is licensed under the GNU GPL v3.0. Each patch keeps its own header
 and is distributed under the license of the core it modifies.
 
-cores/gpsp/nx-001-rfu-disconnect.patch   gpSP (GPL-2.0): Wireless Adapter disconnect
-cores/gpsp/nx-002-rfu-queue-size.patch   gpSP (GPL-2.0): 16-packet Wireless Adapter queue
-cores/gpsp/nx-006-psg-tick-rate.patch    gpSP (GPL-2.0): PSG clock follows the sound rate
-cores/gpsp/nx-007-rfu-net-bounds.patch   gpSP (GPL-2.0): bounds checks on peer packets
 cores/fbneo/reject-other-size-states.patch   FB Neo (src/license.txt): refuse states of another size
 cores/gambatte/netlink-answer.patch      Gambatte (GPL-2.0): the other console answered at once (idea of gambatte/002)

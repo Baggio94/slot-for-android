@@ -138,7 +138,7 @@ jobs:
           key: cores-v1-${{ hashFiles('scripts/build-mgba-android.sh', 'scripts/build-gpsp-android.sh', 'scripts/build-gambatte-android.sh', 'scripts/build-home-core-android.sh', 'scripts/build-pokedaisy-android.sh', 'scripts/build-pico8-core-android.sh', 'scripts/patch-*.py', 'cores/**') }}
       - name: Validate core patch scripts
         if: steps.cores.outputs.cache-hit != 'true'
-        run: python3 -m py_compile scripts/patch-mgba-speculative-audio.py scripts/patch-gpsp-speculative-audio.py scripts/patch-mgba-active-sram.py scripts/patch-mgba-sun.py scripts/patch-mgba-twb64.py scripts/patch-mgba-gb-direct-cable.py scripts/patch-mgba-link-peer-bios.py scripts/patch-gpsp-backend-diagnostic.py
+        run: python3 -m py_compile scripts/patch-mgba-speculative-audio.py scripts/patch-gpsp-speculative-audio.py scripts/patch-mgba-active-sram.py scripts/patch-mgba-sun.py scripts/patch-mgba-twb64.py scripts/patch-mgba-gb-direct-cable.py scripts/patch-mgba-link-peer-bios.py scripts/patch-gpsp-backend-diagnostic.py scripts/patch-gpsp-bios-states.py
       - name: Build mGBA arm64 libretro core
         if: steps.cores.outputs.cache-hit != 'true'
         run: |
@@ -281,7 +281,7 @@ jobs:
               gpsp = json.loads(archive.read("assets/core-build-gpsp.json"))
               gambatte = json.loads(archive.read("assets/core-build-gambatte.json"))
           assert mgba["revision"] == "7a12d6d4b9acb14c0ae62c9166b6a2f3d08007f6"
-          assert gpsp["revision"] == "5819380c2ffb0900219d700a382ee68c464ebb99"
+          assert gpsp["revision"] == "6d362f608b1ea758062c8a0720f921946229ecf6"
           assert gambatte["revision"] == "c0d68b5558324305da54bd5d1a31af66c4b0bf5a"
           home = {
               "fceumm": "fb919fb6fa881aaa6279b765d480220579e5c606",
@@ -329,6 +329,7 @@ jobs:
           assert "patch-mgba-gb-direct-cable.py" in mgba["patches"]
           assert "aw-session-reset.patch" in gpsp["patches"]
           assert "patch-gpsp-backend-diagnostic.py" in gpsp["patches"]
+          assert "patch-gpsp-bios-states.py" in gpsp["patches"]
           assert gpsp["native_aw_harness"] == "asan-passed"
           print("Verified shipping native-core provenance and critical patch list")
           PY

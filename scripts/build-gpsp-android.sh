@@ -7,8 +7,9 @@ LLVM="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
 [ -x "$LLVM/aarch64-linux-android31-clang" ] || {
   echo "Android NDK 27 arm64 compiler not found in $LLVM" >&2; exit 1;
 }
-# Pinned upstream libretro gpSP commit (2026-09-19).
-PIN="5819380c2ffb0900219d700a382ee68c464ebb99"
+# Pinned upstream libretro gpSP commit (2026-12-14). It holds the Wireless Adapter and PSG
+# fixes slot. took from NX Redux before (nx-001, 002, 006, 007).
+PIN="6d362f608b1ea758062c8a0720f921946229ecf6"
 OUT="$ROOT/.build/gpsp"
 SRC="$OUT/source"
 mkdir -p "$OUT"
@@ -33,20 +34,6 @@ else
   echo "gpSP Advance Wars safety patch mismatch; aborting" >&2
   exit 1
 fi
-# Fixes from NX Redux (github.com/nx-redux/nx-handheld, workspace/all/cores/
-# patches/gpsp, GPL-2.0 like gpSP): Wireless Adapter disconnect, a 16-packet
-# queue, bounds checks on peer packets, and the PSG clock at 32768 Hz.
-for NX_PATCH in "$ROOT"/cores/gpsp/nx-*.patch; do
-  if git -C "$SRC" apply --reverse --check "$NX_PATCH" >/dev/null 2>&1; then
-    echo "Already applied: $(basename "$NX_PATCH")"
-  elif git -C "$SRC" apply --check "$NX_PATCH"; then
-    git -C "$SRC" apply "$NX_PATCH"
-    echo "Applied: $(basename "$NX_PATCH")"
-  else
-    echo "gpSP patch mismatch: $(basename "$NX_PATCH"); aborting" >&2
-    exit 1
-  fi
-done
 # Mandatory native regression on the very same patched gpSP source that will
 # be cross-compiled into the APK. ASAN validates queue-length safety.
 HOST_CC="${CC_HOST:-cc}"
@@ -66,6 +53,7 @@ ASAN_OPTIONS=detect_leaks=0 "$OUT/awtest-asan"
 # libretro/RetroArch save-state format stays exactly as pinned upstream.
 python3 "$ROOT/scripts/patch-gpsp-speculative-audio.py" "$SRC"
 python3 "$ROOT/scripts/patch-gpsp-backend-diagnostic.py" "$SRC"
+python3 "$ROOT/scripts/patch-gpsp-bios-states.py" "$SRC"
 make -C "$SRC" -j4 platform=arm64 \
   CC="$LLVM/aarch64-linux-android31-clang" \
   CXX="$LLVM/aarch64-linux-android31-clang++" \
@@ -91,6 +79,6 @@ for license in COPYING LICENSE LICENSE.txt; do
 done
 # F11: ship pinned-core and safety-patch provenance in the release APK.
 cat > "$ROOT/android/app/src/main/assets/core-build-gpsp.json" <<EOF
-{"core":"gpsp","revision":"$PIN","patches":["aw-session-reset.patch","nx-001-rfu-disconnect.patch","nx-002-rfu-queue-size.patch","nx-006-psg-tick-rate.patch","nx-007-rfu-net-bounds.patch","patch-gpsp-speculative-audio.py","patch-gpsp-backend-diagnostic.py"],"native_aw_harness":"asan-passed"}
+{"core":"gpsp","revision":"$PIN","patches":["aw-session-reset.patch","patch-gpsp-speculative-audio.py","patch-gpsp-backend-diagnostic.py","patch-gpsp-bios-states.py"],"native_aw_harness":"asan-passed"}
 EOF
 echo "gpSP arm64 core: $DEST/libgpsp_libretro.so"
