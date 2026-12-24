@@ -722,6 +722,9 @@ impl Engine {
             // only B on the picker leaves Multiplayer.
             let relaunch = self.game.as_ref().is_some_and(GameSession::requires_relaunch);
             let seated = matches!(self.link_phase, LinkMenu::Unplug { from: ReleaseFrom::Seated, .. });
+            if let Some(toast) = self.link_end_toast.take().filter(|_| seated && !relaunch) {
+                self.hud.toast(toast, self.link_millis());
+            }
             self.overlay = if relaunch { ShelfOverlay::GameMenu { row: 0 } }
                 else if seated { ShelfOverlay::None }
                 else {
@@ -735,9 +738,18 @@ impl Engine {
 
     pub(super) fn show_unplug(&mut self, from: ReleaseFrom) {
         self.link_phase = LinkMenu::Unplug { role: self.link_role, since: self.link_millis(), from };
+        self.link_end_toast = None;
         self.overlay = ShelfOverlay::Multiplayer;
         self.game_accum = 0.0;
         self.buttons = 0;
+    }
+
+    /// The link is over and the game goes on solo: the cable comes out, then
+    /// the game says why, if the player needs it.
+    pub(super) fn unplug_ended_link(&mut self, end: LinkEnd, played_hosts_game: bool) {
+        self.hud.set_link(LinkBadge::Off);
+        self.show_unplug(ReleaseFrom::Seated);
+        self.link_end_toast = link_end_toast(end, played_hosts_game);
     }
 
     pub(super) fn dismiss_link(&mut self) {
@@ -770,18 +782,21 @@ impl Engine {
     }
 
     pub(super) fn peer_link_stopped(&mut self, fault: crate::link::play::LinkError) {
-        use crate::link::play::LinkError::{Disconnected, PeerEnded};
+        use crate::link::play::LinkError::{BiosMismatch, Disconnected, PeerEnded};
         self.ff_held = false;
         self.ff_latched = false;
         self.rewind_held = false;
         self.hud.set_ff(FfState::Off);
         AUDIO_SPEED_PERMILLE.store(1000, Ordering::Release);
-        if matches!(fault, PeerEnded | Disconnected) {
+        let (home, hosts_game) = self.game.as_ref()
+            .map_or((false, false), |game| (game.home_netplay(), game.plays_hosts_game()));
+        // A home console never needs its cartridge back in to go on solo, so
+        // a link that timed out or fell out of step ends as a cut one does.
+        if matches!(fault, PeerEnded | Disconnected) || (home && fault != BiosMismatch) {
+            crate::game::log_launch_timing(&format!("Multiplayer ended: {fault:?}"));
+            let end = if fault == PeerEnded { LinkEnd::PeerLeft } else { LinkEnd::Lost };
             match self.return_link_to_solo() {
-                Ok(()) => {
-                    self.hud.set_link(LinkBadge::Off);
-                    self.show_unplug(ReleaseFrom::Seated);
-                }
+                Ok(()) => self.unplug_ended_link(end, hosts_game),
                 Err(reason) => self.link_recovery_failed("Connection lost with the other console.", &reason),
             }
         } else {

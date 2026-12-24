@@ -1,7 +1,7 @@
 use slot_gfx::out_w;
 use slot_store::GbPalette;
 
-use crate::hud::PLATE_H;
+use crate::hud::{HUD_MS, PLATE_H};
 use crate::task_pill::{feedback_pill_face, FeedbackGlyph, FeedbackTone};
 use crate::density::Canvas;
 use crate::CartFace;
@@ -14,6 +14,12 @@ pub enum Toast {
     NoLink,
     LinkEnded,
     PeerEnded,
+    /// The end of a link, once the cable is out. On a home console Join was
+    /// playing Host's game, so the picture jumps back to their own.
+    LinkLost,
+    OwnGameBack,
+    HostLeftOwnGameBack,
+    LinkLostOwnGameBack,
     BiosMismatch,
     ColourOn,
     ColourOff,
@@ -101,7 +107,7 @@ const MOTION_TEXT: [&str; 10] = [
 ];
 
 impl Toast {
-    const FIXED: [Toast; 47] = [
+    const FIXED: [Toast; 51] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -149,6 +155,10 @@ impl Toast {
         Toast::RunAheadOff,
         Toast::RunAhead1,
         Toast::RunAhead2,
+        Toast::LinkLost,
+        Toast::OwnGameBack,
+        Toast::HostLeftOwnGameBack,
+        Toast::LinkLostOwnGameBack,
     ];
 
     pub fn all() -> Vec<Toast> {
@@ -189,6 +199,10 @@ impl Toast {
             Toast::NoLink => "Can't link this game",
             Toast::LinkEnded => "Link ended",
             Toast::PeerEnded => "The other player left",
+            Toast::LinkLost => "Connection lost",
+            Toast::OwnGameBack => "Back to your own game",
+            Toast::HostLeftOwnGameBack => "Host left. Back to your own game",
+            Toast::LinkLostOwnGameBack => "Connection lost. Back to your game",
             Toast::BiosMismatch => "BIOS doesn't match",
             Toast::ColourOn => "Color Correction On",
             Toast::ColourOff => "Color Correction Off",
@@ -238,6 +252,14 @@ impl Toast {
             Toast::Volume(step) => VOLUME_TEXT[usize::from(step.min(20))],
         }
     }
+
+    /// How long it stays: two sentences take longer to read than a setting.
+    pub fn hold_ms(self) -> u64 {
+        match self {
+            Toast::HostLeftOwnGameBack | Toast::LinkLostOwnGameBack => 3000,
+            _ => HUD_MS,
+        }
+    }
 }
 
 // Common atlas cell: the visible pill itself has a content-sized width.
@@ -281,7 +303,8 @@ fn glyph(toast: Toast) -> FeedbackGlyph {
         Toast::StateSaved => FeedbackGlyph::Save,
         Toast::StateLoaded => FeedbackGlyph::Load,
         Toast::NeedsGpsp | Toast::NoLink | Toast::BiosMismatch => FeedbackGlyph::Warning,
-        Toast::LinkEnded | Toast::PeerEnded => FeedbackGlyph::Link,
+        Toast::LinkEnded | Toast::PeerEnded | Toast::LinkLost | Toast::OwnGameBack
+        | Toast::HostLeftOwnGameBack | Toast::LinkLostOwnGameBack => FeedbackGlyph::Link,
         Toast::Palette(_) | Toast::OwnPalette(_) | Toast::ColourOn | Toast::ColourOff => FeedbackGlyph::Palette,
         Toast::Sun(_) | Toast::SunSensor | Toast::SunAuto => FeedbackGlyph::Sun,
         Toast::Motion(_) | Toast::RunAheadOff | Toast::RunAhead1 | Toast::RunAhead2 => FeedbackGlyph::Speed,
@@ -337,6 +360,16 @@ mod tests {
         }
         let visible = |t| toast_face(t).rgba.chunks_exact(4).filter(|p| p[3] != 0).count();
         assert!(visible(Toast::ShaderCrtGeomDeluxe) > visible(Toast::StateSaved));
+    }
+
+    #[test]
+    fn no_toast_loses_a_word_to_its_pill() {
+        let font = crate::text::label_font().unwrap();
+        for toast in Toast::all() {
+            let layout = crate::text::fit(font, toast.text(), (TOAST_W - 32) as f32, 1,
+                crate::FEEDBACK_TEXT_PX, 11.0);
+            assert_eq!(layout.lines, [toast.text().to_uppercase()], "{toast:?}");
+        }
     }
 
     #[test]

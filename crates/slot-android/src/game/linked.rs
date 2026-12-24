@@ -134,6 +134,12 @@ impl GameSession {
 
     pub fn home_netplay(&self) -> bool { self.home_netplay.is_some() }
 
+    /// Join on a home console: this is Host's game, and their own comes back
+    /// when the session ends.
+    pub fn plays_hosts_game(&self) -> bool {
+        self.home_netplay.as_ref().is_some_and(|net| net.own.is_some())
+    }
+
     /// A home console game whose port 2 is the other console's right now.
     pub fn port2_is_remote(&self) -> bool { self.second_player && self.in_multiplayer() }
 

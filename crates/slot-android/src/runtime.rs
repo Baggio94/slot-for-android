@@ -2024,6 +2024,8 @@ struct Engine {
     link_phase: LinkMenu,
     link_entry: LinkEntry,
     link_worked_at: u64,
+    /// Said in game once the cable of an ended link is out.
+    link_end_toast: Option<Toast>,
     link_starter: Option<LinkStarter>,
     // Internet tab, typed room code and relayed attempt (link_internet.rs),
     // and the one heading face it draws instead of the stock ones.
@@ -4307,10 +4309,28 @@ fn game_menu_ejects(row: usize, linked: bool, requires_relaunch: bool) -> bool {
 fn link_fault_toast(fault: crate::link::play::LinkError) -> Toast {
     match fault {
         crate::link::play::LinkError::BiosMismatch => Toast::BiosMismatch,
-        crate::link::play::LinkError::PeerEnded
-        | crate::link::play::LinkError::Disconnected
+        crate::link::play::LinkError::PeerEnded => Toast::PeerEnded,
+        crate::link::play::LinkError::Disconnected
         | crate::link::play::LinkError::InvalidState
-        | crate::link::play::LinkError::Timeout => Toast::PeerEnded,
+        | crate::link::play::LinkError::Timeout => Toast::LinkLost,
+    }
+}
+
+/// How a link ended, for this console's player.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum LinkEnd { Here, PeerLeft, Lost }
+
+/// What the player reads once the cable is out. The one who ends the link and
+/// keeps playing the same game reads nothing: the animation says it. Join on
+/// a home console always does, as Host's game makes way for their own.
+fn link_end_toast(end: LinkEnd, played_hosts_game: bool) -> Option<Toast> {
+    match (end, played_hosts_game) {
+        (LinkEnd::Here, false) => None,
+        (LinkEnd::Here, true) => Some(Toast::OwnGameBack),
+        (LinkEnd::PeerLeft, false) => Some(Toast::PeerEnded),
+        (LinkEnd::PeerLeft, true) => Some(Toast::HostLeftOwnGameBack),
+        (LinkEnd::Lost, false) => Some(Toast::LinkLost),
+        (LinkEnd::Lost, true) => Some(Toast::LinkLostOwnGameBack),
     }
 }
 
