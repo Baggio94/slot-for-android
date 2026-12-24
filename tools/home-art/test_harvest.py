@@ -674,6 +674,17 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(['NEC - PC Engine SuperGrafx'], names)
         self.assertEqual(105, harvest.EXTRA_DATS['PCE'][0][1])
 
+    def test_ds_cards_are_a_home_platform(self):
+        self.assertEqual('Nintendo - Nintendo DS', harvest.PLATFORMS['NDS'])
+        self.assertEqual(15, harvest.SS_SYSTEM['NDS'])
+        self.assertEqual('.nds', harvest.EXTENSION['NDS'])
+        self.assertIn('NDS', harvest.HOME)
+        self.assertNotIn('NDS', harvest.BY_SET)
+        medias = [{'type': harvest.SCAN, 'region': r, 'url': f'https://ss/{r}.png'}
+                  for r in ('us', 'eu', 'jp')]
+        kept = harvest.select('NDS', 'Chrono Trigger (Europe) (En,Fr)', medias)
+        self.assertEqual(['us', 'eu', 'jp'], [m['region'] for m in kept])
+
     def test_new_systems_keep_every_region(self):
         medias = [{'type': harvest.SCAN, 'region': r, 'url': f'https://ss/{r}.png'}
                   for r in ('us', 'eu', 'jp')]

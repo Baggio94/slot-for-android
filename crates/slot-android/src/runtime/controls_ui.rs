@@ -133,6 +133,7 @@ impl Engine {
             Platform::Lynx => "lynx", Platform::Pokemini => "pokemini",
             Platform::Pico8 => "pico8",
             Platform::NeoGeo => "neogeo", Platform::Pce => "pce",
+            Platform::Nds => "nds",
             Platform::Android => "android",
         }
     }
@@ -290,6 +291,10 @@ impl Engine {
         match action {
             // A Link's frames belong to both players: no time travel.
             Action::FastForward => if !linked { self.fast_forward_key(pressed) },
+            // Keep the DS shortcut when another hotkey has been customized.
+            Action::Rewind if self.current_cart_platform() == Platform::Nds => {
+                if pressed { self.swap_nds_screens(); }
+            }
             Action::Rewind => if !linked { self.rewind_key(pressed) },
             _ if !pressed => {}
             Action::GameMenu => self.slot_button_tap(),

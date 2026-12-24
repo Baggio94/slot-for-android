@@ -2055,14 +2055,14 @@ mod tests {
     #[test]
     fn slots_own_order_holds_every_system_once() {
         let mut order = crate::organizer::DEFAULT_SYSTEMS.to_vec();
-        assert_eq!(order[..5], [Platform::Gba, Platform::Gbc, Platform::Gb, Platform::Snes, Platform::Nes]);
+        assert_eq!(order[..6], [Platform::Nds, Platform::Gba, Platform::Gbc, Platform::Gb, Platform::Snes, Platform::Nes]);
         assert_eq!(order.last(), Some(&Platform::Android));
         order.sort_by_key(|p| *p as usize);
         assert_eq!(order, Platform::ALL);
         // A player who never moved a system sees it; one who did keeps
         // theirs, a system they never saw coming after it.
         let all = crate::organizer::reorder_systems(&["md".into(), "gba".into()], &[]);
-        assert_eq!(&all[..4], ["md", "gba", "gbc", "gb"]);
+        assert_eq!(&all[..4], ["md", "gba", "nds", "gbc"]);
     }
 
     #[test]

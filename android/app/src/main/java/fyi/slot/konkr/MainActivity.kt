@@ -55,7 +55,16 @@ open class MainActivity : Activity() {
     }
 
     companion object {
-        init { System.loadLibrary("slot_android") }
+        init {
+            // melonDS DS otherwise reports a successful load for its error
+            // screen. Ask the core to fail the launch before a session exists.
+            try {
+                android.system.Os.setenv("MELONDSDS_SKIP_ERROR_SCREEN", "1", true)
+            } catch (e: android.system.ErrnoException) {
+                android.util.Log.w("Slot", "Could not disable the melonDS DS error screen", e)
+            }
+            System.loadLibrary("slot_android")
+        }
         internal const val TAG = "Slot"
         /** Back to the front this soon after a copy both ways of the slot.
          *  folder, slot. starts no other. */

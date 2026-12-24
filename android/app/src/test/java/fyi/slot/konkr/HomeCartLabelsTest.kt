@@ -171,6 +171,27 @@ class HomeCartLabelsTest {
     }
 
     @Test
+    fun dsCardsWearTheirLabelScanElseTheLabelCutFromTheirRender() {
+        assertTrue(Systems.NDS in HomeCartLabels.LABEL_PLATFORMS)
+        val chrono = rom(Systems.NDS, "Chrono Trigger (Europe) (En,Fr)")
+        assertEquals("nds", HomeCartLabels.shell(chrono))
+        assertEquals("eu", HomeCartLabels.labelRegions(chrono).first())
+        assertEquals("jp", HomeCartLabels.labelRegions(rom(Systems.NDS, "Taiko no Tatsujin DS (Japan)")).first())
+        val render = HomeCartLabels.Media("support-2D", "eu", "https://a/card")
+        val scan = HomeCartLabels.Media("support-texture", "eu", "https://a/label")
+        val usScan = HomeCartLabels.Media("support-texture", "us", "https://a/us-label")
+        assertEquals(scan, HomeCartLabels.pick(listOf(render, usScan, scan), chrono))
+        assertEquals(render, HomeCartLabels.pick(listOf(render), chrono))
+        // The well inside ScreenScraper's DS renders (571x600, the card at
+        // 27,21 to 542,584, its label at 73,47 to 496,514): slot-ui's mould.
+        val window = HomeCartLabels.WINDOWS.getValue("nds")
+        assertEquals(46f / 516, window[0], 0.002f)
+        assertEquals(26f / 564, window[1], 0.002f)
+        assertEquals(424f / 516, window[2], 0.002f)
+        assertEquals(468f / 564, window[3], 0.002f)
+    }
+
+    @Test
     fun checksumsSkipDumpHeaders() {
         val body = ByteArray(40000) { (it * 7).toByte() }
         val ines = byteArrayOf(0x4e, 0x45, 0x53, 0x1a) + ByteArray(12) + body
