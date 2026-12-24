@@ -537,7 +537,9 @@ internal class RommPage(private val activity: MainActivity, private val romRoot:
             return
         }
         activity.nativeRommProgress(0, chosen.size, 0)
-        downloader.execute {
+        // The screen off or another app in front: the batch goes on.
+        DownloadService.begin(activity, chosen.size)
+        downloader.execute { try {
             var saved = 0
             var failed = 0
             var out = false
@@ -549,6 +551,7 @@ internal class RommPage(private val activity: MainActivity, private val romRoot:
                     val file = Romm.download(activity, tree, game) { done, total ->
                         val percent = if (total > 0) (done * 100 / total).toInt().coerceIn(0, 100) else -1
                         batch = intArrayOf(i, chosen.size, percent)
+                        DownloadService.progress(i, chosen.size, percent)
                         activity.runOnUiThread {
                             if (!activity.isDestroyed) activity.nativeRommProgress(i, chosen.size, percent)
                         }
@@ -608,6 +611,6 @@ internal class RommPage(private val activity: MainActivity, private val romRoot:
                     SlotToast.makeText(activity, text, Toast.LENGTH_LONG).show()
                 }
             }
-        }
+        } finally { DownloadService.end() } }
     }
 }

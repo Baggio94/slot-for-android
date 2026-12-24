@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- Wi-Fi low latency lock held only while a Link session plays. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- RomM's downloads go on with the screen off (DownloadService). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Settings > Systems > Android > On Eject: Close Game (3.5.0). -->
@@ -104,6 +106,9 @@
                 <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
             </intent-filter>
         </receiver>
+        <service android:name=".DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <!-- The slot. button over an Android game (3.5.0): back to slot.
              Keys only, while such a game plays, and its last picture.
              Exported as accessibility services usually are (only the
