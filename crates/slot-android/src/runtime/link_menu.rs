@@ -2,6 +2,20 @@
 //! falling back to one player.
 use super::*;
 
+/// What Join changes to meet the host that refused it.
+fn refusal_words(difference: crate::link::multiplayer::Difference) -> String {
+    use crate::link::multiplayer::Difference;
+    match difference {
+        Difference::Core(core) => format!(
+            "Host plays on {}. Choose the same core with SELECT on the shelf.", core.text()),
+        Difference::Version => "Host has another version of slot. Update both consoles.".into(),
+        Difference::File => "Host has another file of this game. Use the very same file.".into(),
+        Difference::Adapter(LinkKind::Wireless) => "Host uses the Wireless Adapter. Choose it here too.".into(),
+        Difference::Adapter(LinkKind::Cable) => "Host uses the Link Cable. Choose it here too.".into(),
+        Difference::Settings => "Host has other BIOS or console settings. Use the same ones.".into(),
+    }
+}
+
 impl Engine {
     pub(super) fn link_millis(&self) -> u64 {
         self.born.elapsed().as_millis() as u64
@@ -684,7 +698,12 @@ impl Engine {
                         crate::link::multiplayer::Failure::WrongCode => LinkFail::WrongCode,
                         crate::link::multiplayer::Failure::NoRelay => LinkFail::Radio,
                         crate::link::multiplayer::Failure::OtherFile => LinkFail::NobodyCame,
+                        crate::link::multiplayer::Failure::Refused(_) => LinkFail::NobodyCame,
                     };
+                    if let crate::link::multiplayer::Failure::Refused(difference) = reason {
+                        self.fail_multiplayer(&refusal_words(difference), fail);
+                        return;
+                    }
                     let details = if reason == crate::link::multiplayer::Failure::OtherFile {
                         "A host is waiting with another file of a game. Use the very same file on both consoles."
                     } else if reason == crate::link::multiplayer::Failure::IncompatiblePeer {

@@ -31,10 +31,53 @@ pub enum Failure {
     WrongCode,
     /// Internet: the relay could not be reached, or none is configured.
     NoRelay,
+    /// A host answered and said what differs from this console.
+    Refused(Difference),
     /// Same Wi-Fi: a host answered, but with another game file (another
     /// dump, or a stale copy): never the same game for slot.
     OtherFile,
 }
+
+/// What keeps this console from the host that refused it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Difference {
+    /// The host plays the game on this other core.
+    Core(slot_store::Core),
+    /// The same core, from another version of slot.
+    Version,
+    /// The same game, from another file (or a version that can't link).
+    File,
+    /// gpSP: one on the cable, the other on the Wireless Adapter.
+    Adapter(LinkKind),
+    /// The Neo Geo's BIOS or region, the PC Engine's pad.
+    Settings,
+}
+
+/// What `host` has that this console (`own`, its core file `core_file`)
+/// has not, the first thing to change first.
+fn difference(own: &LabGreeting, core_file: &Path, host: &LabGreeting) -> Difference {
+    use slot_store::Core;
+    if own.backend != host.backend || own.core_sha256 != host.core_sha256 {
+        let core = match host.backend {
+            1 => Some(Core::Mgba),
+            2 => Some(Core::Gpsp),
+            3 => Some(Core::Gambatte),
+            _ => Core::ALL.iter().copied().filter(|core| core.netplay())
+                .find(|core| home_core_recipe(&core_library(*core)) == host.core_sha256),
+        };
+        return match core {
+            Some(core) if !core_file.ends_with(core_library(core)) => Difference::Core(core),
+            _ => Difference::Version,
+        };
+    }
+    if own.mode != host.mode {
+        return Difference::Adapter(if host.mode == 2 { LinkKind::Wireless } else { LinkKind::Cable });
+    }
+    if own.game == host.game && own.rom_sha256 == host.rom_sha256 { Difference::Settings }
+    else { Difference::File }
+}
+
+fn core_library(core: slot_store::Core) -> String { format!("lib{}_libretro.so", core.as_str()) }
 
 /// Where the other console is looked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -224,6 +267,22 @@ fn portable_core_recipe(backend: Backend) -> [u8; 32] {
     hash
 }
 
+/// A home console's core, by its library's name: what both must run.
+fn home_core_recipe(library: &str) -> [u8; 32] {
+    let mut digest = Context::new(&SHA256);
+    digest.update(&portable_core_recipe(Backend::HomeNetplay));
+    digest.update(library.as_bytes());
+    // Its states travel with the battery (link/battery.rs): an older slot.
+    // sends them without.
+    if slot_store::Core::ALL.iter().any(|core| core.battery_outside_state()
+        && library == core_library(*core)) {
+        digest.update(b"battery-beside-state-v1");
+    }
+    let mut hash = [0; 32];
+    hash.copy_from_slice(digest.finish().as_ref());
+    hash
+}
+
 impl LinkConfig {
     fn fingerprint(&self) -> io::Result<LabGreeting> {
         let code = game_code(&self.game).ok_or_else(||
@@ -289,19 +348,8 @@ impl LinkConfig {
             }.map_err(|e|
                 io::Error::new(e.kind(), format!("read active ROM fingerprint: {e}")))?,
             core_sha256: if self.backend == Backend::HomeNetplay {
-                let mut digest = Context::new(&SHA256);
-                digest.update(&portable_core_recipe(self.backend));
-                digest.update(self.core_file.file_name().map_or(&[][..],
-                    |name| name.as_encoded_bytes()));
-                // Its states travel with the battery (link/battery.rs): an
-                // older slot. sends them without.
-                if slot_store::Core::ALL.iter().any(|core| core.battery_outside_state()
-                    && self.core_file.ends_with(format!("lib{}_libretro.so", core.as_str()))) {
-                    digest.update(b"battery-beside-state-v1");
-                }
-                let mut hash = [0; 32];
-                hash.copy_from_slice(digest.finish().as_ref());
-                hash
+                home_core_recipe(&self.core_file.file_name()
+                    .map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
             } else { portable_core_recipe(self.backend) },
             bios_sha256,
         })
@@ -528,7 +576,10 @@ impl LinkStarter {
                 Ok(_) => Progress::Failed(Failure::Cancelled),
                 Err(e) if e.kind() == io::ErrorKind::AddrNotAvailable =>
                     Progress::Failed(Failure::NoNetwork),
-                Err(e) => Progress::Failed(classify(&e)),
+                Err(e) => Progress::Failed(match (crate::link::net::refused_by(&e), config.fingerprint()) {
+                    (Some(host), Ok(own)) => Failure::Refused(difference(&own, &config.core_file, host)),
+                    _ => classify(&e),
+                }),
             };
             let _ = tx.send(report);
         });
@@ -637,6 +688,58 @@ mod tests {
         std::fs::write(&bios, b"one BIOS").unwrap();
         assert_ne!(first.bios_sha256, config.fingerprint().unwrap().bios_sha256);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A host and a Join that differ, over a real socket: what Join says.
+    fn refusal(host: &LinkConfig, join: &LinkConfig) -> Difference {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (host, own) = (host.fingerprint().unwrap(), join.fingerprint().unwrap());
+        let waiting = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            assert!(TcpLink::host_lab_on(stream, &host, Duration::from_secs(5)).is_err());
+        });
+        let error = TcpLink::join_lab_greeted(addr, &own).err().expect("refused");
+        waiting.join().unwrap();
+        difference(&own, &join.core_file, crate::link::net::refused_by(&error).expect("said why"))
+    }
+
+    #[test]
+    fn join_is_told_what_the_host_has() {
+        use slot_store::Core;
+        let dir = std::env::temp_dir().join(format!("slot-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let core = |core: Core| file(&core_library(core), b"core");
+        let game = LinkConfig {
+            game: "BPRE".into(), rom: file("a.gba", b"rom"), core_file: core(Core::Gpsp),
+            bios_file: PathBuf::new(), backend: Backend::GpspNetpacket, mode: LinkKind::Cable,
+            trusted_dir: PathBuf::new(), home_bios: Vec::new(), home_options: String::new(),
+        };
+        let mgba = LinkConfig { core_file: core(Core::Mgba), backend: Backend::MgbaSlotCable, ..game.clone() };
+        assert_eq!(refusal(&mgba, &game), Difference::Core(Core::Mgba));
+        assert_eq!(refusal(&game, &mgba), Difference::Core(Core::Gpsp));
+        let wireless = LinkConfig { mode: LinkKind::Wireless, ..game.clone() };
+        assert_eq!(refusal(&wireless, &game), Difference::Adapter(LinkKind::Wireless));
+        let other = LinkConfig { rom: file("b.gba", b"another dump"), ..game.clone() };
+        assert_eq!(refusal(&other, &game), Difference::File);
+        // Two home cores share a backend: known by their recipe.
+        let nes = LinkConfig { game: "2ABC".into(), core_file: core(Core::Fceumm),
+            backend: Backend::HomeNetplay, ..game.clone() };
+        let nestopia = LinkConfig { core_file: core(Core::Nestopia), ..nes.clone() };
+        assert_eq!(refusal(&nestopia, &nes), Difference::Core(Core::Nestopia));
+        let six = LinkConfig { home_options: "pce six=true".into(), ..nes.clone() };
+        assert_eq!(refusal(&six, &nes), Difference::Settings);
+        // The same core of another slot.: nothing to choose, only to update.
+        let own = nes.fingerprint().unwrap();
+        let host = LabGreeting { core_sha256: [7; 32], ..own.clone() };
+        assert_eq!(difference(&own, &nes.core_file, &host), Difference::Version);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
