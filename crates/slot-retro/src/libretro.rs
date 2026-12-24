@@ -1387,9 +1387,11 @@ impl LibretroCore {
         let mut size = unsafe { (self.api.get_memory_size)(MEMORY_SYSTEM_RAM) };
         if source.is_null() || size == 0 {
             // bsnes and others may only describe the work RAM in a memory map.
-            if let Some(desc) = self.host.memory.iter().find(|d| {
-                !d.ptr.is_null() && d.start == map.bus && d.len >= map.ram
-            }) {
+            // RACE describes the Neo Geo Pocket's from address 0, not where
+            // the console has it: the one marked as system RAM then.
+            let usable = || self.host.memory.iter().filter(|d| !d.ptr.is_null() && d.len >= map.ram);
+            if let Some(desc) = usable().find(|d| d.start == map.bus)
+                .or_else(|| usable().find(|d| d.flags & MEMDESC_SYSTEM_RAM != 0)) {
                 source = unsafe { (desc.ptr as *const u8).add(desc.offset) };
                 size = map.ram;
             }
