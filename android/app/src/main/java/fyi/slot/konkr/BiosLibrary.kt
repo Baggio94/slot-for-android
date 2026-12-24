@@ -70,6 +70,45 @@ internal object BiosLibrary {
     internal fun automaticNamesFor(platform: String): List<String> =
         if (platform in ROMM_AUTO_PLATFORMS) namesFor(platform) else emptyList()
 
+    /** CRC-32 of every dump known of the small BIOS, as MAME, mGBA and
+     *  RetroArch list them. The others have too many good versions (Master
+     *  System, Neo Geo) or are read by what they hold (Mega Drive). */
+    private val KNOWN_DUMPS = mapOf(
+        "gba_bios.bin" to setOf(0x81977335L, 0xa6473709L),
+        "gb_bios.bin" to setOf(0x59c8598eL, 0xc2f5cc97L, 0xe6920754L, 0xec8a83b9L, 0x53d0dd63L,
+            0x66cc6d94L, 0x908ba8deL, 0x69236128L, 0x783e69c2L),
+        "gbc_bios.bin" to setOf(0x41884e46L, 0xe8ef5318L, 0xe95dc95dL, 0xffd6b0f1L, 0x570337eaL),
+        "lynxboot.img" to setOf(0x0d973c9dL, 0xe1ffecb6L),
+        "bios.gg" to setOf(0x0ebea9d4L),
+        "bios.min" to setOf(0xaed3c14dL),
+    )
+
+    /** A BIOS of the right size whose bytes no known console has: a bad dump,
+     *  or one somebody wrote. Used all the same, and said. */
+    internal fun unknownDump(name: String, bytes: ByteArray): Boolean {
+        val known = KNOWN_DUMPS[name] ?: return false
+        return java.util.zip.CRC32().apply { update(bytes) }.value !in known
+    }
+
+    /** What the player should know of a BIOS in their folder: [used] is false
+     *  for a file that is not one (a wrong size, a page saved as a file). */
+    internal data class Note(val name: String, val used: Boolean, val mark: String)
+
+    /** One sentence for these notes, the files not used first. */
+    internal fun sentence(notes: List<Note>): String? {
+        val refused = notes.filterNot { it.used }.map { it.name }
+        val unknown = notes.filter { it.used }.map { it.name }
+        return when {
+            refused.size == 1 -> "${refused[0]} isn't a ${systemOf(refused[0])} BIOS: not used."
+            refused.isNotEmpty() -> "Not BIOS files, not used: ${refused.joinToString()}."
+            unknown.size == 1 -> "${unknown[0]} isn't a known ${systemOf(unknown[0])} BIOS dump. " +
+                "Replace it if games don't start."
+            unknown.isNotEmpty() -> "Not known BIOS dumps: ${unknown.joinToString()}. " +
+                "Replace them if games don't start."
+            else -> null
+        }
+    }
+
     /** Short system names for "BIOS added: GBA." */
     fun systemOf(name: String): String = when (kindOf(name)?.platform) {
         Systems.GBA -> "GBA"
@@ -164,7 +203,8 @@ internal object BiosLibrary {
         !listed && owned != null && owned == current
 
     @Synchronized
-    fun importFrom(context: Context, folder: Uri, allowEmpty: Boolean = false): List<String> {
+    fun importFrom(context: Context, folder: Uri, allowEmpty: Boolean = false,
+                   notes: MutableList<Note> = mutableListOf()): List<String> {
         val resolver = context.contentResolver
         val found = linkedMapOf<String, ByteArray>()
         val listed = hashSetOf<String>()
@@ -196,6 +236,7 @@ internal object BiosLibrary {
                 val expected = kind.max
                 if (cursor.isNull(sizeCol).not() &&
                     cursor.getLong(sizeCol) > expected.toLong()) {
+                    notes.add(Note(name, false, "${cursor.getLong(sizeCol)}"))
                     continue
                 }
                 val uri = DocumentsContract.buildDocumentUriUsingTree(
@@ -214,7 +255,11 @@ internal object BiosLibrary {
                     }
                     data.copyOf(count)
                 } ?: error("Cannot read BIOS $name")
-                if (bytes.size > expected || !kind.valid(bytes)) continue
+                if (bytes.size > expected || !kind.valid(bytes)) {
+                    notes.add(Note(name, false, fingerprint(bytes)))
+                    continue
+                }
+                if (unknownDump(name, bytes)) notes.add(Note(name, true, fingerprint(bytes)))
                 found[name] = bytes
             }
         } ?: error("Cannot read selected BIOS folder")

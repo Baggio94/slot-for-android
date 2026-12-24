@@ -187,9 +187,11 @@ internal fun MainActivity.importBiosFolder(uri: Uri, persistSelection: Boolean, 
         return
     }
     gameLoader.execute {
+        val notes = mutableListOf<BiosLibrary.Note>()
         try {
-            val imported = BiosLibrary.importFrom(this, uri, allowEmpty = !persistSelection)
+            val imported = BiosLibrary.importFrom(this, uri, allowEmpty = !persistSelection, notes)
             SlotLog.i(TAG, "BIOS imported (${imported.size}): ${imported.joinToString()}")
+            val said = biosNote(notes, always = persistSelection || manualRefresh)
             // PICO-8 staged: its shelf and Splore show now, not at the
             // next start (Siham 2026-11-28). The same carts: nothing moves.
             if ("PICO-8" in imported) nativeTouchLibrary()
@@ -201,9 +203,11 @@ internal fun MainActivity.importBiosFolder(uri: Uri, persistSelection: Boolean, 
             if (persistSelection) runOnUiThread {
                 if (!isDestroyed) {
                     TaskPill.confirm("BIOS READY")
-                    SlotToast.makeText(this, "BIOS ready. Used from your next game.",
+                    SlotToast.makeText(this, said ?: "BIOS ready. Used from your next game.",
                         Toast.LENGTH_LONG).show()
                 }
+            } else if (said != null) runOnUiThread {
+                if (!isDestroyed) SlotToast.makeText(this, said, Toast.LENGTH_LONG).show()
             }
         } catch (error: Exception) {
             SlotLog.e(TAG, "BIOS folder import failed", error)
@@ -223,12 +227,25 @@ internal fun MainActivity.importBiosFolder(uri: Uri, persistSelection: Boolean, 
                         }, 5_000L)
                     }
                 } else {
-                    SlotToast.makeText(this, "Couldn't import BIOS. Check the folder.",
+                    SlotToast.makeText(this,
+                        BiosLibrary.sentence(notes) ?: "Couldn't import BIOS. Check the folder.",
                         Toast.LENGTH_LONG).show()
                 }
             }
         }
     }
+}
+
+/** What to say of the BIOS folder's bad files: each time the player asked
+ *  for it to be read, else once for each file. */
+private fun MainActivity.biosNote(notes: List<BiosLibrary.Note>, always: Boolean): String? {
+    for (note in notes) SlotLog.w(TAG, "BIOS ${note.name}: " +
+        if (note.used) "used, but no known dump" else "not a BIOS, not used")
+    val prefs = getSharedPreferences("bios-notes", Context.MODE_PRIVATE)
+    val told = prefs.getStringSet("told", emptySet()).orEmpty()
+    val marks = notes.map { "${it.name}:${it.mark}" }.toSet()
+    if (marks != told) prefs.edit().putStringSet("told", marks).apply()
+    return BiosLibrary.sentence(if (always) notes else notes.filter { "${it.name}:${it.mark}" !in told })
 }
 
 /** Where the folder picker starts: the first of [names] found at the top of
