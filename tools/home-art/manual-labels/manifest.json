@@ -1,5 +1,14 @@
 [
   {
+    "platform": "GBC",
+    "crc32": "06D5A5BD",
+    "name": "Silent Hill 2: Born From A Wish (May 31 2024)",
+    "region": "wor",
+    "image": "GBC/06D5A5BD.png",
+    "sha1": "fb1cc1d62bf3f36b96f8a4020287807fc6919aab",
+    "source": "Title screen, captured from the ROM (Störmergames)"
+  },
+  {
     "platform": "GB",
     "crc32": "20647C74",
     "name": "Traumatarium Penitent",
@@ -16,6 +25,24 @@
     "image": "GBC/22954588.png",
     "sha1": "e5ef56d3002b8c371c47f3067ac7b46f467daed4",
     "source": "Community contribution"
+  },
+  {
+    "platform": "GBC",
+    "crc32": "2648CE84",
+    "name": "Delia the Traveling Witch",
+    "region": "wor",
+    "image": "GBC/2648CE84.png",
+    "sha1": "efc6b9cee8c221adc578206fe3cca85b5fc3685c",
+    "source": "Cover art from the game's itch.io page (kaimatten)"
+  },
+  {
+    "platform": "GBC",
+    "crc32": "2D12223C",
+    "name": "Taiyaki Fabulous: Museum of Fish (v1.4.2)",
+    "region": "wor",
+    "image": "GBC/2D12223C.png",
+    "sha1": "9c53e89d71ffe1edb53c4b007a530ae02ae0de8d",
+    "source": "Cover art from the game's itch.io page (objetdiscret)"
   },
   {
     "platform": "GBC",
@@ -54,6 +81,24 @@
     "source": "Community contribution"
   },
   {
+    "platform": "GBC",
+    "crc32": "5370B1BF",
+    "name": "Silent Hill 3 Demake (WIP 4-16-21)",
+    "region": "wor",
+    "image": "GBC/5370B1BF.png",
+    "sha1": "4f5ccea07fdef45ddd6b6380fa85754e3a84d9f1",
+    "source": "Cover art from the game's itch.io page (Störmergames)"
+  },
+  {
+    "platform": "GBC",
+    "crc32": "599132EC",
+    "name": "Silent Hill 2: 20th Anniversary Demake (12-9-21)",
+    "region": "wor",
+    "image": "GBC/599132EC.png",
+    "sha1": "c964ec66a6664e4e170b28284c2a2e8501ce859c",
+    "source": "Title screen, captured from the ROM (Störmergames)"
+  },
+  {
     "platform": "GB",
     "crc32": "66DD2C00",
     "name": "Chantey",
@@ -63,6 +108,15 @@
     "source": "Community contribution"
   },
   {
+    "platform": "GB",
+    "crc32": "7349E718",
+    "name": "Chiptune Hero: Neon Pulse (v1.051)",
+    "region": "wor",
+    "image": "GB/7349E718.png",
+    "sha1": "83ee47f0473837001be06cd6ee0c04b8bd7b51e4",
+    "source": "Title screen, captured from the ROM"
+  },
+  {
     "platform": "GBC",
     "crc32": "7384CFCC",
     "name": "Infinity (World) (v1.1) (Incube8 Games)",
@@ -70,6 +124,15 @@
     "image": "GBC/7384CFCC.png",
     "sha1": "f972b3d0b2c6ac3f72a6a61e6fc08aef0ef227bc",
     "source": "Community contribution"
+  },
+  {
+    "platform": "GBC",
+    "crc32": "7AD92748",
+    "name": "Chiptune Hero: Neon Pulse (v1.051, Color)",
+    "region": "wor",
+    "image": "GBC/7AD92748.png",
+    "sha1": "2637b2535915da1e9226113c7c560ef58358a832",
+    "source": "Title screen, captured from the ROM"
   },
   {
     "platform": "GBC",
