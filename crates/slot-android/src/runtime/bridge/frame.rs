@@ -66,6 +66,8 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSurfaceCreated(
         *SHELF_TOAST_REQUEST.lock().unwrap_or_else(|e| e.into_inner()) = None;
         PLAYING.store(false, Ordering::Release);
         CAROUSEL_QUIET.store(false, Ordering::Release);
+        PAUSE_QUIET.store(false, Ordering::Release);
+        GAME_FPS_MILLIHZ.store(0, Ordering::Release);
         *WARM_ROM_URI.lock().unwrap_or_else(|e|e.into_inner()) = None;
         SAMPLE_RATE.store(0, Ordering::Release);
         let (version, snapshot) = {
@@ -442,6 +444,12 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSuspend(
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetDisplayRefresh(
     _env: *mut c_void, _this: *mut c_void, millihz: jint,
 ) { DISPLAY_REFRESH_MILLIHZ.store(millihz.max(0), Ordering::Release); }
+
+/// The running game's frames per second, in mHz (0: no game).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeGameFps(
+    _env: *mut c_void, _this: *mut c_void,
+) -> jint { GAME_FPS_MILLIHZ.load(Ordering::Acquire) }
 
 /// Real-context fixture used by the session tests. Runs the production JNI
 /// surface-created callback, including a failed reconstruction and retry.

@@ -111,6 +111,12 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeCarouselQuiet(
     u8::from(CAROUSEL_QUIET.load(Ordering::Acquire))
 }
 
+/// A paused game's menu where nothing moves (runtime::PAUSE_QUIET).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativePauseQuiet(
+    _env: *mut c_void, _activity: *mut c_void,
+) -> jboolean { jboolean::from(PAUSE_QUIET.load(Ordering::Acquire)) }
+
 /// Bitmask: bit0 carousel idle, bit1 Wi-Fi, bit2 Bluetooth,
 /// bit3 integrations. Never query the GL-only Engine from the UI thread.
 #[unsafe(no_mangle)]

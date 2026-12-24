@@ -37,6 +37,7 @@ import android.opengl.GLSurfaceView
 import android.view.Choreographer
 import android.os.Bundle
 import android.util.Log
+import android.hardware.display.DisplayManager
 import android.hardware.input.InputManager
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -206,6 +207,10 @@ open class MainActivity : Activity() {
     external fun nativeRotateDelays(): IntArray
     external fun nativeRotateSleepState(state: Int)
     external fun nativeCarouselQuiet(): Boolean
+    /** A paused game's menu where nothing moves. */
+    external fun nativePauseQuiet(): Boolean
+    /** The running game's frames per second, in mHz (0: no game). */
+    external fun nativeGameFps(): Int
     external fun nativeWarmRomCandidate(): String?
     external fun nativeCanRefreshLibrary(): Boolean
     external fun nativeAudioClockCounters(): LongArray
@@ -542,6 +547,18 @@ open class MainActivity : Activity() {
     // Frame Pacing NATIVE: render continuously and let the blocking buffer
     // swap pace the core, as RetroArch does.
     @Volatile internal var raSwapLoopApplied = false
+    // A paused game's menu at rest, drawn PAUSE_DRAW_MS apart.
+    internal var pauseDozing = false
+    internal var lastPauseDraw = 0L
+    // The rate last asked of the screen, in mHz (0: none on this surface).
+    @Volatile internal var displayRateAsked = 0
+    internal val displayRateListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            if (resumed && !isDestroyed && displayId == display?.displayId) publishDisplayRefresh()
+        }
+    }
     // Last D-pad hat position (-1, 0, 1) of each controller reporting one.
     internal val hats = HashMap<Int, IntArray>()
     // Controllers last sent to slot. (nativeControllers), by device id.
@@ -574,6 +591,17 @@ open class MainActivity : Activity() {
         override fun doFrame(frameTimeNanos: Long) {
             if (!displaySyncApplied || raSwapLoopApplied || !resumed || isDestroyed) return
             recordVsync(frameTimeNanos)
+            if (pauseDozing) {
+                if (nativePauseQuiet()) {
+                    drawRestingPause()
+                    Choreographer.getInstance().postFrameCallback(this)
+                    return
+                }
+                // A key, or something moving again: every frame from now.
+                updateDisplaySyncMode()
+                if (!displaySyncApplied || raSwapLoopApplied) return
+                Choreographer.getInstance().removeFrameCallback(this)
+            }
             view.requestRender()
             Choreographer.getInstance().postFrameCallback(this)
         }
@@ -641,6 +669,7 @@ open class MainActivity : Activity() {
             }
             updateSensors()
             updateDisplaySyncMode()
+            updateDisplayRate()
             updateCarouselPacing()
             publishAutoLabelsWhenIdle()
             val labelsPlaying = nativeIsPlaying()
@@ -1092,6 +1121,7 @@ open class MainActivity : Activity() {
             override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
                 surfaceWidth = width
                 surfaceHeight = height
+                displayRateAsked = 0
                 nativeSurfaceChanged(width, height)
             }
             override fun onDrawFrame(gl: GL10?) {
@@ -1855,7 +1885,9 @@ open class MainActivity : Activity() {
             view.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
             displaySyncApplied = false
             raSwapLoopApplied = false
+            pauseDozing = false
         }
+        getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(displayRateListener)
         stopAudio()
         cartSounds.pause()
         // Preserve SRAM and automatic resume state while the GL context is still current.
@@ -1937,6 +1969,12 @@ open class MainActivity : Activity() {
         pushControllers()
         publishSensors()
         publishDisplayRefresh()
+        displayRateAsked = 0
+        getSystemService(DisplayManager::class.java)?.run {
+            // Still there after a light pause (homeHoldPause).
+            unregisterDisplayListener(displayRateListener)
+            registerDisplayListener(displayRateListener, uiHandler)
+        }
         synchronized(raSmartForeground) { raSmartForeground.notifyAll() }
         carouselDozing = false
         view.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY

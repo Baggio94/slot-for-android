@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_void, CString};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU8, AtomicU64, Ordering};
 use crate::game::GameSession;
 use crate::settings::Settings;
 use crate::emulation::EmulationProfile;
@@ -413,6 +413,20 @@ static RA_SWAP_LOOP: AtomicBool = AtomicBool::new(false);
 // Updated by the GL owner after an entirely settled, fully preloaded shelf frame.
 // Kotlin may switch the idle carousel to requestRender without affecting games.
 static CAROUSEL_QUIET: AtomicBool = AtomicBool::new(false);
+// A paused game's menu where nothing moves: Kotlin draws it PAUSE_DRAW_MS
+// apart, until a key (push) or something on screen moves again.
+static PAUSE_QUIET: AtomicBool = AtomicBool::new(false);
+/// When the last key, finger or stick came (uptime_ms).
+static LAST_INPUT_AT: AtomicI64 = AtomicI64::new(0);
+/// The running game's frames per second, in mHz (0: no game): the screen is
+/// asked for this rate, or a multiple of it.
+static GAME_FPS_MILLIHZ: AtomicI32 = AtomicI32::new(0);
+
+/// Whether a paused menu can rest: no key for half a second nor any held,
+/// its opening long over, and nothing on screen that moves by itself.
+fn pause_rests(since_input_ms: i64, since_opened_ms: u128, key_held: bool, moving: bool) -> bool {
+    since_input_ms >= 500 && since_opened_ms >= 1_200 && !key_held && !moving
+}
 // Android reports the exact device model before the first EGL surface is made.
 // Used only to choose initial settings when no stored settings file exists.
 static RPC_DEFAULT_RESPONSIVE: AtomicBool = AtomicBool::new(false);
@@ -2759,6 +2773,10 @@ impl Engine {
 
     fn draw(&mut self, vsync_frame_ns: i64, mut on_pcm_ready: impl FnMut()) {
         if !self.gpu.graphics_ready() { return; }
+        // Said again below by a paused menu at rest.
+        PAUSE_QUIET.store(false, Ordering::Release);
+        GAME_FPS_MILLIHZ.store(self.game.as_ref().map_or(0, |game| (game.fps * 1000.0).round() as i32),
+            Ordering::Release);
         self.update_menu_palette();
         // Includes Slot-side input/menu/RA/status preparation in "other_us".
         // The enclosing JNI caller's library gate and later EGL swap remain
@@ -3146,6 +3164,13 @@ impl Engine {
             self.gpu.begin_frame();
             self.gpu.draw_list(&commands);
             self.gpu.end_frame(self.size);
+            // Multiplayer has its other player, and the Screen page shows
+            // its shader live: both keep every frame.
+            let moving = self.screen_panel() || matches!(self.overlay, ShelfOverlay::Multiplayer)
+                || self.game.as_ref().is_some_and(GameSession::linked)
+                || self.hud.visible(self.born.elapsed().as_millis() as u64) || self.ra_popup.busy();
+            PAUSE_QUIET.store(pause_rests(uptime_ms() - LAST_INPUT_AT.load(Ordering::Acquire),
+                self.menu_opened.elapsed().as_millis(), self.menu_held.is_some(), moving), Ordering::Release);
             return;
         }
         if self.game.is_some() && self.select_down_at.is_some_and(

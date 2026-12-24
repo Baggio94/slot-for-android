@@ -160,6 +160,9 @@ impl Engine {
 }
 
 impl Popups {
+    /// A popup on screen, or waiting for its turn.
+    pub(super) fn busy(&self) -> bool { self.now.is_some() || !self.queue.is_empty() }
+
     /// As Engine::draw_ra_popup, for a frame that holds the game session.
     pub(super) fn draw(&mut self, gpu: &mut Compositor, out: &mut Vec<Draw>) {
         self.take();

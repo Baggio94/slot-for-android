@@ -104,6 +104,8 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSensorEvent(
 }
 
 pub(super) fn push(input: Input) {
+    LAST_INPUT_AT.store(uptime_ms(), Ordering::Release);
+    PAUSE_QUIET.store(false, Ordering::Release);
     INPUT.lock().unwrap_or_else(|e| e.into_inner()).push_back(input);
 }
 
