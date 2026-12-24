@@ -5,7 +5,9 @@
 //!
 //! In slot.'s cheat files such a cheat is one code, its parts joined by "+":
 //!
-//!     mem:<address>=<value>[,w<bytes>][,be][,m<mask>][,x<count>:<step>:<add>][,inc|,dec]
+//! ```text
+//! mem:<address>=<value>[,w<bytes>][,be][,m<mask>][,x<count>:<step>:<add>][,inc|,dec]
+//! ```
 //!
 //! Numbers are hexadecimal, but for the width and the repeat. The address
 //! counts from the start of the work RAM, as in RetroArch.
