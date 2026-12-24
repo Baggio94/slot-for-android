@@ -283,7 +283,7 @@ jobs:
           home = {
               "fceumm": "fb919fb6fa881aaa6279b765d480220579e5c606",
               "nestopia": "f1e02d12664834536edbf7352995a3d0cd1caef4",
-              "snes9x": "204ea1c0b851f960cbf223075eb1c25641cb483c",
+              "snes9x": "af870e0e46e02c64818d02db221040cc06d4aafc",
               "bsnes": "d217a2c6a465959876c142076a526dac3c9329f4",
               "genesis_plus_gx": "b9c2316441978d4015ba30e9a95d9b0e6f8ee981",
               "picodrive": "f19ca59df9b8a10540619f28bfb46d26c8aae8e7",

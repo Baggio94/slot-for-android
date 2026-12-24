@@ -29,7 +29,7 @@ NDK_ARGS=()
 case "$CORE" in
   fceumm)          REPO=libretro-fceumm;  PIN=fb919fb6fa881aaa6279b765d480220579e5c606; JNI=jni;                         LICENCE=Copying ;;
   nestopia)        REPO=nestopia;         PIN=f1e02d12664834536edbf7352995a3d0cd1caef4; JNI=libretro/jni;                LICENCE=COPYING ;;
-  snes9x)          REPO=snes9x;           PIN=204ea1c0b851f960cbf223075eb1c25641cb483c; JNI=libretro/jni;                LICENCE=LICENSE ;;
+  snes9x)          REPO=snes9x;           PIN=af870e0e46e02c64818d02db221040cc06d4aafc; JNI=libretro/jni;                LICENCE=LICENSE ;;
   # bsnes from its author's tree, as RetroArch builds it (save state format
   # 115.1; libretro's own copy stopped at 115, so neither read the other's).
   bsnes)           REPO=bsnes;            PIN=d217a2c6a465959876c142076a526dac3c9329f4; JNI=bsnes/target-libretro/jni;  LICENCE=LICENSE.txt; OWNER=bsnes-emu ;;
