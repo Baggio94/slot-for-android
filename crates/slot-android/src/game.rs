@@ -136,13 +136,20 @@ pub fn gambatte_cannot_run(rom: &Path) -> bool {
 
 /// gpSP emulates no cartridge sensor: Boktai's solar sensor, the tilt
 /// of Yoshi Topsy-Turvy and Koro Koro Puzzle, WarioWare: Twisted!'s gyro.
-/// These games only run on mGBA.
+/// Nor does it run the Classic NES Series and Famicom Mini cartridges (game
+/// codes in F), whose copy protection leaves it on a black screen or crashes
+/// it. These games only run on mGBA.
 pub fn gpsp_cannot_run(rom: &Path) -> bool {
-    const SENSOR_GAMES: [&[u8; 3]; 6] = [b"U3I", b"U32", b"U33", b"KYG", b"KHP", b"RZW"];
+    const SENSOR_GAMES: [&[u8]; 6] = [b"U3I", b"U32", b"U33", b"KYG", b"KHP", b"RZW"];
     let Ok(mut file) = std::fs::File::open(rom) else { return false; };
     if file.seek(SeekFrom::Start(0xAC)).is_err() { return false; }
-    let mut code = [0u8; 3];
-    file.read_exact(&mut code).is_ok() && SENSOR_GAMES.contains(&&code)
+    // The game code, the maker's (0xB0) and the header's fixed 0x96 (0xB2).
+    let mut header = [0u8; 7];
+    if file.read_exact(&mut header).is_err() { return false; }
+    let code = &header[..4];
+    let classic_nes = code[0] == b'F' && header[6] == 0x96
+        && code.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+    classic_nes || SENSOR_GAMES.contains(&&code[..3])
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1284,6 +1291,25 @@ mod xy_mapping_tests {
         let both = xy_buttons(ButtonMask(ButtonMask::A | ButtonMask::B |
             ButtonMask::X | ButtonMask::Y | ButtonMask::RIGHT), false, 5);
         assert_eq!(both.0, ButtonMask::A | ButtonMask::B | ButtonMask::RIGHT);
+    }
+
+    #[test]
+    fn sensor_and_classic_nes_cartridges_leave_gpsp_for_mgba() {
+        let root = tempfile::tempdir().unwrap();
+        let leaves = |code: &[u8; 4], fixed: u8| {
+            let mut rom = vec![0u8; 0xC0];
+            rom[0xAC..0xB0].copy_from_slice(code);
+            rom[0xB2] = fixed;
+            let path = root.path().join("game.gba");
+            std::fs::write(&path, rom).unwrap();
+            super::gpsp_cannot_run(&path)
+        };
+        assert!(leaves(b"FZLE", 0x96), "Classic NES Series: The Legend of Zelda");
+        assert!(leaves(b"FSMJ", 0x96), "Famicom Mini: Super Mario Bros.");
+        assert!(leaves(b"U3IE", 0x96), "Boktai");
+        assert!(!leaves(b"BPRE", 0x96), "Pokemon FireRed stays on gpSP");
+        assert!(!leaves(b"F\0\0\0", 0x96), "not a game code");
+        assert!(!leaves(b"FZLE", 0), "not a GBA header");
     }
 
     #[test]

@@ -31,7 +31,7 @@ impl Engine {
                 core = Core::Mgba;
             }
             if core == Core::Gpsp && crate::game::gpsp_cannot_run(Path::new(local)) {
-                crate::game::log_launch_timing("Sensor cartridge: mGBA instead of gpSP");
+                crate::game::log_launch_timing("Sensor or Classic NES cartridge: mGBA instead of gpSP");
                 core = Core::Mgba;
             }
             let core_file = library.join(format!("lib{}_libretro.so", core.as_str()));
