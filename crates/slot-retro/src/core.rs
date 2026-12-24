@@ -182,6 +182,10 @@ pub trait RetroCore: Send {
     /// A solar cartridge's light, 0..=255 (mGBA's own levels stop at 205).
     fn set_sun(&mut self, _luminance: u8) {}
     fn set_frame_skip(&mut self, _skip: bool) {}
+    /// The next frames won't be shown (Fast Forward between two pictures,
+    /// Run-Ahead's replays): a core that can leaves out their drawing. The
+    /// game and its sound run as ever.
+    fn set_hidden(&mut self, _hidden: bool) {}
     fn video_xrgb8888(&self) -> &[u8];
     /// Width and height of `video_xrgb8888`: the 240x160 canvas, or a home
     /// console frame at the size its core produced.

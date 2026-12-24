@@ -24,6 +24,9 @@ struct Calls {
     analog4: [i16; 4],
     ports34: [u16; 2],
     port2_predicted: Vec<u16>,
+    // Whether each frame, real or predicted, was drawn for nobody.
+    hidden: bool,
+    drawn: Vec<bool>,
     // The game ended itself (libretro's SHUTDOWN).
     shut_down: bool,
 }
@@ -53,10 +56,13 @@ impl RetroCore for CoreFixture {
     fn run_frame(&mut self, _: ButtonMask) {
         let mut calls = self.calls.lock().unwrap();
         calls.real += 1;
+        let shown = !calls.hidden;
+        calls.drawn.push(shown);
         calls.port2_real.push(self.port2);
         drop(calls);
         self.step();
     }
+    fn set_hidden(&mut self, hidden: bool) { self.calls.lock().unwrap().hidden = hidden; }
     fn run_speculative_frame(&mut self, input: ButtonMask) {
         let mut calls = self.calls.lock().unwrap();
         calls.predicted.push(input.0);
@@ -183,7 +189,7 @@ fn session(root: &Path, failure: Failure) -> (GameSession, Arc<Mutex<Calls>>) {
         port2: 0,
         layouts: [None, None],
         blending: None,
-        slot_blending: crate::frame_blend::Mode::Off, jumped: false,
+        slot_blending: crate::frame_blend::Mode::Off, jumped: false, hide_next: false,
         runahead_video: vec![],
         runahead_size: (0, 0),
         runahead_state: vec![],
@@ -713,4 +719,20 @@ fn a_loaded_state_and_its_undo_start_frame_blending_afresh() {
     assert!(!game.take_jump(), "only the first picture after the jump");
     game.undo_manual().unwrap();
     assert!(game.take_jump());
+}
+
+#[test]
+fn only_cores_that_draw_apart_leave_out_the_frames_nobody_sees() {
+    for (core, drawn) in [(Core::Snes9x, vec![false, true]), (Core::FbNeo, vec![false, true]),
+        // Its games read flags set by the drawing.
+        (Core::GenesisPlusGx, vec![true, true])] {
+        let root = tempfile::tempdir().unwrap();
+        let (mut game, calls) = session(root.path(), Failure::None);
+        game.core_kind = core;
+        game.hide_next(true);
+        assert!(game.advance(0, false, false));
+        // Hidden once: the next frame shows unless told otherwise.
+        assert!(game.advance(0, false, false));
+        assert_eq!(calls.lock().unwrap().drawn, drawn, "{core:?}");
+    }
 }

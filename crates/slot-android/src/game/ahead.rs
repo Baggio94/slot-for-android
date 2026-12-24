@@ -235,6 +235,9 @@ impl GameSession {
             let first = self.frame_count.wrapping_sub(n as u32);
             let mut replayed = self.core.restore_speculative_state(self.preempt.state(0))
                 .and_then(|_| self.core.restore_audio_sidecar(self.preempt.audio(0)));
+            // None of these is shown: the frame about to run is.
+            let hidden = draws_apart(self.core_kind);
+            if hidden { self.core.set_hidden(true); }
             for k in 0..n {
                 if replayed.is_err() { break; }
                 if k > 0 {
@@ -249,6 +252,7 @@ impl GameSession {
                 self.core.run_speculative_frame(mapped);
                 self.core.discard_audio();
             }
+            if hidden { self.core.set_hidden(false); }
             let elapsed_us = started.elapsed().as_micros() as u64;
             self.runahead_probe.preemptive_rollbacks =
                 self.runahead_probe.preemptive_rollbacks.saturating_add(1);

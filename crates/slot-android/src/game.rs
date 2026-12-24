@@ -531,6 +531,8 @@ pub struct GameSession {
     /// The game jumped to another moment (a state loaded, or its undo): the
     /// next picture must not mix with the one shown before the jump.
     jumped: bool,
+    /// The next frame isn't shown (hide_next).
+    hide_next: bool,
     pending_undo: Option<(Instant, PendingUndo)>,
     /// Solo only: where this game's cheats turned on are kept.
     cheat_file: Option<PathBuf>,
@@ -762,6 +764,14 @@ fn named_rom_alias(storage: &Path, rom: &Path, rom_stem: &str, fbneo: bool) -> R
     Ok(alias)
 }
 
+/// The cores that can leave out a hidden frame's drawing without the game
+/// noticing. Genesis Plus GX can too, but sets the sprite collision and
+/// overflow flags its games read while it draws: it draws every frame.
+/// (PicoDrive decides for itself: plain Mega Drive games only.)
+fn draws_apart(core: Core) -> bool {
+    matches!(core, Core::FbNeo | Core::Snes9x | Core::Race | Core::Picodrive)
+}
+
 /// SNES and Mega Drive pads use X and Y (and L/R) as real buttons; the
 /// X/Y Buttons setting (turbo or a second A/B) is for the two-button ones.
 fn pad_buttons(full_pad: bool, buttons: ButtonMask, turbo: bool, frame: u32) -> ButtonMask {
@@ -769,6 +779,9 @@ fn pad_buttons(full_pad: bool, buttons: ButtonMask, turbo: bool, frame: u32) -> 
 }
 
 impl GameSession {
+    /// The next frame won't be shown: another follows before the screen's
+    /// next refresh (Fast Forward).
+    pub fn hide_next(&mut self, hidden: bool) { self.hide_next = hidden; }
 
     /// False while cable lockstep is awaiting the other player. The caller
     /// must not subtract an emulated-frame budget until this returns true.
@@ -804,7 +817,12 @@ impl GameSession {
         let advanced = if let Some(link) = self.link.as_mut() {
             matches!(link.frame(self.core.as_mut(), mapped), LinkFrame::Advanced)
         } else {
+            // Fast Forward's frames between two pictures, never one played
+            // with another console.
+            let hidden = std::mem::take(&mut self.hide_next) && draws_apart(self.core_kind);
+            if hidden { self.core.set_hidden(true); }
             self.core.run_frame(mapped);
+            if hidden { self.core.set_hidden(false); }
             true
         };
         self.last_step_timings.core_us = core_started.elapsed().as_micros() as u64;

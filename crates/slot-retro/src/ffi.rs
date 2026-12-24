@@ -54,6 +54,10 @@ pub struct MemoryMap {
 pub const SET_AUDIO_BUFFER_STATUS_CALLBACK: c_uint = 62;
 pub const GET_FASTFORWARDING: c_uint = 49 | 0x10000;
 pub const GET_THROTTLE_STATE: c_uint = 71 | 0x10000;
+/// What the frontend does with this frame: bit 0 shows it, bit 1 plays it.
+pub const GET_AUDIO_VIDEO_ENABLE: c_uint = 47 | 0x10000;
+pub const AV_ENABLE_VIDEO: c_int = 1;
+pub const AV_ENABLE_AUDIO: c_int = 2;
 pub const THROTTLE_NONE: c_uint = 0;
 pub const THROTTLE_FAST_FORWARD: c_uint = 2;
 pub const THROTTLE_REWINDING: c_uint = 4;

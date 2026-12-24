@@ -72,6 +72,10 @@ struct Host {
     rumble: Rumble,
     asked_for_rumble: bool,
     suppress_speculative_rumble: bool,
+    /// The next frames aren't shown (set_hidden).
+    hidden: bool,
+    /// A frame is running: the only time GET_AUDIO_VIDEO_ENABLE answers.
+    in_frame: bool,
     sensors: sensors::Enabled,
     netpacket: Option<NetpacketCallback>,
     net: Link,
@@ -305,6 +309,19 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
             if data.is_null() { return false; }
             *(data as *mut c_uint) = hw_render::CONTEXT_OPENGLES3;
             true
+        }
+        // Only while a frame runs. Asked while saving a state, FinalBurn Neo
+        // and Beetle PCE choose the state's layout by it: unanswered there,
+        // as always, so the player's states stay the same size.
+        GET_AUDIO_VIDEO_ENABLE => {
+            if data.is_null() { return false; }
+            match with_host(|h| (h.in_frame, h.hidden)) {
+                Some((true, hidden)) => {
+                    *(data as *mut c_int) = AV_ENABLE_AUDIO | if hidden { 0 } else { AV_ENABLE_VIDEO };
+                    true
+                }
+                _ => false,
+            }
         }
         GET_CAN_DUPE => {
             if data.is_null() {
@@ -1084,6 +1101,8 @@ impl LibretroCore {
             rumble: Rumble::default(),
             asked_for_rumble: false,
             suppress_speculative_rumble: false,
+            hidden: false,
+            in_frame: false,
             sensors: sensors::Enabled::default(),
             netpacket: None,
             net: Link::default(),
@@ -1642,10 +1661,12 @@ impl RetroCore for LibretroCore {
         }
         self.host.inputs = [p1.0, p2.0, self.host.ports34[0], self.host.ports34[1]];
         if let Some(hw) = self.host.hw.as_mut() { hw.before_run(); }
+        self.host.in_frame = true;
         {
             let _a = Active::bind(&mut self.host);
             unsafe { (self.api.run)() };
         }
+        self.host.in_frame = false;
         if self.host.hw.is_some() { hw_render::restore_frontend_state(); }
         if self.host.pd.pointer_lift && self.host.pd.pointer_read {
             self.host.pointer.2 = false;
@@ -1688,6 +1709,10 @@ impl RetroCore for LibretroCore {
     fn set_frame_skip(&mut self, skip: bool) {
         let _a = Active::bind(&mut self.host);
         unsafe { report_audio_status(skip) };
+    }
+
+    fn set_hidden(&mut self, hidden: bool) {
+        self.host.hidden = hidden;
     }
 
     fn video_xrgb8888(&self) -> &[u8] {
@@ -2012,6 +2037,8 @@ mod tests {
             rumble: Rumble::default(),
             asked_for_rumble: false,
             suppress_speculative_rumble: false,
+            hidden: false,
+            in_frame: false,
             sensors: sensors::Enabled::default(),
             netpacket: None,
             net: Link::default(),
@@ -2541,6 +2568,25 @@ mod tests {
                 "the skip and the draw did not read as an underrun and a healthy buffer"
             );
         });
+    }
+
+    #[test]
+    fn a_core_is_told_a_frame_is_hidden_only_while_it_runs_one() {
+        let mut host = host_with(HashMap::new(), false);
+        let ask = |host: &mut Host| {
+            let mut av: c_int = -1;
+            let _active = Active::bind(host);
+            let answered = unsafe {
+                environment(GET_AUDIO_VIDEO_ENABLE, &mut av as *mut c_int as *mut c_void)
+            };
+            answered.then_some(av)
+        };
+        host.hidden = true;
+        assert_eq!(ask(&mut host), None, "saving a state: the state keeps its layout");
+        host.in_frame = true;
+        assert_eq!(ask(&mut host), Some(AV_ENABLE_AUDIO), "hidden, its sound still made");
+        host.hidden = false;
+        assert_eq!(ask(&mut host), Some(AV_ENABLE_AUDIO | AV_ENABLE_VIDEO));
     }
 
     #[test]

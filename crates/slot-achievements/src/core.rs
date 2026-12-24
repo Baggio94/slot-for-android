@@ -204,6 +204,9 @@ impl RetroCore for Tracked {
     fn set_frame_skip(&mut self, skip: bool) {
         self.core.set_frame_skip(skip);
     }
+    fn set_hidden(&mut self, hidden: bool) {
+        self.core.set_hidden(hidden);
+    }
     fn video_xrgb8888(&self) -> &[u8] {
         self.core.video_xrgb8888()
     }

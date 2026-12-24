@@ -3368,12 +3368,22 @@ impl Engine {
                 // Real-world A13 KONKR/AVD tests suffered repeated Link
                 // wait_peer stalls and severe AudioTrack starvation.
                 // A12's A11 bounded-debt/2-frame policy was smoother.
+                let mut ff_frame_cost = Duration::ZERO;
                 while self.game_accum >= period && stepped < frame_limit {
                     // Cable lockstep must not consume emulation time while
                     // the remote frame has not arrived. NEVER invent a solo
                     // frame or perform speculative Run-Ahead on a held link.
                     session.set_port2(self.buttons2);
                     session.set_ports34(self.more_players.buttons);
+                    // Fast Forward shows only the last frame of each refresh.
+                    let last = if ff_max {
+                        stepped + 1 >= frame_limit
+                            || Instant::now() + ff_frame_cost * 2 >= ff_max_until
+                    } else {
+                        stepped + 1 >= frame_limit || self.game_accum - period < period
+                    };
+                    session.hide_next(fast && !last);
+                    let frame_started = Instant::now();
                     let advanced = session.advance(self.buttons, live.turbo,
                         live.rewind && !session.linked());
                     let timing = session.last_step_timings();
@@ -3437,7 +3447,8 @@ impl Engine {
                     frame_phases.core_steps = frame_phases.core_steps.saturating_add(1);
                     self.game_accum -= period;
                     stepped += 1;
-                    if ff_max && Instant::now() >= ff_max_until { self.game_accum = 0.0; }
+                    ff_frame_cost = frame_started.elapsed();
+                    if ff_max && last { self.game_accum = 0.0; }
                     let samples = session.take_audio();
                     let queue_pcm = (!fast || (live.ff_sound &&
                         FF_AUDIO_SUPPORTED.load(Ordering::Acquire)))
