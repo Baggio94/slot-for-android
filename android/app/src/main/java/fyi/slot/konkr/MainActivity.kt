@@ -209,6 +209,8 @@ open class MainActivity : Activity() {
     external fun nativeCarouselQuiet(): Boolean
     /** A paused game's menu where nothing moves. */
     external fun nativePauseQuiet(): Boolean
+    /** Notifications, quick settings or a system window over slot. */
+    external fun nativeAndroidOver(over: Boolean)
     /** The running game's frames per second, in mHz (0: no game). */
     external fun nativeGameFps(): Int
     external fun nativeWarmRomCandidate(): String?
@@ -1506,10 +1508,27 @@ open class MainActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (duplicate) return
+        androidOver()
         if (hasFocus && ::view.isInitialized) {
             requestUnbufferedJoystick()
             if (pendingUpdateInstall.hasPending) uiHandler.post { maybeOpenUpdateInstaller() }
         }
+    }
+
+    /** Another app has the keys, on a second screen or beside slot. */
+    private var topResumed = true
+
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        topResumed = isTopResumedActivity
+        if (!duplicate) androidOver()
+    }
+
+    /** A game waits while Android has a window of its own over it (pulled
+     *  down notifications, quick settings, the power menu). Not while
+     *  another app is used on a second screen: slot. is still watched. */
+    private fun androidOver() {
+        nativeAndroidOver(topResumed && !hasWindowFocus())
     }
 
     // A D-pad reporting as a hat (ABS_HAT0X/Y) reaches Android as joystick

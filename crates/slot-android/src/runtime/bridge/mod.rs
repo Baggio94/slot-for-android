@@ -75,7 +75,7 @@ mod tests {
     /// goes: every way a key comes in must say it.
     #[test]
     fn any_key_wakes_a_paused_menu_at_rest() {
-        use super::super::{Ordering, LAST_INPUT_AT, PAUSE_QUIET};
+        use super::super::{Ordering, ANDROID_OVER, LAST_INPUT_AT, PAUSE_QUIET};
         use std::ptr::null_mut;
         let keys: [fn(); 2] = [
             || super::input::Java_fyi_slot_konkr_MainActivity_nativeKey(null_mut(), null_mut(), 0, 0),
@@ -88,6 +88,12 @@ mod tests {
             assert!(!PAUSE_QUIET.load(Ordering::Acquire));
             assert!(LAST_INPUT_AT.load(Ordering::Acquire) > 0);
         }
+        // A key let go says nothing of what is over slot.; one pressed does.
+        ANDROID_OVER.store(true, Ordering::Release);
+        for key in keys { key(); }
+        assert!(ANDROID_OVER.load(Ordering::Acquire));
+        super::input::Java_fyi_slot_konkr_MainActivity_nativeKey(null_mut(), null_mut(), 0, 1);
+        assert!(!ANDROID_OVER.load(Ordering::Acquire));
     }
 
     #[test]
