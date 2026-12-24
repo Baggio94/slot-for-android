@@ -61,3 +61,28 @@ fn start_select_saves_and_ejects_when_start_is_the_hotkey_button() {
     // Save and Eject ran: Input::Exit lets go of the hotkey's keys (#139).
     assert!(!engine.hk_mod_down && engine.hk_releases.is_empty());
 }
+
+#[test]
+fn failed_eject_requires_explicit_discard_and_allows_cancel() {
+    let _surface = slot_gfx::TestEgl::new();
+    let mut engine = Engine::new(0, None).unwrap();
+    engine.inserted = true;
+    engine.overlay = ShelfOverlay::EjectFailed { row: 0 };
+    engine.key(96, false); // releasing the original eject selection
+    assert_eq!(engine.overlay, ShelfOverlay::EjectFailed { row: 0 });
+    engine.key(20, true);
+    engine.key(96, true);
+    assert_eq!(engine.overlay, ShelfOverlay::GameMenu { row: 0 });
+    assert!(engine.inserted);
+    engine.overlay = ShelfOverlay::EjectFailed { row: 2 };
+    engine.key(97, true);
+    assert!(engine.inserted);
+    assert_eq!(engine.overlay, ShelfOverlay::GameMenu { row: 0 });
+    engine.overlay = ShelfOverlay::EjectFailed { row: 0 };
+    engine.key(20, true);
+    engine.key(20, true);
+    assert_eq!(engine.overlay, ShelfOverlay::EjectFailed { row: 2 });
+    engine.key(96, true);
+    assert!(!engine.inserted);
+    assert_eq!(engine.overlay, ShelfOverlay::None);
+}

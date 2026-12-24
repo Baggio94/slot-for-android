@@ -9,6 +9,20 @@ impl Engine {
     /// A key from Android (a keyboard code; controllers come through pad_key
     /// as the key they are mapped to).
     pub(super) fn key(&mut self, code: i32, pressed: bool) {
+        if let ShelfOverlay::EjectFailed { row } = self.overlay {
+            if pressed {
+                match code {
+                    19 | 20 | 102 | 103 => self.overlay = ShelfOverlay::EjectFailed {
+                        row: move_menu_row(row, code, EJECT_FAILURE_ROWS.len(), self.menu_repeat_dispatch),
+                    },
+                    96 if row == 0 => self.on_exit_game(),
+                    96 if row == 2 => self.finish_game_eject(false, None),
+                    97 | 96 => self.overlay = ShelfOverlay::GameMenu { row: 0 },
+                    _ => {}
+                }
+            }
+            return;
+        }
         // A Map or Detect waits for a controller's button (pad_key);
         // the slot. button cancels it.
         if self.controls_listen.is_some() {
@@ -934,7 +948,7 @@ impl Engine {
                         }
                     }
                 },
-                ShelfOverlay::GameMenu { .. } | ShelfOverlay::Multiplayer |
+                ShelfOverlay::GameMenu { .. } | ShelfOverlay::EjectFailed { .. } | ShelfOverlay::Multiplayer |
                 ShelfOverlay::PauseSettings { .. } | ShelfOverlay::PauseScreenSettings { .. } |
                 ShelfOverlay::PauseGameplaySettings { .. } | ShelfOverlay::PauseEmulationSettings { .. } |
                 ShelfOverlay::States | ShelfOverlay::Cheats { .. } | ShelfOverlay::None => {}
