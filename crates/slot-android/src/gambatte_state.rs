@@ -4,9 +4,17 @@
 //! May 2026 it saves two Sachen mapper items more: a state from an older
 //! RetroArch Gambatte gets them added (0 outside Sachen carts), and slot.
 //! leaves them out again when the RetroArch state it replaces had none.
+//! Since December 2026 the core reads a state of any size, saves four items
+//! more and only the VRAM bank a Game Boy has. slot. gives RetroArch the
+//! layout from before, which every version of its Gambatte reads.
 
 /// Added by gambatte-libretro 4ba4c59/4c1b4c2, one byte each.
 const SACHEN: [&[u8]; 2] = [b"schnlct", b"schnomk"];
+
+/// Added by gambatte-libretro 633992a, 96dd3d8 and d3529c8. A state without
+/// them resumes as it always did.
+const DECEMBER: [&[u8]; 4] = [b"blittim", b"blnklcd", b"fepace", b"splchg"];
+const VRAM_BANK: usize = 0x2000;
 
 struct Item {
     label: std::ops::Range<usize>,
@@ -85,6 +93,26 @@ pub fn strip_sachen(raw: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The layout from before December 2026: without its four items, and with
+/// both VRAM banks (a Game Boy's second one is empty).
+pub fn before_december(raw: &[u8]) -> Option<Vec<u8>> {
+    let (body, items) = items(raw)?;
+    let mut out = raw[..body].to_vec();
+    for item in &items {
+        let label = &raw[item.label.clone()];
+        if DECEMBER.contains(&label) { continue; }
+        let value = &raw[item.label.end + 4..item.end];
+        if label == b"vram" && value.len() == VRAM_BANK {
+            out.extend_from_slice(b"vram\0\0\x40\0");
+            out.extend_from_slice(value);
+            out.resize(out.len() + VRAM_BANK, 0);
+        } else {
+            out.extend_from_slice(&raw[item.label.start..item.end]);
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,6 +139,24 @@ mod tests {
         assert_eq!(new.len() - old.len(), 24);
         assert_eq!(strip_sachen(&new).unwrap(), old);
         assert_eq!(add_sachen(&new), None);
+    }
+
+    #[test]
+    fn retroarch_gets_the_layout_from_before_december() {
+        let of = |items: &[(&[u8], &[u8])]| items.iter()
+            .fold(vec![0, 1, 0, 0, 0], |raw, (label, value)| [raw, item(label, value)].concat());
+        let bank = [5u8; VRAM_BANK];
+        let both = [bank, [0; VRAM_BANK]].concat();
+        let new = of(&[(b"cc", &[1, 2]), (b"vram", &bank), (b"blittim", &[0; 4]), (b"blnklcd", &[1]),
+            (b"fepace", &[9; 4]), (b"splchg", &[0xFE]), (b"sp", &[3])]);
+        let old = of(&[(b"cc", &[1, 2]), (b"vram", &both), (b"sp", &[3])]);
+        assert_eq!(before_december(&new).unwrap(), old);
+        // An older state, or a Game Boy Color's two banks, stay as they are.
+        assert_eq!(before_december(&old).unwrap(), old);
+        assert_eq!(before_december(b"RASTATE"), None);
+        if let (Ok(from), Ok(to)) = (std::env::var("ST_FROM"), std::env::var("ST_TO")) {
+            std::fs::write(to, before_december(&std::fs::read(from).unwrap()).unwrap()).unwrap();
+        }
     }
 
     #[test]

@@ -122,6 +122,8 @@ impl GameSession {
     /// the session (Save & Eject); none means the cartridge has no such file.
     /// The state in the layout of the RetroArch core that will load it.
     pub(super) fn for_retroarch(&self, state: Vec<u8>) -> Vec<u8> {
+        if self.core_kind != Core::Gambatte { return state; }
+        let state = crate::gambatte_state::before_december(&state).unwrap_or(state);
         if !self.gambatte_legacy_export { return state; }
         crate::gambatte_state::strip_sachen(&state).unwrap_or(state)
     }

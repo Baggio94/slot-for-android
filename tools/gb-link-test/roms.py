@@ -9,6 +9,7 @@ counts its bytes at C000.
   poll-*  the transfer flag is polled (DMG, normal clock)
   irq-*   both wait halted for the serial interrupt (DMG, normal clock)
   cgb-*   as irq, in double speed with the GBC's fast serial clock
+  frame-* as irq, one byte about every frame, as most games play linked
 
 usage: roms.py DIR
 """
@@ -28,7 +29,12 @@ def wait(irq):
     return [('label', 'w'), 0xF0, 0x02, 0xCB, 0x7F, ('jr', JRNZ, 'w')]
 
 
-def master(sc, cgb, irq, delay):
+def pause(delay, outer):
+    once = [0x06, delay, ('label', 'd'), 0x05, ('jr', JRNZ, 'd')]
+    return [0x0E, outer, ('label', 'o')] + once + [0x0D, ('jr', JRNZ, 'o')] if outer else once
+
+
+def master(sc, cgb, irq, delay, outer=0):
     return assemble(
         [0xF3, 0x31, 0xFE, 0xDF, 0xAF, 0xEA, 0x00, 0xC0, 0xEA, 0x01, 0xC0, 0x16, 0x00]
         + double_speed(cgb) + [0x3E, 0x08, 0xE0, 0xFF,
@@ -36,7 +42,7 @@ def master(sc, cgb, irq, delay):
         + wait(irq) + [
         0xF0, 0x01, 0xBA, ('jr', JRNZ, 'err'), 0x21, 0x00, 0xC0, 0x34, ('jr', JR, 'next'),
         ('label', 'err'), 0x21, 0x01, 0xC0, 0x34,
-        ('label', 'next'), 0x14, 0x06, delay, ('label', 'd'), 0x05, ('jr', JRNZ, 'd'),
+        ('label', 'next'), 0x14] + pause(delay, outer) + [
         ('jr', JR, 'loop')])
 
 
@@ -54,6 +60,7 @@ for name, m, s, cgb in [
     ("poll", master(0x81, False, False, 0x30), slave(False, False), False),
     ("irq", master(0x81, False, True, 0x30), slave(False, True), False),
     ("cgb", master(0x83, True, True, 0x10), slave(True, True), True),
+    ("frame", master(0x81, False, True, 0x00, 0x10), slave(False, True), False),
 ]:
     open(f"{out}/{name}-master.gb", "wb").write(rom(m, f"{name.upper()}MASTER", SERIAL_VECTOR, cgb))
     open(f"{out}/{name}-slave.gb", "wb").write(rom(s, f"{name.upper()}SLAVE", SERIAL_VECTOR, cgb))

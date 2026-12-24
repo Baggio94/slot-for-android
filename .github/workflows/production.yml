@@ -160,6 +160,9 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
           bash scripts/build-gambatte-android.sh
+      - name: Test Gambatte's Game Link between two consoles (host build of the same source)
+        if: steps.cores.outputs.cache-hit != 'true'
+        run: bash tools/gambatte/link_test.sh
       - name: Build NES, SNES, Mega Drive, Master System, Game Gear, Neo Geo Pocket, WonderSwan, Lynx, Pokemon mini, PICO-8, Neo Geo, PC Engine and N64 arm64 libretro cores
         if: steps.cores.outputs.cache-hit != 'true'
         run: |
@@ -279,7 +282,7 @@ jobs:
               gambatte = json.loads(archive.read("assets/core-build-gambatte.json"))
           assert mgba["revision"] == "7a12d6d4b9acb14c0ae62c9166b6a2f3d08007f6"
           assert gpsp["revision"] == "5819380c2ffb0900219d700a382ee68c464ebb99"
-          assert gambatte["revision"] == "77f2567d718b8973d02caa2daa8dce4953faf811"
+          assert gambatte["revision"] == "c0d68b5558324305da54bd5d1a31af66c4b0bf5a"
           home = {
               "fceumm": "fb919fb6fa881aaa6279b765d480220579e5c606",
               "nestopia": "f1e02d12664834536edbf7352995a3d0cd1caef4",

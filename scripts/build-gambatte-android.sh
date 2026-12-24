@@ -5,8 +5,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NDK="${ANDROID_NDK_HOME:-${ANDROID_SDK_ROOT:?Set ANDROID_NDK_HOME or ANDROID_SDK_ROOT}/ndk/27.2.12479018}"
 [ -x "$NDK/ndk-build" ] || { echo "Android NDK ndk-build not found in $NDK" >&2; exit 1; }
 LLVM="$(echo "$NDK"/toolchains/llvm/prebuilt/*/bin)"
-# Pinned upstream libretro gambatte-libretro commit (2026-10-30).
-PIN="77f2567d718b8973d02caa2daa8dce4953faf811"
+# Pinned upstream libretro gambatte-libretro commit (2026-12-18).
+PIN="c0d68b5558324305da54bd5d1a31af66c4b0bf5a"
 OUT="$ROOT/.build/gambatte"
 SRC="$OUT/source"
 mkdir -p "$OUT"
@@ -18,10 +18,12 @@ if [ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null || true)" != "$PIN" ]; then
   git -C "$SRC" fetch --depth=1 origin "$PIN"
   git -C "$SRC" checkout --detach -q FETCH_HEAD
 fi
+# From the pinned files each time: the patches touch the same ones.
+git -C "$SRC" checkout -q -f
 # Game Link network fixes: a server that missed its client retries on wall
-# time, sockets cannot freeze the emulation thread, and SB receives the right
-# bits when a game reads it mid-transfer. Apply strictly, never half-patched.
-for patch in netlink-fixes.patch netlink-framing.patch; do
+# time, sockets cannot freeze the emulation thread, and the other console gets
+# its answer at once. Apply strictly, never half-patched.
+for patch in netlink-fixes.patch netlink-framing.patch netlink-answer.patch; do
   patch_file="$ROOT/cores/gambatte/$patch"
   if git -C "$SRC" apply --reverse --check "$patch_file" >/dev/null 2>&1; then
     echo "Already applied: $patch"
@@ -60,6 +62,6 @@ cp "$CORE" "$DEST/libgambatte_libretro.so"
 mkdir -p "$ROOT/android/app/src/main/assets/licenses"
 cp "$SRC/COPYING" "$ROOT/android/app/src/main/assets/licenses/gambatte-COPYING.txt"
 cat > "$ROOT/android/app/src/main/assets/core-build-gambatte.json" <<JSON
-{"core":"gambatte","revision":"$PIN","patches":["netlink-fixes.patch","netlink-framing.patch"]}
+{"core":"gambatte","revision":"$PIN","patches":["netlink-fixes.patch","netlink-framing.patch","netlink-answer.patch"]}
 JSON
 echo "Gambatte arm64 core: $DEST/libgambatte_libretro.so"
