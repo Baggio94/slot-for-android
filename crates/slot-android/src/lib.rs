@@ -86,6 +86,8 @@ mod battery_writer;
 // F9: both Linux CI tests and Android JNI use one PCM drain implementation.
 #[cfg(any(test, target_os = "android"))]
 mod audio_pcm;
+#[cfg(any(test, target_os = "android"))]
+mod audio_gap;
 // F8 beta11: native-frame stage telemetry executes in Linux CI and Android.
 #[cfg(any(test, target_os = "android"))]
 mod frame_phases;

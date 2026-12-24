@@ -2140,6 +2140,9 @@ struct Engine {
     ra_clock: crate::ra_clock::Clock,
     ra_sync_steps: crate::ra_sync::VsyncSteps,
     ra_resampler: crate::ra_sync::Resampler,
+    /// A solo game too slow for its sound (audio_gap).
+    gap_fill: crate::audio_gap::GapFill,
+    gap_filled: Vec<i16>,
     ra_resampled: Vec<i16>,
     home_pcm_resampler: crate::ra_sync::Resampler,
     /// Multiplayer: the last frame's sound and the waits since, for the
@@ -3282,6 +3285,7 @@ impl Engine {
                 // Audio is always resampled to 48kHz in solo play (also while
                 // fast-forwarding) so the AudioTrack is never rebuilt.
                 let ra_sync = !session.linked();
+                self.gap_fill.begin(Instant::now(), ra_sync && !fast);
                 let display_hz = f64::from(DISPLAY_REFRESH_MILLIHZ.load(Ordering::Acquire)) / 1000.0;
                 let ra_display_clocked = ra_sync && !fast
                     && crate::ra_sync::display_can_clock_core(display_hz, session.fps);
@@ -3490,7 +3494,12 @@ impl Engine {
                             let pcm: &[i16] = if ra_sync {
                                 self.ra_resampled.clear();
                                 self.ra_resampler.process(&samples, ra_ratio, &mut self.ra_resampled);
-                                &self.ra_resampled
+                                let capacity = AUDIO_OUT_CAPACITY_FRAMES.load(Ordering::Acquire).max(0) as usize;
+                                let queued = audio.len() / 2
+                                    + AUDIO_OUT_QUEUED_FRAMES.load(Ordering::Acquire).max(0) as usize;
+                                if self.gap_fill.stretch(&self.ra_resampled, queued, capacity, &mut self.gap_filled) {
+                                    &self.gap_filled
+                                } else { &self.ra_resampled }
                             } else if home_pcm_control {
                                 self.ra_resampled.clear();
                                 self.home_pcm_resampler.process(&samples, ra_ratio, &mut self.ra_resampled);
@@ -3526,6 +3535,7 @@ impl Engine {
                     // speculative Run-Ahead frame ordering.
                     session.recycle_audio(samples);
                 }
+                self.gap_fill.ran(stepped as f64 * period);
                 // Solo display-clocked play and MAX start afresh. Linked
                 // home games carry their bounded debt to the next callback.
                 if ra_display_clocked || ff_max { self.game_accum = 0.0; }

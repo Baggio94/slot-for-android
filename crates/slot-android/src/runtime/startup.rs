@@ -623,6 +623,8 @@ impl Engine {
             ra_sync_steps: crate::ra_sync::VsyncSteps::default(),
             ra_resampler: crate::ra_sync::Resampler::default(),
             ra_resampled: Vec::with_capacity(4096),
+            gap_fill: Default::default(),
+            gap_filled: Vec::new(),
             home_pcm_resampler: crate::ra_sync::Resampler::default(),
             link_audio_tail: Vec::new(),
             link_waits: 0,
