@@ -12,6 +12,7 @@ use crate::link::balance::{self as link_balance, Balance};
 use crate::link::lane::{self as link_lane, Lane};
 use crate::link::sticks::{self as link_sticks, Sticks};
 use crate::link::state as link_state;
+use crate::link::battery;
 use crate::link::resync::{self as link_sync, Sync};
 use crate::link::multiplayer::Role;
 use crate::link::rollback::Rollback;
@@ -179,6 +180,8 @@ pub struct LinkPlay {
     balance_waited: bool,
     /// The N64: both players' sticks beside their buttons (link/sticks.rs).
     sticks: Option<Sticks>,
+    /// States travel with the battery the core leaves out (battery.rs).
+    battery: bool,
 }
 
 impl LinkPlay {
@@ -188,7 +191,7 @@ impl LinkPlay {
         if on && !self.pair {
             if let Some(cable) = self.cable.as_mut() {
                 cable.use_rollback();
-                self.rollback = Some(Rollback::new(cable));
+                self.rollback = Some(Rollback::new(cable, self.battery));
                 report("Link rollback: on, the other player's input is guessed and corrected");
             }
         }
@@ -250,7 +253,19 @@ impl LinkPlay {
         core: &mut dyn RetroCore,
         role: Role,
         mode: LinkKind,
+        wire: Box<dyn LinkChannel>,
+    ) -> Result<Self, String> {
+        Self::begin_with(core, role, mode, wire, false)
+    }
+
+    /// [begin], the battery beside the states for a core that leaves it out
+    /// of them (slot_store::Core::battery_outside_state).
+    pub fn begin_with(
+        core: &mut dyn RetroCore,
+        role: Role,
+        mode: LinkKind,
         mut wire: Box<dyn LinkChannel>,
+        battery: bool,
     ) -> Result<Self, String> {
         let net = core.net();
         net.clear();
@@ -274,7 +289,7 @@ impl LinkPlay {
                 // exchange Join's local half first, then Host combines
                 // player 0 + player 1. Upstream single-state mocks retain
                 // the old authoritative Host-only protocol.
-                let state = core.serialize().map_err(|e| e.to_string())?;
+                let state = battery::capture(core, battery).map_err(|e| e.to_string())?;
                 if state.len() > MAX_INITIAL_STATE {
                     return Err("Link state exceeds the safe transport limit".into());
                 }
@@ -305,7 +320,7 @@ impl LinkPlay {
                     // Host starts from a load of what it sends, as Join does:
                     // a load also resets what a state leaves out, such as
                     // Genesis Plus GX's pads, on both consoles alike.
-                    core.unserialize(&state).map_err(|e| e.to_string())?;
+                    battery::restore(core, &state, battery).map_err(|e| e.to_string())?;
                     for packet in cable::state_packets(&state) {
                         wire.send(NETPACKET_RELIABLE, &packet);
                     }
@@ -344,6 +359,7 @@ impl LinkPlay {
             balance: None,
             balance_waited: false,
             sticks: None,
+            battery,
         })
     }
 
@@ -638,7 +654,7 @@ impl LinkPlay {
                 if self.bios_checked && !link_state::same_bios(&state, &local) {
                     return self.fail(LinkError::BiosMismatch);
                 }
-                if core.unserialize(&state).is_err() {
+                if battery::restore(core, &state, self.battery).is_err() {
                     return self.fail(LinkError::InvalidState);
                 }
                 cable.prime();
@@ -703,7 +719,7 @@ impl LinkPlay {
                 let frame = cable.frame();
                 if sync.resync_now(frame) {
                     if sync.host() {
-                        let Ok(state) = core.serialize() else {
+                        let Ok(state) = battery::capture(core, self.battery) else {
                             return self.fail(LinkError::InvalidState);
                         };
                         for packet in link_sync::resync_packets(&state) {
@@ -713,7 +729,7 @@ impl LinkPlay {
                         self.last_resync = Some(frame);
                         report(&format!("Link resync: sent the state at frame {frame} ({} bytes)", state.len()));
                     } else if let Some(state) = sync.take_state() {
-                        if core.unserialize(&state).is_err() {
+                        if battery::restore(core, &state, self.battery).is_err() {
                             return self.fail(LinkError::InvalidState);
                         }
                         sync.resynced(frame);
@@ -759,8 +775,8 @@ impl LinkPlay {
                 let frame = cable.frame();
                 let mut hashes = Vec::new();
                 if self.sync.as_ref().is_some_and(|sync| sync.due(frame)) {
-                    if let Ok(state) = core.serialize() {
-                        hashes.push((frame, link_sync::pair_hash(&state)));
+                    if let Ok(state) = battery::capture(core, self.battery) {
+                        hashes.push((frame, link_sync::state_hash(&state, self.battery)));
                     }
                 }
                 self.check_sync(&hashes, frame);
@@ -849,14 +865,14 @@ impl LinkPlay {
             if confirmed < current { return self.wait_for_peer(); }
             let Some(sync) = self.sync.as_mut() else { return self.fail(LinkError::InvalidState) };
             if sync.host() {
-                let Ok(state) = core.serialize() else { return self.fail(LinkError::InvalidState) };
+                let Ok(state) = battery::capture(core, self.battery) else { return self.fail(LinkError::InvalidState) };
                 for packet in link_sync::resync_packets(&state) {
                     self.wire.send(NETPACKET_RELIABLE, &packet);
                 }
                 sync.resynced(current);
                 report(&format!("Link resync: sent the state at frame {current} ({} bytes)", state.len()));
             } else if let Some(state) = sync.take_state() {
-                if core.unserialize(&state).is_err() { return self.fail(LinkError::InvalidState); }
+                if battery::restore(core, &state, self.battery).is_err() { return self.fail(LinkError::InvalidState); }
                 sync.resynced(current);
                 if let Some(rollback) = self.rollback.as_mut() { rollback.restart_at(current); }
                 report(&format!("Link resync: took Host's state at frame {current}"));
@@ -1450,6 +1466,69 @@ mod tests {
         assert_eq!(host.analog[0][3], guest.analog[0][3], "Host's stick on port 1 on both");
         same_history(&host, &guest, h.cable.as_ref().unwrap().frame().min(g.cable.as_ref().unwrap().frame()));
         assert_eq!(h.sync.as_ref().unwrap().resyncs(), 0, "no desync found");
+    }
+
+    /// A console whose states leave its battery out (N64, PicoDrive): the
+    /// frame count and the last input are the state, the battery is apart.
+    struct CartCore { frame: u64, seen: u64, battery: Vec<u8> }
+    impl RetroCore for CartCore {
+        fn load(&mut self, _: &std::path::Path) -> Result<(), slot_retro::CoreError> { Ok(()) }
+        fn run_frame(&mut self, _: ButtonMask) { self.frame += 1; }
+        fn run_frame_linked(&mut self, p0: ButtonMask, p1: ButtonMask) {
+            self.frame += 1;
+            // The game reads its record, and writes one now and then.
+            self.seen = self.seen.wrapping_mul(31) + u64::from(self.battery[0]) + u64::from(p0.0 ^ p1.0);
+            if self.frame % 50 == 0 { self.battery[1] = self.seen as u8; }
+        }
+        fn video_xrgb8888(&self) -> &[u8] { &[] }
+        fn take_audio(&mut self) -> Vec<i16> { Vec::new() }
+        fn serialize(&mut self) -> Result<Vec<u8>, slot_retro::CoreError> {
+            Ok([self.frame.to_le_bytes(), self.seen.to_le_bytes()].concat())
+        }
+        fn unserialize(&mut self, state: &[u8]) -> Result<(), slot_retro::CoreError> {
+            let (a, b) = state.split_at_checked(8).filter(|_| state.len() == 16)
+                .ok_or_else(|| slot_retro::CoreError::State("not this core's state".into()))?;
+            self.frame = u64::from_le_bytes(a.try_into().unwrap());
+            self.seen = u64::from_le_bytes(b.try_into().unwrap());
+            Ok(())
+        }
+        // As PicoDrive: a battery the game never wrote is not reported.
+        fn save_ram(&self) -> Option<Vec<u8>> {
+            self.battery.iter().any(|b| *b != 0).then(|| self.battery.clone())
+        }
+        fn load_save_ram(&mut self, data: &[u8]) -> Result<(), slot_retro::CoreError> {
+            self.battery.copy_from_slice(data);
+            Ok(())
+        }
+        fn av_info(&self) -> slot_retro::AvInfo {
+            slot_retro::AvInfo { fps: 60.0, sample_rate: 32768.0 }
+        }
+    }
+
+    #[test]
+    fn join_plays_with_hosts_battery_and_gets_their_own_back() {
+        for rollback in [false, true] {
+            for (hosts, joins) in [([7, 1], [9, 4]), ([7, 1], [0, 0]), ([0, 0], [9, 4])] {
+                let (host_wire, guest_wire, clock, _) = late_pair(3);
+                let mut host = CartCore { frame: 40, seen: 5, battery: hosts.to_vec() };
+                let mut guest = CartCore { frame: 90, seen: 8, battery: joins.to_vec() };
+                let own = battery::capture(&mut guest, true).unwrap();
+                let mut h = LinkPlay::begin_with(&mut host, Role::Host, LinkKind::Cable, host_wire, true)
+                    .unwrap().with_rollback(rollback);
+                let mut g = LinkPlay::begin_with(&mut guest, Role::Join, LinkKind::Cable, guest_wire, true)
+                    .unwrap().with_rollback(rollback);
+                for turn in 0..900u64 {
+                    clock.fetch_add(1, Ordering::Relaxed);
+                    assert!(!matches!(h.frame(&mut host, host_press(turn)), Frame::Failed(_)));
+                    assert!(!matches!(g.frame(&mut guest, guest_press(turn)), Frame::Failed(_)));
+                }
+                assert!(host.frame > 400, "they play");
+                assert_eq!(h.sync.as_ref().unwrap().resyncs(), 0, "same records, no drift");
+                assert_eq!(guest.battery[0], hosts[0], "Join reads Host's records");
+                battery::restore(&mut guest, &own, true).unwrap();
+                assert_eq!((guest.frame, guest.battery), (90, joins.to_vec()), "Join's own game is whole");
+            }
+        }
     }
 
     #[test]

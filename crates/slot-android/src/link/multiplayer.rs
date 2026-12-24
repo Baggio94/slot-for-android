@@ -293,6 +293,12 @@ impl LinkConfig {
                 digest.update(&portable_core_recipe(self.backend));
                 digest.update(self.core_file.file_name().map_or(&[][..],
                     |name| name.as_encoded_bytes()));
+                // Its states travel with the battery (link/battery.rs): an
+                // older slot. sends them without.
+                if slot_store::Core::ALL.iter().any(|core| core.battery_outside_state()
+                    && self.core_file.ends_with(format!("lib{}_libretro.so", core.as_str()))) {
+                    digest.update(b"battery-beside-state-v1");
+                }
                 let mut hash = [0; 32];
                 hash.copy_from_slice(digest.finish().as_ref());
                 hash

@@ -59,6 +59,7 @@ fn seated_draws_show_the_same_shank_inside_a_fixed_receiver() {
             (1, "nes", false),
             (2, "snes", false),
             (3, "md", false),
+            (18, "n64", false),
             (4, "gb", false),
             (5, "gbc", false),
             (6, "gba", false),

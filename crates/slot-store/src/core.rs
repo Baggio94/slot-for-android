@@ -179,6 +179,13 @@ impl Core {
         (platform == Platform::N64).then_some(Core::Joey64)
     }
 
+    /// Cores whose states leave the cartridge's battery out: Multiplayer
+    /// sends it beside them. Mupen64Plus-Next (its Controller Paks too)
+    /// and PicoDrive.
+    pub fn battery_outside_state(self) -> bool {
+        matches!(self, Core::Mupen64PlusNext | Core::Picodrive)
+    }
+
     /// One of the N64's cores: they read the same pad (the D-pad moves the
     /// stick, R2 the C buttons) and draw on slot.'s OpenGL ES.
     pub fn n64(self) -> bool {

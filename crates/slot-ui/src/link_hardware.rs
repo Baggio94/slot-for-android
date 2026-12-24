@@ -2,7 +2,7 @@
 use crate::{bitmaps, density, native_assets, CartFace, Face};
 
 /// The cable moulds. Master System shares Sega's DE-9 plug with Mega Drive.
-const CABLES: [&[u8]; 9] = [
+const CABLES: [&[u8]; 10] = [
     include_bytes!("../assets/link/fc.png"),
     include_bytes!("../assets/link/nes.png"),
     include_bytes!("../assets/link/snes.png"),
@@ -14,22 +14,25 @@ const CABLES: [&[u8]; 9] = [
     // mini-DIN one (validated preview v3, 2026-11-27).
     include_bytes!("../assets/link/neogeo.png"),
     include_bytes!("../assets/link/pce.png"),
+    include_bytes!("../assets/link/n64.png"),
 ];
 /// The Master System's bar family (bitmaps::home_slot_family), and the Mega
 /// Drive's, whose DE-9 connector and cable it shares.
 const SMS_FAMILY: usize = 11;
 const MD_FAMILY: usize = 3;
-/// The Neo Geo AES's and the PC Engine's bars (3.2.2 Multiplayer), and the
-/// cable moulds of their own pad ports.
+/// Systems with their own drawn controller ports. Bar families and cable
+/// indices are separate. The 32X already uses the Mega Drive family.
 const NEOGEO_FAMILY: usize = 15;
 const PCE_FAMILY: usize = 16;
+const N64_FAMILY: usize = 18;
 const NEOGEO_CABLE: usize = 7;
 const PCE_CABLE: usize = 8;
+const N64_CABLE: usize = 9;
 fn shares_md_cable(family: usize) -> bool {
     family == SMS_FAMILY
 }
 fn own_port(family: usize) -> bool {
-    matches!(family, NEOGEO_FAMILY | PCE_FAMILY)
+    matches!(family, NEOGEO_FAMILY | PCE_FAMILY | N64_FAMILY)
 }
 const RFU: &[u8] = include_bytes!("../assets/link/rfu.png");
 pub const BAR_Y: f32 = slot_gfx::OUT_H as f32 - bitmaps::SLOT_H as f32;
@@ -68,6 +71,7 @@ impl Hardware {
             SMS_FAMILY => MD_FAMILY,
             NEOGEO_FAMILY => NEOGEO_CABLE,
             PCE_FAMILY => PCE_CABLE,
+            N64_FAMILY => N64_CABLE,
             family => family,
         }
     }
@@ -79,13 +83,15 @@ impl Hardware {
     }
     /// Translate both endpoints by the old recess depth, preserving the travel.
     pub fn travel_offset(self) -> f32 {
-        17.0 + [10.3, 10.0, 7.4, 10.0, 7.3, 6.0, 7.7, 10.0, 10.0][self.connector_family()] + 8.5
+        let depths = [10.3, 10.0, 7.4, 10.0, 7.3, 6.0, 7.7, 10.0, 10.0, 10.0];
+        17.0 + depths[self.connector_family()] + 8.5
     }
     pub fn shoulder(self) -> f32 {
         if self.wireless {
             127.0
         } else {
-            [218., 218., 218., 218., 220., 220., 219., 218., 218.][self.connector_family()]
+            let shoulders = [218., 218., 218., 218., 220., 220., 219., 218., 218., 218.];
+            shoulders[self.connector_family()]
         }
     }
     pub fn offset(self, join: bool) -> f32 {
@@ -98,10 +104,12 @@ impl Hardware {
         }
     }
     fn half_width(self) -> f32 {
-        [39.85, 28.35, 38.85, 29.65, 23.45, 14.50, 19.45, 36.0, 13.2][self.connector_family()]
+        let widths = [39.85, 28.35, 38.85, 29.65, 23.45, 14.50, 19.45, 36.0, 13.2, 21.1];
+        widths[self.connector_family()]
     }
     fn floor(self) -> f32 {
-        [15.6, 15.6, 12.8, 14.7, 12.4, 11.2, 13.4, 15.0, 15.0][self.connector_family()]
+        let floors = [15.6, 15.6, 12.8, 14.7, 12.4, 11.2, 13.4, 15.0, 15.0, 11.0];
+        floors[self.connector_family()]
     }
 }
 
@@ -419,8 +427,7 @@ fn bar(key: Hardware) -> CartFace {
     face
 }
 
-/// The Neo Geo's and the PC Engine's drawn ports (socket, opening mask,
-/// rim), 3x masters of 100x18 per bar theme.
+/// Drawn ports (socket, opening mask, rim), 3x masters of 100x18 per bar theme.
 fn own_port_faces(key: Hardware) -> Option<(CartFace, CartFace, CartFace)> {
     macro_rules! port {
         ($sys:literal) => {[
@@ -437,9 +444,11 @@ fn own_port_faces(key: Hardware) -> Option<(CartFace, CartFace, CartFace)> {
     }
     const NEOGEO: [[&[u8]; 3]; 3] = port!("neogeo");
     const PCE: [[&[u8]; 3]; 3] = port!("pce");
+    const N64: [[&[u8]; 3]; 3] = port!("n64");
     let set = match key.family {
         NEOGEO_FAMILY => &NEOGEO,
         PCE_FAMILY => &PCE,
+        N64_FAMILY => &N64,
         _ => return None,
     };
     let load = |bytes: &[u8]| {
