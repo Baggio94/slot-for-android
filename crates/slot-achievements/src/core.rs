@@ -270,6 +270,10 @@ impl RetroCore for Tracked {
     fn load_save_ram(&mut self, data: &[u8]) -> Result<(), CoreError> {
         self.core.load_save_ram(data)
     }
+    fn whole_battery(&self) -> Option<Vec<u8>> { self.core.whole_battery() }
+    fn load_whole_battery(&mut self, data: &[u8]) -> Result<(), CoreError> {
+        self.core.load_whole_battery(data)
+    }
     // KONKR 2026-10-11: preserve the Android port's independently mapped
     // Game Boy/Color battery-backed RTC; the Linux fork did not expose it.
     fn save_rtc(&self) -> Option<Vec<u8>> {

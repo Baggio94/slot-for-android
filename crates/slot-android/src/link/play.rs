@@ -1492,11 +1492,14 @@ mod tests {
             self.seen = u64::from_le_bytes(b.try_into().unwrap());
             Ok(())
         }
-        // As PicoDrive: a battery the game never wrote is not reported.
-        fn save_ram(&self) -> Option<Vec<u8>> {
-            self.battery.iter().any(|b| *b != 0).then(|| self.battery.clone())
+        // As PicoDrive and Genesis Plus GX: the save file's battery is not
+        // the whole one.
+        fn save_ram(&self) -> Option<Vec<u8>> { None }
+        fn load_save_ram(&mut self, _: &[u8]) -> Result<(), slot_retro::CoreError> {
+            Err(slot_retro::CoreError::Unsupported("nothing written yet".into()))
         }
-        fn load_save_ram(&mut self, data: &[u8]) -> Result<(), slot_retro::CoreError> {
+        fn whole_battery(&self) -> Option<Vec<u8>> { Some(self.battery.clone()) }
+        fn load_whole_battery(&mut self, data: &[u8]) -> Result<(), slot_retro::CoreError> {
             self.battery.copy_from_slice(data);
             Ok(())
         }
