@@ -416,9 +416,6 @@ static CAROUSEL_QUIET: AtomicBool = AtomicBool::new(false);
 // A paused game's menu where nothing moves: Kotlin draws it PAUSE_DRAW_MS
 // apart, until a key (push) or something on screen moves again.
 static PAUSE_QUIET: AtomicBool = AtomicBool::new(false);
-/// Android has something of its own over slot. (notifications, quick
-/// settings, a system window): keys go to it, so a solo game waits.
-static ANDROID_OVER: AtomicBool = AtomicBool::new(false);
 /// When the last key, finger or stick came (uptime_ms).
 static LAST_INPUT_AT: AtomicI64 = AtomicI64::new(0);
 /// The running game's frames per second, in mHz (0: no game): the screen is
@@ -429,13 +426,6 @@ static GAME_FPS_MILLIHZ: AtomicI32 = AtomicI32::new(0);
 /// its opening long over, and nothing on screen that moves by itself.
 fn pause_rests(since_input_ms: i64, since_opened_ms: u128, key_held: bool, moving: bool) -> bool {
     since_input_ms >= 500 && since_opened_ms >= 1_200 && !key_held && !moving
-}
-
-/// Whether the game waits under what Android shows over slot. (ANDROID_OVER).
-/// Not under a menu, already paused, nor in Multiplayer: the other player
-/// would wait too, for a notification they can't see.
-fn waits_for_android(android_over: bool, no_menu: bool, linked: bool, leaving: bool) -> bool {
-    android_over && no_menu && !linked && !leaving
 }
 // Android reports the exact device model before the first EGL surface is made.
 // Used only to choose initial settings when no stored settings file exists.
@@ -2816,12 +2806,9 @@ impl Engine {
         }
         self.tick_long_presses();
         self.tick_collection_edit();
-        let waits = self.game.as_ref().is_some_and(|game| waits_for_android(
-            ANDROID_OVER.load(Ordering::Acquire), matches!(self.overlay, ShelfOverlay::None),
-            game.linked(), self.exiting_screen));
         // A game on screen, no menu or polaroid over it: Android keeps the
         // screen on (MainActivity.keepScreenOn).
-        let unpaused = self.game.is_some() && !waits && matches!(self.overlay, ShelfOverlay::None)
+        let unpaused = self.game.is_some() && matches!(self.overlay, ShelfOverlay::None)
             && self.polaroids.is_none() && !self.exiting_screen && !self.lid_covered;
         GAME_UNPAUSED.store(unpaused, Ordering::Release);
         if self.game.is_some() || self.inserted ||
@@ -3137,9 +3124,7 @@ impl Engine {
             self.gpu.end_frame(self.size);
             return;
         }
-        // Under what Android shows, the game stays as it was, drawn with no
-        // menu over it, and goes on by itself once slot. has the keys again.
-        if waits || self.game.is_some() && matches!(self.overlay,
+        if self.game.is_some() && matches!(self.overlay,
             ShelfOverlay::GameMenu { .. } | ShelfOverlay::EjectFailed { .. } | ShelfOverlay::Multiplayer |
             ShelfOverlay::PauseSettings { .. } | ShelfOverlay::PauseScreenSettings { .. } |
             ShelfOverlay::PauseGameplaySettings { .. } | ShelfOverlay::PauseEmulationSettings { .. } |
@@ -3174,7 +3159,7 @@ impl Engine {
             // skipped this final HUD pass. Keep the exact upstream z-order.
             // The Screen page shows the game, and its toasts (Integer,
             // Original Ratio, Stretch) at the top as in game.
-            if waits || matches!(self.overlay, ShelfOverlay::Multiplayer) || self.screen_panel() {
+            if matches!(self.overlay, ShelfOverlay::Multiplayer) || self.screen_panel() {
                 self.hud.draw(self.born.elapsed().as_millis() as u64, &mut commands);
             }
             self.draw_ra_popup(&mut commands);

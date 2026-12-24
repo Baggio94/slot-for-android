@@ -100,11 +100,6 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSensorEvent(
 /// A key, a finger or a button: a menu at rest draws every frame again
 /// (pause_rests).
 pub(super) fn push(input: Input) {
-    // A key pressed reached slot.: nothing is over it, whatever Android
-    // last said of its windows.
-    if matches!(input, Input::Key(_, true) | Input::PadKey { pressed: true, .. }) {
-        ANDROID_OVER.store(false, Ordering::Release);
-    }
     LAST_INPUT_AT.store(uptime_ms(), Ordering::Release);
     PAUSE_QUIET.store(false, Ordering::Release);
     INPUT.lock().unwrap_or_else(|e| e.into_inner()).push_back(input);

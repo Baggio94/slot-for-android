@@ -41,16 +41,6 @@ fn high_refresh_native_only_on_exact_native_refresh_multiples() {
 }
 
 #[test]
-fn a_solo_game_waits_under_androids_own_windows() {
-    assert!(waits_for_android(true, true, false, false));
-    // slot. has the keys; a menu is up already; Multiplayer; the eject.
-    assert!(!waits_for_android(false, true, false, false));
-    assert!(!waits_for_android(true, false, false, false));
-    assert!(!waits_for_android(true, true, true, false));
-    assert!(!waits_for_android(true, true, false, true));
-}
-
-#[test]
 fn a_paused_menu_rests_only_when_nothing_moves() {
     assert!(pause_rests(500, 1_200, false, false));
     assert!(!pause_rests(499, 5_000, false, false));
