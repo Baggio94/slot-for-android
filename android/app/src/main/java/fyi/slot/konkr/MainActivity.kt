@@ -277,6 +277,9 @@ open class MainActivity : Activity() {
     external fun nativePollSaveFlush(): String?
     external fun nativeSetShareSaves(enabled: Boolean)
     external fun nativeSetNextResumeMode(mode: Int)
+    /** The next game's soundtrack files, by the names its core looks for:
+     *  the native side owns [fds] from here. */
+    external fun nativeSoundtrack(names: Array<String>, fds: IntArray)
     // The renderer requests LAN only when Host/Join is selected. It never
     // touches WifiManager, Android UI or permissions from the GL thread.
     external fun nativeLinkPeerRomDecision(choice: Int)

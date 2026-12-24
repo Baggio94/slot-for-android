@@ -145,6 +145,30 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetNextResumeMode(
         Ordering::Release);
 }
 
+/// The next game's soundtrack files, open: names, then descriptors, which
+/// are this side's to close.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSoundtrack(
+    mut env: JNIEnv<'_>, _this: JObject<'_>,
+    names: jni::objects::JObjectArray<'_>, fds: jni::objects::JIntArray<'_>,
+) {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let mut raw = vec![-1; env.get_array_length(&fds).unwrap_or(0).max(0) as usize];
+    let _ = env.get_int_array_region(&fds, 0, &mut raw);
+    // Owned at once: a name that can't be read still closes its file.
+    let files: Vec<std::fs::File> = raw.into_iter().filter(|fd| *fd >= 0)
+        .map(|fd| unsafe { OwnedFd::from_raw_fd(fd) }.into()).collect();
+    let mut companions = slot_retro::Companions::new();
+    for (index, file) in files.into_iter().enumerate() {
+        let Ok(name) = env.get_object_array_element(&names, index as jint) else { break };
+        let name = jni::objects::JString::from(name);
+        let text = env.get_string(&name).ok().map(String::from);
+        let _ = env.delete_local_ref(name);
+        if let Some(text) = text { companions.insert(text, std::sync::Arc::new(file)); }
+    }
+    slot_retro::set_companions(companions);
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativePollSaveFlush(
     env: JNIEnv<'_>, _this: JObject<'_>,

@@ -20,6 +20,8 @@ pub const GET_VARIABLE_UPDATE: c_uint = 17;
 pub const GET_RUMBLE_INTERFACE: c_uint = 23;
 pub const GET_SENSOR_INTERFACE: c_uint = 25 | 0x10000;
 pub const GET_LOG_INTERFACE: c_uint = 27;
+/// Files read through the frontend (companions.rs).
+pub const GET_VFS_INTERFACE: c_uint = 45 | 0x10000;
 pub const GET_SAVE_DIRECTORY: c_uint = 31;
 pub const SET_SYSTEM_AV_INFO: c_uint = 32;
 pub const SET_GEOMETRY: c_uint = 37;

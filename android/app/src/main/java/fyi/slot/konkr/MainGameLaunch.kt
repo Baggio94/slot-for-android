@@ -416,6 +416,9 @@ internal fun MainActivity.loadGameFromSaf(rawUri: String) {
                 "old names=${copyAt - carryAt}ms, ROM copy=${romReadyAt - copyAt}ms, save target=${targetMs}ms, " +
                 "slot. folder=${importAt - folderWaitAt}ms, RetroArch folders=${rommStartAt - importAt}ms, " +
                 "RomM=${rommMs}ms, rest=${readyAt - rommStartAt - rommMs}ms")
+            // A Super Nintendo hack's CD soundtrack (MSU-1): Snes9x plays it.
+            Soundtrack.hand(this@loadGameFromSaf, source, target,
+                reads = Systems.platformFor(ext) == Systems.SNES && core == Systems.coreFolder("snes9x", ext))
             nativeSetNextResumeMode(resumeChoice)
             nativeGameReady(rawUri, target.absolutePath)
             if (ext == "gba") prefs.edit().putString("last_gba_core_$digest", core).apply()

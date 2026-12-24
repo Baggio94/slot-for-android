@@ -12,7 +12,7 @@ fn refusal_words(difference: crate::link::multiplayer::Difference) -> String {
         Difference::File => "Host has another file of this game. Use the very same file.".into(),
         Difference::Adapter(LinkKind::Wireless) => "Host uses the Wireless Adapter. Choose it here too.".into(),
         Difference::Adapter(LinkKind::Cable) => "Host uses the Link Cable. Choose it here too.".into(),
-        Difference::Settings => "Host has other BIOS or console settings. Use the same ones.".into(),
+        Difference::Settings => "Host has another BIOS, settings or soundtrack. Use the same ones.".into(),
     }
 }
 
@@ -390,6 +390,8 @@ impl Engine {
                     Core::Geolith => format!("geolith bios={} region={}",
                         extras.neogeo_bios, extras.neogeo_region),
                     Core::BeetlePceFast | Core::BeetlePce => format!("pce six={}", extras.pce_six_buttons),
+                    // An MSU-1 hack finds the chip only with its soundtrack.
+                    Core::Snes9x if slot_retro::has_companions() => "snes msu-1".into(),
                     _ => String::new(),
                 }
             },

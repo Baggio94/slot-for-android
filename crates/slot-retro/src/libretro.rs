@@ -3,10 +3,12 @@ use std::ffi::{c_char, c_int, c_uint, c_void, CString};
 use std::marker::PhantomData;
 use std::path::Path;
 use std::ptr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use libloading::Library;
 
+use crate::companions::Companions;
 use crate::core::{AvInfo, ButtonMask, CoreError, PdHud, RetroCore, Throttle, GBA_H, GBA_W};
 use crate::ffi::*;
 use crate::hw_render::{self, HwRender, HwRenderCallback};
@@ -36,6 +38,8 @@ enum PixelFormat {
 }
 
 struct Host {
+    /// The game's files beside its ROM (companions.rs), Snes9x only.
+    companions: Option<Arc<Companions>>,
     video: Vec<u8>,
     /// false: frames are centred in the 240x160 Game Boy Advance canvas.
     /// true: each frame keeps the size the core gave it (home consoles).
@@ -168,6 +172,11 @@ unsafe fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> {
     Some(f(&mut *p))
 }
 
+/// The files beside this core's game, when it has some.
+pub(crate) unsafe fn with_companions<R>(f: impl FnOnce(&Companions) -> R) -> Option<R> {
+    with_host(|host| host.companions.clone()).flatten().map(|files| f(&files))
+}
+
 /// A core's warnings and errors, to Android's log as "SlotCore": what a
 /// black screen on one handheld says (TdZink's Pocket Block, Siham
 /// 2026-11-16). The log call is variadic and stable Rust can't read its
@@ -260,6 +269,7 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
                         map.num_descriptors as usize).to_vec() };
             }).is_some()
         }
+        GET_VFS_INTERFACE => with_companions(|_| ()).is_some() && crate::companions::answer(data),
         PD_ENV_SET_HUD => with_host(|h| pd_set_hud(h, data)).unwrap_or(false),
         SLOT_ENV_VIEW => with_host(|h| {
             if !h.pd.enabled || data.is_null() { return false; }
@@ -1084,6 +1094,7 @@ impl LibretroCore {
             return Err(CoreError::Unsupported(format!("libretro api {version}")));
         }
         let mut host = Box::new(Host {
+            companions: (name == Some("libsnes9x_libretro.so")).then(crate::companions::current).flatten(),
             video: vec![0; VIDEO_BYTES],
             native: false,
             frame: (GBA_W, GBA_H),
@@ -1199,6 +1210,7 @@ impl Drop for LibretroCore {
         if self.secondary {
             SECONDARY_LIVE.store(false, Ordering::SeqCst);
         } else {
+            if let Some(files) = &self.host.companions { crate::companions::release(files); }
             LIVE.store(false, Ordering::SeqCst);
         }
     }
@@ -2056,6 +2068,7 @@ mod tests {
 
     fn host_with(options: HashMap<String, CString>, options_dirty: bool) -> Box<Host> {
         Box::new(Host {
+            companions: None,
             video: vec![0; VIDEO_BYTES],
             native: false,
             frame: (GBA_W, GBA_H),
