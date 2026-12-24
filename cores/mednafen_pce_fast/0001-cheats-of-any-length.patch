@@ -1,0 +1,36 @@
+diff --git a/libretro.c b/libretro.c
+index f1655bc..94aba7b 100644
+--- a/libretro.c
++++ b/libretro.c
+@@ -2865,16 +2865,19 @@ void retro_cheat_reset(void)
+ void retro_cheat_set(unsigned index, bool enabled, const char *code)
+ {
+    char name[256];
+-   char temp[256];
++   char *temp;
+    char *codepart;
+ 
+    if (code == NULL)
+       return;
+ 
+    sprintf(name, "N/A");
+-   /* code originates from the frontend and may be arbitrarily long; a plain
+-    * strcpy into a 256-byte stack buffer is a buffer overflow. */
+-   strlcpy(temp, code, sizeof(temp));
++   /* A cheat of many codes runs past 256 characters: copied whole, or its
++    * last codes would be lost. */
++   temp = (char*)malloc(strlen(code) + 1);
++   if (!temp)
++      return;
++   strcpy(temp, code);
+    codepart = strtok(temp, "+,;._ ");
+ 
+    while (codepart)
+@@ -2934,6 +2937,7 @@ void retro_cheat_set(unsigned index, bool enabled, const char *code)
+          log_cb(RETRO_LOG_DEBUG, "Invalid or unknown code: '%s'\n", codepart);
+       codepart = strtok(NULL,"+,;._ ");
+    }
++   free(temp);
+ }
+ 
+ void MDFN_DispMessage(const char *format, ...)
