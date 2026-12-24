@@ -4269,13 +4269,13 @@ fn core_has_multiplayer(core: Core) -> bool {
     core.netplay() || matches!(core, Core::Mgba | Core::Gpsp | Core::Gambatte)
 }
 /// Whether the paused game offers Cheats: not where its cores apply none
-/// (NeoPop, RACE, Handy, Beetle Lynx, PokeMini, fake-08, PICO-8: their
-/// retro_cheat_set does nothing), nor the Neo Geo (FinalBurn Neo and
-/// Geolith apply none). The PC Engine's are Beetle PCE Fast's: a game on
-/// Beetle PCE (SuperGrafx) offers none.
+/// (PokeMini, fake-08, PICO-8: their retro_cheat_set does nothing), nor the
+/// Neo Geo (FinalBurn Neo and Geolith apply none). The Lynx's and the Neo
+/// Geo Pocket's are written by slot. itself (slot_retro::MEMORY_CHEAT). The
+/// PC Engine's are Beetle PCE Fast's: a game on Beetle PCE (SuperGrafx)
+/// offers none.
 fn cheats_offered(platform: Platform) -> bool {
-    !matches!(platform, Platform::Ngp | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-        | Platform::NeoGeo)
+    !matches!(platform, Platform::Pokemini | Platform::Pico8 | Platform::NeoGeo)
 }
 /// Cheats for this game's core: its system's, but none with Beetle PCE
 /// (retro_cheat_set does nothing), and on the Neo Geo only FinalBurn Neo's

@@ -35,11 +35,13 @@ fn pack(platform: Platform) -> &'static [u8] {
         Platform::Sms => include_bytes!("../cheats/sms.cht.z"),
         Platform::Gg => include_bytes!("../cheats/gg.cht.z"),
         Platform::Ws => include_bytes!("../cheats/ws.cht.z"),
-        // Neither NeoPop nor RACE applies cheats (retro_cheat_set does
-        // nothing): no pack, so no game offers any.
-        Platform::Ngp => &[],
-        // Handy, Beetle Lynx, PokeMini and fake-08 apply none either.
-        Platform::Lynx | Platform::Pokemini | Platform::Pico8 => &[],
+        // NeoPop, RACE, Handy and Beetle Lynx apply none (retro_cheat_set
+        // does nothing): slot. writes these itself, as RetroArch does with
+        // its memory cheats (slot_retro::MEMORY_CHEAT).
+        Platform::Ngp => include_bytes!("../cheats/ngp.cht.z"),
+        Platform::Lynx => include_bytes!("../cheats/lynx.cht.z"),
+        // PokeMini and fake-08 apply none either, and nobody wrote any.
+        Platform::Pokemini | Platform::Pico8 => &[],
         // PC Engine: Beetle PCE Fast's codes (Beetle PCE, the SuperGrafx
         // games' core, applies none).
         Platform::Pce => include_bytes!("../cheats/pce.cht.z"),
@@ -366,7 +368,8 @@ pub fn read_saved(path: &Path) -> Vec<Cheat> {
 }
 
 fn parse_cht(text: &str) -> Vec<(Cheat, bool)> {
-    let mut entries: std::collections::BTreeMap<usize, (String, String, bool)> = Default::default();
+    let mut entries: std::collections::BTreeMap<usize, std::collections::HashMap<String, String>>
+        = Default::default();
     for line in text.lines() {
         let Some((key, value)) = line.split_once('=') else { continue };
         let key = key.trim();
@@ -374,16 +377,45 @@ fn parse_cht(text: &str) -> Vec<(Cheat, bool)> {
         let Some((index, field)) = rest.split_once('_') else { continue };
         let Ok(index) = index.parse::<usize>() else { continue };
         let value = value.trim().trim_matches('"').to_owned();
-        let entry = entries.entry(index).or_default();
-        match field {
-            "desc" => entry.0 = value,
-            "code" => entry.1 = value,
-            "enable" => entry.2 = value == "true",
-            _ => {}
-        }
+        entries.entry(index).or_default().insert(field.to_owned(), value);
     }
-    entries.into_values().filter(|(_, code, _)| !code.is_empty())
-        .map(|(desc, code, on)| (Cheat { desc, code }, on)).collect()
+    entries.into_values().filter_map(|mut fields| {
+        // One found with RetroArch's own search: an address and its value.
+        let code = if fields.get("handler").is_some_and(|h| h == "1") { memory_code(&fields)? }
+            else { fields.remove("code")? };
+        let on = fields.get("enable").is_some_and(|on| on == "true");
+        (!code.is_empty()).then(|| (Cheat { desc: fields.remove("desc").unwrap_or_default(), code }, on))
+    }).collect()
+}
+
+/// A RetroArch memory cheat (handler 1) as the code slot. applies itself
+/// (slot_retro::MEMORY_CHEAT), as tools/cheats/pack.py writes them. None for
+/// one that only tests a value, or repeats inside a byte.
+fn memory_code(fields: &std::collections::HashMap<String, String>) -> Option<String> {
+    let number = |name: &str, default: u32| match fields.get(name) {
+        Some(text) => text.trim().parse::<u32>().ok(),
+        None => Some(default),
+    };
+    let change = match number("cheat_type", 1)? { 1 => "", 2 => ",inc", 3 => ",dec", _ => return None };
+    let size = number("memory_search_size", 3)?;
+    let mut code = format!("{}{:X}={:X}", slot_retro::MEMORY_CHEAT,
+        fields.get("address")?.trim().parse::<u32>().ok()?, number("value", 0)?);
+    match size {
+        0..=2 => code.push_str(&format!(",m{:X}", number("address_bit_position", 255)? & 0xff)),
+        3 => {}
+        4 | 5 => {
+            code.push_str(if size == 4 { ",w2" } else { ",w4" });
+            if fields.get("big_endian").is_some_and(|big| big == "true") { code.push_str(",be"); }
+        }
+        _ => return None,
+    }
+    let count = number("repeat_count", 1)?;
+    if count > 1 {
+        if size < 3 { return None; }
+        code.push_str(&format!(",x{count}:{}:{}", number("repeat_add_to_address", 1)?,
+            number("repeat_add_to_value", 0)?));
+    }
+    Some(code + change)
 }
 
 fn quoted(text: &str) -> String { text.replace('"', "'") }
@@ -445,6 +477,40 @@ mod tests {
     }
 
     #[test]
+    fn lynx_and_neo_geo_pocket_games_have_cheats_slot_writes_itself() {
+        for (platform, stem, desc, code) in [
+            (Platform::Lynx, "Rygar (World)", "Infinite Lives", "mem:1A=5"),
+            (Platform::Lynx, "Batman Returns (USA, Europe)", "Enemies die in 1 hit", "mem:722C=0,x9:1:0"),
+            (Platform::Ngp, "Cool Boarders Pocket (Japan, Europe) (En,Ja)", "Invincibility", "mem:21AB=25"),
+            (Platform::Pce, "Soldier Blade (Japan) (En)", "", ""),
+        ] {
+            let sources = lookup(platform, &[], stem);
+            let cheats: Vec<&Cheat> = sources.iter().flat_map(|s| &s.cheats).collect();
+            assert!(!cheats.is_empty(), "{stem}");
+            assert!(cheats.iter().all(|c| !c.code.contains('?')), "{stem}");
+            if !code.is_empty() {
+                assert!(cheats.iter().any(|c| c.desc == desc && c.code == code), "{stem}: {cheats:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_players_file_may_hold_retroarchs_memory_cheats() {
+        let text = "cheats = 5\n\
+            cheat0_desc = \"Lives\"\ncheat0_code = \"\"\ncheat0_handler = \"1\"\ncheat0_enable = \"true\"\n\
+            cheat0_address = \"26\"\ncheat0_value = \"5\"\ncheat0_cheat_type = \"1\"\ncheat0_memory_search_size = \"3\"\n\
+            cheat1_desc = \"Score\"\ncheat1_handler = \"1\"\ncheat1_address = \"512\"\ncheat1_value = \"4660\"\n\
+            cheat1_memory_search_size = \"4\"\ncheat1_big_endian = \"true\"\ncheat1_cheat_type = \"2\"\n\
+            cheat2_desc = \"If\"\ncheat2_handler = \"1\"\ncheat2_address = \"1\"\ncheat2_cheat_type = \"4\"\n\
+            cheat3_desc = \"Code\"\ncheat3_code = \"SXIOPO\"\ncheat3_handler = \"0\"\ncheat3_enable = false\n\
+            cheat4_desc = \"Bit\"\ncheat4_handler = \"1\"\ncheat4_address = \"16\"\ncheat4_value = \"1\"\n\
+            cheat4_memory_search_size = \"0\"\ncheat4_address_bit_position = \"1\"\n";
+        let read: Vec<(String, bool)> = parse_cht(text).into_iter().map(|(c, on)| (c.code, on)).collect();
+        assert_eq!(read, [("mem:1A=5".into(), true), ("mem:200=1234,w2,be,inc".into(), false),
+            ("SXIOPO".into(), false), ("mem:10=1,m1".into(), false)]);
+    }
+
+    #[test]
     fn neo_geo_sets_have_final_burn_neos_own_cheats() {
         let ini = fbneo_ini("mslug").expect("mslug");
         assert!(ini.contains("cheat \"Infinite Time\""));
@@ -490,14 +556,12 @@ mod tests {
 
     #[test]
     fn every_pack_opens() {
-        // No Neo Geo Pocket pack: its cores apply no cheats.
-        assert!(pack(Platform::Ngp).is_empty());
-        assert!(lookup(Platform::Ngp, &[0], "Metal Slug - 1st Mission (World)").is_empty());
-        assert!(pack(Platform::Lynx).is_empty() && pack(Platform::Pokemini).is_empty());
+        assert!(!lookup(Platform::Ngp, &[0], "Metal Slug - 1st Mission (World)").is_empty());
+        assert!(pack(Platform::Pokemini).is_empty());
         // An Android game is no ROM: nothing to cheat with.
         assert!(pack(Platform::Android).is_empty());
         for platform in Platform::ALL.into_iter()
-            .filter(|p| !matches!(p, Platform::Ngp | Platform::Lynx | Platform::Pokemini | Platform::Pico8
+            .filter(|p| !matches!(p, Platform::Pokemini | Platform::Pico8
                 | Platform::NeoGeo | Platform::Android)) {
             let mut text = String::new();
             flate2::read::ZlibDecoder::new(pack(platform)).read_to_string(&mut text).unwrap();

@@ -12,8 +12,12 @@ stream of UTF-8 lines:
     F <name>                          a cheat file (No-Intro style name)
     C <description>\t<code>           one of its cheats
 
-Files ending in "(Rumbles)" and RetroArch memory cheats (handler 1, no
-code) are left out: they are not codes a core can apply.
+RetroArch's memory cheats (handler 1, no code) become a code slot. applies
+itself, "mem:<address>=<value>" (crates/slot-retro/src/memory_cheats.rs), and
+so do the Neo Geo Pocket's: its cores apply none, and their addresses count
+from the start of its RAM. Files ending in "(Rumbles)", memory cheats that
+only test a value and codes with a value to choose ("??") on the Neo Geo
+Pocket are left out.
 The cheats are libretro-database's, CC BY-SA 4.0.
 """
 import os, re, sys, zlib
@@ -28,9 +32,11 @@ SYSTEMS = {
     "md": "Sega - Mega Drive - Genesis",
     "sms": "Sega - Master System - Mark III",
     "gg": "Sega - Game Gear",
-    # One shelf, two consoles: both folders go into one pack. No Neo Geo
-    # Pocket pack: neither NeoPop nor RACE applies cheats.
+    # One shelf, two consoles: both folders go into one pack.
     "ws": ("Bandai - WonderSwan", "Bandai - WonderSwan Color"),
+    "ngp": ("SNK - Neo Geo Pocket", "SNK - Neo Geo Pocket Color"),
+    # Handy and Beetle Lynx: RetroArch's memory cheats.
+    "lynx": "Atari - Lynx",
     # PC Engine / TurboGrafx-16 for Beetle PCE Fast. No SuperGrafx: its
     # games always play on Beetle PCE, which applies no cheats.
     "pce": "NEC - PC Engine - TurboGrafx 16",
@@ -54,7 +60,39 @@ def unquote(value):
     return value
 
 
-def read_cht(path):
+def memory_code(e):
+    """A RetroArch memory cheat (handler 1) as slot.'s "mem:" code, or ""."""
+    e = {key: value.strip('" ') for key, value in e.items()}
+    kind = {"1": "", "2": ",inc", "3": ",dec"}.get(e.get("cheat_type", "1"))
+    size = int(e.get("memory_search_size", "3"))
+    if kind is None or not e.get("address") or size > 5:
+        return ""
+    code = f"mem:{int(e['address']):X}={int(e.get('value', '0')):X}"
+    if size > 3:
+        code += f",w{2 if size == 4 else 4}"
+        if e.get("big_endian") == "true":
+            code += ",be"
+    elif size < 3:
+        code += f",m{int(e.get('address_bit_position', '255')) & 0xff:X}"
+    count = int(e.get("repeat_count", "1"))
+    if count > 1:
+        # RetroArch walks a repeated part of a byte bit by bit: none has one.
+        if size < 3:
+            return ""
+        code += f",x{count}:{int(e.get('repeat_add_to_address', '1'))}:{int(e.get('repeat_add_to_value', '0'))}"
+    return code + kind
+
+
+def ram_code(code):
+    """The Neo Geo Pocket's "0D08:05+..." as a "mem:" code, or ""."""
+    parts = [p.strip().split(":") for p in code.split("+")]
+    if any(len(p) != 2 or not re.fullmatch("[0-9A-Fa-f]{4}", p[0])
+           or not re.fullmatch("[0-9A-Fa-f]{2}", p[1]) or int(p[0], 16) >= 0x4000 for p in parts):
+        return ""
+    return "mem:" + "+".join(f"{int(a, 16):X}={int(v, 16):X}" for a, v in parts)
+
+
+def read_cht(path, ram=False):
     entries = {}
     with open(path, encoding="utf-8", errors="replace") as f:
         for raw in f:
@@ -67,7 +105,11 @@ def read_cht(path):
         e = entries[index]
         code = clean(e.get("code", ""))
         desc = clean(e.get("desc", "")) or f"Cheat {index + 1}"
-        if not code or e.get("handler", "0") not in ("", "0"):
+        if e.get("handler", "0") == "1":
+            code = memory_code(e)
+        elif ram:
+            code = ram_code(code)
+        if not code:
             continue
         cheats.append((desc, code))
     return cheats
@@ -127,7 +169,7 @@ def pack(db, out, system, folders):
         for entry in sorted(os.listdir(cht_dir)):
             if not entry.endswith(".cht") or entry.endswith("(Rumbles).cht"):
                 continue
-            cheats = read_cht(os.path.join(cht_dir, entry))
+            cheats = read_cht(os.path.join(cht_dir, entry), ram=system == "ngp")
             # Verified on KONKR: replace only the known broken US Air Zonk code.
             if system == "pce" and entry == "Air Zonk (USA).cht":
                 cheats = [(desc, "1f1a82:01+1f1a81:02"

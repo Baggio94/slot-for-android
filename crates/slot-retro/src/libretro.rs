@@ -11,6 +11,7 @@ use crate::core::{AvInfo, ButtonMask, CoreError, PdHud, RetroCore, Throttle, GBA
 use crate::ffi::*;
 use crate::hw_render::{self, HwRender, HwRenderCallback};
 use crate::link::Link;
+use crate::memory_cheats::{self, MemoryCheat, MEMORY_CHEAT};
 use crate::rumble::Rumble;
 use crate::sensors;
 
@@ -872,6 +873,7 @@ pub struct LibretroCore {
     api: Api,
     is_gpsp: bool,
     is_fbneo: bool,
+    memory_cheats: Vec<MemoryCheat>,
     gpsp_audio: Option<AudioSidecar>,
     gpsp_backend: Option<GpspBackendFn>,
     gpsp_last_backend: i32,
@@ -1130,6 +1132,7 @@ impl LibretroCore {
             api,
             is_gpsp,
             is_fbneo: name == Some("libfbneo_libretro.so"),
+            memory_cheats: Vec::new(),
             gpsp_audio,
             gpsp_backend,
             gpsp_last_backend: -1,
@@ -1175,6 +1178,7 @@ impl LibretroCore {
         // Release the borrowed descriptor pointers only after libretro
         // returns and Active drops its exclusive Host borrow.
         self.host.memory.clear();
+        self.memory_cheats.clear();
         self.loaded = false;
     }
 }
@@ -1306,6 +1310,8 @@ struct HomeMap {
 
 /// libretro.h: RETRO_MEMDESC_BIGENDIAN.
 const MEMDESC_BIGENDIAN: u64 = 1 << 1;
+/// libretro.h: RETRO_MEMDESC_SYSTEM_RAM.
+const MEMDESC_SYSTEM_RAM: u64 = 1 << 2;
 
 fn home_map(console: u32) -> Option<HomeMap> {
     match console {
@@ -1355,6 +1361,24 @@ fn cover(src: *const u8, len: usize, at: usize, ram: &mut [u8], coverage: &mut [
 }
 
 impl LibretroCore {
+    /// RetroArch's memory cheats, written before each frame: into the RAM
+    /// the core maps (its system RAM regions one after the other), else its
+    /// RETRO_MEMORY_SYSTEM_RAM.
+    fn write_memory_cheats(&mut self) {
+        if self.memory_cheats.is_empty() { return; }
+        let mut regions: Vec<&mut [u8]> = self.host.memory.iter()
+            .filter(|d| d.flags & MEMDESC_SYSTEM_RAM != 0 && !d.ptr.is_null() && d.len > 0)
+            .map(|d| unsafe { std::slice::from_raw_parts_mut((d.ptr as *mut u8).add(d.offset), d.len) })
+            .collect();
+        if regions.is_empty() {
+            let data = unsafe { (self.api.get_memory_data)(MEMORY_SYSTEM_RAM) } as *mut u8;
+            let size = unsafe { (self.api.get_memory_size)(MEMORY_SYSTEM_RAM) };
+            if data.is_null() || size == 0 { return; }
+            regions.push(unsafe { std::slice::from_raw_parts_mut(data, size) });
+        }
+        for cheat in &self.memory_cheats { cheat.apply(&mut regions); }
+    }
+
     fn copy_home_achievement_map(&self, map: &HomeMap, ram: &mut [u8], coverage: &mut [u8]) -> usize {
         let limit = map.save_at + map.save_max;
         if ram.len() < limit || coverage.len() < limit { return 0; }
@@ -1497,7 +1521,10 @@ impl RetroCore for LibretroCore {
                 }
             }
         }
-        let codes: Vec<&String> = codes.iter().filter(|c| !c.starts_with(OPTION_CHEAT)).collect();
+        // RetroArch's memory cheats: slot. writes them itself (run_frame).
+        self.memory_cheats = codes.iter().filter_map(|code| memory_cheats::parse(code)).flatten().collect();
+        let codes: Vec<&String> = codes.iter()
+            .filter(|c| !c.starts_with(OPTION_CHEAT) && !c.starts_with(MEMORY_CHEAT)).collect();
         let (Some(reset), Some(set)) = (self.api.cheat_reset, self.api.cheat_set) else { return };
         unsafe { reset() };
         for (index, code) in codes.iter().enumerate() {
@@ -1661,6 +1688,7 @@ impl RetroCore for LibretroCore {
         }
         self.host.inputs = [p1.0, p2.0, self.host.ports34[0], self.host.ports34[1]];
         if let Some(hw) = self.host.hw.as_mut() { hw.before_run(); }
+        self.write_memory_cheats();
         self.host.in_frame = true;
         {
             let _a = Active::bind(&mut self.host);
