@@ -19,6 +19,7 @@ android {
         versionCode = 824
         versionName = "3.5.0-n64test9"
         ndk { abiFilters += listOf("arm64-v8a") }
+        manifestPlaceholders["appLabel"] = "slot."
         // slot.'s ScreenScraper developer credentials for the NES, Super
         // Nintendo and Mega Drive labels, from GitHub secrets at build time
         // (base64, never committed). Without them those labels stay off.
@@ -78,6 +79,19 @@ android {
             }
         }
     }
+
+    // The same app as the release one, under a name and an id of its own: a
+    // beta that installs beside the stable slot. and leaves its data alone.
+    // The release app keeps the id every player has (fyi.slot.konkr).
+    buildTypes {
+        create("beta") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".beta"
+            manifestPlaceholders["appLabel"] = "slot. beta"
+            matchingFallbacks += "release"
+        }
+    }
+    sourceSets.getByName("beta").java.srcDir("src/release/java")
 
     // Original Slot label font (SIL OFL) for a visually consistent account panel.
     // Include the accompanying OFL license from the same upstream source directory.

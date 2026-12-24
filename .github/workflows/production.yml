@@ -210,6 +210,35 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
           bash scripts/build-android.sh
           gradle --no-daemon -p android :app:assembleRelease
+      # Betas only: the same app under the id fyi.slot.konkr.beta, installed
+      # beside the stable one. Never on main nor for a release.
+      - name: Build the beta that installs beside the stable app
+        if: github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/heads/release/')
+        env:
+          SLOT_KEYSTORE_BASE64: ${{ secrets.SLOT_KEYSTORE_BASE64 }}
+          SLOT_SIGNING_STORE_PASSWORD: ${{ secrets.SLOT_SIGNING_STORE_PASSWORD }}
+          SLOT_SIGNING_KEY_ALIAS: ${{ secrets.SLOT_SIGNING_KEY_ALIAS }}
+          SLOT_SIGNING_KEY_PASSWORD: ${{ secrets.SLOT_SIGNING_KEY_PASSWORD }}
+          SCREENSCRAPER_DEV_ID: ${{ secrets.SCREENSCRAPER_DEV_ID }}
+          SCREENSCRAPER_DEV_PASSWORD: ${{ secrets.SCREENSCRAPER_DEV_PASSWORD }}
+          SCREENSCRAPER_SOFTNAME: ${{ secrets.SCREENSCRAPER_SOFTNAME }}
+        run: |
+          set -euo pipefail
+          export SLOT_SIGNING_STORE_FILE="$RUNNER_TEMP/slot-konkr-signing.jks"
+          test -s "$SLOT_SIGNING_STORE_FILE" ||
+            (umask 077; printf '%s' "$SLOT_KEYSTORE_BASE64" | base64 -d > "$SLOT_SIGNING_STORE_FILE")
+          gradle --no-daemon -p android :app:assembleBeta
+          APK=android/app/build/outputs/apk/beta/app-beta.apk
+          "$ANDROID_SDK_ROOT/build-tools/35.0.0/aapt" dump badging "$APK" > "$RUNNER_TEMP/beta-badging.txt"
+          grep -F "package: name='fyi.slot.konkr.beta' versionCode='$VERSION_CODE'" "$RUNNER_TEMP/beta-badging.txt"
+          grep -F "application-label:'slot. beta'" "$RUNNER_TEMP/beta-badging.txt"
+          "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" verify "$APK"
+      - uses: actions/upload-artifact@v6
+        if: github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/heads/release/')
+        with:
+          name: slot-beta-beside-stable
+          path: android/app/build/outputs/apk/beta/app-beta.apk
+          if-no-files-found: error
       - name: Verify every MainActivity JNI symbol is exported in shipped ARM64 binary
         run: |
           set -euo pipefail
