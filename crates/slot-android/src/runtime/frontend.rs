@@ -112,7 +112,7 @@ impl Engine {
                 1 if !self.exiting_screen && (!animated || self.progress <= 0.0) => {
                     self.frontend.leaving = false;
                     self.frontend.left_at = Some(Instant::now());
-                    crate::log_info("Frontend game ejected and saved: back to the frontend");
+                    crate::log_info("Frontend game ejected: back to the frontend");
                     LEAVE.store(true, Ordering::Release);
                 }
                 // Not saved: slot. stays, its message on screen.
