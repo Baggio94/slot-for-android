@@ -31,6 +31,9 @@ const TRUSTED: usize = WINDOW * 20;
 const DARK: u8 = 24;
 /// At most this share of the frame per edge: more is a dark scene, not a band.
 const MOST: u32 = 4;
+/// Beside the picture, more than this share is the game's own black, kept
+/// whole: a camera's viewfinder (Pokemon Snap), a rifle's scope.
+const BESIDE: u32 = 8;
 
 #[derive(Default)]
 pub struct AutoCrop {
@@ -219,7 +222,8 @@ pub fn worth_cutting(bands: [u32; 4], whole: (u32, u32)) -> bool {
 }
 
 /// The black bands around a frame: left, top, right, bottom. None for a
-/// frame black (or nearly) everywhere at its edges, which tells nothing.
+/// frame black (or nearly) everywhere at its edges, which tells nothing,
+/// nor for one with a wide black on a side, which is the game's drawing.
 pub fn borders(video: &[u8], w: u32, h: u32) -> Option<[u32; 4]> {
     let px = |x: u32, y: u32| {
         let o = ((y * w + x) * 4) as usize;
@@ -232,7 +236,7 @@ pub fn borders(video: &[u8], w: u32, h: u32) -> Option<[u32; 4]> {
     let bottom = (0..most_h).take_while(|&y| row_black(h - 1 - y)).count() as u32;
     let left = (0..most_w).take_while(|&x| col_black(x)).count() as u32;
     let right = (0..most_w).take_while(|&x| col_black(w - 1 - x)).count() as u32;
-    if top == most_h || bottom == most_h || left == most_w || right == most_w {
+    if top == most_h || bottom == most_h || left.max(right) > w / BESIDE {
         return None;
     }
     // Even counts: the picture keeps whole pairs of lines.
@@ -304,6 +308,20 @@ mod tests {
         // Left alone, the bands go again.
         for _ in 0..12 * 60 + 60 { crop.apply(&mut frame(320, 240, bands, 200), (320, 240)); }
         assert_eq!(crop.cut(), bands);
+    }
+
+    #[test]
+    fn the_black_around_a_viewfinder_is_never_cut() {
+        let mut crop = AutoCrop::new(true);
+        let play = |crop: &mut AutoCrop, bands, seconds| {
+            for _ in 0..seconds * 60 { crop.apply(&mut frame(720, 480, bands, 200), (720, 480)); }
+            crop.cut()
+        };
+        let bands = [8, 14, 6, 18];
+        assert_eq!(play(&mut crop, bands, 5), bands);
+        // The camera held up for 20 s, then down.
+        assert_eq!(play(&mut crop, [130, 80, 130, 100], 20), bands, "the picture stays as it was");
+        assert_eq!(play(&mut crop, bands, 1), bands);
     }
 
     #[test]
