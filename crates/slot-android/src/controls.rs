@@ -629,8 +629,8 @@ const PCE6: [ConsoleButton; 12] = [DPAD[0], DPAD[1], DPAD[2], DPAD[3],
 pub const PCE6_SYSTEM: &str = "pce6";
 /// Mupen64Plus-Next reads the N64 pad as RetroArch does: A from B, B from
 /// Y, Z from L2 (slot.'s C: L2 plays it, game/n64.rs), L and R from L1
-/// and R1. The D-pad moves the stick; R2 held makes A, Y, B and X the C
-/// buttons and the D-pad the N64's own (game/n64.rs).
+/// and R1. The D-pad moves the stick, or is the N64's own (game/n64.rs
+/// Dpad); R2 held makes A, Y, B and X the C buttons.
 const N64: [ConsoleButton; 10] = [DPAD[0], DPAD[1], DPAD[2], DPAD[3],
     cb("A", bit::B), cb("B", bit::Y), cb("Z", bit::C),
     cb("L", bit::L), cb("R", bit::R), cb("START", bit::START)];

@@ -125,7 +125,7 @@ impl GameSession {
         }
         let (buttons, c) = super::n64::c_buttons(self.port2);
         let mapped = self.pad(1, ButtonMask(buttons), turbo, self.frame_count);
-        let (core, axes) = super::n64::sticks_with(mapped.0, c, super::n64::port_sticks(1));
+        let (core, axes) = super::n64::sticks_with(mapped.0, c, super::n64::port_sticks(1), &mut self.n64_dpads[1]);
         self.core.set_analog(1, axes);
         ButtonMask(core)
     }
@@ -140,7 +140,7 @@ impl GameSession {
             let (buttons, c) = super::n64::c_buttons(held);
             let mapped = self.pad(1, ButtonMask(buttons), turbo, self.frame_count);
             let sticks = if local { super::n64::port_sticks(2 + player) } else { [0; 4] };
-            let (core, axes) = super::n64::sticks_with(mapped.0, c, sticks);
+            let (core, axes) = super::n64::sticks_with(mapped.0, c, sticks, &mut self.n64_dpads[2 + player]);
             self.core.set_analog(2 + player, axes);
             *mask = ButtonMask(core);
         }

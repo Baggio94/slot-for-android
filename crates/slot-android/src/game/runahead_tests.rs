@@ -185,7 +185,7 @@ fn session(root: &Path, failure: Failure) -> (GameSession, Arc<Mutex<Calls>>) {
         frame_count: 0,
         full_pad: false,
         upright: false, square_listed: false, colour: false,
-        second_player: false, ports34: [0; 2], n64_netplay: false,
+        second_player: false, ports34: [0; 2], n64_dpads: Default::default(), n64_netplay: false,
         port2: 0,
         layouts: [None, None],
         blending: None,
@@ -688,6 +688,22 @@ fn an_n64_second_player_moves_the_stick_and_plays_c_buttons_with_their_pad() {
     let calls = calls.lock().unwrap();
     assert_eq!(calls.port2_real.last(), Some(&0));
     assert_eq!(calls.analog2, [0, 0, 0x7fff, 0]);
+}
+
+#[test]
+fn an_n64_player_with_a_stick_has_the_n64_s_own_d_pad() {
+    use crate::controls::bit;
+    let root = tempfile::tempdir().unwrap();
+    let (mut game, calls) = session(root.path(), Failure::None);
+    game.core_kind = Core::Mupen64PlusNext;
+    game.full_pad = true;
+    game.second_player = true;
+    game.set_own_dpads([false, true, false, false]);
+    game.set_port2(bit::RIGHT | bit::START);
+    assert!(game.advance(0, false, false));
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.port2_real.last(), Some(&(bit::RIGHT | bit::START)));
+    assert_eq!(calls.analog2, [0; 4]);
 }
 
 #[test]

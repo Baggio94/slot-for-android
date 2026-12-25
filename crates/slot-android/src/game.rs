@@ -525,6 +525,8 @@ pub struct GameSession {
     port2: u16,
     /// The N64's third and fourth local players' buttons (3.6.0).
     ports34: [u16; 2],
+    /// The N64 players whose D-pad is the N64's own (set_own_dpads).
+    n64_dpads: [n64::Dpad; n64::PLAYERS],
     /// Each port's Controls (system, then game): which slot. button plays
     /// which console button. None: the X/Y Buttons setting alone, as before.
     layouts: [Option<crate::controls::Resolved>; 2],
@@ -808,7 +810,7 @@ impl GameSession {
         let pressed = ButtonMask(buttons);
         let mut mapped = self.pad(0, pressed, turbo, self.frame_count);
         if n64 {
-            let (core, axes) = n64::first_player(mapped.0, c);
+            let (core, axes) = n64::first_player(mapped.0, c, &mut self.n64_dpads[0]);
             mapped = ButtonMask(core);
             self.core.set_analog(0, axes);
             // Multiplayer: the link plays both consoles' sticks itself.
@@ -867,6 +869,11 @@ impl GameSession {
     /// The core runs with N64 Multiplayer's options (GameSession::open_n64).
     pub fn opened_for_n64_netplay(&self) -> bool { self.n64_netplay }
     /// An N64 game played here: players 3 and 4 (runtime/more_players.rs).
+    /// Each N64 player's D-pad: their stick, or the N64's own D-pad.
+    pub fn set_own_dpads(&mut self, own: [bool; n64::PLAYERS]) {
+        for (dpad, own) in self.n64_dpads.iter_mut().zip(own) { dpad.own = own; }
+    }
+
     pub fn takes_ports34(&self) -> bool { self.takes_port2() && self.core_kind.n64() }
 
     /// A WonderSwan game held upright (turned on screen).

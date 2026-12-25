@@ -348,6 +348,7 @@ impl Engine {
         let reported = !is_konkr()
             && self.pad_devices.iter().any(|d| d.fp == BUILTIN && d.sticks);
         self.controls.hotkeys.sticks = reported || self.controls.builtin_sticks;
+        super::HANDHELD_STICKS.store(self.controls.hotkeys.sticks, Ordering::Release);
     }
 
     /// A controller with C and Z is connected (Android says so): the
@@ -1203,10 +1204,52 @@ pub(super) fn has_touchscreen() -> bool {
     super::HAS_TOUCHSCREEN.load(Ordering::Acquire)
 }
 
+/// Whether the handheld's own controls have a stick (refresh_sticks).
+pub(super) fn handheld_sticks() -> bool {
+    super::HANDHELD_STICKS.load(Ordering::Acquire)
+}
+
+/// The N64 players (Port 1, Port 2, players 3 and 4) whose D-pad is the
+/// N64's own: those with a stick beside it, the others when `chosen`
+/// (Settings > Systems > Nintendo 64 > D-Pad).
+pub(super) fn own_dpads(controls: &controls::Controls, devices: &[Device],
+    more: &more_players::MorePlayers, chosen: bool)
+    -> [bool; 4]
+{
+    let stick = |fp: &str| if fp == BUILTIN { controls.hotkeys.sticks }
+        else { devices.iter().any(|d| d.fp == fp && d.sticks) };
+    [controls.on_port(0).unwrap_or(""), controls.on_port(1).unwrap_or(""),
+        more.controller(0), more.controller(1)]
+        .map(|fp| chosen || stick(fp))
+}
+
 /// Rows of Settings > Controls: two ports, Hotkeys, Touchscreen on a
 /// touchscreen handheld, Reset to Default.
 fn controls_rows() -> usize {
     if has_touchscreen() { 6 } else { 5 }
+}
+
+#[cfg(test)]
+mod own_dpad_tests {
+    use super::{own_dpads, more_players::MorePlayers};
+    use crate::controls::{Controls, Device};
+
+    #[test]
+    fn a_controller_with_a_stick_keeps_the_n64_d_pad_beside_it() {
+        let device = |fp: &str, sticks| Device { id: 1, name: fp.into(), fp: fp.into(), sticks,
+            cz: false, vp: String::new() };
+        let devices = [device("pro", true), device("md", false)];
+        let mut controls = Controls::default();
+        controls.hotkeys.sticks = false;
+        let mut more = MorePlayers::default();
+        controls.assign(1, "pro");
+        more.player_for("md");
+        // The KONKR's own pad and one without a stick play the stick.
+        assert_eq!(own_dpads(&controls, &devices, &more, false), [false, true, false, false]);
+        assert_eq!(own_dpads(&controls, &devices, &more, true), [true; 4], "D-Pad set to D-PAD");
+        controls.hotkeys.sticks = true;
+        assert!(own_dpads(&controls, &devices, &more, false)[0], "a handheld with sticks");
+    }
 }
 
 #[cfg(test)]

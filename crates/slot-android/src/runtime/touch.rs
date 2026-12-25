@@ -376,7 +376,8 @@ impl Engine {
     /// game takes touch; a menu over it lets go.
     fn game_touch(&mut self, action: u8, x: f32, y: f32) {
         if self.game.as_ref().is_some_and(|session| session.core_kind().n64()) {
-            let on = self.settings.touchscreen && !self.settings.n64_no_touch_stick && matches!(self.overlay, ShelfOverlay::None)
+            let on = self.settings.touchscreen && !self.settings.n64_no_touch_stick
+                && !controls_ui::handheld_sticks() && matches!(self.overlay, ShelfOverlay::None)
                 && !self.lid_covered && self.lid_t <= 0.0;
             self.touch_stick.touch(action, x, y, on);
             return;

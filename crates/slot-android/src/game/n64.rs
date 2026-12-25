@@ -1,7 +1,9 @@
 //! The N64 pad on a handheld without a stick (3.6.0): the D-pad moves the
 //! control stick; R2 held (slot.'s Z bit, runtime n64_trigger) turns A, Y,
 //! B and X into the C buttons (right, left, down, up) and gives the D-pad
-//! back to the N64's own D-pad. Mupen64Plus-Next reads the stick and the C
+//! back to the N64's own D-pad. A player with a stick, or who asked for it
+//! (Settings > Systems > Nintendo 64 > D-Pad), has the N64's own D-pad all
+//! the time ([Dpad]). Mupen64Plus-Next reads the stick and the C
 //! buttons from libretro's left and right sticks.
 
 use crate::controls::bit;
@@ -34,8 +36,36 @@ pub(super) fn c_buttons(slot: u16) -> (u16, Option<[i16; 2]>) {
 
 /// The core's buttons and sticks (left X, left Y, right X, right Y) for
 /// a frame: the D-pad becomes the stick unless R2 holds the C buttons.
-pub(super) fn sticks(core: u16, c: Option<[i16; 2]>) -> (u16, [i16; 4]) {
-    sticks_with(core, c, [0; 4])
+#[cfg(test)]
+fn sticks(core: u16, c: Option<[i16; 2]>) -> (u16, [i16; 4]) {
+    sticks_with(core, c, [0; 4], &mut Dpad::default())
+}
+
+/// A player's D-pad.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Dpad {
+    /// The N64's own D-pad, not its stick.
+    pub own: bool,
+    /// Left, right, up, down: for how many more frames that button is the
+    /// stick's. Android sends D-pad keys for a pushed stick, and lets them
+    /// go just after it.
+    stick: [u8; 4],
+}
+
+impl Dpad {
+    const AFTER: u8 = 4;
+
+    /// The buttons in `core` without the D-pad's Android sends for a
+    /// pushed stick (left x, y).
+    fn without_stick(&mut self, mut core: u16, [x, y]: [i16; 2]) -> u16 {
+        let (x, y) = (i32::from(x), i32::from(y));
+        let toward = [(-x, bit::LEFT), (x, bit::RIGHT), (-y, bit::UP), (y, bit::DOWN)];
+        for (left, (push, button)) in self.stick.iter_mut().zip(toward) {
+            *left = if push >= STICK_AWAKE { Self::AFTER } else { left.saturating_sub(1) };
+            if *left > 0 { core &= !button; }
+        }
+        core
+    }
 }
 
 /// A stick this far off its centre is being pushed (about 20 %): below,
@@ -80,27 +110,27 @@ fn touch_stick() -> Option<[i16; 2]> {
 
 /// The first player's buttons and sticks: [sticks_with] their controller's,
 /// and a finger on the touch stick moves the stick however little it is
-/// pushed (the D-pad is then the N64's own only with R2 held, as always).
-pub(super) fn first_player(core: u16, c: Option<[i16; 2]>) -> (u16, [i16; 4]) {
+/// pushed (the D-pad then plays only if it is the N64's own).
+pub(super) fn first_player(core: u16, c: Option<[i16; 2]>, dpad: &mut Dpad) -> (u16, [i16; 4]) {
     let real = port_sticks(0);
-    let Some(touch) = touch_stick() else { return sticks_with(core, c, real) };
-    let (core, mut axes) = sticks_with(core, c, real);
+    let (core, mut axes) = sticks_with(core, c, real, dpad);
+    let Some(touch) = touch_stick() else { return (core, axes) };
     axes[0] = touch[0];
     axes[1] = touch[1];
-    let dpad = bit::UP | bit::DOWN | bit::LEFT | bit::RIGHT;
-    (if c.is_some() { core } else { core & !dpad }, axes)
+    (core, axes)
 }
 
 /// [sticks], with the handheld's own sticks: a pushed left stick wins
 /// over the D-pad (whose keys Android also sends for it), the right stick
 /// gives the C buttons unless R2 holds them on the face buttons.
-pub(super) fn sticks_with(core: u16, c: Option<[i16; 2]>, real: [i16; 4]) -> (u16, [i16; 4]) {
+pub(super) fn sticks_with(core: u16, c: Option<[i16; 2]>, real: [i16; 4], own: &mut Dpad) -> (u16, [i16; 4]) {
     let awake = |x: i16, y: i16| i32::from(x).abs().max(i32::from(y).abs()) >= STICK_AWAKE;
     let left_real = awake(real[0], real[1]);
     let right = if awake(real[2], real[3]) { [real[2], real[3]] } else { [0, 0] };
-    if let Some([cx, cy]) = c {
+    if c.is_some() || own.own {
         let stick = if left_real { [real[0], real[1]] } else { [0, 0] };
-        return (core, [stick[0], stick[1], cx, cy]);
+        let [cx, cy] = c.unwrap_or(right);
+        return (own.without_stick(core, [real[0], real[1]]), [stick[0], stick[1], cx, cy]);
     }
     let dpad = bit::UP | bit::DOWN | bit::LEFT | bit::RIGHT;
     if left_real {
@@ -236,12 +266,28 @@ mod tests {
     fn the_handhelds_own_sticks_move_the_n64_stick_as_far_as_pushed() {
         let half = 16_000;
         // A half push walks: the D-pad keys Android sends for it are left out.
-        assert_eq!(sticks_with(bit::RIGHT | bit::A, None, [half, 0, 0, 0]), (bit::A, [half, 0, 0, 0]));
+        assert_eq!(sticks_with(bit::RIGHT | bit::A, None, [half, 0, 0, 0], &mut Dpad::default()), (bit::A, [half, 0, 0, 0]));
         // A stick at rest lets the D-pad push fully, the right stick plays C.
-        assert_eq!(sticks_with(bit::UP, None, [300, -200, 0, -FULL]), (0, [0, -FULL, 0, -FULL]));
-        assert_eq!(sticks_with(0, None, [0, 0, 2_000, 0]), (0, [0; 4]));
+        assert_eq!(sticks_with(bit::UP, None, [300, -200, 0, -FULL], &mut Dpad::default()), (0, [0, -FULL, 0, -FULL]));
+        assert_eq!(sticks_with(0, None, [0, 0, 2_000, 0], &mut Dpad::default()), (0, [0; 4]));
         // R2 held: the face buttons' C wins, the left stick still walks.
-        let (core, axes) = sticks_with(bit::START, Some([FULL, 0]), [0, half, 0, -FULL]);
+        let (core, axes) = sticks_with(bit::START, Some([FULL, 0]), [0, half, 0, -FULL], &mut Dpad::default());
         assert_eq!((core, axes), (bit::START, [0, half, FULL, 0]));
+    }
+    #[test]
+    fn the_n64_s_own_d_pad_stays_a_d_pad_and_the_stick_a_stick() {
+        let mut own = Dpad { own: true, ..Dpad::default() };
+        // Without a stick: the D-pad presses the N64's D-pad, the stick rests.
+        assert_eq!(sticks_with(bit::UP | bit::A, None, [0; 4], &mut own), (bit::UP | bit::A, [0; 4]));
+        // The stick pushed right: its own keys never press the D-pad, a
+        // real press up beside it does.
+        let (core, axes) = sticks_with(bit::RIGHT | bit::UP, None, [FULL, 0, 0, -FULL], &mut own);
+        assert_eq!((core, axes), (bit::UP, [FULL, 0, 0, -FULL]));
+        // Let go: Android's key comes up a moment later, never seen.
+        assert_eq!(sticks_with(bit::RIGHT, None, [0; 4], &mut own).0, 0);
+        for _ in 0..Dpad::AFTER { sticks_with(0, None, [0; 4], &mut own); }
+        assert_eq!(sticks_with(bit::RIGHT, None, [0; 4], &mut own).0, bit::RIGHT, "the D-pad again");
+        // R2 held: the C buttons, the D-pad still its own.
+        assert_eq!(sticks_with(bit::LEFT, Some([0, FULL]), [0; 4], &mut own), (bit::LEFT, [0, 0, 0, FULL]));
     }
 }

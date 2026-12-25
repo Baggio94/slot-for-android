@@ -69,6 +69,9 @@ impl MorePlayers {
         self.held_releases = [0; 2];
     }
 
+    /// The third (0) or fourth (1) player's controller, "" for nobody.
+    pub(super) fn controller(&self, player: usize) -> &str { &self.fps[player] }
+
     /// The port (2 or 3, from 0) a controller plays the N64 on, if any.
     pub(super) fn port_of(&self, fp: &str) -> Option<usize> {
         if fp.is_empty() { return None; }
