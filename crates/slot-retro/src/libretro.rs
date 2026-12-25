@@ -1772,6 +1772,8 @@ impl RetroCore for LibretroCore {
             return Err(CoreError::State("core reports no state".into()));
         }
         buf.resize(size, 0);
+        // The N64 cores run on to the end of the frame to save, drawing.
+        if self.host.hw.is_some() { hw_render::clear_frontend_state(); }
         let mut ok = {
             let _a = Active::bind(&mut self.host);
             unsafe { (self.api.serialize)(buf.as_mut_ptr() as *mut c_void, size) }
@@ -1793,6 +1795,7 @@ impl RetroCore for LibretroCore {
                 unsafe { (self.api.serialize)(buf.as_mut_ptr() as *mut c_void, fresh) }
             };
         }
+        if self.host.hw.is_some() { hw_render::restore_frontend_state(); }
         if ok { Ok(()) } else { Err(CoreError::State("serialize refused".into())) }
     }
 
@@ -1800,10 +1803,12 @@ impl RetroCore for LibretroCore {
         if data.is_empty() {
             return Err(CoreError::State("empty state".into()));
         }
+        if self.host.hw.is_some() { hw_render::clear_frontend_state(); }
         let ok = {
             let _a = Active::bind(&mut self.host);
             unsafe { (self.api.unserialize)(data.as_ptr() as *const c_void, data.len()) }
         };
+        if self.host.hw.is_some() { hw_render::restore_frontend_state(); }
         if ok {
             Ok(())
         } else {

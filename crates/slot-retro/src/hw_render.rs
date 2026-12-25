@@ -259,6 +259,7 @@ impl HwRender {
         self.next = 0;
         self.asked = [(0, 0); 2];
         CURRENT_FBO.store(self.fbo, Ordering::Relaxed);
+        clear_frontend_state();
         if let Some(reset) = self.cb.context_reset {
             unsafe { reset() };
         }
@@ -270,6 +271,7 @@ impl HwRender {
     /// The core lets its GL objects go (context_destroy), then slot.'s go.
     pub fn stop(&mut self) {
         if self.live {
+            clear_frontend_state();
             if let Some(destroy) = self.cb.context_destroy {
                 unsafe { destroy() };
             }
@@ -305,8 +307,10 @@ impl HwRender {
         self.asked = [(0, 0); 2];
     }
 
-    /// Before retro_run: the core's framebuffer is the one it draws into.
+    /// Before retro_run: the core's framebuffer is the one it draws into,
+    /// and nothing slot. drew with is left in its way.
     pub fn before_run(&mut self) {
+        clear_frontend_state();
         CURRENT_FBO.store(self.fbo, Ordering::Relaxed);
         self.run_started = Some(Instant::now());
     }
@@ -428,6 +432,22 @@ fn rgba_to_xrgb(src: &[u8], dst: &mut [u8]) {
         d[1] = s[1];
         d[2] = s[0];
         d[3] = 0;
+    }
+}
+
+/// Before the core draws: slot.'s own drawing leaves its corner buffer
+/// bound and its attribute on (it sets both again at each draw). A core
+/// that hands its vertices over from its own memory (Mupen64Plus-Next and
+/// Joey64 on a Mali GPU) would have GL look for them in slot.'s buffer:
+/// not one triangle drawn, a black game under a working menu, no GL error.
+pub fn clear_frontend_state() {
+    restore_frontend_state();
+    unsafe {
+        let mut attributes = 0;
+        gl::GetIntegerv(gl::MAX_VERTEX_ATTRIBS, &mut attributes);
+        for index in 0..attributes.clamp(0, 32) as GLuint {
+            gl::DisableVertexAttribArray(index);
+        }
     }
 }
 
