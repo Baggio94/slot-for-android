@@ -1,6 +1,18 @@
 //! A game: its launch, its end, the lid, sleep and the hand-over to other apps.
 use super::*;
 
+/// An external frontend requested a game by its stable Slot library ID.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeExternalLaunchGame(
+    mut env: JNIEnv<'_>, _activity: JObject<'_>, game_id: JString<'_>,
+) {
+    let Ok(id) = env.get_string(&game_id) else { return };
+    let id = id.to_string_lossy().trim().to_owned();
+    if id.is_empty() || id.len() > 4096 || id.chars().any(char::is_control) { return; }
+    INPUT.lock().unwrap_or_else(|e| e.into_inner())
+        .push_back(Input::ExternalLaunchGame(id));
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeExternalReturn(
     _env: *mut c_void, _activity: *mut c_void,
@@ -118,6 +130,13 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativePollSaveFlush(
         Some(s)=>s.into_raw(),
         None=>std::ptr::null_mut(),
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativePollEjectSaveStatus(
+    _env: *mut c_void, _this: *mut c_void,
+) -> jint {
+    crate::game::poll_eject_save_result()
 }
 
 #[unsafe(no_mangle)]

@@ -184,6 +184,7 @@ open class MainActivity : Activity() {
     external fun nativeLaunchWaiting(): Boolean
     external fun nativeGameReady(uri: String, path: String)
     external fun nativeGameError(uri: String, message: String)
+    external fun nativeExternalLaunchGame(gameId: String)
     external fun nativeExitGame()
     external fun nativeSuspend()
     external fun nativePresentationResume()
@@ -264,6 +265,7 @@ open class MainActivity : Activity() {
     external fun nativeTwinUri(uri: String): String
     external fun nativePlayOnPico8(filename: String)
     external fun nativePollSaveFlush(): String?
+    external fun nativePollEjectSaveStatus(): Int
     external fun nativeSetShareSaves(enabled: Boolean)
     external fun nativeSetNextResumeMode(mode: Int)
     // The renderer requests LAN only when Host/Join is selected. It never
@@ -856,6 +858,7 @@ open class MainActivity : Activity() {
                     raLaunchPending = false
                     raPendingGameNotice = null
                     raAchievementOverlay.dismissGameLaunchNotices()
+                    returnToExternalFrontendAfterEject()
                 } else if (!gameActive && raLaunchPending &&
                     SystemClock.elapsedRealtime() - raLaunchRequestedAt > 12_000L) {
                     // Failed or cancelled launches must not preserve a stale
@@ -1296,6 +1299,7 @@ open class MainActivity : Activity() {
         }
         pico8Favourites = Pico8Favourites.watch(this) { syncPico8Favourites() }
         syncPico8Favourites()
+        acceptExternalGameLaunch(intent)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -1395,6 +1399,7 @@ open class MainActivity : Activity() {
         super.onNewIntent(intent)
         if (duplicate) return
         setIntent(intent)
+        acceptExternalGameLaunch(intent)
         // Brought back as the Home app (Home, or the RG Rotate's side
         // button): no transition. Up to Android 13 only: Android 14 can't
         // apply it between apps, and it replaced the full-screen scale-up
@@ -1428,6 +1433,19 @@ open class MainActivity : Activity() {
             nativeRetroidHome()
             wakeCarouselRender()
         }
+    }
+
+    private fun acceptExternalGameLaunch(intent: Intent?) {
+        if (intent?.action != ExternalGameLaunch.ACTION) return
+        val gameId = ExternalGameLaunch.gameId(intent)
+        if (gameId == null) {
+            SlotToast.makeText(this, "Invalid Slot game ID.", Toast.LENGTH_LONG).show()
+            return
+        }
+        AndroidGames.externalReturnPackage = ExternalGameLaunch.returnPackage(intent)
+        AndroidGames.externalReturnActivity = ExternalGameLaunch.returnActivity(intent)
+        nativeExternalLaunchGame(gameId)
+        wakeCarouselRender()
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {

@@ -545,6 +545,83 @@ const EJECT_STATE_WAIT: Duration = Duration::from_millis(150);
 static STATE_WRITER: std::sync::Mutex<Option<std::thread::JoinHandle<Result<(), String>>>> =
     std::sync::Mutex::new(None);
 static STATE_WRITES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[derive(Default)]
+struct EjectSaveOutcome {
+    ticket: u64,
+    status: i32,
+}
+
+impl EjectSaveOutcome {
+    fn begin(&mut self) -> u64 {
+        self.ticket = self.ticket.wrapping_add(1).max(1);
+        self.status = 0;
+        self.ticket
+    }
+
+    fn finish(&mut self, ticket: u64, saved: bool) {
+        if self.ticket == ticket {
+            self.status = if saved { 1 } else { -1 };
+        }
+    }
+
+    fn poll(&mut self) -> i32 {
+        let status = self.status;
+        if status != 0 { self.status = 0; }
+        status
+    }
+}
+
+static EJECT_SAVE_RESULT: std::sync::Mutex<EjectSaveOutcome> =
+    std::sync::Mutex::new(EjectSaveOutcome {
+        ticket: 0,
+        status: 0,
+    });
+
+/// Start tracking a successful eject's synchronous or background save.
+pub(crate) fn begin_eject_save() -> u64 {
+    let mut result = EJECT_SAVE_RESULT.lock().unwrap_or_else(|e| e.into_inner());
+    result.begin()
+}
+
+/// Publish an outcome only for the latest eject; an earlier writer can finish later.
+pub(crate) fn finish_eject_save(ticket: u64, saved: bool) {
+    let mut result = EJECT_SAVE_RESULT.lock().unwrap_or_else(|e| e.into_inner());
+    result.finish(ticket, saved);
+}
+
+/// 0 while pending, 1 once saved, or -1 when the background save failed.
+pub(crate) fn poll_eject_save_result() -> i32 {
+    let mut result = EJECT_SAVE_RESULT.lock().unwrap_or_else(|e| e.into_inner());
+    result.poll()
+}
+
+#[cfg(test)]
+mod eject_save_status_tests {
+    use super::EjectSaveOutcome;
+
+    #[test]
+    fn waits_for_latest_eject_save_and_consumes_success_once() {
+        let mut outcome = EjectSaveOutcome::default();
+        let previous = outcome.begin();
+        let current = outcome.begin();
+
+        outcome.finish(previous, true);
+        assert_eq!(outcome.poll(), 0);
+        outcome.finish(current, true);
+        assert_eq!(outcome.poll(), 1);
+        assert_eq!(outcome.poll(), 0);
+    }
+
+    #[test]
+    fn reports_failed_save_separately_from_pending() {
+        let mut outcome = EjectSaveOutcome::default();
+        let ticket = outcome.begin();
+
+        assert_eq!(outcome.poll(), 0);
+        outcome.finish(ticket, false);
+        assert_eq!(outcome.poll(), -1);
+    }
+}
 
 /// The game whose state is being written in the background: its ROM id,
 /// the start of its state's file name.
