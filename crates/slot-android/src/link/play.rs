@@ -725,6 +725,12 @@ impl LinkPlay {
                         let Ok(state) = battery::capture(core, self.battery) else {
                             return self.fail(LinkError::InvalidState);
                         };
+                        // Host loads what it sends, as at the start: a load
+                        // also resets what a state leaves out (the N64's
+                        // compiled code), or the two would drift apart again.
+                        if self.battery && battery::restore(core, &state, true).is_err() {
+                            return self.fail(LinkError::InvalidState);
+                        }
                         for packet in link_sync::resync_packets(&battery::packed(&state, self.battery)) {
                             self.wire.send(NETPACKET_RELIABLE, &packet);
                         }
@@ -872,6 +878,10 @@ impl LinkPlay {
             let Some(sync) = self.sync.as_mut() else { return self.fail(LinkError::InvalidState) };
             if sync.host() {
                 let Ok(state) = battery::capture(core, self.battery) else { return self.fail(LinkError::InvalidState) };
+                // Host loads what it sends, as at the start.
+                if self.battery && battery::restore(core, &state, true).is_err() {
+                    return self.fail(LinkError::InvalidState);
+                }
                 for packet in link_sync::resync_packets(&battery::packed(&state, self.battery)) {
                     self.wire.send(NETPACKET_RELIABLE, &packet);
                 }
@@ -1487,14 +1497,23 @@ mod tests {
 
     /// A console whose states leave its battery out (N64, PicoDrive): the
     /// frame count and the last input are the state, the battery is apart.
-    struct CartCore { frame: u64, seen: u64, battery: Vec<u8> }
+    struct CartCore {
+        frame: u64,
+        seen: u64,
+        battery: Vec<u8>,
+        /// Frames since the last load: not in the state, as an N64's
+        /// compiled code; `timing` is how much the game depends on it.
+        since_load: u64,
+        timing: u64,
+    }
     impl RetroCore for CartCore {
         fn load(&mut self, _: &std::path::Path) -> Result<(), slot_retro::CoreError> { Ok(()) }
         fn run_frame(&mut self, _: ButtonMask) { self.frame += 1; }
         fn run_frame_linked(&mut self, p0: ButtonMask, p1: ButtonMask) {
             self.frame += 1;
             // The game reads its record, and writes one now and then.
-            self.seen = self.seen.wrapping_mul(31) + u64::from(self.battery[0]) + u64::from(p0.0 ^ p1.0);
+            self.since_load += 1;
+            self.seen = self.seen.wrapping_mul(31) + self.timing * self.since_load + u64::from(self.battery[0]) + u64::from(p0.0 ^ p1.0);
             if self.frame % 50 == 0 { self.battery[1] = self.seen as u8; }
         }
         fn video_xrgb8888(&self) -> &[u8] { &[] }
@@ -1507,6 +1526,7 @@ mod tests {
                 .ok_or_else(|| slot_retro::CoreError::State("not this core's state".into()))?;
             self.frame = u64::from_le_bytes(a.try_into().unwrap());
             self.seen = u64::from_le_bytes(b.try_into().unwrap());
+            self.since_load = 0;
             Ok(())
         }
         // As PicoDrive and Genesis Plus GX: the save file's battery is not
@@ -1526,12 +1546,30 @@ mod tests {
     }
 
     #[test]
+    fn after_a_resync_an_n64_game_stays_the_same_on_both_consoles() {
+        let (host_wire, guest_wire, clock, _) = late_pair(3);
+        let mut host = CartCore { frame: 40, seen: 5, battery: vec![7, 1], since_load: 0, timing: 1 };
+        let mut guest = CartCore { frame: 90, seen: 8, battery: vec![9, 4], since_load: 0, timing: 1 };
+        let mut h = LinkPlay::begin_with(&mut host, Role::Host, LinkKind::Cable, host_wire, true).unwrap();
+        let mut g = LinkPlay::begin_with(&mut guest, Role::Join, LinkKind::Cable, guest_wire, true).unwrap();
+        for turn in 0..1500u64 {
+            clock.fetch_add(1, Ordering::Relaxed);
+            // Something only Join's console has.
+            if turn == 300 { guest.seen ^= 1; }
+            assert!(!matches!(h.frame(&mut host, host_press(turn)), Frame::Failed(_)));
+            assert!(!matches!(g.frame(&mut guest, guest_press(turn)), Frame::Failed(_)));
+        }
+        assert_eq!(h.sync.as_ref().unwrap().resyncs(), 1, "brought back once, and for good");
+        assert_eq!(host.frame - host.since_load, guest.frame - guest.since_load, "both loaded the same frame");
+    }
+
+    #[test]
     fn join_plays_with_hosts_battery_and_gets_their_own_back() {
         for rollback in [false, true] {
             for (hosts, joins) in [([7, 1], [9, 4]), ([7, 1], [0, 0]), ([0, 0], [9, 4])] {
                 let (host_wire, guest_wire, clock, _) = late_pair(3);
-                let mut host = CartCore { frame: 40, seen: 5, battery: hosts.to_vec() };
-                let mut guest = CartCore { frame: 90, seen: 8, battery: joins.to_vec() };
+                let mut host = CartCore { frame: 40, seen: 5, battery: hosts.to_vec(), since_load: 0, timing: 0 };
+                let mut guest = CartCore { frame: 90, seen: 8, battery: joins.to_vec(), since_load: 0, timing: 0 };
                 let own = battery::capture(&mut guest, true).unwrap();
                 let mut h = LinkPlay::begin_with(&mut host, Role::Host, LinkKind::Cable, host_wire, true)
                     .unwrap().with_rollback(rollback);
