@@ -246,4 +246,10 @@ class RommTest {
         assertEquals(4L, RommSaves.newestNamed(saves, geolith, "mslug.nv")?.id)
         assertNull(RommSaves.newestNamed(saves, geolith, "mslug.srm"))
     }
+
+    @Test fun aNintendo64StateComesBackFromTheServer() {
+        // 16.8 MB, a few MB less once compressed; a save stays small.
+        assertTrue(Romm.assetLimit("states") >= 17 * 1024 * 1024)
+        assertEquals(Romm.MAX_SAVE, Romm.assetLimit("saves"))
+    }
 }

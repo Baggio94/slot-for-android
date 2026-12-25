@@ -101,13 +101,18 @@ internal fun Romm.serverAsset(asset: JSONObject): ServerSave {
         asset.optString("file_name_no_tags").takeIf { it.isNotBlank() && it != "null" } ?: name)
 }
 
+/** The biggest save or state taken from the server: a Nintendo 64 state is
+ *  several MB, even compressed. */
+internal fun Romm.assetLimit(kind: String): Int =
+    if (kind == "states") RetroArchStorage.MAX_STATE else MAX_SAVE
+
 internal fun Romm.downloadAsset(context: Context, kind: String, asset: ServerSave): ByteArray {
     val what = kind.removeSuffix("s")
-    val reply = authorizedRaw(context, "/api/$kind/${asset.id}/content")
+    val reply = authorizedRaw(context, "/api/$kind/${asset.id}/content", assetLimit(kind))
     if (reply.code == 200) return reply.body
     if (reply.code == 404 && asset.downloadPath.isNotBlank()) {
         val path = if (asset.downloadPath.startsWith("/")) asset.downloadPath else "/" + asset.downloadPath
-        val old = authorizedRaw(context, path)
+        val old = authorizedRaw(context, path, assetLimit(kind))
         if (old.code == 200) return old.body
         throw IOException("RomM $what download HTTP ${old.code}")
     }
