@@ -38,10 +38,10 @@ The slot. folder writes a `README.txt` in `Themes` that points to this guide.
 
 A theme that leaves a system out is refused, so no shelf or console ever falls back to another theme's colours:
 
-- **Shelves.** Every theme lists all 18 shelves, each with its Default wallpaper colours. The shelves are:
-  - the systems: `GBA`, `GB`, `GBC`, `NES`, `SNES`, `MD`, `SMS`, `GG`, `NGP`, `WS`, `LYNX`, `POKEMINI`, `PICO8`, `NEOGEO`, `PCE`;
+- **Shelves.** Every theme lists all 21 shelves, each with its Default wallpaper colours. The shelves are:
+  - the systems: `GBA`, `GB`, `GBC`, `NES`, `SNES`, `MD`, `SMS`, `GG`, `NGP`, `WS`, `LYNX`, `POKEMINI`, `PICO8`, `NEOGEO`, `PCE`, `ANDROID`, `32X`, `N64`;
   - and `Recents`, `Favorites` and `GBAV`.
-- **Consoles.** A theme with `pages = "console"` lists all 17 consoles that have a bar, each with its page colours. The consoles are `famicom`, `nes`, `super_nintendo`, `mega_drive`, `game_boy`, `game_boy_color`, `game_boy_advance`, `neo_geo_pocket`, `wonderswan`, `wonderswan_color`, `game_gear`, `master_system`, `lynx`, `pokemon_mini`, `pico8`, `neo_geo` and `pc_engine`.
+- **Consoles.** A theme with `pages = "console"` lists all 19 consoles that have a bar, each with its page colours. The consoles are `famicom`, `nes`, `super_nintendo`, `mega_drive`, `game_boy`, `game_boy_color`, `game_boy_advance`, `neo_geo_pocket`, `wonderswan`, `wonderswan_color`, `game_gear`, `master_system`, `lynx`, `pokemon_mini`, `pico8`, `neo_geo`, `pc_engine`, `android` and `n64` (a 32X game takes the Mega Drive's).
 
 When slot. gains a system, its shelf or console is added to these lists (`MOSAIC_KEYS` in `slot-ui/src/mosaic.rs`, `CONSOLES` in `slot-ui/src/themes.rs`). Every theme file then gets its line, or the tests fail.
 
