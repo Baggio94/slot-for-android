@@ -1,0 +1,22 @@
+diff --git a/custom/GLideN64/mupenplus/Config_mupenplus.cpp b/custom/GLideN64/mupenplus/Config_mupenplus.cpp
+index fb51f34..978f8ae 100644
+--- a/custom/GLideN64/mupenplus/Config_mupenplus.cpp
++++ b/custom/GLideN64/mupenplus/Config_mupenplus.cpp
+@@ -230,5 +230,17 @@ extern "C" void Config_LoadConfig()
+ 		LoadCustomSettings(false);
+ 	}
+ 
++	// Both copies off (slot.'s Multiplayer): the picture the GPU draws never
++	// goes back in the N64's memory, not even for the games whose own settings
++	// above ask for it. It gets there when the GPU is done, a little different
++	// on each console, and the two games drifted apart (Mario Kart 64).
++	if (EnableCopyColorToRDRAM == 0 && EnableCopyDepthToRDRAM == 0)
++	{
++		config.frameBufferEmulation.copyToRDRAM = Config::ctDisable;
++		config.frameBufferEmulation.copyDepthToRDRAM = Config::cdDisable;
++		config.frameBufferEmulation.copyAuxToRDRAM = 0;
++		config.frameBufferEmulation.fbInfoDisabled = 1;
++	}
++
+ 	config.validate();
+ }

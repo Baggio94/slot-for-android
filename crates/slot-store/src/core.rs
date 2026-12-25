@@ -115,8 +115,9 @@ impl Core {
             // PC Engine's two Beetle cores. 3.2.3: Geolith, whose libretro
             // core plays RetroArch's netplay too (docs.libretro.com).
             | Core::FbNeo | Core::Geolith | Core::BeetlePceFast | Core::BeetlePce
-            // 3.6.0: the N64 on Mupen64Plus-Next (as NX Redux), lockstep.
-            | Core::Mupen64PlusNext)
+            // 3.6.0: the N64 on Mupen64Plus-Next (as NX Redux), lockstep, and
+            // on Joey64, the same core changed for handhelds.
+            | Core::Mupen64PlusNext | Core::Joey64)
     }
 
     /// The name RetroArch gives the core, also its save folder name.
@@ -182,9 +183,9 @@ impl Core {
     /// Cores whose states leave the cartridge's battery out: Multiplayer
     /// sends it beside them. Checked on every netplay core by loading a
     /// state over another battery (2026-12-24): Genesis Plus GX, PicoDrive
-    /// and Mupen64Plus-Next (its Controller Paks too).
+    /// and Mupen64Plus-Next (its Controller Paks too), so Joey64 as well.
     pub fn battery_outside_state(self) -> bool {
-        matches!(self, Core::GenesisPlusGx | Core::Picodrive | Core::Mupen64PlusNext)
+        matches!(self, Core::GenesisPlusGx | Core::Picodrive | Core::Mupen64PlusNext | Core::Joey64)
     }
 
     /// One of the N64's cores: they read the same pad (the D-pad moves the

@@ -280,23 +280,24 @@ impl Engine {
     }
 
     /// An N64 game opens again with Multiplayer's options (`netplay`) or
-    /// its player's own, where it plays: Mupen64Plus-Next reads them only as
-    /// it opens (settings::N64_NETPLAY, as NX Redux's netplay relaunch).
+    /// its player's own, where it plays: its core reads them only as it
+    /// opens (settings::N64_NETPLAY, as NX Redux's netplay relaunch).
     /// Nothing to do for another core, or one already so.
     pub(super) fn reopen_n64(&mut self, netplay: bool) -> Result<(), String> {
         let game = self.game.as_mut().ok_or("No game active")?;
-        if game.core_kind() != Core::Mupen64PlusNext || game.opened_for_n64_netplay() == netplay {
+        let core = game.core_kind();
+        if !(core.n64() && core.netplay()) || game.opened_for_n64_netplay() == netplay {
             return Ok(());
         }
         let (storage, library) = PATHS.lock().unwrap_or_else(|e| e.into_inner())
             .clone().ok_or("Slot storage not mounted")?;
         let (rom, stem) = (game.rom_path().to_path_buf(), game.rom_stem().to_owned());
-        let core_file = library.join(format!("lib{}_libretro.so", Core::Mupen64PlusNext.as_str()));
+        let core_file = library.join(format!("lib{}_libretro.so", core.as_str()));
         // The game as it is now, kept on disk with its save: the core that
         // opens next resumes it (the one-shot solo guard), as gpSP does.
         game.preserve_solo_for_link()?;
         drop(self.game.take());
-        let reopen = |netplay| GameSession::open_n64(&rom, &core_file, &storage, &stem,
+        let reopen = |netplay| GameSession::open_n64(&rom, &core_file, core, &storage, &stem,
             self.ra_service.as_ref(), netplay);
         let game = match reopen(netplay) {
             Ok(game) => game,

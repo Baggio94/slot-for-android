@@ -18,15 +18,15 @@ impl GameSession {
             &crate::link::net::PeerBios::Same)
     }
 
-    /// An N64 game on Mupen64Plus-Next opened again, for Multiplayer
+    /// An N64 game opened again, for Multiplayer
     /// (`netplay`: the options two consoles need alike, settings::N64_NETPLAY)
     /// or back to solo, resuming the state just kept (the one-shot guard of
     /// preserve_solo_for_link). Its options are read only as it opens.
-    pub fn open_n64(rom: &Path, core_file: &Path, storage: &Path, rom_stem: &str,
+    pub fn open_n64(rom: &Path, core_file: &Path, which: Core, storage: &Path, rom_stem: &str,
                     achievements: Option<&slot_achievements::Service>,
                     netplay: bool) -> Result<Self, String> {
         N64_NETPLAY_OPEN.with(|flag| flag.set(netplay));
-        let session = Self::open_internal(rom, core_file, storage, Core::Mupen64PlusNext, Platform::N64,
+        let session = Self::open_internal(rom, core_file, storage, which, Platform::N64,
             true, rom_stem, None, false, achievements, None, "auto", None, None,
             &crate::link::net::PeerBios::Same);
         N64_NETPLAY_OPEN.with(|flag| flag.set(false));
@@ -555,7 +555,7 @@ impl GameSession {
         // work, 4:3 for the rest; in the screen's own shape (3.5.0), never
         // on one that is no wider than 4:3, nor in Multiplayer (a code
         // changes the game, and the two screens may differ).
-        let n64_netplay = which == Core::Mupen64PlusNext && N64_NETPLAY_OPEN.with(std::cell::Cell::get);
+        let n64_netplay = which.n64() && which.netplay() && N64_NETPLAY_OPEN.with(std::cell::Cell::get);
         let n64 = super::n64::Extras::of(rom, which);
         let panel = crate::runtime::panel_size();
         let wide = if extras.n64_widescreen && !n64_netplay && crate::video_mode::widescreen_offered(panel) {
