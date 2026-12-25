@@ -574,7 +574,7 @@ impl GameSession {
             core.set_option(key, value);
         }
         // The N64's Crop Black Bars, on unless turned off (3.6.0).
-        core.set_auto_crop(which.n64() && !crate::settings::CoreExtras::current().n64_keep_black_bars);
+        if which.n64() { core.set_auto_crop(!crate::settings::CoreExtras::current().n64_keep_black_bars); }
         // The N64's HD texture pack, linked by Android where the player
         // put it (3.6.0); ParaLLEl N64's GLideN64 doesn't look there.
         if matches!(which, Core::Mupen64PlusNext | Core::Joey64) {

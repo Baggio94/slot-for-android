@@ -149,8 +149,8 @@ pub trait RetroCore: Send {
     /// A port's sticks (left X, left Y, right X, right Y, -0x7fff to
     /// 0x7fff), for a core that reads them. Cores without sticks ignore it.
     fn set_analog(&mut self, _port: usize, _axes: [i16; 4]) {}
-    /// Cut the black bands around the picture off (auto_crop), for the
-    /// cores drawing with OpenGL (the N64's).
+    /// Cut the black bands around the picture off (auto_crop) or not, on
+    /// the last frame too, for the cores drawing with OpenGL (the N64's).
     fn set_auto_crop(&mut self, _on: bool) {}
     /// The finger on the picture for a core that reads a touchscreen
     /// (libretro's pointer): -0x7fff to 0x7fff across, and down or not.

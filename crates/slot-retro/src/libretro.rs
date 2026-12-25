@@ -1740,7 +1740,11 @@ impl RetroCore for LibretroCore {
     }
 
     fn set_auto_crop(&mut self, on: bool) {
-        self.host.auto_crop = on.then(crate::auto_crop::AutoCrop::new);
+        let host = &mut self.host;
+        match host.auto_crop.as_mut() {
+            Some(crop) => if let Some(size) = crop.set_on(on, &mut host.video) { host.frame = size; },
+            None => host.auto_crop = Some(crate::auto_crop::AutoCrop::new(on)),
+        }
     }
 
     fn shut_down(&self) -> bool { self.host.shut_down }

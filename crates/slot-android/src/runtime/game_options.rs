@@ -934,6 +934,19 @@ impl Engine {
             set_message("This shader already corrects color.".into());
             return;
         }
+        // The N64's Crop Black Bars: the system's, on the paused picture at
+        // once. It only draws, so a linked game may change it too.
+        if key == crate::settings::N64_CROP_KEY {
+            if !self.settings.change(key,right) { return; }
+            self.persist_settings();
+            let on=!self.settings.n64_keep_black_bars;
+            if let Some(session)=self.game.as_mut() {
+                session.set_auto_crop(on);
+                self.gpu.upload_game_sized(session.frame(), session.frame_size());
+            }
+            self.apply_video_geometry();
+            return;
+        }
         let linked=self.game.as_ref().is_some_and(GameSession::linked);
         let relaunch=self.game.as_ref().is_some_and(GameSession::requires_relaunch);
         // Shader and color-correction are display-only and safe while linked;
@@ -956,9 +969,10 @@ impl Engine {
             self.persist_settings();
             return;
         }
-        // The N64's Widescreen and 60 FPS: the system's, read when a game
-        // starts (the core takes its picture shape and CPU speed then).
-        if matches!(key, crate::settings::N64_WIDESCREEN_KEY | crate::settings::N64_SIXTY_FPS_KEY) {
+        // The N64's Resolution, Widescreen and 60 FPS: the system's, read
+        // when a game starts (the core takes its picture's size and shape
+        // and its CPU speed then).
+        if matches!(key, crate::settings::N64_RESOLUTION_KEY | crate::settings::N64_WIDESCREEN_KEY | crate::settings::N64_SIXTY_FPS_KEY) {
             if !self.settings.change(key,right) { return; }
             self.persist_settings();
             set_message("Restart the game to apply.".into());

@@ -319,6 +319,9 @@ impl GameSession {
         self.set_core_option(key, value);
     }
 
+    /// The N64's Crop Black Bars, on the last frame too.
+    pub fn set_auto_crop(&mut self, on: bool) { self.core.set_auto_crop(on); }
+
     pub fn solar(&self) -> bool { self.solar.is_some() }
 
     /// A tilt or gyro cartridge: its Sensitivity row and shortcuts.

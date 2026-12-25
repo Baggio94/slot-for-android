@@ -4,6 +4,9 @@
 //! are measured; a band is cut once it has stayed black for a few seconds,
 //! and given back as soon as anything is drawn there, so a dark scene
 //! never eats into the picture for long.
+//!
+//! The measures go on while the option is off, and the last frame is kept
+//! whole: turning it on or off shows at once, on a paused game too.
 
 use std::collections::VecDeque;
 
@@ -18,24 +21,43 @@ const MOST: u32 = 4;
 
 #[derive(Default)]
 pub struct AutoCrop {
+    on: bool,
+    /// The frame behind the cropped one, whole; empty while nothing is cut.
+    whole: Vec<u8>,
     samples: VecDeque<[u32; 4]>,
     frame: u32,
     size: (u32, u32),
-    /// The cut now: left, top, right, bottom, in the frame's pixels.
+    /// The bands found: left, top, right, bottom, in the frame's pixels.
     cut: [u32; 4],
 }
 
 impl AutoCrop {
-    pub fn new() -> Self { Self::default() }
+    pub fn new(on: bool) -> Self { Self { on, ..Self::default() } }
 
     /// The cut now: left, top, right, bottom.
-    pub fn cut(&self) -> [u32; 4] { self.cut }
+    pub fn cut(&self) -> [u32; 4] { if self.on { self.cut } else { [0; 4] } }
+
+    /// Turns the cut on or off for the frame in `video` too: returns its
+    /// new size, or None when it stays as it is.
+    pub fn set_on(&mut self, on: bool, video: &mut Vec<u8>) -> Option<(u32, u32)> {
+        if on == self.on { return None; }
+        self.on = on;
+        if self.cut == [0; 4] { return None; }
+        if on {
+            let (w, h) = self.size;
+            return (video.len() == (w * h * 4) as usize).then(|| self.keep(video));
+        }
+        if self.whole.is_empty() { return None; }
+        std::mem::swap(video, &mut self.whole);
+        self.whole.clear();
+        Some(self.size)
+    }
 
     /// The cropped picture's shape against the whole frame's: the display
     /// aspect times this is the cropped picture's.
     pub fn aspect_scale(&self) -> f32 {
         let (w, h) = self.size;
-        if w == 0 || h == 0 || self.cut == [0; 4] {
+        if w == 0 || h == 0 || self.cut() == [0; 4] {
             return 1.0;
         }
         let [l, t, r, b] = self.cut;
@@ -45,9 +67,10 @@ impl AutoCrop {
     }
 
     /// Measures the frame now and then, and cuts `video` (`size`, rows of
-    /// 4-byte pixels packed) in place: returns the size left.
-    pub fn apply(&mut self, video: &mut [u8], size: (u32, u32)) -> (u32, u32) {
+    /// 4-byte pixels packed): returns the size left.
+    pub fn apply(&mut self, video: &mut Vec<u8>, size: (u32, u32)) -> (u32, u32) {
         let (w, h) = size;
+        self.whole.clear();
         if w == 0 || h == 0 || video.len() < (w * h * 4) as usize {
             return size;
         }
@@ -74,17 +97,20 @@ impl AutoCrop {
             }
         }
         self.frame = self.frame.wrapping_add(1);
+        if self.cut() == [0; 4] { size } else { self.keep(video) }
+    }
+
+    /// Leaves what the cut keeps in `video`, and the whole frame aside.
+    fn keep(&mut self, video: &mut Vec<u8>) -> (u32, u32) {
         let [l, t, r, b] = self.cut;
-        if self.cut == [0; 4] {
-            return size;
-        }
+        let (w, h) = self.size;
         let (kw, kh) = (w - l - r, h - t - b);
-        let row = (w * 4) as usize;
-        let kept = (kw * 4) as usize;
-        for y in 0..kh as usize {
-            let from = (y + t as usize) * row + l as usize * 4;
-            video.copy_within(from..from + kept, y * kept);
+        self.whole.clear();
+        for y in t..h - b {
+            let from = ((y * w + l) * 4) as usize;
+            self.whole.extend_from_slice(&video[from..from + (kw * 4) as usize]);
         }
+        std::mem::swap(video, &mut self.whole);
         (kw, kh)
     }
 }
@@ -134,7 +160,7 @@ mod tests {
 
     #[test]
     fn a_band_is_cut_once_held_and_given_back_at_once() {
-        let mut crop = AutoCrop::new();
+        let mut crop = AutoCrop::new(true);
         let bands = [8, 24, 8, 24];
         let mut size = (320, 240);
         for _ in 0..(EVERY as usize * WINDOW) {
@@ -155,5 +181,29 @@ mod tests {
         }
         assert_eq!(crop.cut()[1], 0);
         assert_eq!(size, (304, 216));
+    }
+
+    #[test]
+    fn turned_on_or_off_the_paused_picture_changes_at_once() {
+        let bands = [16, 12, 16, 12];
+        let mut crop = AutoCrop::new(false);
+        let mut v = Vec::new();
+        for _ in 0..(EVERY as usize * WINDOW) {
+            v = frame(320, 240, bands, 200);
+            assert_eq!(crop.apply(&mut v, (320, 240)), (320, 240), "off: nothing cut");
+        }
+        assert_eq!((crop.cut(), crop.aspect_scale()), ([0; 4], 1.0));
+        // Paused: no new frame comes.
+        assert_eq!(crop.set_on(true, &mut v), Some((288, 216)));
+        assert_eq!(v.len(), 288 * 216 * 4);
+        assert!(v.iter().enumerate().all(|(i, &p)| i % 4 == 3 || p == 200), "the bands are gone");
+        assert_eq!(crop.set_on(false, &mut v), Some((320, 240)));
+        assert!(v == frame(320, 240, bands, 200), "the whole frame is back");
+        assert_eq!(crop.set_on(false, &mut v), None);
+        // A game without bands changes nothing.
+        let mut crop = AutoCrop::new(true);
+        let mut v = frame(320, 240, [0; 4], 200);
+        crop.apply(&mut v, (320, 240));
+        assert_eq!(crop.set_on(false, &mut v), None);
     }
 }
