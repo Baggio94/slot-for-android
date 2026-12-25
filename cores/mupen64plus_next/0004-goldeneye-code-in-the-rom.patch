@@ -1,0 +1,30 @@
+diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
+index 1e8f261..78c90a5 100644
+--- a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
++++ b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
+@@ -3048,7 +3048,8 @@ void clean_blocks(u_int page)
+               inv|=g_dev.r4300.cached_interp.invalid_code[i];
+               assert((g_dev.r4300.new_dynarec_hot_state.memory_map[i]<<2)==(map_value<<2)); //mapping was already checked in verify_dirty
+               j=(((uintptr_t)i<<12)+(uintptr_t)(g_dev.r4300.new_dynarec_hot_state.memory_map[i]<<2)-(uintptr_t)g_dev.rdram.dram+(uintptr_t)0x80000000)>>12;
+-              inv|=g_dev.r4300.cached_interp.invalid_code[j];
++              if(j==g_dev.r4300.cp0.tlb.LUT_r[i]>>12) // not GoldenEye's ROM pages, as in new_recompile_block
++                inv|=g_dev.r4300.cached_interp.invalid_code[j];
+             }
+           }
+           else if((signed int)head->vaddr>=(signed int)0x80800000) {
+@@ -11926,8 +11927,13 @@ int new_recompile_block(int addr)
+       assert(using_tlb);
+       assert(g_dev.r4300.new_dynarec_hot_state.memory_map[i]!=-1);
+       j=(((uintptr_t)i<<12)+(uintptr_t)(g_dev.r4300.new_dynarec_hot_state.memory_map[i]<<2)-(uintptr_t)g_dev.rdram.dram+(uintptr_t)0x80000000)>>12;
+-      g_dev.r4300.cached_interp.invalid_code[j]=0;
+-      g_dev.r4300.new_dynarec_hot_state.memory_map[j]|=WRITE_PROTECT;
++      // GoldenEye's code runs straight from the ROM (tlb_speed_hacks): it has
++      // no page in RDRAM to protect, and j is then anything, often past the
++      // end of both tables, in the TLB's own (different on each console)
++      if((u_int)j==g_dev.r4300.cp0.tlb.LUT_r[i]>>12) {
++        g_dev.r4300.cached_interp.invalid_code[j]=0;
++        g_dev.r4300.new_dynarec_hot_state.memory_map[j]|=WRITE_PROTECT;
++      }
+       //DebugMessage(M64MSG_VERBOSE, "write protect physical page: %x (virtual %x)",j<<12,start);
+     }
+   }
