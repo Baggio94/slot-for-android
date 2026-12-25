@@ -212,10 +212,7 @@ impl Engine {
                     }
                     rows.push(209); keys.push(crate::settings::N64_SIXTY_FPS_KEY);
                     rows.push(206); keys.push(crate::settings::N64_PAK_KEY);
-                    // A handheld with a stick plays both, without these.
-                    if !controls_ui::handheld_sticks() {
-                        rows.push(216); keys.push(crate::settings::N64_DPAD_KEY);
-                    }
+                    // A handheld with a stick needs none on the screen.
                     if controls_ui::has_touchscreen() && !controls_ui::handheld_sticks() {
                         rows.push(215); keys.push(crate::settings::N64_TOUCH_STICK_KEY);
                     }

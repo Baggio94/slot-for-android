@@ -2,7 +2,7 @@
 //! control stick; R2 held (slot.'s Z bit, runtime n64_trigger) turns A, Y,
 //! B and X into the C buttons (right, left, down, up) and gives the D-pad
 //! back to the N64's own D-pad. A player with a stick, or who asked for it
-//! (Settings > Systems > Nintendo 64 > D-Pad), has the N64's own D-pad all
+//! (the D-Pad row of its Controls), has the N64's own D-pad all
 //! the time ([Dpad]). Mupen64Plus-Next reads the stick and the C
 //! buttons from libretro's left and right sticks.
 

@@ -784,11 +784,16 @@ pub struct PortLayout {
     pub xy: Option<XyRole>,
     pub shoulders: Option<ShoulderRole>,
     pub cz: Option<ShoulderRole>,
+    /// The N64's D-Pad row (3.5.0), for a controller without a stick: the
+    /// N64's own D-pad, not its stick.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own_dpad: Option<bool>,
 }
 
 impl PortLayout {
     fn is_empty(&self) -> bool {
         self.binds.is_empty() && self.xy.is_none() && self.shoulders.is_none() && self.cz.is_none()
+            && self.own_dpad.is_none()
     }
 }
 
@@ -821,6 +826,8 @@ pub struct Resolved {
     pub shoulders: Option<ShoulderRole>,
     /// None where C and Z are console buttons, or play one.
     pub cz: Option<ShoulderRole>,
+    /// The N64's: the D-pad plays its own D-pad, not its stick.
+    pub own_dpad: bool,
 }
 
 impl Resolved {
@@ -956,6 +963,14 @@ impl Controls {
         (if fits { role } else { default }, false)
     }
 
+    /// The N64's D-Pad: (its own D-pad, chosen here). The stick until a
+    /// page chooses.
+    pub fn own_dpad(&self, scope: &Scope, port: usize) -> (bool, bool) {
+        if let Some(own) = self.layout(scope).and_then(|l| l.ports[port].own_dpad) { return (own, true); }
+        let below = self.levels(scope, port).into_iter().find_map(|level| level.own_dpad);
+        (below.unwrap_or(false), false)
+    }
+
     /// C / Z: L1 / R1's choices, but None until a page chooses.
     pub fn cz(&self, scope: &Scope, port: usize) -> (ShoulderRole, bool) {
         if let Some(role) = self.layout(scope).and_then(|l| l.ports[port].cz) { return (role, true); }
@@ -989,6 +1004,12 @@ impl Controls {
         let at = all.iter().position(|r| *r == now).unwrap_or(0);
         let next = all[if right { (at + 1) % all.len() } else { (at + all.len() - 1) % all.len() }];
         self.layout_mut(scope).ports[port].shoulders = Some(next);
+        self.tidy();
+    }
+
+    pub fn toggle_dpad(&mut self, scope: &Scope, port: usize) {
+        let (now, _) = self.own_dpad(scope, port);
+        self.layout_mut(scope).ports[port].own_dpad = Some(!now);
         self.tidy();
     }
 
@@ -1031,20 +1052,23 @@ impl Controls {
         let cz = (spare_cz(system) && !used(bit::C | bit::Z))
             .then(|| self.cz(&scope, port).0)
             .filter(|role| *role != ShoulderRole::Off);
-        Resolved { pairs, xy, shoulders, cz }
+        let own_dpad = system == "n64" && self.own_dpad(&scope, port).0;
+        Resolved { pairs, xy, shoulders, cz, own_dpad }
     }
 }
 
 /// A row of a system's (or a game's) Port page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LayoutRow { Button(usize), Xy, Cz, Shoulders, Reset }
+pub enum LayoutRow { Button(usize), Xy, Cz, Shoulders, Dpad, Reset }
 
-/// `six_buttons`: a controller with C and Z is connected.
-pub fn layout_rows(system: &str, six_buttons: bool) -> Vec<LayoutRow> {
+/// `six_buttons`: a controller with C and Z is connected; `stickless`: the
+/// port's has no stick (the N64's D-Pad row).
+pub fn layout_rows(system: &str, six_buttons: bool, stickless: bool) -> Vec<LayoutRow> {
     let mut rows: Vec<LayoutRow> = (0..console_buttons(system).len()).map(LayoutRow::Button).collect();
     if spare_xy(system) { rows.push(LayoutRow::Xy); }
     if six_buttons && spare_cz(system) { rows.push(LayoutRow::Cz); }
     if spare_shoulders(system) { rows.push(LayoutRow::Shoulders); }
+    if stickless && system == "n64" { rows.push(LayoutRow::Dpad); }
     rows.push(LayoutRow::Reset);
     rows
 }
@@ -1852,7 +1876,7 @@ mod tests {
         let controls = Controls::default();
         let layout = controls.resolve("pico8", None, 0, XyRole::TurboAB);
         assert_eq!(layout.shoulders, Some(ShoulderRole::ScreenSize));
-        assert!(layout_rows("pico8", false).contains(&LayoutRow::Shoulders));
+        assert!(layout_rows("pico8", false, false).contains(&LayoutRow::Shoulders));
         assert!(!spare_shoulders("pce6"));
     }
 
@@ -1879,24 +1903,46 @@ mod tests {
     fn mega_drive_buttons_have_their_own_names() {
         let names: Vec<&str> = console_buttons("md").iter().map(|b| b.name).collect();
         assert_eq!(&names[4..], &["A", "B", "C", "X", "Y", "Z", "Mode", "START"]);
-        assert!(layout_rows("md", true).iter()
+        assert!(layout_rows("md", true, false).iter()
             .all(|r| !matches!(r, LayoutRow::Xy | LayoutRow::Cz | LayoutRow::Shoulders)));
-        assert!(layout_rows("gba", false).contains(&LayoutRow::Xy));
-        assert!(!layout_rows("gba", false).contains(&LayoutRow::Shoulders));
+        assert!(layout_rows("gba", false, false).contains(&LayoutRow::Xy));
+        assert!(!layout_rows("gba", false, false).contains(&LayoutRow::Shoulders));
         assert!(takes_port2("nes") && takes_port2("n64") && !takes_port2("gbc"));
+    }
+
+    #[test]
+    fn the_n64_d_pad_plays_the_stick_until_its_controls_say_otherwise() {
+        let rows = layout_rows("n64", false, true);
+        assert_eq!(&rows[rows.len() - 2..], &[LayoutRow::Dpad, LayoutRow::Reset]);
+        assert!(!layout_rows("n64", false, false).contains(&LayoutRow::Dpad), "a stick beside it");
+        assert!(!layout_rows("snes", false, true).contains(&LayoutRow::Dpad));
+        let own = |c: &Controls, game| c.resolve("n64", game, 0, XyRole::BA).own_dpad;
+        let mut controls = Controls::default();
+        assert!(!own(&controls, None));
+        // One game's (Kirby 64), then the whole system's.
+        let kirby = Scope::Game { system: "n64", game: "kirby".into() };
+        controls.toggle_dpad(&kirby, 0);
+        assert!(own(&controls, Some("kirby")) && !own(&controls, Some("mario")));
+        controls.reset_game("kirby");
+        controls.toggle_dpad(&Scope::System("n64"), 0);
+        assert!(own(&controls, Some("mario")));
+        let kept: Controls = serde_json::from_str(&serde_json::to_string(&controls).unwrap()).unwrap();
+        assert_eq!(kept, controls);
+        controls.reset_layout(&Scope::System("n64"), 0);
+        assert!(!own(&controls, None), "Reset to Default");
     }
 
     #[test]
     fn the_c_z_row_shows_only_with_a_six_button_pad() {
         for system in ["gba", "gbc", "gb", "nes", "snes"] {
-            assert!(layout_rows(system, true).contains(&LayoutRow::Cz), "{system}");
-            assert!(!layout_rows(system, false).contains(&LayoutRow::Cz), "{system}");
+            assert!(layout_rows(system, true, false).contains(&LayoutRow::Cz), "{system}");
+            assert!(!layout_rows(system, false, false).contains(&LayoutRow::Cz), "{system}");
         }
-        assert!(!layout_rows("md", true).contains(&LayoutRow::Cz));
+        assert!(!layout_rows("md", true, false).contains(&LayoutRow::Cz));
         // Just above Reset, after X / Y: SNES gets it after its buttons.
-        let gb = layout_rows("gb", true);
+        let gb = layout_rows("gb", true, false);
         assert_eq!(&gb[gb.len() - 4..], &[LayoutRow::Xy, LayoutRow::Cz, LayoutRow::Shoulders, LayoutRow::Reset]);
-        let snes = layout_rows("snes", true);
+        let snes = layout_rows("snes", true, false);
         assert_eq!(&snes[snes.len() - 2..], &[LayoutRow::Cz, LayoutRow::Reset]);
     }
 

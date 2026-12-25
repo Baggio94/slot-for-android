@@ -525,7 +525,7 @@ pub struct GameSession {
     port2: u16,
     /// The N64's third and fourth local players' buttons (3.6.0).
     ports34: [u16; 2],
-    /// The N64 players whose D-pad is the N64's own (set_own_dpads).
+    /// The N64 players whose D-pad is the N64's own (set_stick_pads).
     n64_dpads: [n64::Dpad; n64::PLAYERS],
     /// Each port's Controls (system, then game): which slot. button plays
     /// which console button. None: the X/Y Buttons setting alone, as before.
@@ -869,9 +869,14 @@ impl GameSession {
     /// The core runs with N64 Multiplayer's options (GameSession::open_n64).
     pub fn opened_for_n64_netplay(&self) -> bool { self.n64_netplay }
     /// An N64 game played here: players 3 and 4 (runtime/more_players.rs).
-    /// Each N64 player's D-pad: their stick, or the N64's own D-pad.
-    pub fn set_own_dpads(&mut self, own: [bool; n64::PLAYERS]) {
-        for (dpad, own) in self.n64_dpads.iter_mut().zip(own) { dpad.own = own; }
+    /// The N64 players whose controller has a stick: their D-pad is the
+    /// N64's own, as for those whose Controls say so (players 3 and 4 have
+    /// Port 2's).
+    pub fn set_stick_pads(&mut self, sticks: [bool; n64::PLAYERS]) {
+        for (player, stick) in sticks.into_iter().enumerate() {
+            let chosen = self.layouts[player.min(1)].as_ref().is_some_and(|layout| layout.own_dpad);
+            self.n64_dpads[player].own = stick || chosen;
+        }
     }
 
     pub fn takes_ports34(&self) -> bool { self.takes_port2() && self.core_kind.n64() }

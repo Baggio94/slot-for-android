@@ -730,7 +730,7 @@ enum ShelfOverlay {
     Apps,
 }
 
-const MENU_TEXT: [&str; 217] = [
+const MENU_TEXT: [&str; 216] = [
     "MENU",                             // 0
     "Library",                          // 1
     "Cart Studio",                      // 2
@@ -952,7 +952,6 @@ const MENU_TEXT: [&str; 217] = [
     "Eject without saving",               // 213
     "Frontend Animation",                 // 214, Android: a frontend's game goes in with the animation
     "Touch Stick",                        // 215, Nintendo 64: a finger on the picture moves the stick
-    "D-Pad",                              // 216, Nintendo 64: the stick, or the N64's own D-pad
 ];
 
 const EJECT_FAILURE_ROWS: [usize; 3] = [211, 212, 213];
@@ -1011,7 +1010,7 @@ fn test_carts() -> Vec<slot_store::Cart> {
 /// SETTING_VALUE_NAMES' "OFF".
 const OFF_VALUE: usize = 5;
 /// Every Settings value face, by index: setting_face gives these indices.
-const SETTING_VALUE_NAMES: [&str; 251] = ["2×", "3×", "4×", "6×", "ON", "OFF",
+const SETTING_VALUE_NAMES: [&str; 249] = ["2×", "3×", "4×", "6×", "ON", "OFF",
                               "LCD3x", "Grid", "Dot", "Simpletex",
                               "STANDARD", "RESPONSIVE", "1 FRAME", "2 FRAMES",
                               "DISPLAY SYNC", "TURBO A/B", "A/B",
@@ -1107,8 +1106,6 @@ const SETTING_VALUE_NAMES: [&str; 251] = ["2×", "3×", "4×", "6×", "ON", "OFF
                                "SOFT", "MEDIUM", "STRONG",
                                // N64_PAK_VALUES: the Nintendo 64's Pak.
                                "CONTROLLER PAK", "RUMBLE PAK",
-                               // N64_DPAD_VALUES: what its D-pad plays.
-                               "STICK", "D-PAD",
                                // RG Rotate (ROTATE_VALUES on): keep these 21 last.
                                "INSERTED CART", "FULL CART", "LAST FRAME",
                                "DRIFTING SHELF", "LAST PLAYED", "RANDOM CART", "BLACK",
@@ -1179,11 +1176,9 @@ const LID_DROP: f32 = 0.10;
 const LID_SHADOW: f32 = 0.5;
 /// Interface > Cart Shadow's SOFT, MEDIUM and STRONG in SETTING_VALUE_NAMES, just
 /// before the RG Rotate values.
-const CART_SHADOW_VALUES: usize = N64_PAK_VALUES - 3;
+const CART_SHADOW_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 2 - 3;
 /// The Nintendo 64's Pak: Controller Pak, Rumble Pak.
-const N64_PAK_VALUES: usize = N64_DPAD_VALUES - 2;
-/// The Nintendo 64's D-Pad: the stick, its own D-pad.
-const N64_DPAD_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 2;
+const N64_PAK_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 2;
 /// The first RG Rotate value in SETTING_VALUE_NAMES.
 const ROTATE_VALUES: usize = SETTING_VALUE_NAMES.len() - 21;
 /// The themes' names come after SETTING_VALUE_NAMES among the value faces,
@@ -1495,7 +1490,6 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         crate::settings::N64_CROP_KEY => if scoped.n64_keep_black_bars { OFF_VALUE } else { 4 },
         crate::settings::CROP_BARS_KEY => if scoped.crop_bars { 4 } else { OFF_VALUE },
         crate::settings::N64_SIXTY_FPS_KEY => if scoped.n64_sixty_fps { 4 } else { OFF_VALUE },
-        crate::settings::N64_DPAD_KEY => N64_DPAD_VALUES + usize::from(scoped.n64_own_dpad),
         crate::settings::N64_TOUCH_STICK_KEY => if scoped.n64_no_touch_stick { OFF_VALUE } else { 4 },
         crate::settings::ANDROID_AUTO_KEY => if settings.android_auto {4} else {5},
         crate::settings::ANDROID_ALL_APPS_KEY => if settings.android_all_apps {4} else {5},
@@ -3438,8 +3432,8 @@ impl Engine {
                 // A12's A11 bounded-debt/2-frame policy was smoother.
                 let mut ff_frame_cost = Duration::ZERO;
                 if session.core_kind().n64() {
-                    session.set_own_dpads(controls_ui::own_dpads(&self.controls, &self.pad_devices,
-                        &self.more_players, self.settings.n64_own_dpad));
+                    session.set_stick_pads(controls_ui::stick_pads(&self.controls, &self.pad_devices,
+                        &self.more_players));
                 }
                 while self.game_accum >= period && stepped < frame_limit {
                     // Cable lockstep must not consume emulation time while

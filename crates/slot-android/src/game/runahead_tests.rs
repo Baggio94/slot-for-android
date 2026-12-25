@@ -698,12 +698,19 @@ fn an_n64_player_with_a_stick_has_the_n64_s_own_d_pad() {
     game.core_kind = Core::Mupen64PlusNext;
     game.full_pad = true;
     game.second_player = true;
-    game.set_own_dpads([false, true, false, false]);
+    game.set_stick_pads([false, true, false, false]);
     game.set_port2(bit::RIGHT | bit::START);
     assert!(game.advance(0, false, false));
     let calls = calls.lock().unwrap();
     assert_eq!(calls.port2_real.last(), Some(&(bit::RIGHT | bit::START)));
     assert_eq!(calls.analog2, [0; 4]);
+    drop(calls);
+    // Without a stick, as their Controls say: players 3 and 4 have Port 2's.
+    let mut controls = crate::controls::Controls::default();
+    controls.toggle_dpad(&crate::controls::Scope::System("n64"), 1);
+    game.set_layouts([0, 1].map(|port| controls.resolve("n64", None, port, crate::controls::XyRole::BA)));
+    game.set_stick_pads([false; 4]);
+    assert_eq!(game.n64_dpads.map(|dpad| dpad.own), [false, true, true, true]);
 }
 
 #[test]

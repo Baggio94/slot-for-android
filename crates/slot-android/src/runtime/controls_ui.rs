@@ -355,6 +355,12 @@ impl Engine {
     /// Systems' Controls offer a C / Z row.
     pub(super) fn six_buttons(&self) -> bool { self.pad_devices.iter().any(|d| d.cz) }
 
+    /// The controller on a port has no stick: its N64 Controls choose what
+    /// the D-pad plays.
+    fn stickless(&self, port: usize) -> bool {
+        !has_stick(&self.controls, &self.pad_devices, self.controls.on_port(port).unwrap_or(""))
+    }
+
     /// A Port page's rows: C and Z only for a controller Android says has
     /// them, or one the player gave them a key (3.5.0-beta22).
     pub(super) fn port_rows_of(&self, port: usize) -> Vec<PortRow> {
@@ -728,7 +734,7 @@ impl Engine {
             }
             ShelfOverlay::LayoutPort { platform, game, port, row } => {
                 let scope = self.layout_scope(platform, game);
-                let rows = controls::layout_rows(scope.system(), self.six_buttons());
+                let rows = controls::layout_rows(scope.system(), self.six_buttons(), self.stickless(port));
                 let line = rows.get(row).copied().unwrap_or(LayoutRow::Reset);
                 let default_xy = self.default_xy(game);
                 match (code, line) {
@@ -757,6 +763,10 @@ impl Engine {
                     }
                     (21 | 22 | 96, LayoutRow::Shoulders) => {
                         self.controls.cycle_shoulders(&scope, port, code != 21);
+                        self.persist_controls();
+                    }
+                    (21 | 22 | 96, LayoutRow::Dpad) => {
+                        self.controls.toggle_dpad(&scope, port);
                         self.persist_controls();
                     }
                     (96, LayoutRow::Reset) => {
@@ -872,7 +882,7 @@ impl Engine {
                 let system = scope.system();
                 let listen = self.controls_listen;
                 let default_xy = self.default_xy(game);
-                let rows = controls::layout_rows(system, self.six_buttons());
+                let rows = controls::layout_rows(system, self.six_buttons(), self.stickless(port));
                 let lines: Vec<ControlsLine> = rows.iter().map(|item| match *item {
                     LayoutRow::Button(button) => {
                         let (slot, own) = self.controls.bind(&scope, port, button);
@@ -895,12 +905,17 @@ impl Engine {
                         let (role, own) = self.controls.shoulders(&scope, port);
                         dim(line("L1 / R1", controls::role_label(system, role.label()).into(), true), own)
                     }
+                    LayoutRow::Dpad => {
+                        let (own_dpad, own) = self.controls.own_dpad(&scope, port);
+                        dim(line("D-Pad", if own_dpad { "N64 D-Pad" } else { "Stick" }.into(), true), own)
+                    }
                     LayoutRow::Reset => line("Reset to Default", String::new(), false),
                 }).collect();
                 let hints = match (listen, rows.get(row)) {
                     (Some(_), _) => vec![("SLOT", "Cancel")],
                     (None, Some(LayoutRow::Button(_))) => vec![("A", "Map"), ("Y", "Clear"), ("B", "Back")],
-                    (None, Some(LayoutRow::Xy | LayoutRow::Cz | LayoutRow::Shoulders)) => vec![("SWAP", "Change"), ("B", "Back")],
+                    (None, Some(LayoutRow::Xy | LayoutRow::Cz | LayoutRow::Shoulders
+                        | LayoutRow::Dpad)) => vec![("SWAP", "Change"), ("B", "Back")],
                     _ => vec![("A", "Select"), ("B", "Back")],
                 };
                 let single = !controls::takes_port2(system);
@@ -1209,18 +1224,20 @@ pub(super) fn handheld_sticks() -> bool {
     super::HANDHELD_STICKS.load(Ordering::Acquire)
 }
 
-/// The N64 players (Port 1, Port 2, players 3 and 4) whose D-pad is the
-/// N64's own: those with a stick beside it, the others when `chosen`
-/// (Settings > Systems > Nintendo 64 > D-Pad).
-pub(super) fn own_dpads(controls: &controls::Controls, devices: &[Device],
-    more: &more_players::MorePlayers, chosen: bool)
-    -> [bool; 4]
+/// Whether a controller has a stick: the handheld's own (refresh_sticks),
+/// or one Android says has L3 and R3.
+fn has_stick(controls: &controls::Controls, devices: &[Device], fp: &str) -> bool {
+    if fp == BUILTIN { controls.hotkeys.sticks } else { devices.iter().any(|d| d.fp == fp && d.sticks) }
+}
+
+/// The N64 players (Port 1, Port 2, players 3 and 4) whose controller has
+/// a stick.
+pub(super) fn stick_pads(controls: &controls::Controls, devices: &[Device],
+    more: &more_players::MorePlayers) -> [bool; 4]
 {
-    let stick = |fp: &str| if fp == BUILTIN { controls.hotkeys.sticks }
-        else { devices.iter().any(|d| d.fp == fp && d.sticks) };
     [controls.on_port(0).unwrap_or(""), controls.on_port(1).unwrap_or(""),
         more.controller(0), more.controller(1)]
-        .map(|fp| chosen || stick(fp))
+        .map(|fp| has_stick(controls, devices, fp))
 }
 
 /// Rows of Settings > Controls: two ports, Hotkeys, Touchscreen on a
@@ -1230,12 +1247,12 @@ fn controls_rows() -> usize {
 }
 
 #[cfg(test)]
-mod own_dpad_tests {
-    use super::{own_dpads, more_players::MorePlayers};
+mod stick_pad_tests {
+    use super::{more_players::MorePlayers, stick_pads};
     use crate::controls::{Controls, Device};
 
     #[test]
-    fn a_controller_with_a_stick_keeps_the_n64_d_pad_beside_it() {
+    fn a_controller_with_a_stick_is_known_on_every_n64_port() {
         let device = |fp: &str, sticks| Device { id: 1, name: fp.into(), fp: fp.into(), sticks,
             cz: false, vp: String::new() };
         let devices = [device("pro", true), device("md", false)];
@@ -1244,11 +1261,9 @@ mod own_dpad_tests {
         let mut more = MorePlayers::default();
         controls.assign(1, "pro");
         more.player_for("md");
-        // The KONKR's own pad and one without a stick play the stick.
-        assert_eq!(own_dpads(&controls, &devices, &more, false), [false, true, false, false]);
-        assert_eq!(own_dpads(&controls, &devices, &more, true), [true; 4], "D-Pad set to D-PAD");
+        assert_eq!(stick_pads(&controls, &devices, &more), [false, true, false, false], "the KONKR has none");
         controls.hotkeys.sticks = true;
-        assert!(own_dpads(&controls, &devices, &more, false)[0], "a handheld with sticks");
+        assert!(stick_pads(&controls, &devices, &more)[0], "a handheld with sticks");
     }
 }
 
