@@ -31,8 +31,12 @@
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
     </queries>
+    <!-- Heap pointers without a tag, as RetroArch: Mupen64Plus-Next's
+         recompiler keeps them without their top byte, and Android then stops
+         the app when one is freed (KPA, first N64 game launched). -->
     <application
         android:allowBackup="false"
+        android:allowNativeHeapPointerTagging="false"
         android:networkSecurityConfig="@xml/ra_network_security_config"
         android:label="${appLabel}"
         android:icon="@mipmap/ic_launcher"
