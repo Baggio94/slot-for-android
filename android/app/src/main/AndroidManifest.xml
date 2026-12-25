@@ -29,9 +29,9 @@
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
     </queries>
-    <!-- Heap pointers without a tag, as RetroArch: Mupen64Plus-Next's
-         recompiler keeps them without their top byte, and Android then stops
-         the app when one is freed (KPA, first N64 game launched). -->
+    <!-- Heap pointers without a tag, as RetroArch: a libretro core may keep
+         one without its top byte, and Android then stops the app when it is
+         freed. -->
     <application
         android:allowBackup="false"
         android:allowNativeHeapPointerTagging="false"
