@@ -1,0 +1,269 @@
+diff --git a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp
+index 05f5892..95ef9e2 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp
+@@ -488,8 +488,10 @@ public:
+ 		const bool isOrthographicProjection = gSP.matrix.projection[3][2] == -1.f;
+ 		float adjustTrans[2] = { 0.0f, 0.0f };
+ 		float adjustScale[2] = { 1.0f, 1.0f };
+-		if (dwnd().isAdjustScreen() && (gDP.colorImage.width > VI.width * 98 / 100)) {
+-			if (isOrthographicProjection) {
++		const GraphicsDrawer::FlatShape flatShape = dwnd().getDrawer().getFlatShape();
++		if (dwnd().isAdjustScreen() && (gDP.colorImage.width > VI.width * 98 / 100) &&
++			flatShape != GraphicsDrawer::FlatShape::Whole) {
++			if (isOrthographicProjection && flatShape == GraphicsDrawer::FlatShape::None) {
+ 				adjustScale[1] = 1.0f / dwnd().getAdjustScale();
+ 				adjustTrans[1] = static_cast<f32>(gDP.colorImage.width) * 3.0f / 4.0f * (1.0f - adjustScale[1]) / 2.0f;
+ 			} else {
+diff --git a/GLideN64/src/GraphicsDrawer.cpp b/GLideN64/src/GraphicsDrawer.cpp
+index 6924493..6a46f16 100644
+--- a/GLideN64/src/GraphicsDrawer.cpp
++++ b/GLideN64/src/GraphicsDrawer.cpp
+@@ -849,6 +849,45 @@ bool GraphicsDrawer::_canDraw() const
+ 	return config.frameBufferEmulation.enable == 0 || frameBufferList().getCurrent() != nullptr;
+ }
+ 
++/* slot.: how the triangles about to be drawn sit in a wide picture (Wide2D.c).
++ * Those of an orthographic view (w is 1 all over) are 2D. */
++GraphicsDrawer::FlatShape GraphicsDrawer::_flatShape() const
++{
++	if (!dwnd().isAdjustScreen() || gDP.colorImage.width <= VI.width * 98 / 100 || triangles.num < 3)
++		return FlatShape::None;
++
++	const f32 big = 1.0e6f;
++	f32 left = big, top = big, right = -big, bottom = -big, area = 0.0f;
++	f32 x[3], y[3];
++	for (u32 i = 0; i < triangles.num; ++i) {
++		const SPVertex & v = triangles.vertices[triangles.elements[i]];
++		if (v.w != 1.0f || (v.modify & MODIFY_XY) != 0)
++			return FlatShape::None;
++		const u32 k = i % 3;
++		x[k] = gSP.viewport.vtrans[0] + v.x * gSP.viewport.vscale[0];
++		y[k] = gSP.viewport.vtrans[1] - v.y * gSP.viewport.vscale[1];
++		left = std::min(left, x[k]);
++		right = std::max(right, x[k]);
++		top = std::min(top, y[k]);
++		bottom = std::max(bottom, y[k]);
++		if (k == 2)
++			area += fabsf((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])) / 2.0f;
++	}
++	/* Pieces far apart (a score on the left, lives on the right) are no background. */
++	if (area < (right - left) * (bottom - top) * 0.8f)
++		return FlatShape::Narrow;
++	return wide2dKeepsWidth(left, top, right, bottom, static_cast<f32>(VI.width), static_cast<f32>(VI.height)) ?
++		FlatShape::Whole : FlatShape::Narrow;
++}
++
++void GraphicsDrawer::_setFlatShape(FlatShape _shape)
++{
++	if (_shape == m_flatShape)
++		return;
++	m_flatShape = _shape;
++	gSP.changed |= CHANGED_VIEWPORT;
++}
++
+ void GraphicsDrawer::drawTriangles()
+ {
+ 	if (triangles.num == 0 || !_canDraw()) {
+@@ -857,6 +896,7 @@ void GraphicsDrawer::drawTriangles()
+ 		return;
+ 	}
+ 
++	_setFlatShape(_flatShape());
+ 	_prepareDrawTriangle(DrawingState::Triangle);
+ 	Context::DrawTriangleParameters triParams;
+ 	triParams.mode = drawmode::TRIANGLES;
+@@ -954,6 +994,7 @@ void GraphicsDrawer::drawDMATriangles(u32 _numVtx)
+ {
+ 	if (_numVtx == 0 || !_canDraw())
+ 		return;
++	_setFlatShape(FlatShape::None);
+ 	_prepareDrawTriangle(DrawingState::Triangle);
+ 
+ 	Context::DrawTriangleParameters triParams;
+@@ -1503,7 +1544,9 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
+ 
+ 	if (wnd.isAdjustScreen() && !bUseFbTexture &&
+ 		(_params.forceAjustScale ||
+-		((gDP.colorImage.width > VI.width * 98 / 100) && (static_cast<u32>(_params.lrx - _params.ulx) < VI.width * 9 / 10))))
++		((gDP.colorImage.width > VI.width * 98 / 100) &&
++		!wide2dKeepsWidth(_params.ulx, _params.uly, _params.lrx, _params.lry, static_cast<f32>(VI.width), static_cast<f32>(VI.height)) &&
++		(static_cast<u32>(_params.lrx - _params.ulx) < VI.width * 9 / 10))))
+ 	{
+ 		const float scale = wnd.getAdjustScale();
+ 		const float offsetx = static_cast<f32>(gDP.colorImage.width) * (1.0f - scale) / 2.0f;
+diff --git a/GLideN64/src/GraphicsDrawer.h b/GLideN64/src/GraphicsDrawer.h
+index 6da9424..c62d5c7 100644
+--- a/GLideN64/src/GraphicsDrawer.h
++++ b/GLideN64/src/GraphicsDrawer.h
+@@ -154,6 +154,11 @@ public:
+ 
+ 	DrawingState getDrawingState() const { return m_drawingState; }
+ 
++	/* slot.: in a wide picture, 2D triangles keep the whole width or are narrowed;
++	 * None: not 2D (Wide2D.c) */
++	enum class FlatShape { None, Whole, Narrow };
++	FlatShape getFlatShape() const { return m_flatShape; }
++
+ 	void dropRenderState() { m_drawingState = DrawingState::Non; }
+ 
+ 	void flush() { m_texrectDrawer.draw(); }
+@@ -213,6 +218,9 @@ private:
+ 	void _updateStates(DrawingState _drawingState) const;
+ 	void _prepareDrawTriangle(DrawingState _drawingState);
+ 	bool _canDraw() const;
++	FlatShape _flatShape() const;
++	void _setFlatShape(FlatShape _shape);
++	FlatShape m_flatShape = FlatShape::None;
+ 	void _drawThickLine(u32 _v0, u32 _v1, float _width, u32 _flag);
+ 
+ 	void _drawOSD(const char *_pText, float _x, float & _y);
+diff --git a/GLideN64/src/WideShape/Wide2D.c b/GLideN64/src/WideShape/Wide2D.c
+new file mode 100644
+index 0000000..e762806
+--- /dev/null
++++ b/GLideN64/src/WideShape/Wide2D.c
+@@ -0,0 +1,71 @@
++/*
++ * slot.: the 2D of a wide picture. GLideN64 narrows it so that it keeps its
++ * proportions, which leaves fades and backgrounds short of both sides. Here
++ * a drawing that reaches both sides keeps the whole width, and so do the
++ * tiles that cover the picture from side to side between them; what lies on
++ * them (text, icons) is narrowed as before.
++ *
++ * The rules follow Joey64's wide2d.h, which reads the display list ahead;
++ * here the tiles of the last picture tell those of this one.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include <string.h>
++#include "WideShape.h"
++
++#define COLS 80
++#define ROWS 60
++
++static uint8_t s_now[ROWS][COLS];       /* covered by 2D in this picture */
++static uint8_t s_full[ROWS];            /* rows covered from side to side in the last one */
++
++static int cell(float at, float size, int cells)
++{
++    int c = (int)(at * cells / size + 0.5f);
++    return c < 0 ? 0 : c > cells ? cells : c;
++}
++
++void wide2dStart(void)
++{
++    memset(s_now, 0, sizeof(s_now));
++    memset(s_full, 0, sizeof(s_full));
++}
++
++void wide2dNextPicture(void)
++{
++    int x, y, rows = 0;
++    for (y = 0; y < ROWS; y++) {
++        int covered = 0;
++        for (x = 0; x < COLS; x++)
++            covered += s_now[y][x];
++        /* an N64 picture often leaves a few columns empty at its sides */
++        s_full[y] = covered * 20 >= COLS * 19;
++        rows += s_full[y];
++    }
++    /* A low band is a status bar or a line of text, not a background. */
++    if (rows * 2 < ROWS)
++        memset(s_full, 0, sizeof(s_full));
++    memset(s_now, 0, sizeof(s_now));
++}
++
++int wide2dKeepsWidth(float left, float top, float right, float bottom, float width, float height)
++{
++    int x, y, x0, x1, y0, y1, cells, covered = 0, behind = 1;
++    if (width <= 0.0f || height <= 0.0f || right <= left || bottom <= top)
++        return 0;
++    x0 = cell(left, width, COLS);
++    x1 = cell(right, width, COLS);
++    y0 = cell(top, height, ROWS);
++    y1 = cell(bottom, height, ROWS);
++    for (y = y0; y < y1; y++) {
++        behind &= s_full[y];
++        for (x = x0; x < x1; x++) {
++            covered += s_now[y][x];
++            s_now[y][x] = 1;
++        }
++    }
++    if (left * 50 <= width && right * 50 >= width * 49)
++        return 1;
++    cells = (x1 - x0) * (y1 - y0);
++    return cells > 0 && behind && covered * 4 <= cells;
++}
+diff --git a/GLideN64/src/WideShape/WideShape.c b/GLideN64/src/WideShape/WideShape.c
+index 9856e7d..1b61ce1 100644
+--- a/GLideN64/src/WideShape/WideShape.c
++++ b/GLideN64/src/WideShape/WideShape.c
+@@ -18,6 +18,8 @@ static int s_drawn = 1;         /* the picture being drawn is */
+ static int s_shown = 1;         /* the picture shown is */
+ static int s_read;              /* tasks since a list was read: a part of its picture in another microcode has its shape */
+ static int s_quiet;             /* refreshes since the last task */
++static uint32_t s_origin;       /* the image shown */
++static int s_next;              /* another one is shown since the last task */
+ static uint32_t s_width;        /* the width of the image shown behind that task */
+ 
+ static uint32_t rdramWord(void *rdram, uint32_t address)
+@@ -33,6 +35,9 @@ void wideShapeStart(int wide)
+     s_shape.last = 1;
+     s_read = s_quiet = 0;
+     s_width = 0;
++    s_origin = 0;
++    s_next = 0;
++    wide2dStart();
+ }
+ 
+ void wideShapeTask(uint8_t *rdram, uint32_t ucodeData, uint32_t list, int readable)
+@@ -41,6 +46,10 @@ void wideShapeTask(uint8_t *rdram, uint32_t ucodeData, uint32_t list, int readab
+     if (!s_on)
+         return;
+     s_quiet = 0;
++    if (s_next) {
++        s_next = 0;
++        wide2dNextPicture();
++    }
+     kind = readable ? ws_kind_at(rdramWord, rdram, ucodeData & 0x7fffff) : WS_NONE;
+     if (kind != WS_NONE) {
+         s_drawn = ws_task(&s_shape, rdramWord, rdram, list & 0x7fffff, kind, -1);
+@@ -58,6 +67,8 @@ void wideShapeScanout(uint32_t origin, uint32_t width)
+     if (!s_on)
+         return;
+     s_shown = ws_shown(&s_shape, origin);
++    s_next |= origin != s_origin;
++    s_origin = origin;
+     /* A picture the CPU made in place of the 3D (Rayman 2's title): no task
+      * for 12 refreshes and an image of another width. */
+     if (!s_quiet)
+diff --git a/GLideN64/src/WideShape/WideShape.h b/GLideN64/src/WideShape/WideShape.h
+index 4451b64..78bdec3 100644
+--- a/GLideN64/src/WideShape/WideShape.h
++++ b/GLideN64/src/WideShape/WideShape.h
+@@ -20,6 +20,12 @@ void wideShapeScanout(uint32_t origin, uint32_t width);
+ int wideShapeDrawn(void);
+ int wideShapeShown(void);
+ 
++/* The 2D of a wide picture (Wide2D.c), in N64 pixels of a picture width x
++ * height: 1 when it keeps the whole width, 0 when it is narrowed. */
++int wide2dKeepsWidth(float left, float top, float right, float bottom, float width, float height);
++void wide2dStart(void);
++void wide2dNextPicture(void);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/Makefile.common b/Makefile.common
+index 76eae4e..a502f1b 100644
+--- a/Makefile.common
++++ b/Makefile.common
+@@ -187,6 +187,7 @@ else
+ 	SOURCES_C += $(VIDEODIR_GLIDEN64)/src/osal/osal_files_unix.c
+ endif
+ SOURCES_C += $(VIDEODIR_GLIDEN64)/src/WideShape/WideShape.c
++SOURCES_C += $(VIDEODIR_GLIDEN64)/src/WideShape/Wide2D.c
+ 
+ ### DYNAREC ###
+ ifdef WITH_DYNAREC

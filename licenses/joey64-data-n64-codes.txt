@@ -18,3 +18,5 @@ follows Joey64's own rule: wide.h and wide_shape.h
 (https://github.com/JoeysRetroHandhelds/joey64-core, Copyright (C) 2026 Joey64
 contributors, GNU GPL v2.0 or later). slot. adds them to GLideN64, unchanged,
 in cores/mupen64plus_next/ and cores/joey64/.
+The backgrounds and fades that keep the whole width follow the rules of its
+wide2d.h, written again for GLideN64 (Wide2D.c in the same patches).
