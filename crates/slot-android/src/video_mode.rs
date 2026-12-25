@@ -380,7 +380,11 @@ pub fn game_default_mode(platform: Platform, panel: (u32, u32), square: bool,
     }
     // Neo Geo games start at Original Ratio, the screen's full height
     // (Siham 2026-11-28).
-    if !home_console(platform) || platform == Platform::NeoGeo { return VideoMode::Aspect; }
+    // So do the N64's: their black bars cut, the picture left fills the
+    // screen, which a whole scale of it would not (a 4:3 screen).
+    if !home_console(platform) || matches!(platform, Platform::NeoGeo | Platform::N64) {
+        return VideoMode::Aspect;
+    }
     let mut frame = if frame.0 == 0 || frame.1 == 0 {
         default_frame(platform, square)
     } else { frame };
@@ -1214,6 +1218,19 @@ mod tests {
             for platform in [Platform::Gb, Platform::Gbc, Platform::Gba] {
                 assert_eq!(default_mode(platform, panel), VideoMode::Aspect, "{platform:?} {panel:?}");
             }
+        }
+    }
+
+    #[test]
+    fn an_n64_picture_without_its_bands_fills_a_4_3_screen() {
+        use slot_gfx::Fit;
+        for panel in [(640, 480), (1024, 768), (1280, 960), (1440, 1080)] {
+            let mode = default_mode(Platform::N64, panel);
+            assert_eq!(mode, VideoMode::Aspect, "{panel:?}");
+            // Super Mario 64: 600x448 of its 640x480.
+            let cut = Picture { aspect: 4.0 / 3.0, shown: (600, 448), whole: (640, 480) };
+            let Fit::Aspect(a) = picture_fit(Platform::N64, mode, &cut, false) else { panic!() };
+            assert!((a * 0.75 - 1.0).abs() < 0.01, "{a}");
         }
     }
 
