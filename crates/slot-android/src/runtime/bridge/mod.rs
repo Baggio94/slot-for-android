@@ -87,7 +87,15 @@ mod tests {
             key();
             assert!(!PAUSE_QUIET.load(Ordering::Acquire));
             assert!(LAST_INPUT_AT.load(Ordering::Acquire) > 0);
+            // The frame being drawn when the key came still counted it as rest.
+            super::super::publish_pause_rest(true);
+            assert!(!PAUSE_QUIET.load(Ordering::Acquire));
         }
+        LAST_INPUT_AT.store(super::super::uptime_ms() - 1_000, Ordering::Release);
+        super::super::publish_pause_rest(true);
+        assert!(PAUSE_QUIET.load(Ordering::Acquire));
+        super::super::publish_pause_rest(false);
+        assert!(!PAUSE_QUIET.load(Ordering::Acquire));
     }
 
     #[test]

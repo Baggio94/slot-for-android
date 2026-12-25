@@ -327,6 +327,7 @@ pub(super) fn draw_frame(
                     let _ = env.exception_clear();
                 }
             });
+            super::super::publish_pause_rest(engine.pause_rests);
             engine.observe_frame_delay(vsync_frame_ns);
             let moment = crate::frame_watch::Moment {
                 playing: engine.game.is_some(),
