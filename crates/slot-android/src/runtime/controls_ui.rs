@@ -6,6 +6,9 @@ use crate::controls::{self, Action, Device, HotkeyRow, LayoutRow, Listen, PortRo
 /// A Held key for a stick direction, apart from the same device's D-pad.
 const STICK_KEY: i32 = 1 << 20;
 
+/// Texts kept drawn for the pages; past it they start over.
+const CONTROLS_FACES: usize = 400;
+
 /// One prepared row of a Controls page.
 pub(super) struct ControlsLine {
     label: String,
@@ -950,6 +953,8 @@ impl Engine {
                 let rows = self.cheat_rows();
                 let source = self.cheat_sources.get(self.cheat_source);
                 let lines: Vec<ControlsLine> = rows.iter().map(|item| match *item {
+                    CheatRow::Cheat(index) if !menu_look::row_near(index, self.menu_scroll_y, row) =>
+                        line("", String::new(), false),
                     CheatRow::Cheat(index) => {
                         let name = source.and_then(|s| s.cheats.get(index))
                             .map_or_else(String::new, |c| short_name(&c.desc));
@@ -983,6 +988,12 @@ impl Engine {
         if lit { text.to_owned() } else { format!("\u{1}{text}") }
     }
 
+    /// Forgets every face; the next ones reuse their textures.
+    fn spare_controls_faces(&mut self) {
+        let reuse: Vec<slot_gfx::TexId> = self.controls_faces.drain().map(|(_, (tex, _, _))| tex).collect();
+        self.controls_spare_faces.extend(reuse);
+    }
+
     /// A face up to `max_w` pixels wide (RomM's INFO card, drawn small).
     pub(super) fn wide_face_key(text: &str, lit: bool) -> String {
         format!("\u{2}{}", Self::face_key(text, lit))
@@ -990,10 +1001,7 @@ impl Engine {
     pub(super) fn controls_face_within(&mut self, text: &str, lit: bool, max_w: u32) {
         let key = Self::wide_face_key(text, lit);
         if text.is_empty() || self.controls_faces.contains_key(&key) { return; }
-        if self.controls_faces.len() > 400 {
-            let reuse: Vec<slot_gfx::TexId> = self.controls_faces.drain().map(|(_, (tex, _, _))| tex).collect();
-            self.controls_spare_faces.extend(reuse);
-        }
+        if self.controls_faces.len() > CONTROLS_FACES { self.spare_controls_faces(); }
         let face = slot_ui::quick_value_face_within(text, lit, max_w);
         let tex = match self.controls_spare_faces.pop() {
             Some(tex) => { self.gpu.update_face(tex, &face); tex }
@@ -1007,10 +1015,7 @@ impl Engine {
         if text.is_empty() || self.controls_faces.contains_key(&key) { return; }
         // Countdowns and names make a few dozen faces at most; start over
         // rather than grow if a session somehow makes many more.
-        if self.controls_faces.len() > 400 {
-            let reuse: Vec<slot_gfx::TexId> = self.controls_faces.drain().map(|(_, (tex, _, _))| tex).collect();
-            self.controls_spare_faces.extend(reuse);
-        }
+        if self.controls_faces.len() > CONTROLS_FACES { self.spare_controls_faces(); }
         let face = quick_value_face(text, lit);
         let tex = match self.controls_spare_faces.pop() {
             Some(tex) => { self.gpu.update_face(tex, &face); tex }
@@ -1048,8 +1053,12 @@ impl Engine {
             self.controls_view = ControlsView::default();
             return;
         };
+        // Start over before this page's faces, never between two of them:
+        // the ones already made would be missing on screen.
+        if self.controls_faces.len() > CONTROLS_FACES - 100 { self.spare_controls_faces(); }
         self.controls_face(&heading, true);
-        for line in &lines {
+        for (_, line) in lines.iter().enumerate()
+            .filter(|(i, _)| menu_look::row_near(*i, self.menu_scroll_y, selected)) {
             self.controls_face(&line.label, true);
             self.controls_face(&line.value, line.lit);
         }

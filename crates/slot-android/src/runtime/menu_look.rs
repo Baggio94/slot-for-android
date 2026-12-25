@@ -41,6 +41,18 @@ pub(super) fn row_place(index: usize, count: usize, scroll: f32, max: f32, visib
     Some((dy, shows))
 }
 
+/// Rows made ready each side of the ones on screen.
+const NEAR_ROWS: usize = 8;
+
+/// Whether a row is on screen or about to be: near the first row shown (the
+/// list `scroll` down) or near the selected one, where the list slides to.
+/// Only these get their text: a game can have thousands of cheats.
+pub(super) fn row_near(index: usize, scroll: f32, selected: usize) -> bool {
+    let first = (scroll.max(0.0) / QUICK_PITCH) as usize;
+    (first.saturating_sub(NEAR_ROWS)..=first + VISIBLE_ROWS + NEAR_ROWS).contains(&index)
+        || index.abs_diff(selected) <= NEAR_ROWS
+}
+
 /// What a legend says, to write it again in another ink.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum HintSpec {
@@ -486,6 +498,25 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_with_thousands_of_cheats_shows_every_title_on_screen() {
+        // Turok has 30,887: all their titles at once pushed the first ones
+        // out of the 400 kept, and only OFF was left on screen.
+        let count = 30_887;
+        let max = (count - VISIBLE_ROWS) as f32 * QUICK_PITCH;
+        for selected in [0, 5, 400, 1264, count - 1] {
+            let top = selected.saturating_sub(VISIBLE_ROWS - 1);
+            let scroll = top as f32 * QUICK_PITCH;
+            for index in 0..count {
+                let near = row_near(index, scroll, selected);
+                assert!(near || row_place(index, count, scroll, max, VISIBLE_ROWS).is_none(), "row {index}");
+            }
+            assert!((0..count).filter(|&i| row_near(i, scroll, selected)).count() < 40);
+        }
+        // L2 / R2 page six rows down: they are ready before the list slides.
+        assert!((6..12).all(|index| row_near(index, 0.0, 6)));
+    }
 
     #[test]
     fn a_short_page_keeps_every_row_whole() {
