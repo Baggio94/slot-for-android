@@ -317,6 +317,8 @@ impl Engine {
             self.texture_cache.make_contiguous().sort_by_key(|(sid, index, _)|
                 rank.get(&(*sid, *index)).map_or((0, 0), |rank| (1, usize::MAX - rank)));
         }
+        // A running game wants its own cart only: the rest waits for the shelf.
+        if self.playing_cart_undrawn() { priority.truncate(1); }
         for (sid, index) in priority {
             // Clear-cart composite is expensive: delay its three material
             // uploads until the carousel has settled.
