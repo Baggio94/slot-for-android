@@ -72,6 +72,10 @@ pub enum Widescreen {
     /// A code (Joey64's) draws it wider: the picture stretched to that
     /// shape (code_at).
     Code(&'static str),
+    /// A code turns the game's own 16:9 mode on, whose 3D GLideN64 gives its
+    /// right shape back on any screen, the menus staying as they are: the
+    /// game draws what the wider picture shows at its sides.
+    OwnByCode(&'static str),
     /// It has a 16:9 mode of its own, turned on in the game (where): the
     /// picture stretched to 16:9.
     Own(&'static str),
@@ -121,7 +125,20 @@ impl Widescreen {
             other => other,
         }
     }
+
+    /// The same on a chip whose GLideN64 can't give a game's own 16:9 its
+    /// shape back (ParaLLEl N64): stretched to 16:9, or 4:3.
+    pub fn without_own_shape(self, shape: f32) -> Widescreen {
+        match self {
+            Widescreen::OwnByCode(code) if shape >= 1.7 => Widescreen::Code(code),
+            Widescreen::OwnByCode(_) => Widescreen::None,
+            other => other,
+        }
+    }
 }
+
+/// The games whose code turns their own 16:9 mode on.
+const OWN_BY_CODE: &[&str] = &["NDO"];
 
 /// The games with a 16:9 mode of their own, by the header's game code
 /// without its region letter, and where it is turned on (Joey64's list,
@@ -156,16 +173,20 @@ const ADJUSTED: &[&str] = &[
     "NWA", "NWR", "NWM", "NW3", "NW2", "NWT", "NWD", "NTI", "NW4", "NWW", "NWX", "NXF", "NSP",
 ];
 
-/// How this game goes 16:9: a code first (no setting to find in the
+/// How this game goes wide: a code first (no setting to find in the
 /// game), then its own mode, then GLideN64's adjusted picture.
 pub fn widescreen(head: &[u8]) -> Widescreen {
     let Some(key) = header_key(head) else {
         return Widescreen::None;
     };
-    if let Some(code) = code_in(WIDESCREEN, &key).or_else(|| code_in(WIDESCREEN_RETROARCH, &key)) {
-        return Widescreen::Code(code);
-    }
     let game = game_code(head).unwrap_or_default();
+    if let Some(code) = code_in(WIDESCREEN, &key).or_else(|| code_in(WIDESCREEN_RETROARCH, &key)) {
+        return if OWN_BY_CODE.contains(&game.as_str()) {
+            Widescreen::OwnByCode(code)
+        } else {
+            Widescreen::Code(code)
+        };
+    }
     if let Some((_, place)) = OWN_WIDESCREEN.iter().find(|(id, _)| *id == game) {
         return Widescreen::Own(place);
     }
@@ -276,11 +297,14 @@ mod tests {
         z64[0x3B..0x3F].copy_from_slice(b"NM8E");
         assert_eq!(widescreen(&z64), Widescreen::Code("81033CA6 3FE4"));
         assert_eq!(widescreen(&z64).at(1.5), Widescreen::Adjusted);
-        // Donkey Kong 64 (USA): its own mode, turned on by itself at 16:9.
+        // Donkey Kong 64 (USA): its own mode, turned on by itself on any screen.
         z64[0x10..0x18].copy_from_slice(&[0xEC, 0x58, 0xEA, 0xBF, 0xAD, 0x7C, 0x71, 0x69]);
         z64[0x3B..0x3F].copy_from_slice(b"NDOE");
-        assert_eq!(widescreen(&z64).at(16.0 / 9.0), Widescreen::Code("807444C3 0001"));
-        assert_eq!(widescreen(&z64).at(1.5), Widescreen::Adjusted);
+        let kong = widescreen(&z64);
+        assert_eq!(kong, Widescreen::OwnByCode("807444C3 0001"));
+        assert_eq!((kong.at(1.5), kong.at(16.0 / 9.0)), (kong, kong));
+        assert_eq!(kong.without_own_shape(1.5), Widescreen::None, "ParaLLEl N64 on the KONKR");
+        assert_eq!(kong.without_own_shape(16.0 / 9.0), Widescreen::Code("807444C3 0001"));
         // Banjo-Tooie (USA): any screen's shape.
         z64[0x10..0x18].copy_from_slice(&[0xC2, 0xE9, 0xAA, 0x9A, 0x47, 0x5D, 0x70, 0xAA]);
         z64[0x3B..0x3F].copy_from_slice(b"NB7E");

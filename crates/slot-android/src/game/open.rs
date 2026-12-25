@@ -556,8 +556,11 @@ impl GameSession {
         // on one that is no wider than 4:3, nor in Multiplayer (a code
         // changes the game, and the two screens may differ).
         let n64_netplay = which.n64() && which.netplay() && N64_NETPLAY_OPEN.with(std::cell::Cell::get);
-        let n64 = super::n64::Extras::of(rom, which);
+        let mut n64 = super::n64::Extras::of(rom, which);
         let panel = crate::runtime::panel_size();
+        if which == Core::ParallelN64 {
+            n64.widescreen = n64.widescreen.without_own_shape(crate::video_mode::wide_shape(panel, false));
+        }
         let wide = if extras.n64_widescreen && !n64_netplay && crate::video_mode::widescreen_offered(panel) {
             n64.widescreen.at(crate::video_mode::wide_shape(panel, false))
         } else {
@@ -604,7 +607,8 @@ impl GameSession {
             .then_some(n64.sixty_fps).flatten();
         if sixty_fps.is_some() { core.set_option("mupen64plus-CountPerOp", "1"); }
         let wide_code = match wide {
-            slot_store::n64::Widescreen::Code(code) if linked_boot.is_none() =>
+            slot_store::n64::Widescreen::Code(code) | slot_store::n64::Widescreen::OwnByCode(code)
+                if linked_boot.is_none() =>
                 Some(slot_store::n64::code_at(code, crate::video_mode::wide_shape(panel, true))),
             _ => None,
         };

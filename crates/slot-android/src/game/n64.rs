@@ -223,13 +223,17 @@ pub(super) fn wide_options(core: slot_store::Core, wide: slot_store::n64::Widesc
 {
     use slot_store::{n64::Widescreen, Core};
     if wide == Widescreen::None { return Vec::new(); }
-    let stretched = wide != Widescreen::Adjusted;
+    let own = matches!(wide, Widescreen::OwnByCode(_));
+    let stretched = !own && wide != Widescreen::Adjusted;
     let (w, h) = crate::video_mode::wide_size(resolution, crate::video_mode::wide_shape(panel, stretched));
     match core {
         Core::Mupen64PlusNext | Core::Joey64 => {
             let mut options = vec![
                 ("mupen64plus-169screensize", format!("{w}x{h}")),
-                ("mupen64plus-aspect", if stretched { "16:9" } else { "16:9 adjusted" }.into()),
+                // Our patch 0008 (Joey64's 0006) reads the shape the game's
+                // own 3D has after the name.
+                ("mupen64plus-aspect", if own { "16:9 adjusted 1.7778" }
+                    else if stretched { "16:9" } else { "16:9 adjusted" }.into()),
             ];
             // Native draws the N64's own pixels: the core does it by itself
             // at 320x240 and 640x360 only.
@@ -251,7 +255,7 @@ pub(super) fn screen_fill(wide: slot_store::n64::Widescreen, panel: (u32, u32)) 
     let shape = panel.0.max(panel.1) as f32 / panel.0.min(panel.1).max(1) as f32;
     match wide {
         Widescreen::None => ((shape * 0.75 - 1.0).abs() < 0.02).then_some((4.0 / 3.0, true)),
-        Widescreen::Adjusted => Some((crate::video_mode::wide_shape(panel, false), false)),
+        Widescreen::Adjusted | Widescreen::OwnByCode(_) => Some((crate::video_mode::wide_shape(panel, false), false)),
         _ => Some((crate::video_mode::wide_shape(panel, true), true)),
     }
 }
@@ -338,6 +342,8 @@ mod tests {
             assert_eq!(own(wide_options(core, Widescreen::Adjusted, 1, konkr)),
                 ["mupen64plus-169screensize=720x480", "mupen64plus-aspect=16:9 adjusted"]);
         }
+        assert_eq!(own(wide_options(Core::Joey64, Widescreen::OwnByCode(""), 1, konkr)),
+            ["mupen64plus-169screensize=720x480", "mupen64plus-aspect=16:9 adjusted 1.7778"]);
         assert_eq!(own(wide_options(Core::Mupen64PlusNext, Widescreen::Code(""), 1, (1920, 1080))),
             ["mupen64plus-169screensize=640x360", "mupen64plus-aspect=16:9"]);
         assert_eq!(own(wide_options(Core::Joey64, Widescreen::Adjusted, 0, konkr)).last().unwrap(),
