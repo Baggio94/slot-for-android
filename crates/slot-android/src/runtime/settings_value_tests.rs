@@ -275,7 +275,15 @@ fn the_n64_page_offers_resolution_and_pak_read_at_game_start() {
     let (rows, keys) = Engine::system_page(Platform::N64);
     assert!(rows.contains(&205) && keys.contains(&N64_RESOLUTION_KEY), "{rows:?}");
     assert!(rows.contains(&206) && keys.contains(&N64_PAK_KEY), "{rows:?}");
-    assert!(!Engine::extra_rows(Platform::N64, true).1.contains(&N64_RESOLUTION_KEY));
+    // One order in Settings and in game: the picture first, the Pak last;
+    // in game no Pak, and Widescreen and 60 FPS only where a game has them.
+    assert!(rows.windows(2).any(|pair| pair == [205, 208])
+        && rows.windows(2).any(|pair| pair == [209, 206]), "{rows:?}");
+    let (mut game, mut game_keys) = Engine::extra_rows(Platform::N64, true);
+    assert_eq!(game, [205, 208]);
+    for row in [209, 207, 124, 187, 90] { game.push(row); game_keys.push(0); }
+    Engine::order_game_screen(&mut game, &mut game_keys, false);
+    assert_eq!(game, [124, 187, 90, 205, 208, 207, 209]);
     assert_eq!(MENU_TEXT[205], "Resolution");
     assert_eq!(MENU_TEXT[206], "Pak");
     let mut s = Settings::default();

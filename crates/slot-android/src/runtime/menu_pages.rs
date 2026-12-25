@@ -189,6 +189,8 @@ impl Engine {
             Platform::Ws => (vec![171], vec![WS_PALETTE_KEY]),
             Platform::Pokemini => (vec![163, 172, 166, 170],
                 vec![POKEMINI_FILTER_KEY, POKEMINI_PALETTE_KEY, POKEMINI_LCD_MODE_KEY, POKEMINI_SHAKE_KEY]),
+            Platform::N64 => (vec![205, 208],
+                vec![crate::settings::N64_RESOLUTION_KEY, crate::settings::N64_CROP_KEY]),
             _ => (Vec::new(), Vec::new()),
         };
         if !in_game {
@@ -205,13 +207,11 @@ impl Engine {
                 Platform::Pce => { rows.push(186); keys.push(crate::settings::PCE_PAD_KEY); }
                 // Read when the game starts (3.6.0).
                 Platform::N64 => {
-                    rows.push(205); keys.push(crate::settings::N64_RESOLUTION_KEY);
-                    rows.push(206); keys.push(crate::settings::N64_PAK_KEY);
                     if video_mode::widescreen_offered(panel_size()) {
                         rows.push(207); keys.push(crate::settings::N64_WIDESCREEN_KEY);
                     }
-                    rows.push(208); keys.push(crate::settings::N64_CROP_KEY);
                     rows.push(209); keys.push(crate::settings::N64_SIXTY_FPS_KEY);
+                    rows.push(206); keys.push(crate::settings::N64_PAK_KEY);
                 }
                 Platform::Ws => {
                     rows.push(165); keys.push(WS_LANGUAGE_KEY);
@@ -390,7 +390,11 @@ impl Engine {
             90 | 173 => 10,                   // Bezel
             132 => 11,                        // Dither Blending
             126 => 12,                        // Frame Blending
-            _ => 13,                          // Other system-specific options
+            205 => 13,                        // Nintendo 64 Resolution
+            208 => 14,                        // Crop Black Bars
+            207 => 15,                        // Widescreen
+            209 => 16,                        // 60 FPS
+            _ => 17,                          // Other system-specific options
         }
     }
 

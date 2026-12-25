@@ -1057,8 +1057,9 @@ impl Engine {
         // the ones already made would be missing on screen.
         if self.controls_faces.len() > CONTROLS_FACES - 100 { self.spare_controls_faces(); }
         self.controls_face(&heading, true);
+        let scroll = self.menu_scroll_y;
         for (_, line) in lines.iter().enumerate()
-            .filter(|(i, _)| menu_look::row_near(*i, self.menu_scroll_y, selected)) {
+            .filter(|(i, _)| menu_look::row_near(*i, scroll, selected)) {
             self.controls_face(&line.label, true);
             self.controls_face(&line.value, line.lit);
         }
