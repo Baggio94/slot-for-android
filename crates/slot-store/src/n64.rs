@@ -265,7 +265,7 @@ mod tests {
     fn retroarchs_codes_fill_the_gaps_of_joey64s_list() {
         let keys = |table: &'static str| table.lines().filter(|line| !line.starts_with('#'))
             .filter_map(|line| line.split('\t').next());
-        assert_eq!(keys(WIDESCREEN_RETROARCH).count(), 7);
+        assert_eq!(keys(WIDESCREEN_RETROARCH).count(), 9);
         for key in keys(WIDESCREEN_RETROARCH) {
             assert_eq!(code_in(WIDESCREEN, key), None, "{key} is in both");
         }
@@ -276,6 +276,16 @@ mod tests {
         z64[0x3B..0x3F].copy_from_slice(b"NM8E");
         assert_eq!(widescreen(&z64), Widescreen::Code("81033CA6 3FE4"));
         assert_eq!(widescreen(&z64).at(1.5), Widescreen::Adjusted);
+        // Donkey Kong 64 (USA): its own mode, turned on by itself at 16:9.
+        z64[0x10..0x18].copy_from_slice(&[0xEC, 0x58, 0xEA, 0xBF, 0xAD, 0x7C, 0x71, 0x69]);
+        z64[0x3B..0x3F].copy_from_slice(b"NDOE");
+        assert_eq!(widescreen(&z64).at(16.0 / 9.0), Widescreen::Code("807444C3 0001"));
+        assert_eq!(widescreen(&z64).at(1.5), Widescreen::Adjusted);
+        // Banjo-Tooie (USA): any screen's shape.
+        z64[0x10..0x18].copy_from_slice(&[0xC2, 0xE9, 0xAA, 0x9A, 0x47, 0x5D, 0x70, 0xAA]);
+        z64[0x3B..0x3F].copy_from_slice(b"NB7E");
+        let Widescreen::Code(code) = widescreen(&z64).at(1.5) else { panic!("a code at 3:2 too") };
+        assert_eq!(code_at(code, 1.5), "81041710 3FC0+81041712 0000");
     }
 
     #[test]
