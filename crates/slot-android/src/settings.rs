@@ -1908,7 +1908,6 @@ impl CoreExtras {
                 // Widescreen: game/n64.rs's wide_options, game by game.
                 ("mupen64plus-aspect", "4:3"),
                 ("mupen64plus-ThreadedRenderer", "False"),
-                ("mupen64plus-EnableLegacyBlending", "False"),
                 ("mupen64plus-pak1", self.n64_pak()),
                 ("mupen64plus-alt-map", "False"),
             ].into_iter().chain(if self.n64_netplay { N64_NETPLAY.as_slice() } else { &[] }.iter().copied()).collect(),
