@@ -321,7 +321,7 @@ impl LinkPlay {
                     // a load also resets what a state leaves out, such as
                     // Genesis Plus GX's pads, on both consoles alike.
                     battery::restore(core, &state, battery).map_err(|e| e.to_string())?;
-                    for packet in cable::state_packets(&state) {
+                    for packet in cable::state_packets(&battery::packed(&state, battery)) {
                         wire.send(NETPACKET_RELIABLE, &packet);
                     }
                 }
@@ -647,6 +647,9 @@ impl LinkPlay {
                 }
             }
             if let Some(state) = cable.take_state() {
+                let Some(state) = battery::unpacked(state, self.battery, MAX_INITIAL_STATE) else {
+                    return self.fail(LinkError::InvalidState);
+                };
                 let local = match core.serialize() {
                     Ok(local) => local,
                     Err(_) => return self.fail(LinkError::InvalidState),
@@ -722,13 +725,16 @@ impl LinkPlay {
                         let Ok(state) = battery::capture(core, self.battery) else {
                             return self.fail(LinkError::InvalidState);
                         };
-                        for packet in link_sync::resync_packets(&state) {
+                        for packet in link_sync::resync_packets(&battery::packed(&state, self.battery)) {
                             self.wire.send(NETPACKET_RELIABLE, &packet);
                         }
                         sync.resynced(frame);
                         self.last_resync = Some(frame);
                         report(&format!("Link resync: sent the state at frame {frame} ({} bytes)", state.len()));
                     } else if let Some(state) = sync.take_state() {
+                        let Some(state) = battery::unpacked(state, self.battery, MAX_INITIAL_STATE) else {
+                            return self.fail(LinkError::InvalidState);
+                        };
                         if battery::restore(core, &state, self.battery).is_err() {
                             return self.fail(LinkError::InvalidState);
                         }
@@ -866,12 +872,15 @@ impl LinkPlay {
             let Some(sync) = self.sync.as_mut() else { return self.fail(LinkError::InvalidState) };
             if sync.host() {
                 let Ok(state) = battery::capture(core, self.battery) else { return self.fail(LinkError::InvalidState) };
-                for packet in link_sync::resync_packets(&state) {
+                for packet in link_sync::resync_packets(&battery::packed(&state, self.battery)) {
                     self.wire.send(NETPACKET_RELIABLE, &packet);
                 }
                 sync.resynced(current);
                 report(&format!("Link resync: sent the state at frame {current} ({} bytes)", state.len()));
             } else if let Some(state) = sync.take_state() {
+                let Some(state) = battery::unpacked(state, self.battery, MAX_INITIAL_STATE) else {
+                    return self.fail(LinkError::InvalidState);
+                };
                 if battery::restore(core, &state, self.battery).is_err() { return self.fail(LinkError::InvalidState); }
                 sync.resynced(current);
                 if let Some(rollback) = self.rollback.as_mut() { rollback.restart_at(current); }

@@ -11,7 +11,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const MAX_SOLO_SNAPSHOT: usize = 7 * 1024 * 1024;
+/// Room for the largest: Mupen64Plus-Next's state is 16.8 MB.
+pub const MAX_SOLO_SNAPSHOT: usize = 20 * 1024 * 1024;
 
 pub const MAX_LINK_BATTERY_SEED: usize = 1024 * 1024;
 
@@ -39,7 +40,7 @@ pub fn copy_solo_battery(source: &Path, target: &Path) -> io::Result<()> {
 pub fn validate_solo_snapshot(bytes: &[u8]) -> Result<(), String> {
     if bytes.len() < 0x400 || bytes.len() > MAX_SOLO_SNAPSHOT || bytes.starts_with(b"SLK1") {
         return Err(format!(
-            "Unsafe solo-to-Link mGBA snapshot ({} bytes or pair header)",
+            "Unsafe solo-to-Link snapshot ({} bytes or pair header)",
             bytes.len()
         ));
     }
@@ -265,6 +266,12 @@ mod tests {
         let mut paired = b"SLK1".to_vec();
         paired.resize(0x404, 0);
         assert!(validate_solo_snapshot(&paired).is_err());
+    }
+
+    #[test]
+    fn an_n64_game_can_start_multiplayer() {
+        assert!(validate_solo_snapshot(&vec![0; 16_793_412]).is_ok());
+        assert!(validate_solo_snapshot(&vec![0; MAX_SOLO_SNAPSHOT + 1]).is_err());
     }
 
     #[test]
