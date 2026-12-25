@@ -174,8 +174,8 @@ pub fn body_seated_box(body: Body) -> (u32, u32) {
         Body::Gba => (SEATED_W, SEATED_H),
         Body::Gb(_) => (SEATED_W, GB_SEATED_H),
         Body::Home(m) => {
-            // Super Nintendo and Mega Drive carts stay 20% bigger in the
-            // slot too, whose recess is drawn to fit them.
+            // Super Nintendo, Mega Drive, 32X and N64 carts stay 20% bigger
+            // in the slot too, whose recess is drawn to fit them.
             let (w, h) = m.size();
             let sw = (SEATED_W as f32 * seat_grow(body)).round() as u32;
             (sw, (sw * h + w / 2) / w)
@@ -198,8 +198,8 @@ pub fn cart_box_for(cart: &Cart) -> (u32, u32) {
 }
 
 /// How much larger than its own box a cart is shown on the shelf and as it
-/// travels to the slot: Super Nintendo and Mega Drive carts are drawn 20%
-/// bigger (Siham 2026-11-02). NES-family and Neo Geo shelf sizes are
+/// travels to the slot: Super Nintendo, Mega Drive, 32X and N64 carts are
+/// drawn 20% bigger (Siham 2026-11-02). NES-family and Neo Geo shelf sizes are
 /// calibrated separately from their seated sizes.
 /// EA's tall Mega Drive carts are drawn 20% smaller than that (Siham
 /// 2026-11-04): at full size they ran off the top of the screen. The other
@@ -237,11 +237,13 @@ pub fn shelf_grow(body: Body) -> f32 {
     }
 }
 
-/// How much larger a cart is drawn once seated: SNES and Mega Drive carts,
-/// EA's included, fill their slot's recess, which is drawn to fit them.
+/// How much larger a cart is drawn once seated: SNES, Mega Drive (EA's
+/// included), 32X and N64 carts fill their slot's recess, which is drawn to
+/// fit them (the 32X's is the Mega Drive's).
 fn seat_grow(body: Body) -> f32 {
     match body {
-        Body::Home(m) if matches!(m.system(), home::HomeSystem::Snes | home::HomeSystem::Md) => 1.2,
+        Body::Home(m) if matches!(m.system(), home::HomeSystem::Snes | home::HomeSystem::Md
+            | home::HomeSystem::Sega32x | home::HomeSystem::N64) => 1.2,
         _ => 1.0,
     }
 }
@@ -1334,6 +1336,18 @@ mod dense_tests {
             (HomeMould::Nes.size().1 as f32 / HomeMould::Pico8.size().1 as f32)*0.95);
         // The Android cart stands as tall as the PICO-8 cart.
         assert!((shelf_box(Body::Home(HomeMould::Android)).1 - shelf_box(Body::Home(HomeMould::Pico8)).1).abs() < 0.01);
+    }
+
+    /// Their slot's recess is as wide as the Super Nintendo's: no gap on
+    /// each side of the cart.
+    #[test]
+    fn a_32x_or_n64_cart_fills_its_slot_like_a_super_nintendo_cart() {
+        let (snes, _) = body_seated_box(Body::Home(HomeMould::Snes));
+        for mould in [HomeMould::MegaDrive, HomeMould::Sega32x, HomeMould::N64] {
+            let body = Body::Home(mould);
+            assert_eq!(body_seated_box(body).0, snes, "{mould:?}");
+            assert_eq!(shelf_box(body).0, shelf_box(Body::Home(HomeMould::Snes)).0, "{mould:?}");
+        }
     }
 
     /// Every shell is coloured at the panel's own density, from its master.
