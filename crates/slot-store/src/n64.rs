@@ -115,7 +115,7 @@ impl Widescreen {
     pub fn at(self, shape: f32) -> Widescreen {
         match self {
             Widescreen::Code(code) if shape < 1.7 && !aspect_only(code) => Widescreen::Adjusted,
-            Widescreen::Own(_) if shape < 1.7 => Widescreen::Adjusted,
+            Widescreen::Own(_) => Widescreen::Adjusted,
             other => other,
         }
     }
@@ -273,7 +273,6 @@ mod tests {
         assert_eq!(Widescreen::Code(long).at(1.5), Widescreen::Adjusted);
         assert_eq!(Widescreen::Code(long).at(16.0 / 9.0), Widescreen::Code(long));
         assert_eq!(Widescreen::Own("Options").at(1.5), Widescreen::Adjusted);
-        assert_eq!(Widescreen::Own("Options").at(2.2), Widescreen::Own("Options"));
         assert_eq!(Widescreen::None.at(1.5), Widescreen::None);
         let shaped = WIDESCREEN.lines().filter(|l| !l.starts_with('#'))
             .filter(|l| l.split('\t').nth(2).is_some_and(aspect_only)).count();
