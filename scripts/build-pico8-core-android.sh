@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NDK="${ANDROID_NDK_HOME:-${ANDROID_SDK_ROOT:?Set ANDROID_NDK_HOME or ANDROID_SDK_ROOT}/ndk/27.2.12479018}"
 LLVM="$(echo "$NDK"/toolchains/llvm/prebuilt/*/bin)"
-CC="$LLVM/clang --target=aarch64-linux-android31"
+CC="$LLVM/clang --target=aarch64-linux-android30"
 SRC="$ROOT/cores/pico8real"
 OUT="$ROOT/.build/pico8real"
 mkdir -p "$OUT"

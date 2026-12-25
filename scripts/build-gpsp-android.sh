@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NDK="${ANDROID_NDK_HOME:-${ANDROID_SDK_ROOT:?Set ANDROID_NDK_HOME or ANDROID_SDK_ROOT}/ndk/27.2.12479018}"
 LLVM="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-[ -x "$LLVM/aarch64-linux-android31-clang" ] || {
+[ -x "$LLVM/aarch64-linux-android30-clang" ] || {
   echo "Android NDK 27 arm64 compiler not found in $LLVM" >&2; exit 1;
 }
 # Pinned upstream libretro gpSP commit (2026-12-14). It holds the Wireless Adapter and PSG
@@ -55,8 +55,8 @@ python3 "$ROOT/scripts/patch-gpsp-speculative-audio.py" "$SRC"
 python3 "$ROOT/scripts/patch-gpsp-backend-diagnostic.py" "$SRC"
 python3 "$ROOT/scripts/patch-gpsp-bios-states.py" "$SRC"
 make -C "$SRC" -j4 platform=arm64 \
-  CC="$LLVM/aarch64-linux-android31-clang" \
-  CXX="$LLVM/aarch64-linux-android31-clang++" \
+  CC="$LLVM/aarch64-linux-android30-clang" \
+  CXX="$LLVM/aarch64-linux-android30-clang++" \
   AR="$LLVM/llvm-ar"
 CORE="$SRC/gpsp_libretro.so"
 [ -s "$CORE" ] || { echo "Missing gpSP libretro library" >&2; exit 1; }

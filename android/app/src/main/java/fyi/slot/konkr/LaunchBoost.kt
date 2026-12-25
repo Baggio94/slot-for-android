@@ -62,6 +62,7 @@ object LaunchBoost {
     /** The thread that joined is gone (a new GL surface thread): start over. */
     @Synchronized
     fun reset() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         try { session?.close() } catch (_: RuntimeException) { }
         session = null
         tids.clear()

@@ -11,6 +11,11 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- RomM's downloads go on with the screen off (DownloadService). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- The Bluetooth icon: Android 11 reads its state with the old
+         permission, given at install. -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Settings > Systems > Android > On Eject: Close Game (3.5.0). -->

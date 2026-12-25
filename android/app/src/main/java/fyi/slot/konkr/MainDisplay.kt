@@ -2,6 +2,7 @@ package fyi.slot.konkr
 
 import android.opengl.GLSurfaceView
 import android.os.Looper
+import android.os.Build
 import android.os.SystemClock
 import android.view.Choreographer
 import android.view.Surface
@@ -72,8 +73,10 @@ internal fun MainActivity.drawRestingPause() {
 /** Asks a screen with several refresh rates for the game's own (a multiple
  *  of it will do), and for its fastest in the menus: some Androids give
  *  60 Hz to an app that asks nothing. Only a change without a black screen
- *  is accepted, and a screen with one rate is never asked. */
+ *  is accepted (Android 11 cannot promise it, so it is not asked), and a
+ *  screen with one rate is never asked. */
 internal fun MainActivity.updateDisplayRate() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
     if (!hasView || !resumed) return
     val screen = display ?: return
     val mode = screen.mode ?: return

@@ -9,7 +9,7 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) first: it says where things are.
 - To build the app itself:
   - the Android NDK and `cargo-ndk`;
   - JDK 17 and Gradle 8.7;
-  - Android SDK 35 (the app needs Android 12, SDK 31, or newer).
+  - Android SDK 35 (the app needs Android 11, SDK 30, or newer).
 
 ## Tests
 

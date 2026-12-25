@@ -120,7 +120,7 @@ fn file_crc(path: &Path) -> Option<u32> {
 /// emits Game Boy / Color audio at 131072Hz: the old 96kHz ceiling played it
 /// 27% slow (and, once the queue filled, chopped) in every pacing mode, and
 /// made RETROARCH resample it for the wrong rate. AudioTrack takes up to
-/// 192kHz on every Android this app supports (minSdk 31).
+/// 192kHz on every Android this app supports (minSdk 30).
 pub(crate) fn core_sample_rate(reported: i32) -> i32 {
     reported.clamp(8_000, 192_000)
 }

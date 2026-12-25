@@ -31,7 +31,7 @@ The port has since grown to other Android handhelds and more systems. The goal s
 
 ## Getting Started
 
-1. Download the APK from [Releases](https://github.com/Baggio94/slot-for-android/releases/latest) and install it on an Android handheld (Android 12 or later).
+1. Download the APK from [Releases](https://github.com/Baggio94/slot-for-android/releases/latest) and install it on an Android handheld (Android 11 or later).
 2. Open slot., press **START → Library → Choose ROM Folder**, and select the games folder.
 3. Pick a cartridge, insert it, and play.
 

@@ -143,7 +143,7 @@ if [ -n "$PREBUILD" ]; then
 fi
 # Only the KONKR ABI, static libc++, 16 KiB pages.
 "$NDK/ndk-build" -C "$SRC/$JNI" -j"$(nproc)" \
-  APP_ABI=arm64-v8a APP_PLATFORM=android-31 APP_STL=c++_static \
+  APP_ABI=arm64-v8a APP_PLATFORM=android-30 APP_STL=c++_static \
   APP_SUPPORT_FLEXIBLE_PAGE_SIZES=true \
   NDK_PROJECT_PATH="$SRC/$JNI/.." \
   NDK_OUT="$OUT/obj" NDK_LIBS_OUT="$OUT/libs" \

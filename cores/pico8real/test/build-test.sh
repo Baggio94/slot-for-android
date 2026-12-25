@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")/.."
 NDK=${ANDROID_NDK_HOME:-$(ls -d /opt/android-sdk/ndk/* /root/android-sdk/ndk/* 2>/dev/null | tail -1)}
-CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang --target=aarch64-linux-android31"
+CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang --target=aarch64-linux-android30"
 mkdir -p .build
 $CC -O2 -g -w -c src/heap.c -o .build/heap.o
 $CC -static -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers \

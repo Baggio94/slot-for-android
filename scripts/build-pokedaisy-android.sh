@@ -75,7 +75,7 @@ for patch_file in "$ROOT/cores/pokedaisy"/*.patch; do
 done
 cmake -S "$SRC/libretro" -B "$BUILD" \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
-  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-31 \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-30 \
   -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5

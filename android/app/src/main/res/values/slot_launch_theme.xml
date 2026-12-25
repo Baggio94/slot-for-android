@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Android 12+ system splash: render the approved v1 vector rather than
-         letting the OS upscale legacy launcher bitmaps. -->
+         letting the OS upscale legacy launcher bitmaps. Android 11 has no
+         system splash and passes over these two items. -->
     <style name="Theme.Slot" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowSplashScreenBackground">@color/slot_launcher_background</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground_vector</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/slot_launcher_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon" tools:targetApi="31">@drawable/ic_launcher_foreground_vector</item>
         <item name="android:windowAnimationStyle">@style/SlotTaskAnimation</item>
     </style>
     <!-- The Home entry (SlotHomeActivity) on the RG Rotate, as ES-DE's: no

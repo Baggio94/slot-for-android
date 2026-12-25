@@ -11,7 +11,7 @@ android {
 
     defaultConfig {
         applicationId = "fyi.slot.konkr"
-        minSdk = 31
+        minSdk = 30
         targetSdk = 32
         // Dedicated KONKR ARM64 build; retain the stable package and signing
         // identity so adb install -r preserves existing data and SAF grants.
