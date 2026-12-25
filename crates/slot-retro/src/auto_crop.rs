@@ -8,7 +8,8 @@
 //!
 //! An N64 picture that loses its bands above and below is longer than the
 //! screen it was drawn for, wide (Widescreen) or 4:3: a little is taken off
-//! its sides too, so it still fills it.
+//! its sides too, so it still fills it. The other way round, a picture that
+//! loses thin bands beside it loses a few lines.
 //!
 //! The measures go on while the option is off, and the last frame is kept
 //! whole: turning it on or off shows at once, on a paused game too.
@@ -43,6 +44,8 @@ pub struct AutoCrop {
     aspect: f32,
 }
 
+/// At most this share of the lines goes to fill a screen's width.
+const LINES: f32 = 0.04;
 /// What the N64 draws in.
 const TV: f32 = 4.0 / 3.0;
 
@@ -65,20 +68,26 @@ impl AutoCrop {
     /// The core shows its frame at this aspect from now on.
     pub fn set_aspect(&mut self, aspect: f32) { self.aspect = aspect; }
 
-    /// The bands, and as much of the sides as makes what is left the
-    /// screen's shape; never of what holds the scores and menus, nor of a
+    /// The bands, and as much of the sides, or a few lines, as makes what is
+    /// left the screen's shape; never of what holds the scores and menus, nor of a
     /// flat 4:3 picture in the middle of a wider screen.
     fn filled(&self, bands: [u32; 4]) -> [u32; 4] {
         let ([l, t, r, b], (w, h)) = (bands, self.size);
         let flat = self.fill > TV + 0.05 && self.aspect <= TV + 0.01;
-        if self.fill <= 0.0 || self.aspect <= 0.0 || flat || t + b == 0 || w == 0 || h == 0 { return bands; }
+        if self.fill <= 0.0 || self.aspect <= 0.0 || flat || bands == [0; 4] || w == 0 || h == 0 { return bands; }
         // How many of the frame's columns a shape takes over so many rows.
         let columns = |shape: f32, rows: u32| shape / self.aspect * rows as f32 * w as f32 / h as f32;
         let (enough, safe) = (columns(self.fill, h - t - b), columns(self.safe, h));
         if self.whole_only && enough < safe { return bands; }
         let kept = enough.max(safe);
         let side = ((w as f32 - kept) / 2.0).max(0.0) as u32 & !1;
-        [l.max(side), t, r.max(side), b]
+        let (l, r) = (l.max(side), r.max(side));
+        // Narrower than the screen now: how many lines too many for it?
+        let lines = self.aspect / self.fill * (w - l - r) as f32 * h as f32 / w as f32;
+        let over = (h - t - b) as f32 - lines;
+        if over < 1.0 || over > h as f32 * LINES { return [l, t, r, b]; }
+        let each = (over / 2.0).round() as u32;
+        [l, t + each, r, b + each]
     }
 
     /// Turns the cut on or off for the frame in `video` too: returns its
@@ -262,8 +271,11 @@ mod tests {
         // Mario Golf's scores are stretched with it: a hair off each side.
         assert_eq!(wide([16, 12, 16, 20], 1.5, true).1, (672, 448));
         assert_eq!(wide([18, 58, 20, 58], 1.5, true).1, (682, 364));
-        // Nothing above or below: only its own bands go.
-        assert_eq!(wide([8, 0, 6, 0], 1.5, false).1, (706, 480));
+        // Mario Kart 64 (USA): thin bands beside it, two lines go too.
+        assert_eq!(wide([8, 0, 6, 6], 1.5, false).1, (706, 470));
+        assert_eq!(wide([8, 0, 6, 0], 1.5, false).1, (706, 470));
+        // Wide bands beside it only: they go, its lines stay.
+        assert_eq!(wide([40, 0, 40, 0], 1.5, false).1, (640, 480));
     }
 
     #[test]
