@@ -4,7 +4,10 @@ use gl::types::GLuint;
 use slot_gfx::Surface;
 use slot_retro::hw_render::*;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, PoisonError};
 
+/// The core's framebuffer is one for the whole app: one test at a time.
+static ONE_CORE: Mutex<()> = Mutex::new(());
 static RESETS: AtomicU32 = AtomicU32::new(0);
 static DESTROYS: AtomicU32 = AtomicU32::new(0);
 unsafe extern "C" fn reset() {
@@ -33,6 +36,7 @@ fn callback() -> HwRenderCallback {
 
 #[test]
 fn a_frame_drawn_in_the_framebuffer_comes_back_the_same_frame_and_upright() {
+    let _one = ONE_CORE.lock().unwrap_or_else(PoisonError::into_inner);
     let egl = slot_gfx::TestEgl::new_es();
     gl::load_with(|name| egl.proc_address(name));
     let mut hw = HwRender::new(callback());
@@ -70,4 +74,57 @@ fn a_frame_drawn_in_the_framebuffer_comes_back_the_same_frame_and_upright() {
     hw.stop();
     assert_eq!(DESTROYS.load(Ordering::SeqCst), 1);
     assert_eq!(unsafe { current_framebuffer() }, 0);
+}
+
+#[test]
+fn a_core_that_keeps_its_vertices_in_memory_still_draws_after_slots_menu() {
+    let _one = ONE_CORE.lock().unwrap_or_else(PoisonError::into_inner);
+    let egl = slot_gfx::TestEgl::new_es();
+    gl::load_with(|name| egl.proc_address(name));
+    let mut hw = HwRender::new(HwRenderCallback { context_reset: None, context_destroy: None, ..callback() });
+    assert!(hw.start(4, 4));
+    let program = unsafe {
+        let shader = |kind, text: &str| {
+            let id = gl::CreateShader(kind);
+            gl::ShaderSource(id, 1, &text.as_ptr().cast(), &(text.len() as i32));
+            gl::CompileShader(id);
+            id
+        };
+        let program = gl::CreateProgram();
+        gl::AttachShader(program, shader(gl::VERTEX_SHADER,
+            "#version 300 es\nlayout(location = 5) in vec4 at;\nvoid main() { gl_Position = at; }"));
+        gl::AttachShader(program, shader(gl::FRAGMENT_SHADER,
+            "#version 300 es\nprecision mediump float;\nout vec4 c;\nvoid main() { c = vec4(1.0, 0.0, 0.0, 1.0); }"));
+        gl::LinkProgram(program);
+        program
+    };
+    // Mupen64Plus-Next's GLideN64 on a Mali GPU: no buffer of its own.
+    let corners: [f32; 16] = [-1., -1., 0., 1., 1., -1., 0., 1., -1., 1., 0., 1., 1., 1., 0., 1.];
+    let mut out = Vec::new();
+    for frame in 0..3 {
+        // slot.'s menu, drawn from its own buffer, which stays bound.
+        let mut buffer = 0;
+        unsafe {
+            gl::GenBuffers(1, &mut buffer);
+            gl::BindBuffer(gl::ARRAY_BUFFER, buffer);
+            gl::BufferData(gl::ARRAY_BUFFER, 8, std::ptr::null(), gl::STATIC_DRAW);
+            gl::EnableVertexAttribArray(0);
+            gl::VertexAttribPointer(0, 2, gl::FLOAT, gl::FALSE, 0, std::ptr::null());
+        }
+        hw.before_run();
+        unsafe {
+            gl::BindFramebuffer(gl::FRAMEBUFFER, current_framebuffer() as GLuint);
+            gl::Viewport(0, 0, 4, 4);
+            gl::ClearColor(0.0, 0.0, 0.0, 1.0);
+            gl::Clear(gl::COLOR_BUFFER_BIT);
+            gl::UseProgram(program);
+            gl::EnableVertexAttribArray(5);
+            gl::VertexAttribPointer(5, 4, gl::FLOAT, gl::FALSE, 0, corners.as_ptr().cast());
+            gl::DrawArrays(gl::TRIANGLE_STRIP, 0, 4);
+        }
+        assert_eq!(hw.read_frame(4, 4, &mut out), Some((4, 4)));
+        assert_eq!(&out[0..4], &[0, 0, 255, 0], "frame {frame}: red, not black");
+        restore_frontend_state();
+    }
+    hw.stop();
 }
