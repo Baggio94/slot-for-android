@@ -261,11 +261,11 @@ pub struct Settings {
     /// handheld's vibration).
     #[serde(default)]
     pub n64_rumble_pak: bool,
-    /// Settings > Systems > Nintendo 64 > Widescreen (3.6.0): GLideN64's
-    /// wide hack, a 16:9 picture for the 3D games it suits (others stretch
-    /// their 2D parts). Off by default; read when the game starts.
+    /// Settings > Systems > Nintendo 64 > Widescreen (3.5.0): the 3D games
+    /// it suits (slot_store::n64) fill a screen wider than 4:3. On unless
+    /// turned off (Siham 2026-12-25); read when the game starts.
     #[serde(default)]
-    pub n64_widescreen: bool,
+    pub n64_keep_4_3: bool,
     /// Settings > Systems > Nintendo 64 > Crop Black Bars (3.6.0): the
     /// black bands many N64 games leave around their picture cut off
     /// (slot_retro::auto_crop). On unless turned off.
@@ -532,7 +532,7 @@ impl Default for Settings {
             ws_palette: 0, pokemini_palette: 0, pokemini_lcd_mode: 0,
             hide_left_bar_sms: false, hide_left_bar_nes: false, fm_off_sms: false, ws_language: 0,
             pokemini_no_shake: false, neogeo_bios: 0, neogeo_region: 1, pce_six_buttons: false,
-            n64_resolution: N64_RESOLUTION_DEFAULT, n64_rumble_pak: false, n64_widescreen: false,
+            n64_resolution: N64_RESOLUTION_DEFAULT, n64_rumble_pak: false, n64_keep_4_3: false,
             n64_keep_black_bars: false, crop_bars: false, n64_sixty_fps: false, n64_no_touch_stick: false,
             n64_stick_zone: N64_STICK_ZONE_DEFAULT, n64_stick_range: N64_STICK_RANGE_DEFAULT,
             android_auto: true, android_all_apps: false, android_close_on_eject: false,
@@ -1478,7 +1478,7 @@ impl Settings {
             PCE_PAD_KEY => self.pce_six_buttons = !self.pce_six_buttons,
             N64_RESOLUTION_KEY => self.n64_resolution = step_index(self.n64_resolution, 4, right),
             N64_PAK_KEY => self.n64_rumble_pak = !self.n64_rumble_pak,
-            N64_WIDESCREEN_KEY => self.n64_widescreen = !self.n64_widescreen,
+            N64_WIDESCREEN_KEY => self.n64_keep_4_3 = !self.n64_keep_4_3,
             N64_CROP_KEY => self.n64_keep_black_bars = !self.n64_keep_black_bars,
             CROP_BARS_KEY => self.crop_bars = !self.crop_bars,
             N64_SIXTY_FPS_KEY => self.n64_sixty_fps = !self.n64_sixty_fps,
@@ -1786,7 +1786,7 @@ pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(Cor
     hide_left_bar_nes: false,
     nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false, neogeo_bios: 0,
     neogeo_region: 1, pce_six_buttons: false, n64_resolution: N64_RESOLUTION_DEFAULT,
-    n64_rumble_pak: false, n64_widescreen: false, n64_keep_black_bars: false, crop_bars: false,
+    n64_rumble_pak: false, n64_widescreen: true, n64_keep_black_bars: false, crop_bars: false,
     n64_sixty_fps: false, n64_transfer_pak: false, n64_netplay: false });
 
 impl CoreExtras {
@@ -1802,7 +1802,7 @@ impl CoreExtras {
             ws_audio_filter: s.ws_audio_filter, neogeo_bios: s.neogeo_bios,
             neogeo_region: s.neogeo_region, pce_six_buttons: s.pce_six_buttons,
             n64_resolution: s.n64_resolution, n64_rumble_pak: s.n64_rumble_pak,
-            n64_widescreen: s.n64_widescreen, n64_keep_black_bars: s.n64_keep_black_bars,
+            n64_widescreen: !s.n64_keep_4_3, n64_keep_black_bars: s.n64_keep_black_bars,
             crop_bars: s.crop_bars,
             n64_sixty_fps: s.n64_sixty_fps, n64_transfer_pak: false,
             n64_netplay: false }

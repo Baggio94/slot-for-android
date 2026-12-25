@@ -308,9 +308,9 @@ fn the_n64_page_offers_resolution_and_pak_read_at_game_start() {
     assert!(options.contains(&("parallel-n64-pak1", "rumble")));
     assert!(options.contains(&("parallel-n64-aspectratiohint", "normal")));
     assert_eq!(MENU_TEXT[207], "Widescreen");
-    assert_eq!(name(&s, crate::settings::N64_WIDESCREEN_KEY), "OFF");
+    assert_eq!(name(&s, crate::settings::N64_WIDESCREEN_KEY), "ON", "on unless turned off");
     assert!(s.change(crate::settings::N64_WIDESCREEN_KEY, true));
-    assert_eq!(name(&s, crate::settings::N64_WIDESCREEN_KEY), "ON");
+    assert_eq!(name(&s, crate::settings::N64_WIDESCREEN_KEY), "OFF");
     assert_eq!(MENU_TEXT[208], "Crop Black Bars");
     assert_eq!(name(&s, crate::settings::N64_CROP_KEY), "ON", "on unless turned off");
     assert!(s.change(crate::settings::N64_CROP_KEY, true));

@@ -973,10 +973,10 @@ impl Engine {
             self.persist_settings();
             return;
         }
-        // The N64's Resolution, Widescreen and 60 FPS: the system's, read
+        // The N64's Resolution and 60 FPS: the system's, read
         // when a game starts (the core takes its picture's size and shape
         // and its CPU speed then).
-        if matches!(key, crate::settings::N64_RESOLUTION_KEY | crate::settings::N64_WIDESCREEN_KEY | crate::settings::N64_SIXTY_FPS_KEY) {
+        if matches!(key, crate::settings::N64_RESOLUTION_KEY | crate::settings::N64_SIXTY_FPS_KEY) {
             if !self.settings.change(key,right) { return; }
             self.persist_settings();
             set_message("Restart the game to apply.".into());
@@ -1001,6 +1001,11 @@ impl Engine {
         }
         if !save_profile_later(profile, &uri, core) { return; }
         self.game_emulation=Some(profile);
+        if key==crate::settings::N64_WIDESCREEN_KEY {
+            // This game's own, taken as the core starts.
+            set_message("Restart the game to apply.".into());
+            return;
+        }
         if key==crate::settings::CROP_BARS_KEY {
             self.crop_paused_game(self.game_settings().crop_bars);
             return;
