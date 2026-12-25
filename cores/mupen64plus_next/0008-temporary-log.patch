@@ -1,0 +1,51 @@
+diff --git a/GLideN64/src/WideShape/WideShape.c b/GLideN64/src/WideShape/WideShape.c
+index 1b61ce1..ed3c546 100644
+--- a/GLideN64/src/WideShape/WideShape.c
++++ b/GLideN64/src/WideShape/WideShape.c
+@@ -11,7 +11,8 @@
+  */
+ #include "WideShape.h"
+ #include "wide_shape.h"
+-
++#include <stdio.h>
++#include <time.h>
+ static struct ws_state s_shape;
+ static int s_on;                /* the game's picture is wide */
+ static int s_drawn = 1;         /* the picture being drawn is */
+@@ -22,6 +23,18 @@ static uint32_t s_origin;       /* the image shown */
+ static int s_next;              /* another one is shown since the last task */
+ static uint32_t s_width;        /* the width of the image shown behind that task */
+ 
++extern void (*log_cb)(int, const char *, ...);
++static long long nowNs(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000LL + t.tv_nsec; }
++static long long s_sum, s_max; static int s_n, s_cmd;
++static void diag(const char *why, int kind)
++{
++    char b[290];
++    const struct ws_scan *q = &s_shape.s;
++    snprintf(b, sizeof b, "WIDE %s kind %d drawn %d ok %d ncam %d cam %d bgc %d geo %d plane %d sheet %d over %d deep %d full %d draws %d play %d page %d fcam %d wide %d pcov %d late %d froz %d cimg %x cmds %d scan us avg %lld max %lld",
++        why, kind, s_drawn, q->ok, q->ncam, q->cam, q->bgc, q->geo, q->plane, q->sheet, q->over, q->deep, q->full, q->draws, s_shape.play, s_shape.page, s_shape.fcam, s_shape.fwide, s_shape.p_cov, s_shape.p_late, s_shape.fown, q->cimg, s_n ? s_cmd / s_n : 0, s_n ? s_sum / s_n / 1000 : 0, s_max / 1000);
++    if (log_cb) log_cb(2, b);
++}
++
+ static uint32_t rdramWord(void *rdram, uint32_t address)
+ {
+     return *(const uint32_t *)((const uint8_t *)rdram + (address & 0x7ffffc));
+@@ -50,6 +63,7 @@ void wideShapeTask(uint8_t *rdram, uint32_t ucodeData, uint32_t list, int readab
+         s_next = 0;
+         wide2dNextPicture();
+     }
++    const long long t0 = nowNs(); const int was = s_drawn;
+     kind = readable ? ws_kind_at(rdramWord, rdram, ucodeData & 0x7fffff) : WS_NONE;
+     if (kind != WS_NONE) {
+         s_drawn = ws_task(&s_shape, rdramWord, rdram, list & 0x7fffff, kind, -1);
+@@ -60,6 +74,9 @@ void wideShapeTask(uint8_t *rdram, uint32_t ucodeData, uint32_t list, int readab
+     } else {
+         s_drawn = ws_task(&s_shape, rdramWord, rdram, 0, WS_NONE, 1);
+     }
++    { const long long d = nowNs() - t0; s_sum += d; if (d > s_max) s_max = d; s_n++; s_cmd += s_shape.s.n; }
++    if (was != s_drawn) diag("CHANGE", kind);
++    if (s_n >= 60) { diag("every60", kind); s_n = s_cmd = 0; s_sum = s_max = 0; }
+ }
+ 
+ void wideShapeScanout(uint32_t origin, uint32_t width)
