@@ -112,12 +112,14 @@ pub fn code_at(code: &str, shape: f32) -> String {
 
 impl Widescreen {
     /// How the game fills a screen `shape` wide for 1 high. Narrower than
-    /// 16:9 (3:2, 16:10), what only knows 16:9 (a long code, the game's own
-    /// mode) gives way to GLideN64's picture, which takes any shape.
+    /// 16:9 (3:2, 16:10), a long code, which only knows 16:9, gives way to
+    /// GLideN64's picture, which takes any shape. A game's own 16:9 mode is
+    /// for 16:10 and wider: on a narrower screen it stays 4:3 (Siham
+    /// 2026-12-25).
     pub fn at(self, shape: f32) -> Widescreen {
         match self {
             Widescreen::Code(code) if shape < 1.7 && !aspect_only(code) => Widescreen::Adjusted,
-            Widescreen::Own(_) if shape < 1.7 => Widescreen::Adjusted,
+            Widescreen::Own(_) if shape < 1.55 => Widescreen::None,
             other => other,
         }
     }
@@ -265,7 +267,7 @@ mod tests {
     fn retroarchs_codes_fill_the_gaps_of_joey64s_list() {
         let keys = |table: &'static str| table.lines().filter(|line| !line.starts_with('#'))
             .filter_map(|line| line.split('\t').next());
-        assert_eq!(keys(WIDESCREEN_RETROARCH).count(), 9);
+        assert_eq!(keys(WIDESCREEN_RETROARCH).count(), 7);
         for key in keys(WIDESCREEN_RETROARCH) {
             assert_eq!(code_in(WIDESCREEN, key), None, "{key} is in both");
         }
@@ -276,16 +278,10 @@ mod tests {
         z64[0x3B..0x3F].copy_from_slice(b"NM8E");
         assert_eq!(widescreen(&z64), Widescreen::Code("81033CA6 3FE4"));
         assert_eq!(widescreen(&z64).at(1.5), Widescreen::Adjusted);
-        // Donkey Kong 64 (USA): its own mode, turned on by itself at 16:9.
+        // Donkey Kong 64 (USA): its own mode, turned on in the game.
         z64[0x10..0x18].copy_from_slice(&[0xEC, 0x58, 0xEA, 0xBF, 0xAD, 0x7C, 0x71, 0x69]);
         z64[0x3B..0x3F].copy_from_slice(b"NDOE");
-        assert_eq!(widescreen(&z64).at(16.0 / 9.0), Widescreen::Code("807444C3 0001"));
-        assert_eq!(widescreen(&z64).at(1.5), Widescreen::Adjusted);
-        // Banjo-Tooie (USA): any screen's shape.
-        z64[0x10..0x18].copy_from_slice(&[0xC2, 0xE9, 0xAA, 0x9A, 0x47, 0x5D, 0x70, 0xAA]);
-        z64[0x3B..0x3F].copy_from_slice(b"NB7E");
-        let Widescreen::Code(code) = widescreen(&z64).at(1.5) else { panic!("a code at 3:2 too") };
-        assert_eq!(code_at(code, 1.5), "81041710 3FC0+81041712 0000");
+        assert_eq!(widescreen(&z64), Widescreen::Own("Options > Screen Size"));
     }
 
     #[test]
@@ -302,7 +298,8 @@ mod tests {
         assert_eq!(code_at(long, 1.5), long);
         assert_eq!(Widescreen::Code(long).at(1.5), Widescreen::Adjusted);
         assert_eq!(Widescreen::Code(long).at(16.0 / 9.0), Widescreen::Code(long));
-        assert_eq!(Widescreen::Own("Options").at(1.5), Widescreen::Adjusted);
+        assert_eq!(Widescreen::Own("Options").at(1.5), Widescreen::None, "4:3 on the KONKR");
+        assert_eq!(Widescreen::Own("Options").at(1.6), Widescreen::Own("Options"));
         assert_eq!(Widescreen::Own("Options").at(2.2), Widescreen::Own("Options"));
         assert_eq!(Widescreen::None.at(1.5), Widescreen::None);
         let shaped = WIDESCREEN.lines().filter(|l| !l.starts_with('#'))

@@ -558,8 +558,9 @@ impl GameSession {
         let n64_netplay = which.n64() && which.netplay() && N64_NETPLAY_OPEN.with(std::cell::Cell::get);
         let n64 = super::n64::Extras::of(rom, which);
         let panel = crate::runtime::panel_size();
+        let known = n64.widescreen.at(crate::video_mode::wide_shape(panel, false));
         let wide = if extras.n64_widescreen && !n64_netplay && crate::video_mode::widescreen_offered(panel) {
-            n64.widescreen.at(crate::video_mode::wide_shape(panel, false))
+            known
         } else {
             slot_store::n64::Widescreen::None
         };
@@ -1064,7 +1065,7 @@ impl GameSession {
                 .then(|| crate::cheats::saved_path(storage, platform, rom_stem)),
             cheats: Vec::new(),
             built_in_codes: [wide_code.clone(), sixty_fps.map(str::to_string)].into_iter().flatten().collect(),
-            n64_widescreen_known: n64.widescreen != slot_store::n64::Widescreen::None,
+            n64_widescreen_known: known != slot_store::n64::Widescreen::None,
             n64_sixty_fps_known: n64.sixty_fps.is_some(),
             transfer_pak: transfer_pak.then(|| rom.to_path_buf()),
             n64_netplay,

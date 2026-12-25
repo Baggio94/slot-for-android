@@ -214,6 +214,16 @@ pub(super) fn texture_options(streamed: bool) -> [(&'static str, &'static str); 
     ]
 }
 
+/// The shape of a wide game's picture: the screen's, or 16:9 in a game's own
+/// 16:9 mode, which knows no other.
+fn picture_shape(wide: slot_store::n64::Widescreen, panel: (u32, u32)) -> f32 {
+    use slot_store::n64::Widescreen;
+    match wide {
+        Widescreen::Own(_) => 16.0 / 9.0,
+        _ => crate::video_mode::wide_shape(panel, wide != Widescreen::Adjusted),
+    }
+}
+
 /// The cores' options for a game shown wider than 4:3 (Widescreen), the
 /// picture in the screen's shape: GLideN64 draws the 3D wider and keeps the
 /// menus' proportions (adjusted), or the picture is stretched, as a code or
@@ -224,7 +234,7 @@ pub(super) fn wide_options(core: slot_store::Core, wide: slot_store::n64::Widesc
     use slot_store::{n64::Widescreen, Core};
     if wide == Widescreen::None { return Vec::new(); }
     let stretched = wide != Widescreen::Adjusted;
-    let (w, h) = crate::video_mode::wide_size(resolution, crate::video_mode::wide_shape(panel, stretched));
+    let (w, h) = crate::video_mode::wide_size(resolution, picture_shape(wide, panel));
     match core {
         Core::Mupen64PlusNext | Core::Joey64 => {
             let mut options = vec![
@@ -251,8 +261,7 @@ pub(super) fn screen_fill(wide: slot_store::n64::Widescreen, panel: (u32, u32)) 
     let shape = panel.0.max(panel.1) as f32 / panel.0.min(panel.1).max(1) as f32;
     match wide {
         Widescreen::None => ((shape * 0.75 - 1.0).abs() < 0.02).then_some((4.0 / 3.0, true)),
-        Widescreen::Adjusted => Some((crate::video_mode::wide_shape(panel, false), false)),
-        _ => Some((crate::video_mode::wide_shape(panel, true), true)),
+        _ => Some((picture_shape(wide, panel), wide != Widescreen::Adjusted)),
     }
 }
 
@@ -346,6 +355,9 @@ mod tests {
             ["parallel-n64-gliden64-viewport-hack=adjusted 720:480"]);
         assert_eq!(own(wide_options(Core::ParallelN64, Widescreen::Own(""), 1, (1920, 1080))),
             ["parallel-n64-gliden64-viewport-hack=stretched 640:360"]);
+        // A game's own mode is 16:9 on a 16:10 screen too.
+        assert_eq!(own(wide_options(Core::Mupen64PlusNext, Widescreen::Own(""), 1, (1280, 800))),
+            ["mupen64plus-169screensize=640x360", "mupen64plus-aspect=16:9"]);
     }
 
     #[test]
