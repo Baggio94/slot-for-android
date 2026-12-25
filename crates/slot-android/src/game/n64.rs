@@ -122,36 +122,34 @@ fn tuned([x, y]: [i16; 2], zone: u8, range: u8) -> [i16; 2] {
     [x, y].map(|axis| (axis * scale).round().clamp(-full, full) as i16)
 }
 
-/// The touch stick (runtime/touch_stick.rs): x, y, and 1 while a finger
-/// holds it.
-static TOUCH_STICK: [std::sync::atomic::AtomicI32; 3] =
-    [const { std::sync::atomic::AtomicI32::new(0) }; 3];
+/// What a finger on the picture plays (runtime/touch_stick.rs): the stick
+/// pushed this far (x, y), or these D-pad buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Touch { Lifted, Stick([i16; 2]), Dpad(u16) }
 
-/// The finger on the screen moves the first player's stick (None: lifted).
-pub(crate) fn set_touch_stick(axes: Option<[i16; 2]>) {
-    use std::sync::atomic::Ordering::Relaxed;
-    let [x, y] = axes.unwrap_or([0, 0]);
-    TOUCH_STICK[0].store(i32::from(x), Relaxed);
-    TOUCH_STICK[1].store(i32::from(y), Relaxed);
-    TOUCH_STICK[2].store(i32::from(axes.is_some()), Relaxed);
-}
+static TOUCH: std::sync::Mutex<Touch> = std::sync::Mutex::new(Touch::Lifted);
 
-fn touch_stick() -> Option<[i16; 2]> {
-    use std::sync::atomic::Ordering::Relaxed;
-    (TOUCH_STICK[2].load(Relaxed) != 0)
-        .then(|| [TOUCH_STICK[0].load(Relaxed) as i16, TOUCH_STICK[1].load(Relaxed) as i16])
+/// The finger moves the first player's stick, or presses their D-pad.
+pub(crate) fn set_touch(touch: Touch) {
+    *TOUCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = touch;
 }
 
 /// The first player's buttons and sticks: [sticks_with] their controller's,
 /// and a finger on the touch stick moves the stick however little it is
-/// pushed (the D-pad then plays only if it is the N64's own).
+/// pushed (the D-pad then plays only if it is the N64's own), one on the
+/// touch D-pad presses the N64's own.
 pub(super) fn first_player(core: u16, c: Option<[i16; 2]>, dpad: &mut Dpad) -> (u16, [i16; 4]) {
     let real = port_sticks(0);
-    let (core, mut axes) = sticks_with(core, c, real, dpad);
-    let Some(touch) = touch_stick() else { return (core, axes) };
-    axes[0] = touch[0];
-    axes[1] = touch[1];
-    (core, axes)
+    let touch = *TOUCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    touched(sticks_with(core, c, real, dpad), touch)
+}
+
+fn touched((core, [x, y, cx, cy]): (u16, [i16; 4]), touch: Touch) -> (u16, [i16; 4]) {
+    match touch {
+        Touch::Lifted => (core, [x, y, cx, cy]),
+        Touch::Stick([x, y]) => (core, [x, y, cx, cy]),
+        Touch::Dpad(buttons) => (core | buttons, [x, y, cx, cy]),
+    }
 }
 
 /// [sticks], with the handheld's own sticks: a pushed left stick wins
@@ -314,6 +312,17 @@ impl Extras {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_touch_dpad_plays_beside_a_dpad_that_is_the_stick() {
+        // The handheld's D-pad held right runs; the finger presses the N64's up.
+        let held = sticks(bit::RIGHT | bit::A, None);
+        let (core, axes) = touched(held, Touch::Dpad(bit::UP));
+        assert_eq!(core, bit::A | bit::UP);
+        assert_eq!(axes, [FULL, 0, 0, 0]);
+        assert_eq!(touched(held, Touch::Stick([0, -100])), (bit::A, [0, -100, 0, 0]));
+        assert_eq!(touched(held, Touch::Lifted), held);
+    }
 
     #[test]
     fn a_games_own_widescreen_is_told_at_its_first_launches_only() {

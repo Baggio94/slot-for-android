@@ -75,6 +75,9 @@ pub struct EmulationProfile {
     /// until changed in the game, for one that doesn't draw well wide.
     #[serde(default)]
     pub n64_widescreen_override: Option<bool>,
+    /// A Nintendo 64 game's Touch Control: the D-pad for the few that use it.
+    #[serde(default)]
+    pub n64_touch_override: Option<u8>,
 }
 
 pub const MOTION_MIN: u8 = 1;
@@ -173,7 +176,7 @@ impl EmulationProfile {
             pokemini_palette_override: None, pokemini_filter_override: None,
             pokemini_lcd_mode_override: None, pokemini_shake_override: None,
             vignette_override: None, curvature_override: None,
-            crop_bars_override: None, n64_widescreen_override: None }
+            crop_bars_override: None, n64_widescreen_override: None, n64_touch_override: None }
     }
     /// Materialise the *current* game's per-ROM settings without mutating
     /// Settings.json or any other game's configured defaults.
@@ -246,6 +249,7 @@ impl EmulationProfile {
         if let Some(value)=self.curvature_override { settings.set_crt_look(platform,true,value); }
         if let Some(value)=self.crop_bars_override { settings.crop_bars=value; }
         if let Some(value)=self.n64_widescreen_override { settings.n64_keep_4_3=!value; }
+        if let Some(value)=self.n64_touch_override { settings.n64_touch=value; }
         if platform==Platform::Pokemini {
             if let Some(value)=self.pokemini_palette_override { settings.pokemini_palette=value; }
             if let Some(value)=self.pokemini_filter_override { settings.pokemini_lcd_filter=value; }
@@ -343,6 +347,8 @@ impl EmulationProfile {
                 self.crop_bars_override=Some(view.crop_bars),
             settings::N64_WIDESCREEN_KEY if platform==Platform::N64 =>
                 self.n64_widescreen_override=Some(!view.n64_keep_4_3),
+            settings::N64_TOUCH_KEY if platform==Platform::N64 =>
+                self.n64_touch_override=Some(view.n64_touch),
             settings::LEFT_BAR_SMS_KEY if platform==Platform::Sms =>
                 self.left_bar_override=Some(view.hide_left_bar_sms),
             settings::LEFT_BAR_NES_KEY if platform==Platform::Nes =>
@@ -751,6 +757,22 @@ mod tests {
         off.n64_keep_4_3 = true;
         other.apply_visual_and_gameplay(&mut off, Platform::N64);
         assert!(!settings::CoreExtras::of(&off).n64_widescreen);
+    }
+
+    #[test]
+    fn touch_control_is_each_n64_games_own() {
+        use settings::TouchControl;
+        let globals = Settings::first_install_defaults();
+        assert_eq!(globals.n64_touch_control(), TouchControl::Stick);
+        let mut profile = EmulationProfile::from_settings(&globals);
+        let seen: Vec<_> = (0..3).map(|_| {
+            assert!(profile.change_visual_and_gameplay(&globals, Platform::N64, settings::N64_TOUCH_KEY, true));
+            let mut view = globals.clone();
+            profile.apply_visual_and_gameplay(&mut view, Platform::N64);
+            view.n64_touch_control()
+        }).collect();
+        assert_eq!(seen, [TouchControl::Dpad, TouchControl::Off, TouchControl::Stick]);
+        assert!(!profile.change_visual_and_gameplay(&globals, Platform::Gba, settings::N64_TOUCH_KEY, true));
     }
 
     #[test]

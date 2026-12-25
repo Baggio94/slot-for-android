@@ -951,7 +951,7 @@ const MENU_TEXT: [&str; 218] = [
     "Cancel",                             // 212
     "Eject without saving",               // 213
     "Frontend Animation",                 // 214, Android: a frontend's game goes in with the animation
-    "Touch Stick",                        // 215, Nintendo 64: a finger on the picture moves the stick
+    "Touch Control",                      // 215, Nintendo 64: a finger on the picture is the stick or the D-pad
     "Stick Dead Zone",                    // 216, Nintendo 64: how far a controller's stick moves for nothing
     "Stick Range",                        // 217, Nintendo 64: how far a full push goes
 ];
@@ -1012,7 +1012,7 @@ fn test_carts() -> Vec<slot_store::Cart> {
 /// SETTING_VALUE_NAMES' "OFF".
 const OFF_VALUE: usize = 5;
 /// Every Settings value face, by index: setting_face gives these indices.
-const SETTING_VALUE_NAMES: [&str; 257] = ["2×", "3×", "4×", "6×", "ON", "OFF",
+const SETTING_VALUE_NAMES: [&str; 259] = ["2×", "3×", "4×", "6×", "ON", "OFF",
                               "LCD3x", "Grid", "Dot", "Simpletex",
                               "STANDARD", "RESPONSIVE", "1 FRAME", "2 FRAMES",
                               "DISPLAY SYNC", "TURBO A/B", "A/B",
@@ -1111,6 +1111,8 @@ const SETTING_VALUE_NAMES: [&str; 257] = ["2×", "3×", "4×", "6×", "ON", "OFF
                                "SOFT", "MEDIUM", "STRONG",
                                // N64_PAK_VALUES: the Nintendo 64's Pak.
                                "CONTROLLER PAK", "RUMBLE PAK",
+                               // N64_TOUCH_VALUES: the Nintendo 64's Touch Control.
+                               "STICK", "D-PAD",
                                // RG Rotate (ROTATE_VALUES on): keep these 21 last.
                                "INSERTED CART", "FULL CART", "LAST FRAME",
                                "DRIFTING SHELF", "LAST PLAYED", "RANDOM CART", "BLACK",
@@ -1183,9 +1185,11 @@ const LID_DROP: f32 = 0.10;
 const LID_SHADOW: f32 = 0.5;
 /// Interface > Cart Shadow's SOFT, MEDIUM and STRONG in SETTING_VALUE_NAMES, just
 /// before the RG Rotate values.
-const CART_SHADOW_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 2 - 3;
+const CART_SHADOW_VALUES: usize = N64_PAK_VALUES - 3;
 /// The Nintendo 64's Pak: Controller Pak, Rumble Pak.
-const N64_PAK_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 2;
+const N64_PAK_VALUES: usize = N64_TOUCH_VALUES - 2;
+/// Its Touch Control: the stick, the D-pad (then OFF).
+const N64_TOUCH_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 2;
 /// The first RG Rotate value in SETTING_VALUE_NAMES.
 const ROTATE_VALUES: usize = SETTING_VALUE_NAMES.len() - 21;
 /// The themes' names come after SETTING_VALUE_NAMES among the value faces,
@@ -1213,6 +1217,7 @@ fn label_on(label: &str, width: u32) -> &str {
         "Sync States with RomM" => "Sync States",
         "Wi-Fi & Bluetooth" => "Wi-Fi & BT",
         "Frontend Animation" => "Frontend Anim.",
+        "Touch Control" => "Touch",
         _ => label,
     }
 }
@@ -1502,7 +1507,11 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         crate::settings::N64_CROP_KEY => if scoped.n64_keep_black_bars { OFF_VALUE } else { 4 },
         crate::settings::CROP_BARS_KEY => if scoped.crop_bars { 4 } else { OFF_VALUE },
         crate::settings::N64_SIXTY_FPS_KEY => if scoped.n64_sixty_fps { 4 } else { OFF_VALUE },
-        crate::settings::N64_TOUCH_STICK_KEY => if scoped.n64_no_touch_stick { OFF_VALUE } else { 4 },
+        crate::settings::N64_TOUCH_KEY => match scoped.n64_touch_control() {
+            crate::settings::TouchControl::Stick => N64_TOUCH_VALUES,
+            crate::settings::TouchControl::Dpad => N64_TOUCH_VALUES + 1,
+            crate::settings::TouchControl::Off => OFF_VALUE,
+        },
         crate::settings::N64_STICK_ZONE_KEY => stick_value(scoped.n64_stick_zone),
         crate::settings::N64_STICK_RANGE_KEY => stick_value(scoped.n64_stick_range),
         crate::settings::ANDROID_AUTO_KEY => if settings.android_auto {4} else {5},
@@ -4382,11 +4391,13 @@ fn pause_emulation_page(core: Option<Core>, platform: Platform, solar: bool, mot
 }
 /// The paused game's Gameplay page: no Rumble where no core rumbles, no
 /// Rewind on the player's own PICO-8 (its 33 MB state) nor on the N64
-/// (over 16 MB: game.rs keeps no history for either).
+/// (over 16 MB: game.rs keeps no history for either). An N64 game has its
+/// own Touch Control where a finger can play.
 fn pause_gameplay_page(core: Option<Core>, platform: Platform) -> (Vec<usize>, Vec<usize>) {
     GAMEPLAY_ROWS.into_iter().zip(GAMEPLAY_KEYS)
         .filter(|&(label, _)| label != 30 || rumble_offered(platform))
         .filter(|&(label, _)| label != 37 || !core.is_some_and(|core| core == Core::Pico8 || core.n64()))
+        .chain((platform == Platform::N64 && controls_ui::touch_plays()).then_some((215, crate::settings::N64_TOUCH_KEY)))
         .unzip()
 }
 fn pause_rows(linked: bool, requires_relaunch: bool, offered: bool) -> &'static [PauseRow] {

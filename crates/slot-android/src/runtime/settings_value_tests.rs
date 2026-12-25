@@ -319,11 +319,14 @@ fn the_n64_page_offers_resolution_and_pak_read_at_game_start() {
     assert_eq!(name(&s, crate::settings::N64_SIXTY_FPS_KEY), "OFF", "off unless turned on");
     assert!(s.change(crate::settings::N64_SIXTY_FPS_KEY, true));
     assert_eq!(name(&s, crate::settings::N64_SIXTY_FPS_KEY), "ON");
-    assert_eq!(MENU_TEXT[215], "Touch Stick");
-    assert!(keys.contains(&crate::settings::N64_TOUCH_STICK_KEY), "on a touchscreen handheld");
-    assert_eq!(name(&s, crate::settings::N64_TOUCH_STICK_KEY), "ON", "on unless turned off");
-    assert!(s.change(crate::settings::N64_TOUCH_STICK_KEY, true));
-    assert_eq!(name(&s, crate::settings::N64_TOUCH_STICK_KEY), "OFF");
+    use crate::settings::N64_TOUCH_KEY;
+    assert_eq!(MENU_TEXT[215], "Touch Control");
+    assert!(keys.contains(&N64_TOUCH_KEY), "on a touchscreen handheld");
+    assert_eq!(name(&s, N64_TOUCH_KEY), "STICK");
+    assert!(s.change(N64_TOUCH_KEY, true));
+    assert_eq!(name(&s, N64_TOUCH_KEY), "D-PAD");
+    assert!(s.change(N64_TOUCH_KEY, true));
+    assert_eq!(name(&s, N64_TOUCH_KEY), "OFF");
     assert!(s.touchscreen, "the rest of touch stays");
     use crate::settings::{N64_STICK_RANGE_KEY, N64_STICK_ZONE_KEY};
     assert_eq!((MENU_TEXT[216], MENU_TEXT[217]), ("Stick Dead Zone", "Stick Range"));
@@ -467,7 +470,7 @@ fn the_new_rows_fit_a_square_screen() {
     let rows = [
         (205, vec!["NATIVE", "2×", "3×", "4×"]), (206, vec!["CONTROLLER PAK", "RUMBLE PAK"]),
         (207, vec!["ON", "OFF"]), (208, vec!["ON", "OFF"]), (209, vec!["ON", "OFF"]),
-        (214, vec!["ON", "OFF"]), (215, vec!["ON", "OFF"]), (216, vec!["20%"]), (217, vec!["100%"]),
+        (214, vec!["ON", "OFF"]), (215, vec!["STICK", "D-PAD", "OFF"]), (216, vec!["20%"]), (217, vec!["100%"]),
     ];
     let mut long = Vec::new();
     for (text, values) in rows {

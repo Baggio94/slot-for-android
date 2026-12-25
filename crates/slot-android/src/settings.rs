@@ -281,11 +281,11 @@ pub struct Settings {
     /// read when the game starts.
     #[serde(default)]
     pub n64_sixty_fps: bool,
-    /// Settings > Systems > Nintendo 64 > Touch Stick (3.5.0) turned off:
-    /// a finger on the picture no longer moves the stick. The rest of touch
-    /// stays, unless Settings > Controls > Touchscreen is off.
+    /// Settings > Systems > Nintendo 64 > Touch Control (3.5.0), in
+    /// N64_TOUCH_CONTROLS' order: what a finger on the picture moves. Off
+    /// leaves the rest of touch, which Settings > Controls > Touchscreen has.
     #[serde(default)]
-    pub n64_no_touch_stick: bool,
+    pub n64_touch: u8,
     /// Settings > Systems > Nintendo 64 > Stick Dead Zone and Stick Range
     /// (3.5.0), in percent, for the controllers with a stick: a worn stick
     /// rests, one that stops short still runs.
@@ -533,7 +533,7 @@ impl Default for Settings {
             hide_left_bar_sms: false, hide_left_bar_nes: false, fm_off_sms: false, ws_language: 0,
             pokemini_no_shake: false, neogeo_bios: 0, neogeo_region: 1, pce_six_buttons: false,
             n64_resolution: N64_RESOLUTION_DEFAULT, n64_rumble_pak: false, n64_keep_4_3: false,
-            n64_keep_black_bars: false, crop_bars: false, n64_sixty_fps: false, n64_no_touch_stick: false,
+            n64_keep_black_bars: false, crop_bars: false, n64_sixty_fps: false, n64_touch: 0,
             n64_stick_zone: N64_STICK_ZONE_DEFAULT, n64_stick_range: N64_STICK_RANGE_DEFAULT,
             android_auto: true, android_all_apps: false, android_close_on_eject: false,
             frontend_animation: false,
@@ -1183,6 +1183,11 @@ impl Settings {
         }
     }
 
+    /// What a finger on an N64 game's picture is.
+    pub fn n64_touch_control(&self) -> TouchControl {
+        N64_TOUCH_CONTROLS[usize::from(self.n64_touch).min(N64_TOUCH_CONTROLS.len() - 1)]
+    }
+
     /// What a GBA Video cart plays with: its own Shader and Color
     /// Correction in the GBA fields, no LCD Effect, no Frame Blending.
     pub fn as_gba_video(&self) -> Settings {
@@ -1482,7 +1487,7 @@ impl Settings {
             N64_CROP_KEY => self.n64_keep_black_bars = !self.n64_keep_black_bars,
             CROP_BARS_KEY => self.crop_bars = !self.crop_bars,
             N64_SIXTY_FPS_KEY => self.n64_sixty_fps = !self.n64_sixty_fps,
-            N64_TOUCH_STICK_KEY => self.n64_no_touch_stick = !self.n64_no_touch_stick,
+            N64_TOUCH_KEY => self.n64_touch = step_index(self.n64_touch, N64_TOUCH_CONTROLS.len() as u8, right),
             N64_STICK_ZONE_KEY => self.n64_stick_zone = step_value(&N64_STICK_ZONES, self.n64_stick_zone, right),
             N64_STICK_RANGE_KEY => self.n64_stick_range = step_value(&N64_STICK_RANGES, self.n64_stick_range, right),
             ANDROID_AUTO_KEY => self.android_auto = !self.android_auto,
@@ -1673,8 +1678,13 @@ pub const N64_WIDESCREEN_KEY: usize = 200;
 pub const N64_CROP_KEY: usize = 201;
 /// The Nintendo 64's 60 FPS (3.6.0), read when a game starts.
 pub const N64_SIXTY_FPS_KEY: usize = 202;
-/// The Nintendo 64's Touch Stick (3.5.0), read at each touch.
-pub const N64_TOUCH_STICK_KEY: usize = 204;
+/// The Nintendo 64's Touch Control (3.5.0), read at each touch.
+pub const N64_TOUCH_KEY: usize = 204;
+/// What a finger on an N64 game's picture is: the stick, or the N64's
+/// D-pad, for a handheld whose own D-pad plays the stick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TouchControl { Stick, Dpad, Off }
+pub const N64_TOUCH_CONTROLS: [TouchControl; 3] = [TouchControl::Stick, TouchControl::Dpad, TouchControl::Off];
 /// The Nintendo 64's Stick Dead Zone and Stick Range (3.5.0), read at each frame.
 pub const N64_STICK_ZONE_KEY: usize = 206;
 pub const N64_STICK_RANGE_KEY: usize = 207;

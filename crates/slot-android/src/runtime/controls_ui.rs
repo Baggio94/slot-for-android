@@ -1231,6 +1231,10 @@ pub(super) fn handheld_sticks() -> bool {
     super::HANDHELD_STICKS.load(Ordering::Acquire)
 }
 
+/// Whether a finger on the screen can play for the stick or the D-pad: a
+/// handheld with a stick needs none.
+pub(super) fn touch_plays() -> bool { has_touchscreen() && !handheld_sticks() }
+
 /// Whether the handheld or a connected controller has a stick.
 pub(super) fn any_stick() -> bool {
     super::ANY_STICK.load(Ordering::Acquire)
