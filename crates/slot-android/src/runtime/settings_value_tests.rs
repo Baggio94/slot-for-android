@@ -317,11 +317,14 @@ fn the_n64_page_offers_resolution_and_pak_read_at_game_start() {
     assert!(options.contains(&("mupen64plus-169screensize", "640x360")));
     let options = wide.options(Platform::N64, slot_store::Core::ParallelN64);
     assert!(options.contains(&("parallel-n64-aspectratiohint", "widescreen")));
+    assert!(options.contains(&("parallel-n64-gliden64-viewport-hack", "enabled")), "wider, not stretched");
     // A game drawn wider by a code or its own mode: stretched, no hack.
     let mut stretched = wide;
     stretched.n64_wide_stretch = true;
     assert!(stretched.options(Platform::N64, slot_store::Core::Mupen64PlusNext)
         .contains(&("mupen64plus-aspect", "16:9")));
+    assert!(stretched.options(Platform::N64, slot_store::Core::ParallelN64)
+        .contains(&("parallel-n64-gliden64-viewport-hack", "disabled")));
     assert_eq!(MENU_TEXT[208], "Crop Black Bars");
     assert_eq!(name(&s, crate::settings::N64_CROP_KEY), "ON", "on unless turned off");
     assert!(s.change(crate::settings::N64_CROP_KEY, true));

@@ -1914,6 +1914,9 @@ impl CoreExtras {
                 ("parallel-n64-cpucore", "dynamic_recompiler"),
                 ("parallel-n64-screensize", self.n64_screen_size()),
                 ("parallel-n64-aspectratiohint", if self.n64_widescreen { "widescreen" } else { "normal" }),
+                // A game with no 16:9 of its own is drawn wider, not stretched.
+                ("parallel-n64-gliden64-viewport-hack",
+                    if self.n64_widescreen && !self.n64_wide_stretch { "enabled" } else { "disabled" }),
                 ("parallel-n64-pak1", self.n64_pak()),
                 ("parallel-n64-alt-map", "False"),
             ],
