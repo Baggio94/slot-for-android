@@ -12,10 +12,13 @@ import java.util.Locale
  * Never log ROM URIs, user tokens, or the contents of the pending-award ledger.
  */
 internal object RaDiagnostics {
+    /** The panel's rows: each system RetroAchievements has, by its console id. */
+    internal val CONSOLES = listOf("Game Boy Advance" to 5, "Game Boy Color" to 6, "Game Boy" to 4,
+        "NES" to 7, "Super Nintendo" to 3, "Nintendo 64" to 2, "Mega Drive" to 1, "Sega 32X" to 10,
+        "Master System" to 11, "Game Gear" to 15, "Neo Geo Pocket" to 14, "WonderSwan" to 53,
+        "Lynx" to 13, "Pokemon mini" to 24, "PC Engine" to 8, "Neo Geo" to 27)
+
     data class Snapshot(
-        val libraryGba: Int?,
-        val indexedGba: Int?,
-        val cachedGba: Int?,
         val pendingAwards: Int?,
         val recordedAwards: Int?,
         val warning: String?,
@@ -29,13 +32,8 @@ internal object RaDiagnostics {
         val recognizedGames: Int? = null,
         val unmatchedGames: Int? = null,
         val missingIconMetadata: Int? = null,
-        val libraryGb: Int? = null, val indexedGb: Int? = null, val cachedGb: Int? = null,
-        val libraryGbc: Int? = null, val indexedGbc: Int? = null, val cachedGbc: Int? = null,
-        val indexedNes: Int? = null, val cachedNes: Int? = null,
-        val indexedSnes: Int? = null, val cachedSnes: Int? = null,
-        val indexedMd: Int? = null, val cachedMd: Int? = null,
-        /** Every system's games, by RetroAchievements console id (the 3.0
-         *  systems' rows read these). */
+        /** Every system's games, by RetroAchievements console id (the
+         *  panel's rows read these). */
         val indexedBy: Map<Int, Int>? = null, val cachedBy: Map<Int, Int>? = null,
     )
 
@@ -125,7 +123,6 @@ internal object RaDiagnostics {
             }
         }
 
-        val totalByConsole = HashMap(Systems.TABLE.associate { it.retroAchievements to 0 })
         val indexedByConsole = HashMap(Systems.TABLE.associate { it.retroAchievements to 0 })
         val cachedByConsole = HashMap(Systems.TABLE.associate { it.retroAchievements to 0 })
         val discovered = HashMap<String, Int>()
@@ -133,7 +130,6 @@ internal object RaDiagnostics {
             for (i in 0 until games.length().coerceAtMost(RomLibrary.MAX_ROMS)) {
                 val item = games.optJSONObject(i) ?: continue
                 val console = Systems.retroAchievementsId(item.optString("platform")) ?: continue
-                totalByConsole[console] = totalByConsole.getValue(console) + 1
                 val hash = hashesByUri[item.optString("uri")] ?: continue
                 if (discovered.putIfAbsent(hash, console) == null) {
                     indexedByConsole[console] = indexedByConsole.getValue(console) + 1
@@ -215,21 +211,6 @@ internal object RaDiagnostics {
         }
 
         val preliminary = Snapshot(
-            libraryGba = if (games != null) totalByConsole.getValue(5) else null,
-            indexedGba = if (games != null) indexedByConsole.getValue(5) else null,
-            cachedGba = if (games != null) cachedByConsole.getValue(5) else null,
-            libraryGb = if (games != null) totalByConsole.getValue(4) else null,
-            indexedGb = if (games != null) indexedByConsole.getValue(4) else null,
-            cachedGb = if (games != null) cachedByConsole.getValue(4) else null,
-            libraryGbc = if (games != null) totalByConsole.getValue(6) else null,
-            indexedGbc = if (games != null) indexedByConsole.getValue(6) else null,
-            cachedGbc = if (games != null) cachedByConsole.getValue(6) else null,
-            indexedNes = if (games != null) indexedByConsole.getValue(7) else null,
-            cachedNes = if (games != null) cachedByConsole.getValue(7) else null,
-            indexedSnes = if (games != null) indexedByConsole.getValue(3) else null,
-            cachedSnes = if (games != null) cachedByConsole.getValue(3) else null,
-            indexedMd = if (games != null) indexedByConsole.getValue(1) else null,
-            cachedMd = if (games != null) cachedByConsole.getValue(1) else null,
             indexedBy = if (games != null) HashMap(indexedByConsole) else null,
             cachedBy = if (games != null) HashMap(cachedByConsole) else null,
             pendingAwards = pending,
@@ -291,21 +272,6 @@ internal object RaDiagnostics {
         }
         val badgeTotal = badgeIds.size.takeIf { it > 0 }
         val result = Snapshot(
-            libraryGba = if (games != null) totalByConsole.getValue(5) else null,
-            indexedGba = if (games != null) indexedByConsole.getValue(5) else null,
-            cachedGba = if (games != null) cachedByConsole.getValue(5) else null,
-            libraryGb = if (games != null) totalByConsole.getValue(4) else null,
-            indexedGb = if (games != null) indexedByConsole.getValue(4) else null,
-            cachedGb = if (games != null) cachedByConsole.getValue(4) else null,
-            libraryGbc = if (games != null) totalByConsole.getValue(6) else null,
-            indexedGbc = if (games != null) indexedByConsole.getValue(6) else null,
-            cachedGbc = if (games != null) cachedByConsole.getValue(6) else null,
-            indexedNes = if (games != null) indexedByConsole.getValue(7) else null,
-            cachedNes = if (games != null) cachedByConsole.getValue(7) else null,
-            indexedSnes = if (games != null) indexedByConsole.getValue(3) else null,
-            cachedSnes = if (games != null) cachedByConsole.getValue(3) else null,
-            indexedMd = if (games != null) indexedByConsole.getValue(1) else null,
-            cachedMd = if (games != null) cachedByConsole.getValue(1) else null,
             indexedBy = if (games != null) HashMap(indexedByConsole) else null,
             cachedBy = if (games != null) HashMap(cachedByConsole) else null,
             pendingAwards = pending,

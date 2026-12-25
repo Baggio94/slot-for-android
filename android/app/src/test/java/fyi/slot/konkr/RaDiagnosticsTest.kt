@@ -19,6 +19,12 @@ class RaDiagnosticsTest {
         assertEquals(100, RaDiagnostics.badgePercentage(200, 100))
     }
 
+    @Test fun everySystemWithAchievementsHasItsRow() {
+        val shown = RaDiagnostics.CONSOLES.map { it.second }
+        assertEquals(shown.distinct(), shown)
+        assertEquals(Systems.PLATFORMS.mapNotNull(Systems::retroAchievementsId).toSet(), shown.toSet())
+    }
+
     @Test fun eachAccountKeepsASeparateCacheAndUnlockLedger() {
         assertNotEquals(RaDiagnostics.accountKey("Baggio94"),
             RaDiagnostics.accountKey("AnotherPlayer"))
