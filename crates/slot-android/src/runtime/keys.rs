@@ -284,12 +284,13 @@ impl Engine {
                         // cartridge ejection. Solo save states and
                         // Polaroids become available ONLY after
                         // a verified one-GBA recovery + promotion.
+                        let hosts_game = self.game.as_ref().is_some_and(GameSession::plays_hosts_game);
                         match self.return_link_to_solo() {
                             Ok(()) => {
-                                self.hud.set_link(LinkBadge::Off);
                                 // The physical unplug animation is the success cue.
-                                // No additional transient toast over gameplay.
-                                self.show_unplug(ReleaseFrom::Seated);
+                                // Only Join on a home console reads a toast after
+                                // it: the picture jumps back to their own game.
+                                self.unplug_ended_link(LinkEnd::Here, hosts_game);
                             }
                             Err(reason) => {
                                 // Never continue in a stale Link

@@ -556,6 +556,7 @@ impl Engine {
             link_mode_override: None,
             link_phase: LinkMenu::Pick(LinkRow::Host),
             link_entry: LinkEntry::GameMenu,
+            link_end_toast: None,
             link_worked_at: 0,
             link_starter: None,
             link_inet: Default::default(),
