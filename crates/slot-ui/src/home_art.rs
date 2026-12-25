@@ -306,8 +306,8 @@ static ARTS: [MouldArt; 29] = [
     // cart::label_frame). Its board's three footprints (U1-U3): Mupen64Plus-
     // Next, ParaLLEl N64 and Joey64.
     art!("n64", 200, (88, 22, 138, 158),
-        [(21.0, 52.0, 86.0, 48.0), (113.0, 52.0, 86.0, 48.0), (205.0, 52.0, 86.0, 48.0)],
-        (96.0, 110.0, 120.0, 26.0), [164, 159, 165],
+        [(30.0, 86.0, 80.0, 46.0), (116.0, 86.0, 80.0, 46.0), (202.0, 86.0, 80.0, 46.0)],
+        (168.0, 48.0, 112.0, 24.0), [164, 159, 165],
         None,
         Some(include_bytes!("../../../assets/home/n64_silhouette.png")),
         Some(include_bytes!("../../../assets/home/n64_opacity.png")), false),
