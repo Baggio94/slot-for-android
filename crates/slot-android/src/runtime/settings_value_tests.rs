@@ -325,6 +325,11 @@ fn the_n64_page_offers_resolution_and_pak_read_at_game_start() {
     assert!(s.change(crate::settings::N64_TOUCH_STICK_KEY, true));
     assert_eq!(name(&s, crate::settings::N64_TOUCH_STICK_KEY), "OFF");
     assert!(s.touchscreen, "the rest of touch stays");
+    use crate::settings::{N64_STICK_RANGE_KEY, N64_STICK_ZONE_KEY};
+    assert_eq!((MENU_TEXT[216], MENU_TEXT[217]), ("Stick Dead Zone", "Stick Range"));
+    let mut steps = |key| (0..8).map(|_| { let now = name(&s, key); s.change(key, true); now }).collect::<Vec<_>>();
+    assert_eq!(steps(N64_STICK_ZONE_KEY), ["20%", "25%", "30%", "5%", "10%", "15%", "20%", "25%"]);
+    assert_eq!(steps(N64_STICK_RANGE_KEY), ["100%", "110%", "120%", "130%", "140%", "150%", "80%", "90%"]);
     // Rotate's values stay last.
     assert_eq!(SETTING_VALUE_NAMES[ROTATE_VALUES], "INSERTED CART");
     assert_eq!(SETTING_VALUE_NAMES[CART_SHADOW_VALUES], "SOFT");
@@ -462,7 +467,7 @@ fn the_new_rows_fit_a_square_screen() {
     let rows = [
         (205, vec!["NATIVE", "2×", "3×", "4×"]), (206, vec!["CONTROLLER PAK", "RUMBLE PAK"]),
         (207, vec!["ON", "OFF"]), (208, vec!["ON", "OFF"]), (209, vec!["ON", "OFF"]),
-        (214, vec!["ON", "OFF"]), (215, vec!["ON", "OFF"]),
+        (214, vec!["ON", "OFF"]), (215, vec!["ON", "OFF"]), (216, vec!["20%"]), (217, vec!["100%"]),
     ];
     let mut long = Vec::new();
     for (text, values) in rows {

@@ -349,6 +349,8 @@ impl Engine {
             && self.pad_devices.iter().any(|d| d.fp == BUILTIN && d.sticks);
         self.controls.hotkeys.sticks = reported || self.controls.builtin_sticks;
         super::HANDHELD_STICKS.store(self.controls.hotkeys.sticks, Ordering::Release);
+        super::ANY_STICK.store(self.controls.hotkeys.sticks
+            || self.pad_devices.iter().any(|d| d.fp != BUILTIN && d.sticks), Ordering::Release);
     }
 
     /// A controller with C and Z is connected (Android says so): the
@@ -1222,6 +1224,11 @@ pub(super) fn has_touchscreen() -> bool {
 /// Whether the handheld's own controls have a stick (refresh_sticks).
 pub(super) fn handheld_sticks() -> bool {
     super::HANDHELD_STICKS.load(Ordering::Acquire)
+}
+
+/// Whether the handheld or a connected controller has a stick.
+pub(super) fn any_stick() -> bool {
+    super::ANY_STICK.load(Ordering::Acquire)
 }
 
 /// Whether a controller has a stick: the handheld's own (refresh_sticks),

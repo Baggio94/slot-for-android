@@ -730,7 +730,7 @@ enum ShelfOverlay {
     Apps,
 }
 
-const MENU_TEXT: [&str; 216] = [
+const MENU_TEXT: [&str; 218] = [
     "MENU",                             // 0
     "Library",                          // 1
     "Cart Studio",                      // 2
@@ -952,6 +952,8 @@ const MENU_TEXT: [&str; 216] = [
     "Eject without saving",               // 213
     "Frontend Animation",                 // 214, Android: a frontend's game goes in with the animation
     "Touch Stick",                        // 215, Nintendo 64: a finger on the picture moves the stick
+    "Stick Dead Zone",                    // 216, Nintendo 64: how far a controller's stick moves for nothing
+    "Stick Range",                        // 217, Nintendo 64: how far a full push goes
 ];
 
 const EJECT_FAILURE_ROWS: [usize; 3] = [211, 212, 213];
@@ -1010,7 +1012,7 @@ fn test_carts() -> Vec<slot_store::Cart> {
 /// SETTING_VALUE_NAMES' "OFF".
 const OFF_VALUE: usize = 5;
 /// Every Settings value face, by index: setting_face gives these indices.
-const SETTING_VALUE_NAMES: [&str; 249] = ["2×", "3×", "4×", "6×", "ON", "OFF",
+const SETTING_VALUE_NAMES: [&str; 257] = ["2×", "3×", "4×", "6×", "ON", "OFF",
                               "LCD3x", "Grid", "Dot", "Simpletex",
                               "STANDARD", "RESPONSIVE", "1 FRAME", "2 FRAMES",
                               "DISPLAY SYNC", "TURBO A/B", "A/B",
@@ -1102,6 +1104,9 @@ const SETTING_VALUE_NAMES: [&str; 249] = ["2×", "3×", "4×", "6×", "ON", "OFF
                                // In Recent Apps' two (Siham 2026-12-11), then
                                // Slot Cap Press's NONE (3.5.0-rc1).
                                "KEEP OPEN", "CLOSE GAME", "OTHER APP", "SHOW", "HIDE", "NONE",
+                               // N64_STICK_VALUES: the steps of Stick Dead Zone and
+                               // Stick Range that PERCENT_VALUES has not.
+                               "5%", "15%", "25%", "110%", "120%", "130%", "140%", "150%",
                                // CART_SHADOW_VALUES: Interface > Cart Shadow's levels after OFF.
                                "SOFT", "MEDIUM", "STRONG",
                                // N64_PAK_VALUES: the Nintendo 64's Pak.
@@ -1139,6 +1144,8 @@ const CRT_LINE_VALUES: usize = SPECIFIC_3_2_VALUES + 5;
 const PICO8_BEZEL_VALUES: usize = CRT_LINE_VALUES + 20;
 /// Settings > Systems > Android's values, after PICO-8's Palette.
 const ANDROID_VALUES: usize = PICO8_BEZEL_VALUES + 1;
+/// The Nintendo 64 stick's 5%, 15%, 25%, then 110% to 150%.
+const N64_STICK_VALUES: usize = ANDROID_VALUES + 6;
 /// SETTING_VALUE_NAMES' "SLOT.".
 const SLOT_VALUE: usize = 46;
 
@@ -1226,6 +1233,8 @@ static TASK_PILL_REV: AtomicU64 = AtomicU64::new(0);
 static HAS_TOUCHSCREEN: AtomicBool = AtomicBool::new(true);
 /// The handheld's own controls have a stick (Engine::refresh_sticks).
 static HANDHELD_STICKS: AtomicBool = AtomicBool::new(false);
+/// The handheld or a connected controller has a stick (refresh_sticks).
+static ANY_STICK: AtomicBool = AtomicBool::new(false);
 /// Wi-Fi and Bluetooth's width on the status line, from Android.
 static STATUS_ICONS_W: AtomicU32 = AtomicU32::new(0);
 /// When the GL surface was last made (uptime ms), until its first frame is
@@ -1494,6 +1503,8 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         crate::settings::CROP_BARS_KEY => if scoped.crop_bars { 4 } else { OFF_VALUE },
         crate::settings::N64_SIXTY_FPS_KEY => if scoped.n64_sixty_fps { 4 } else { OFF_VALUE },
         crate::settings::N64_TOUCH_STICK_KEY => if scoped.n64_no_touch_stick { OFF_VALUE } else { 4 },
+        crate::settings::N64_STICK_ZONE_KEY => stick_value(scoped.n64_stick_zone),
+        crate::settings::N64_STICK_RANGE_KEY => stick_value(scoped.n64_stick_range),
         crate::settings::ANDROID_AUTO_KEY => if settings.android_auto {4} else {5},
         crate::settings::ANDROID_ALL_APPS_KEY => if settings.android_all_apps {4} else {5},
         crate::settings::FRONTEND_ANIMATION_KEY => if settings.frontend_animation {4} else {5},
@@ -1835,6 +1846,15 @@ const PERCENT_VALUES: usize = 125;
 /// A look's value face: OFF at 0 %, then 10 % to 100 %.
 fn percent_value(percent: u8) -> usize {
     match percent.min(100) / 10 { 0 => 5, tens => PERCENT_VALUES + usize::from(tens) - 1 }
+}
+
+/// Stick Dead Zone's or Stick Range's value face.
+fn stick_value(percent: u8) -> usize {
+    match percent {
+        5 | 15 | 25 => N64_STICK_VALUES + usize::from(percent / 10),
+        110.. => N64_STICK_VALUES + 3 + usize::from((percent.min(150) - 110) / 10),
+        tens => percent_value(tens),
+    }
 }
 
 /// Library: ROM folder, RomM, BIOS, Save and State folders, Share Saves,
@@ -3437,6 +3457,7 @@ impl Engine {
                 if session.core_kind().n64() {
                     session.set_stick_pads(controls_ui::stick_pads(&self.controls, &self.pad_devices,
                         &self.more_players));
+                    crate::game::tune_sticks(self.settings.n64_stick_zone, self.settings.n64_stick_range);
                 }
                 while self.game_accum >= period && stepped < frame_limit {
                     // Cable lockstep must not consume emulation time while

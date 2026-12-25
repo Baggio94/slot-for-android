@@ -416,6 +416,9 @@ pub(crate) fn set_port_sticks(port: usize, axes: [i32; 4]) {
     }
 }
 
+/// The players' Stick Dead Zone and Stick Range, in percent.
+pub(crate) fn tune_sticks(zone: u8, range: u8) { n64::tune_sticks(zone, range); }
+
 /// The touch stick's push (runtime/touch_stick.rs), None when let go.
 pub(crate) fn set_touch_stick(axes: Option<[i16; 2]>) { n64::set_touch_stick(axes); }
 

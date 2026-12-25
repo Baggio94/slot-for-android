@@ -68,8 +68,8 @@ impl Dpad {
     }
 }
 
-/// A stick this far off its centre is being pushed (about 20 %): below,
-/// the D-pad (or Android's own stick-to-D-pad keys) moves the N64 stick.
+/// A right stick this far off its centre is being pushed (about 20 %), and
+/// a left one is far enough for Android to send D-pad keys for it too.
 const STICK_AWAKE: i32 = 6_500;
 
 /// Each port's controller sticks (left x, y, right x, y), as Android last
@@ -83,9 +83,43 @@ pub(crate) static PORT_STICKS: [[std::sync::atomic::AtomicI32; 4]; PLAYERS] =
 pub(crate) const PLAYERS: usize = 4;
 
 pub(super) fn port_sticks(port: usize) -> [i16; 4] {
-    PORT_STICKS.get(port).map_or([0; 4], |sticks| sticks.each_ref().map(|axis| {
-        axis.load(std::sync::atomic::Ordering::Relaxed).clamp(-FULL as i32, FULL as i32) as i16
-    }))
+    use std::sync::atomic::Ordering::Relaxed;
+    let [x, y, right_x, right_y] = PORT_STICKS.get(port).map_or([0; 4], |sticks| sticks.each_ref().map(|axis| {
+        axis.load(Relaxed).clamp(-FULL as i32, FULL as i32) as i16
+    }));
+    let [x, y] = tuned([x, y], STICK_ZONE.load(Relaxed), STICK_RANGE.load(Relaxed));
+    [x, y, right_x, right_y]
+}
+
+/// Settings > Systems > Nintendo 64 > Stick Dead Zone and Stick Range, in
+/// percent.
+static STICK_ZONE: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(crate::settings::N64_STICK_ZONE_DEFAULT);
+static STICK_RANGE: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(crate::settings::N64_STICK_RANGE_DEFAULT);
+
+/// The player's Stick Dead Zone and Stick Range, from the next frame on.
+pub(crate) fn tune_sticks(zone: u8, range: u8) {
+    use std::sync::atomic::Ordering::Relaxed;
+    STICK_ZONE.store(zone, Relaxed);
+    STICK_RANGE.store(range, Relaxed);
+}
+
+/// The dead zone the cores keep (their astick-deadzone's default): a push
+/// is sent past it, so the first step out of the player's zone is a small one.
+const CORE_ZONE: f32 = 0.15;
+
+/// A controller's left stick with the player's dead zone and range: at rest
+/// inside the zone, then from nothing to a full push, reached sooner over
+/// 100 %, never going further than the stick itself would.
+fn tuned([x, y]: [i16; 2], zone: u8, range: u8) -> [i16; 2] {
+    let (full, x, y) = (f32::from(FULL), f32::from(x), f32::from(y));
+    let (push, zone) = (x.hypot(y) / full, f32::from(zone.min(90)) / 100.0);
+    if push <= zone { return [0, 0]; }
+    let out = (push - zone) / (1.0 - zone);
+    let out = (out * f32::from(range) / 100.0).min(out.max(1.0));
+    let scale = (CORE_ZONE + out * (1.0 - CORE_ZONE)) / push;
+    [x, y].map(|axis| (axis * scale).round().clamp(-full, full) as i16)
 }
 
 /// The touch stick (runtime/touch_stick.rs): x, y, and 1 while a finger
@@ -125,7 +159,9 @@ pub(super) fn first_player(core: u16, c: Option<[i16; 2]>, dpad: &mut Dpad) -> (
 /// gives the C buttons unless R2 holds them on the face buttons.
 pub(super) fn sticks_with(core: u16, c: Option<[i16; 2]>, real: [i16; 4], own: &mut Dpad) -> (u16, [i16; 4]) {
     let awake = |x: i16, y: i16| i32::from(x).abs().max(i32::from(y).abs()) >= STICK_AWAKE;
-    let left_real = awake(real[0], real[1]);
+    // Outside the player's dead zone (port_sticks); in it, the D-pad (or
+    // Android's own stick-to-D-pad keys) moves the N64 stick.
+    let left_real = [real[0], real[1]] != [0, 0];
     let right = if awake(real[2], real[3]) { [real[2], real[3]] } else { [0, 0] };
     if c.is_some() || own.own {
         let stick = if left_real { [real[0], real[1]] } else { [0, 0] };
@@ -318,11 +354,30 @@ mod tests {
         // A half push walks: the D-pad keys Android sends for it are left out.
         assert_eq!(sticks_with(bit::RIGHT | bit::A, None, [half, 0, 0, 0], &mut Dpad::default()), (bit::A, [half, 0, 0, 0]));
         // A stick at rest lets the D-pad push fully, the right stick plays C.
-        assert_eq!(sticks_with(bit::UP, None, [300, -200, 0, -FULL], &mut Dpad::default()), (0, [0, -FULL, 0, -FULL]));
+        assert_eq!(sticks_with(bit::UP, None, [0, 0, 0, -FULL], &mut Dpad::default()), (0, [0, -FULL, 0, -FULL]));
         assert_eq!(sticks_with(0, None, [0, 0, 2_000, 0], &mut Dpad::default()), (0, [0; 4]));
         // R2 held: the face buttons' C wins, the left stick still walks.
         let (core, axes) = sticks_with(bit::START, Some([FULL, 0]), [0, half, 0, -FULL], &mut Dpad::default());
         assert_eq!((core, axes), (bit::START, [0, half, FULL, 0]));
+    }
+    #[test]
+    fn a_worn_stick_rests_and_a_short_one_still_runs() {
+        let at = |percent: f32| (f32::from(FULL) * percent / 100.0) as i16;
+        // What the core makes of a push, in percent of the N64 stick's.
+        let core = |[x, y]: [i16; 2]| {
+            let push = f32::from(x).hypot(f32::from(y)) / f32::from(FULL);
+            ((push - CORE_ZONE).max(0.0) / (1.0 - CORE_ZONE) * 100.0).round() as i32
+        };
+        assert_eq!(tuned([at(19.0), 0], 20, 100), [0, 0], "at rest");
+        assert_eq!(core(tuned([at(24.0), 0], 20, 100)), 5, "a small step out of the zone");
+        assert_eq!(tuned([FULL, 0], 20, 100), [FULL, 0], "a full push");
+        assert_eq!(tuned([0, -FULL], 30, 150), [0, -FULL], "never more than full");
+        assert_eq!(tuned([at(27.0), 0], 30, 100), [0, 0], "a very worn stick");
+        assert_eq!(core(tuned([at(84.0), 0], 20, 100)), 80);
+        assert_eq!(core(tuned([at(84.0), 0], 20, 130)), 100, "a stick that stops short");
+        assert_eq!(core(tuned([FULL, 0], 20, 80)), 80);
+        let [x, y] = tuned([at(60.0), at(-60.0)], 20, 100);
+        assert!(x == -y && x > 0, "the same direction");
     }
     #[test]
     fn the_n64_s_own_d_pad_stays_a_d_pad_and_the_stick_a_stick() {

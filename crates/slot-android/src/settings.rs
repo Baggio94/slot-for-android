@@ -286,6 +286,13 @@ pub struct Settings {
     /// stays, unless Settings > Controls > Touchscreen is off.
     #[serde(default)]
     pub n64_no_touch_stick: bool,
+    /// Settings > Systems > Nintendo 64 > Stick Dead Zone and Stick Range
+    /// (3.5.0), in percent, for the controllers with a stick: a worn stick
+    /// rests, one that stops short still runs.
+    #[serde(default = "n64_stick_zone_default")]
+    pub n64_stick_zone: u8,
+    #[serde(default = "n64_stick_range_default")]
+    pub n64_stick_range: u8,
     /// Settings > Systems > Android (3.5.0): the apps Android files as
     /// games on its shelf, every app too, and whether a game is closed
     /// when its cart comes out (left in the background by default).
@@ -527,6 +534,7 @@ impl Default for Settings {
             pokemini_no_shake: false, neogeo_bios: 0, neogeo_region: 1, pce_six_buttons: false,
             n64_resolution: N64_RESOLUTION_DEFAULT, n64_rumble_pak: false, n64_widescreen: false,
             n64_keep_black_bars: false, crop_bars: false, n64_sixty_fps: false, n64_no_touch_stick: false,
+            n64_stick_zone: N64_STICK_ZONE_DEFAULT, n64_stick_range: N64_STICK_RANGE_DEFAULT,
             android_auto: true, android_all_apps: false, android_close_on_eject: false,
             frontend_animation: false,
             android_slot_press: PRESS_DEFAULT,
@@ -1475,6 +1483,8 @@ impl Settings {
             CROP_BARS_KEY => self.crop_bars = !self.crop_bars,
             N64_SIXTY_FPS_KEY => self.n64_sixty_fps = !self.n64_sixty_fps,
             N64_TOUCH_STICK_KEY => self.n64_no_touch_stick = !self.n64_no_touch_stick,
+            N64_STICK_ZONE_KEY => self.n64_stick_zone = step_value(&N64_STICK_ZONES, self.n64_stick_zone, right),
+            N64_STICK_RANGE_KEY => self.n64_stick_range = step_value(&N64_STICK_RANGES, self.n64_stick_range, right),
             ANDROID_AUTO_KEY => self.android_auto = !self.android_auto,
             ANDROID_ALL_APPS_KEY => self.android_all_apps = !self.android_all_apps,
             ANDROID_EJECT_KEY => self.android_close_on_eject = !self.android_close_on_eject,
@@ -1665,6 +1675,15 @@ pub const N64_CROP_KEY: usize = 201;
 pub const N64_SIXTY_FPS_KEY: usize = 202;
 /// The Nintendo 64's Touch Stick (3.5.0), read at each touch.
 pub const N64_TOUCH_STICK_KEY: usize = 204;
+/// The Nintendo 64's Stick Dead Zone and Stick Range (3.5.0), read at each frame.
+pub const N64_STICK_ZONE_KEY: usize = 206;
+pub const N64_STICK_RANGE_KEY: usize = 207;
+pub const N64_STICK_ZONES: [u8; 6] = [5, 10, 15, 20, 25, 30];
+pub const N64_STICK_RANGES: [u8; 8] = [80, 90, 100, 110, 120, 130, 140, 150];
+pub const N64_STICK_ZONE_DEFAULT: u8 = 20;
+pub const N64_STICK_RANGE_DEFAULT: u8 = 100;
+fn n64_stick_zone_default() -> u8 { N64_STICK_ZONE_DEFAULT }
+fn n64_stick_range_default() -> u8 { N64_STICK_RANGE_DEFAULT }
 /// The other home consoles' Crop Black Bars (3.5.0), on the in-game Screen
 /// page of a game that leaves some.
 pub const CROP_BARS_KEY: usize = 205;
@@ -1996,6 +2015,12 @@ fn step_crt_level(level: i8, right: bool) -> i8 {
 }
 
 /// The next of `count` choices, round.
+/// The next of `values` after `value` (the first one not below it).
+fn step_value(values: &[u8], value: u8, right: bool) -> u8 {
+    let at = values.iter().position(|v| *v >= value).unwrap_or(values.len() - 1);
+    values[usize::from(step_index(at as u8, values.len() as u8, right))]
+}
+
 fn step_index(value: u8, count: u8, right: bool) -> u8 {
     let value = value.min(count - 1);
     if right { (value + 1) % count } else { (value + count - 1) % count }

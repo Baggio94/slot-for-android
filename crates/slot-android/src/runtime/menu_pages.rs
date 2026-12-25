@@ -216,6 +216,10 @@ impl Engine {
                     if controls_ui::has_touchscreen() && !controls_ui::handheld_sticks() {
                         rows.push(215); keys.push(crate::settings::N64_TOUCH_STICK_KEY);
                     }
+                    if controls_ui::any_stick() {
+                        rows.push(216); keys.push(crate::settings::N64_STICK_ZONE_KEY);
+                        rows.push(217); keys.push(crate::settings::N64_STICK_RANGE_KEY);
+                    }
                 }
                 Platform::Ws => {
                     rows.push(165); keys.push(WS_LANGUAGE_KEY);
