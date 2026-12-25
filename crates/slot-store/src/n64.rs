@@ -46,6 +46,8 @@ pub fn header_key(head: &[u8]) -> Option<String> {
 
 const SIXTY_FPS: &str = include_str!("../data/n64_60fps.tsv");
 const WIDESCREEN: &str = include_str!("../data/n64_widescreen.tsv");
+/// RetroArch's codes for games Joey64's list doesn't have.
+const WIDESCREEN_RETROARCH: &str = include_str!("../data/n64_widescreen_retroarch.tsv");
 
 /// A game's line in one of the code tables (key, name, code): its code.
 fn code_in(table: &'static str, key: &str) -> Option<&'static str> {
@@ -160,7 +162,7 @@ pub fn widescreen(head: &[u8]) -> Widescreen {
     let Some(key) = header_key(head) else {
         return Widescreen::None;
     };
-    if let Some(code) = code_in(WIDESCREEN, &key) {
+    if let Some(code) = code_in(WIDESCREEN, &key).or_else(|| code_in(WIDESCREEN_RETROARCH, &key)) {
         return Widescreen::Code(code);
     }
     let game = game_code(head).unwrap_or_default();
@@ -257,6 +259,23 @@ mod tests {
         // Anything else stays 4:3.
         assert_eq!(widescreen(&cart([3; 8], 0x45, b"NZZ")), Widescreen::None);
         assert_eq!(widescreen(b"not an N64 dump"), Widescreen::None);
+    }
+
+    #[test]
+    fn retroarchs_codes_fill_the_gaps_of_joey64s_list() {
+        let keys = |table: &'static str| table.lines().filter(|line| !line.starts_with('#'))
+            .filter_map(|line| line.split('\t').next());
+        assert_eq!(keys(WIDESCREEN_RETROARCH).count(), 7);
+        for key in keys(WIDESCREEN_RETROARCH) {
+            assert_eq!(code_in(WIDESCREEN, key), None, "{key} is in both");
+        }
+        // Mario Tennis (USA).
+        let mut z64 = vec![0u8; 0x40];
+        z64[..4].copy_from_slice(&Z64);
+        z64[0x10..0x18].copy_from_slice(&[0x50, 0x01, 0xCF, 0x4F, 0xF3, 0x0C, 0xB3, 0xBD]);
+        z64[0x3B..0x3F].copy_from_slice(b"NM8E");
+        assert_eq!(widescreen(&z64), Widescreen::Code("81033CA6 3FE4"));
+        assert_eq!(widescreen(&z64).at(1.5), Widescreen::Adjusted);
     }
 
     #[test]

@@ -1,0 +1,12 @@
+# Nintendo 64 widescreen codes of the games Joey64's list doesn't have: header
+# key (CRC1-CRC2-country), game, the code (GameShark lines joined by +), as in
+# n64_widescreen.tsv. From RetroArch's cheats (libretro-database, cht/Nintendo -
+# Nintendo 64), as shipped in slot-android/cheats/n64.cht.z; never edit a code
+# by hand.
+EDF419A8-BF1904CC-45	Beetle Adventure Racing! (USA) (En,Fr,De)	D1178BF6 3F00+81178BF6 3F1B+D1178C16 3F00+81178C16 3F1B
+4446FDD6-E3788208-45	Bomberman Hero (USA)	81036E94 3C07+81036E96 3FE3
+693BA2AE-B7F14E9F-45	Legend of Zelda, The - Ocarina of Time (USA) (Rev 2)	81092718 3C07+8109271A 3FE3+81025188 2402
+5001CF4F-F30CB3BD-45	Mario Tennis (USA)	81033CA6 3FE4
+CA12B547-71FA4EE4-45	Pokemon Snap (USA)	81040E90 3FE3
+BA780BA0-0F21DB34-45	Star Fox 64 (USA) (Rev 1)	810031A2 3FE3
+916B8B5B-780B85A4-45	Super Smash Bros. (USA)	8103B884 3FE3+8110D288 3C07+8110D28A 3FE8+810D0F64 3C07+810D0F66 3FE8
