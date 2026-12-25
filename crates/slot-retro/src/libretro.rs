@@ -1488,6 +1488,32 @@ impl LibretroCore {
     }
 }
 
+/// Trial only: core options from `setprop debug.slot.opt1..8 key=value`.
+#[cfg(target_os = "android")]
+fn trial_options() -> Vec<String> {
+    unsafe extern "C" { fn __system_property_get(name: *const c_char, value: *mut c_char) -> c_int; }
+    (1..=8).filter_map(|n| {
+        let name = CString::new(format!("debug.slot.opt{n}")).ok()?;
+        let mut value = [0u8; 128];
+        let len = unsafe { __system_property_get(name.as_ptr(), value.as_mut_ptr().cast()) };
+        (len > 0).then(|| String::from_utf8_lossy(&value[..len as usize]).into_owned())
+    }).collect()
+}
+#[cfg(not(target_os = "android"))]
+fn trial_options() -> Vec<String> { Vec::new() }
+
+/// Trial only: one line in the log.
+fn trial_line(line: &str) {
+    #[cfg(target_os = "android")]
+    {
+        #[link(name = "log")]
+        unsafe extern "C" { fn __android_log_write(priority: c_int, tag: *const c_char, text: *const c_char) -> c_int; }
+        if let Ok(line) = CString::new(line) { unsafe { __android_log_write(6, c"SlotCore".as_ptr(), line.as_ptr()); } }
+    }
+    #[cfg(not(target_os = "android"))]
+    eprintln!("{line}");
+}
+
 impl RetroCore for LibretroCore {
     fn identity(&self) -> Option<(String, String)> {
         let info = self.api.get_system_info?;
@@ -1599,6 +1625,12 @@ impl RetroCore for LibretroCore {
 
     fn load(&mut self, rom: &Path) -> Result<(), CoreError> {
         self.unload();
+        for line in trial_options() {
+            if let Some((key, value)) = line.trim().split_once('=') {
+                trial_line(&format!("TRIAL option {key}={value}"));
+                self.set_option(key, value);
+            }
+        }
         // FBNeo always opens its ZIP by path, so avoid reading a redundant
         // archive into memory even for sets below 64 MiB. Other cores retain
         // their existing small-ROM data path.
