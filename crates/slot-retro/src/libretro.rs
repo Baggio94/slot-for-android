@@ -1753,7 +1753,7 @@ impl RetroCore for LibretroCore {
         }
     }
 
-    fn set_wide_fill(&mut self, shape: f32, stretched: bool) {
+    fn set_screen_fill(&mut self, shape: f32, stretched: bool) {
         if let Some(crop) = self.host.auto_crop.as_mut() { crop.set_fill(shape, stretched); }
     }
 

@@ -243,6 +243,19 @@ pub(super) fn wide_options(core: slot_store::Core, wide: slot_store::n64::Widesc
     }
 }
 
+/// The screen shape an N64 picture fills once its black bars are cut, and
+/// whether its menus are as wide as it is: the Widescreen's, or 4:3 on a
+/// 4:3 screen. None where the picture has bands beside it anyway.
+pub(super) fn screen_fill(wide: slot_store::n64::Widescreen, panel: (u32, u32)) -> Option<(f32, bool)> {
+    use slot_store::n64::Widescreen;
+    let shape = panel.0.max(panel.1) as f32 / panel.0.min(panel.1).max(1) as f32;
+    match wide {
+        Widescreen::None => ((shape * 0.75 - 1.0).abs() < 0.02).then_some((4.0 / 3.0, true)),
+        Widescreen::Adjusted => Some((crate::video_mode::wide_shape(panel, false), false)),
+        _ => Some((crate::video_mode::wide_shape(panel, true), true)),
+    }
+}
+
 /// The launches of a game that say where its own 16:9 mode is.
 const OWN_WIDESCREEN_TELLS: usize = 3;
 
@@ -301,6 +314,17 @@ mod tests {
         assert!(!tell_own_widescreen(&dir, "Donkey Kong 64 (USA)"));
         assert!(tell_own_widescreen(&dir, "Perfect Dark (USA)"), "each game has its own count");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_picture_without_its_bands_fills_the_screen_it_was_drawn_for() {
+        use slot_store::n64::Widescreen;
+        let konkr = (960, 640);
+        assert_eq!(screen_fill(Widescreen::Adjusted, konkr), Some((1.5, false)));
+        assert_eq!(screen_fill(Widescreen::Code("81000000 3FE3"), (1920, 1080)), Some((16.0 / 9.0, true)));
+        assert_eq!(screen_fill(Widescreen::None, (1280, 960)), Some((4.0 / 3.0, true)));
+        assert_eq!(screen_fill(Widescreen::None, konkr), None, "4:3 has the screen's height already");
+        assert_eq!(screen_fill(Widescreen::None, (720, 720)), None, "bands above and below in any case");
     }
 
     #[test]
