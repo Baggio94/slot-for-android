@@ -77,6 +77,10 @@ struct Wait {
 
 /// At most this share of the lines goes to fill a screen's width.
 const LINES: f32 = 0.04;
+/// Where the scores take the picture's whole width, the share of what the
+/// game draws there that always stays: inside its black sides, only a hair
+/// of picture goes (1.5 % on each side).
+const DRAWN: f32 = 0.97;
 /// What the N64 draws in.
 const TV: f32 = 4.0 / 3.0;
 
@@ -137,7 +141,8 @@ impl AutoCrop {
         if self.fill <= 0.0 || self.aspect <= 0.0 || flat || bands == [0; 4] || w == 0 || h == 0 { return bands; }
         // How many of the frame's columns a shape takes over so many rows.
         let columns = |shape: f32, rows: u32| shape / self.aspect * rows as f32 * w as f32 / h as f32;
-        let (enough, safe) = (columns(self.fill, h - t - b), columns(self.safe, h));
+        let (enough, mut safe) = (columns(self.fill, h - t - b), columns(self.safe, h));
+        if self.whole_only { safe = safe.min((w - l - r) as f32 * DRAWN); }
         if self.whole_only && enough < safe { return bands; }
         let kept = enough.max(safe);
         let side = ((w as f32 - kept) / 2.0).max(0.0) as u32 & !1;
@@ -447,6 +452,19 @@ mod tests {
         assert!((shown_aspect(TV, (640, 480), size) - TV).abs() < 0.01);
         // Wave Race 64's large bands stay rather than half its picture going.
         assert_eq!(on_tv([18, 58, 20, 58]), (602, 364));
+    }
+
+    #[test]
+    fn a_games_own_16_9_fills_a_16_9_screen() {
+        // Donkey Kong 64 at 1280x720: its black sides are no picture, 4 more
+        // columns on each leave no thin line of black above and below.
+        let mut crop = AutoCrop::new(true);
+        crop.set_fill(16.0 / 9.0, true);
+        crop.set_aspect(16.0 / 9.0);
+        crop.set_border(Some([0.034, 0.033, 0.034, 0.05]));
+        let size = crop.apply(&mut frame(640, 360, [22, 12, 22, 18], 200), (640, 360));
+        assert_eq!(size, (588, 330));
+        assert!((shown_aspect(16.0 / 9.0, (640, 360), size) - 16.0 / 9.0).abs() < 0.01);
     }
 
     #[test]
