@@ -273,7 +273,7 @@ mod tests {
     fn retroarchs_codes_fill_the_gaps_of_joey64s_list() {
         let keys = |table: &'static str| table.lines().filter(|line| !line.starts_with('#'))
             .filter_map(|line| line.split('\t').next());
-        assert_eq!(keys(WIDESCREEN_RETROARCH).count(), 7);
+        assert_eq!(keys(WIDESCREEN_RETROARCH).count(), 6);
         for key in keys(WIDESCREEN_RETROARCH) {
             assert_eq!(code_in(WIDESCREEN, key), None, "{key} is in both");
         }

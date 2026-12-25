@@ -3,8 +3,7 @@
 # n64_widescreen.tsv. From RetroArch's cheats (libretro-database, cht/Nintendo -
 # Nintendo 64), as shipped in slot-android/cheats/n64.cht.z; never edit a code
 # by hand. Not here: Banjo-Tooie and Donkey Kong 64, whose own 16:9 mode the
-# player turns on.
-EDF419A8-BF1904CC-45	Beetle Adventure Racing! (USA) (En,Fr,De)	D1178BF6 3F00+81178BF6 3F1B+D1178C16 3F00+81178C16 3F1B
+# player turns on; Beetle Adventure Racing (USA), whose races stay 4:3 with it.
 4446FDD6-E3788208-45	Bomberman Hero (USA)	81036E94 3C07+81036E96 3FE3
 693BA2AE-B7F14E9F-45	Legend of Zelda, The - Ocarina of Time (USA) (Rev 2)	81092718 3C07+8109271A 3FE3+81025188 2402
 5001CF4F-F30CB3BD-45	Mario Tennis (USA)	81033CA6 3FE4
