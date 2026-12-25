@@ -64,10 +64,11 @@ pub fn sixty_fps_code(head: &[u8]) -> Option<&'static str> {
     code_in(SIXTY_FPS, &header_key(head)?)
 }
 
-/// How a game is shown at 16:9 when Widescreen is on.
+/// How a game is shown wider than 4:3 when Widescreen is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Widescreen {
-    /// A code (Joey64's) draws it wider: the picture stretched to 16:9.
+    /// A code (Joey64's) draws it wider: the picture stretched to that
+    /// shape (code_at).
     Code(&'static str),
     /// It has a 16:9 mode of its own, turned on in the game (where): the
     /// picture stretched to 16:9.
@@ -76,6 +77,48 @@ pub enum Widescreen {
     Adjusted,
     /// Nothing known to work: it stays 4:3.
     None,
+}
+
+/// 16:9 as the codes write it, a float's two halves (3FE38E39 or ..38).
+const CODE_ASPECT: &str = "3FE3";
+
+/// The code changes nothing but the camera's shape: any other shape can be
+/// written in its place. The longer ones move the menus for 16:9 only.
+fn aspect_only(code: &str) -> bool {
+    let mut lines = 0;
+    let mut aspect = false;
+    for line in code.split('+') {
+        lines += 1;
+        aspect |= line.ends_with(CODE_ASPECT);
+    }
+    aspect && lines <= 4
+}
+
+/// A 16:9 code for a picture `shape` wide for 1 high.
+pub fn code_at(code: &str, shape: f32) -> String {
+    if !aspect_only(code) || (shape - 16.0 / 9.0).abs() < 0.01 {
+        return code.to_owned();
+    }
+    let bits = shape.to_bits();
+    let line = |line: &str| match line.rsplit_once(' ') {
+        Some((at, CODE_ASPECT)) => format!("{at} {:04X}", bits >> 16),
+        Some((at, "8E38" | "8E39")) => format!("{at} {:04X}", bits & 0xFFFF),
+        _ => line.to_owned(),
+    };
+    code.split('+').map(line).collect::<Vec<_>>().join("+")
+}
+
+impl Widescreen {
+    /// How the game fills a screen `shape` wide for 1 high. Narrower than
+    /// 16:9 (3:2, 16:10), what only knows 16:9 (a long code, the game's own
+    /// mode) gives way to GLideN64's picture, which takes any shape.
+    pub fn at(self, shape: f32) -> Widescreen {
+        match self {
+            Widescreen::Code(code) if shape < 1.7 && !aspect_only(code) => Widescreen::Adjusted,
+            Widescreen::Own(_) if shape < 1.7 => Widescreen::Adjusted,
+            other => other,
+        }
+    }
 }
 
 /// The games with a 16:9 mode of their own, by the header's game code
@@ -214,6 +257,28 @@ mod tests {
         // Anything else stays 4:3.
         assert_eq!(widescreen(&cart([3; 8], 0x45, b"NZZ")), Widescreen::None);
         assert_eq!(widescreen(b"not an N64 dump"), Widescreen::None);
+    }
+
+    #[test]
+    fn a_wide_game_takes_the_shape_of_the_screen() {
+        // A code that only says the camera's shape says the screen's.
+        let camera = "81134EA6 3FE3+81134EA8 8E39";
+        assert_eq!(code_at(camera, 1.5), "81134EA6 3FC0+81134EA8 0000", "3:2");
+        assert_eq!(code_at(camera, 1.6), "81134EA6 3FCC+81134EA8 CCCD", "16:10");
+        assert_eq!(code_at(camera, 16.0 / 9.0), camera);
+        assert_eq!(code_at("8101C66C 3C07+8101C66E 3FE3", 1.5), "8101C66C 3C07+8101C66E 3FC0");
+        assert_eq!(Widescreen::Code(camera).at(1.5), Widescreen::Code(camera));
+        // What only knows 16:9 is drawn wider by GLideN64 on the others.
+        let long = "81000000 3FE3+81000002 3F40+81000004 0+81000006 0+81000008 0";
+        assert_eq!(code_at(long, 1.5), long);
+        assert_eq!(Widescreen::Code(long).at(1.5), Widescreen::Adjusted);
+        assert_eq!(Widescreen::Code(long).at(16.0 / 9.0), Widescreen::Code(long));
+        assert_eq!(Widescreen::Own("Options").at(1.5), Widescreen::Adjusted);
+        assert_eq!(Widescreen::Own("Options").at(2.2), Widescreen::Own("Options"));
+        assert_eq!(Widescreen::None.at(1.5), Widescreen::None);
+        let shaped = WIDESCREEN.lines().filter(|l| !l.starts_with('#'))
+            .filter(|l| l.split('\t').nth(2).is_some_and(aspect_only)).count();
+        assert_eq!(shaped, 105, "of the 132 codes");
     }
 
     #[test]

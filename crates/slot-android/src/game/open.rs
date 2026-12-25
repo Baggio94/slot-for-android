@@ -552,26 +552,28 @@ impl GameSession {
         let mut extras = crate::settings::CoreExtras::current();
         // The N64's Widescreen, game by game (3.6.0): a code, the game's
         // own 16:9 mode or GLideN64's adjusted picture where it is known to
-        // work, 4:3 for the rest; never on a screen narrower than 16:10.
+        // work, 4:3 for the rest; in the screen's own shape (3.5.0), never
+        // on one that is no wider than 4:3, nor in Multiplayer (a code
+        // changes the game, and the two screens may differ).
+        let n64_netplay = which == Core::Mupen64PlusNext && N64_NETPLAY_OPEN.with(std::cell::Cell::get);
         let n64 = super::n64::Extras::of(rom, which);
-        let wide = if extras.n64_widescreen
-            && crate::video_mode::widescreen_offered(crate::runtime::panel_size()) {
-            n64.widescreen
+        let panel = crate::runtime::panel_size();
+        let wide = if extras.n64_widescreen && !n64_netplay && crate::video_mode::widescreen_offered(panel) {
+            n64.widescreen.at(crate::video_mode::wide_shape(panel, false))
         } else {
             slot_store::n64::Widescreen::None
         };
-        extras.n64_widescreen = wide != slot_store::n64::Widescreen::None;
-        extras.n64_wide_stretch = matches!(wide,
-            slot_store::n64::Widescreen::Code(_) | slot_store::n64::Widescreen::Own(_));
         // The Transfer Pak (3.6.0): a Game Boy cart Android put beside the
         // ROM, solo only (both consoles of a Multiplayer game must match).
-        let n64_netplay = which == Core::Mupen64PlusNext && N64_NETPLAY_OPEN.with(std::cell::Cell::get);
         extras.n64_netplay = n64_netplay;
         let transfer_pak = which.n64() && linked_boot.is_none() && !n64_netplay
             && super::transfer_pak::open(rom, which);
         extras.n64_transfer_pak = transfer_pak;
         for (key, value) in extras.options(platform, which) {
             core.set_option(key, value);
+        }
+        for (key, value) in super::n64::wide_options(which, wide, extras.n64_resolution, panel) {
+            core.set_option(key, &value);
         }
         // Crop Black Bars: the home consoles' pictures are measured, cut or not.
         if crate::video_mode::home_console(platform) {
@@ -595,7 +597,8 @@ impl GameSession {
             .then_some(n64.sixty_fps).flatten();
         if sixty_fps.is_some() { core.set_option("mupen64plus-CountPerOp", "1"); }
         let wide_code = match wide {
-            slot_store::n64::Widescreen::Code(code) if linked_boot.is_none() => Some(code),
+            slot_store::n64::Widescreen::Code(code) if linked_boot.is_none() =>
+                Some(slot_store::n64::code_at(code, crate::video_mode::wide_shape(panel, true))),
             _ => None,
         };
         // rcheevos shares ONE evaluator, protected against cross-console
@@ -1053,7 +1056,7 @@ impl GameSession {
             cheat_file: linked_boot.is_none()
                 .then(|| crate::cheats::saved_path(storage, platform, rom_stem)),
             cheats: Vec::new(),
-            built_in_codes: [wide_code, sixty_fps].into_iter().flatten().map(str::to_string).collect(),
+            built_in_codes: [wide_code.clone(), sixty_fps.map(str::to_string)].into_iter().flatten().collect(),
             n64_widescreen_known: n64.widescreen != slot_store::n64::Widescreen::None,
             n64_sixty_fps_known: n64.sixty_fps.is_some(),
             transfer_pak: transfer_pak.then(|| rom.to_path_buf()),

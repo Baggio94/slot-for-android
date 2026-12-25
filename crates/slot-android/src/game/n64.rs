@@ -178,6 +178,35 @@ pub(super) fn texture_options(streamed: bool) -> [(&'static str, &'static str); 
     ]
 }
 
+/// The cores' options for a game shown wider than 4:3 (Widescreen), the
+/// picture in the screen's shape: GLideN64 draws the 3D wider and keeps the
+/// menus' proportions (adjusted), or the picture is stretched, as a code or
+/// the game's own mode expect.
+pub(super) fn wide_options(core: slot_store::Core, wide: slot_store::n64::Widescreen, resolution: u8,
+    panel: (u32, u32)) -> Vec<(&'static str, String)>
+{
+    use slot_store::{n64::Widescreen, Core};
+    if wide == Widescreen::None { return Vec::new(); }
+    let stretched = wide != Widescreen::Adjusted;
+    let (w, h) = crate::video_mode::wide_size(resolution, crate::video_mode::wide_shape(panel, stretched));
+    match core {
+        Core::Mupen64PlusNext | Core::Joey64 => {
+            let mut options = vec![
+                ("mupen64plus-169screensize", format!("{w}x{h}")),
+                ("mupen64plus-aspect", if stretched { "16:9" } else { "16:9 adjusted" }.into()),
+            ];
+            // Native draws the N64's own pixels: the core does it by itself
+            // at 320x240 and 640x360 only.
+            if resolution == 0 { options.push(("mupen64plus-EnableNativeResFactor", "1".into())); }
+            options
+        }
+        // Our patch 0002 gives its GLideN64 a picture of any shape.
+        Core::ParallelN64 => vec![("parallel-n64-gliden64-viewport-hack",
+            format!("{} {w}:{h}", if stretched { "stretched" } else { "adjusted" }))],
+        _ => Vec::new(),
+    }
+}
+
 /// What the cart header says about the N64 game's 16:9 and 60 fps.
 pub(super) struct Extras {
     pub widescreen: slot_store::n64::Widescreen,
@@ -206,6 +235,27 @@ impl Extras {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wide_picture_has_the_screens_shape() {
+        use slot_store::{n64::Widescreen, Core};
+        let konkr = (960, 640);
+        let own = |list: Vec<(&'static str, String)>| list.into_iter()
+            .map(|(key, value)| format!("{key}={value}")).collect::<Vec<_>>();
+        assert!(wide_options(Core::Mupen64PlusNext, Widescreen::None, 1, konkr).is_empty(), "4:3 as it was");
+        for core in [Core::Mupen64PlusNext, Core::Joey64] {
+            assert_eq!(own(wide_options(core, Widescreen::Adjusted, 1, konkr)),
+                ["mupen64plus-169screensize=720x480", "mupen64plus-aspect=16:9 adjusted"]);
+        }
+        assert_eq!(own(wide_options(Core::Mupen64PlusNext, Widescreen::Code(""), 1, (1920, 1080))),
+            ["mupen64plus-169screensize=640x360", "mupen64plus-aspect=16:9"]);
+        assert_eq!(own(wide_options(Core::Joey64, Widescreen::Adjusted, 0, konkr)).last().unwrap(),
+            "mupen64plus-EnableNativeResFactor=1");
+        assert_eq!(own(wide_options(Core::ParallelN64, Widescreen::Adjusted, 1, konkr)),
+            ["parallel-n64-gliden64-viewport-hack=adjusted 720:480"]);
+        assert_eq!(own(wide_options(Core::ParallelN64, Widescreen::Own(""), 1, (1920, 1080))),
+            ["parallel-n64-gliden64-viewport-hack=stretched 640:360"]);
+    }
 
     #[test]
     fn the_d_pad_pushes_the_stick_and_leaves_the_n64_d_pad_alone() {

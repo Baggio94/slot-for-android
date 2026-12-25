@@ -1673,8 +1673,6 @@ pub const N64_RESOLUTION_DEFAULT: u8 = 1;
 fn n64_resolution_default() -> u8 { N64_RESOLUTION_DEFAULT }
 /// GLideN64's 4:3 picture for each Resolution: Native, 2x, 3x, 4x.
 pub const N64_SCREEN_SIZES: [&str; 4] = ["320x240", "640x480", "960x720", "1280x960"];
-/// Its 16:9 picture under Widescreen: GLideN64 has none below 640x360.
-pub const N64_WIDE_SIZES: [&str; 4] = ["640x360", "640x360", "960x540", "1280x720"];
 /// Slot Cap Press's values (Settings::android_press).
 pub const PRESS_NONE: u8 = 0;
 pub const PRESS_KEEP_OPEN: u8 = 1;
@@ -1756,9 +1754,6 @@ pub struct CoreExtras {
     pub n64_keep_black_bars: bool,
     pub crop_bars: bool,
     pub n64_sixty_fps: bool,
-    /// Not a setting: the game's 16:9 is a code or its own mode, shown
-    /// stretched rather than GLideN64's adjusted picture (game/open.rs).
-    pub n64_wide_stretch: bool,
     /// Not a setting: a Game Boy cart is in the Transfer Pak (game/transfer_pak.rs).
     pub n64_transfer_pak: bool,
     /// Not a setting: the core opened for Multiplayer, with the options
@@ -1773,7 +1768,7 @@ pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(Cor
     nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false, neogeo_bios: 0,
     neogeo_region: 1, pce_six_buttons: false, n64_resolution: N64_RESOLUTION_DEFAULT,
     n64_rumble_pak: false, n64_widescreen: false, n64_keep_black_bars: false, crop_bars: false,
-    n64_sixty_fps: false, n64_wide_stretch: false, n64_transfer_pak: false, n64_netplay: false });
+    n64_sixty_fps: false, n64_transfer_pak: false, n64_netplay: false });
 
 impl CoreExtras {
     pub fn of(s: &Settings) -> Self {
@@ -1790,7 +1785,7 @@ impl CoreExtras {
             n64_resolution: s.n64_resolution, n64_rumble_pak: s.n64_rumble_pak,
             n64_widescreen: s.n64_widescreen, n64_keep_black_bars: s.n64_keep_black_bars,
             crop_bars: s.crop_bars,
-            n64_sixty_fps: s.n64_sixty_fps, n64_wide_stretch: false, n64_transfer_pak: false,
+            n64_sixty_fps: s.n64_sixty_fps, n64_transfer_pak: false,
             n64_netplay: false }
     }
     pub fn store(s: &Settings) {
@@ -1820,11 +1815,6 @@ impl CoreExtras {
     /// GLideN64's 4:3 picture size for Settings > Nintendo 64 > Resolution.
     fn n64_screen_size(&self) -> &'static str {
         N64_SCREEN_SIZES[usize::from(self.n64_resolution).min(N64_SCREEN_SIZES.len() - 1)]
-    }
-
-    /// The same Resolution in 16:9, for Widescreen.
-    fn n64_wide_size(&self) -> &'static str {
-        N64_WIDE_SIZES[usize::from(self.n64_resolution).min(N64_WIDE_SIZES.len() - 1)]
     }
 
     pub fn options(&self, platform: slot_store::Platform, core: slot_store::Core) -> Vec<(&'static str, &'static str)> {
@@ -1896,12 +1886,8 @@ impl CoreExtras {
                 ("mupen64plus-rsp-plugin", "hle"),
                 ("mupen64plus-cpucore", "dynamic_recompiler"),
                 ("mupen64plus-43screensize", self.n64_screen_size()),
-                ("mupen64plus-169screensize", self.n64_wide_size()),
-                ("mupen64plus-aspect", match (self.n64_widescreen, self.n64_wide_stretch) {
-                    (false, _) => "4:3",
-                    (true, false) => "16:9 adjusted",
-                    (true, true) => "16:9",
-                }),
+                // Widescreen: game/n64.rs's wide_options, game by game.
+                ("mupen64plus-aspect", "4:3"),
                 ("mupen64plus-ThreadedRenderer", "False"),
                 ("mupen64plus-pak1", self.n64_pak()),
                 ("mupen64plus-alt-map", "False"),
@@ -1913,10 +1899,8 @@ impl CoreExtras {
                 ("parallel-n64-rspplugin", "hle"),
                 ("parallel-n64-cpucore", "dynamic_recompiler"),
                 ("parallel-n64-screensize", self.n64_screen_size()),
-                ("parallel-n64-aspectratiohint", if self.n64_widescreen { "widescreen" } else { "normal" }),
-                // A game with no 16:9 of its own is drawn wider, not stretched.
-                ("parallel-n64-gliden64-viewport-hack",
-                    if self.n64_widescreen && !self.n64_wide_stretch { "enabled" } else { "disabled" }),
+                ("parallel-n64-aspectratiohint", "normal"),
+                ("parallel-n64-gliden64-viewport-hack", "disabled"),
                 ("parallel-n64-pak1", self.n64_pak()),
                 ("parallel-n64-alt-map", "False"),
             ],

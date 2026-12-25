@@ -215,12 +215,30 @@ pub fn write_system_mode(root: &Path, platform: Platform, mode: VideoMode) -> st
     ini::write(root, VIDEO_MODE_FILE, &system_key(platform), mode.as_str())
 }
 
-/// Whether the N64's Widescreen is worth offering: on a screen of 16:10
-/// or wider a 16:9 picture shows more and fills more of it than 4:3 does
-/// (not on the KONKR's 3:2, a 4:3 or a square screen).
-pub fn widescreen_offered(panel: (u32, u32)) -> bool {
-    let (w, h) = (panel.0.max(panel.1) as f32, panel.0.min(panel.1).max(1) as f32);
-    w / h >= 1.59
+/// Whether the N64's Widescreen is worth offering: on a screen wider than
+/// 4:3, the KONKR's 3:2 included (Siham 2026-12-25), not on a 4:3 or a
+/// square one.
+pub fn widescreen_offered(panel: (u32, u32)) -> bool { screen_shape(panel) >= 1.4 }
+
+/// A screen's width for a height of 1, held with its long side across.
+fn screen_shape(panel: (u32, u32)) -> f32 {
+    panel.0.max(panel.1) as f32 / panel.0.min(panel.1).max(1) as f32
+}
+
+/// The shape of the N64's picture under Widescreen: the screen's. A code or
+/// a game's own mode (`stretched`) stretches the menus with the picture:
+/// 16:9 at most.
+pub fn wide_shape(panel: (u32, u32), stretched: bool) -> f32 {
+    screen_shape(panel).min(if stretched { 16.0 / 9.0 } else { 21.0 / 9.0 })
+}
+
+/// The N64's picture in that shape for a Resolution (Native, 2x, 3x, 4x):
+/// 4:3's own height up to 16:10; at 16:9 and wider, the sizes
+/// Mupen64Plus-Next has for it.
+pub fn wide_size(resolution: u8, shape: f32) -> (u32, u32) {
+    let heights = if shape < 1.7 { [240, 480, 720, 960] } else { [360, 360, 540, 720] };
+    let height: u32 = heights[usize::from(resolution).min(3)];
+    ((height as f32 * shape / 2.0).round() as u32 * 2, height)
 }
 
 /// Whether the panel already has this system's shape (within 1%): the
@@ -966,14 +984,21 @@ mod tests {
     }
 
     #[test]
-    fn n64_widescreen_is_offered_on_16_10_screens_and_wider() {
-        assert!(!widescreen_offered((960, 640)), "KONKR 3:2");
+    fn n64_widescreen_is_offered_on_screens_wider_than_4_3() {
+        assert!(widescreen_offered((960, 640)), "KONKR 3:2");
         assert!(!widescreen_offered((1240, 1080)), "Retroid Pocket Classic");
         assert!(!widescreen_offered((720, 720)), "RG Rotate");
         assert!(!widescreen_offered((1024, 768)), "4:3");
         assert!(widescreen_offered((1920, 1200)), "16:10");
         assert!(widescreen_offered((1920, 1080)), "16:9");
         assert!(widescreen_offered((1080, 2400)), "a phone held either way");
+        // The picture takes the screen's shape, a stretched one 16:9 at most.
+        let size = |panel, resolution| wide_size(resolution, wide_shape(panel, false));
+        assert_eq!([0, 1, 2, 3].map(|r| size((960, 640), r)), [(360, 240), (720, 480), (1080, 720), (1440, 960)]);
+        assert_eq!(size((1920, 1200), 1), (768, 480), "16:10");
+        assert_eq!([0, 1, 2, 3].map(|r| size((1920, 1080), r)), [(640, 360), (640, 360), (960, 540), (1280, 720)]);
+        assert_eq!(size((2400, 1080), 1), (800, 360), "20:9");
+        assert_eq!(wide_size(1, wide_shape((2400, 1080), true)), (640, 360));
     }
 
     #[test]
