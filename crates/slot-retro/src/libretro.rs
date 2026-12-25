@@ -19,8 +19,16 @@ use crate::sensors;
 
 const VIDEO_BYTES: usize = (GBA_W * GBA_H * 4) as usize;
 /// Largest frame a core hands over at its own size: SNES hi-res and PAL
-/// Mega Drive interlaced (512), PokeDaisy's widest canvas (640x480).
+/// Mega Drive interlaced (512), PokeDaisy's canvases but WINGS (640x480).
 const NATIVE_MAX: u32 = 640;
+/// PokeDaisy's HUD > LAYOUT > WINGS: up to the screen's own pixels
+/// (PD_WINGS_MAX_W and _H in its 3ds/core/pd_wings.h).
+const WINGS_MAX: (u32, u32) = (1920, 1200);
+
+/// The largest frame taken from the core at its own size.
+fn native_max(pokedaisy: bool) -> (u32, u32) {
+    if pokedaisy { WINGS_MAX } else { (NATIVE_MAX, NATIVE_MAX) }
+}
 
 static LIVE: AtomicBool = AtomicBool::new(false);
 // Run-Ahead "second instance": one private prediction copy of the core,
@@ -723,8 +731,9 @@ fn display_aspect(geometry: &GameGeometry) -> f32 {
 unsafe fn copy_native_frame(h: &mut Host, data: *const c_void, width: c_uint, height: c_uint,
     pitch: usize)
 {
-    let cols = width.min(NATIVE_MAX) as usize;
-    let rows = height.min(NATIVE_MAX) as usize;
+    let most = native_max(h.pd.enabled);
+    let cols = width.min(most.0) as usize;
+    let rows = height.min(most.1) as usize;
     if cols == 0 || rows == 0 {
         return;
     }
@@ -1634,7 +1643,8 @@ impl RetroCore for LibretroCore {
             }
         }
         if self.host.native && av.geometry.base_width > 0 && av.geometry.base_height > 0 {
-            let (w, h) = (av.geometry.base_width.min(NATIVE_MAX), av.geometry.base_height.min(NATIVE_MAX));
+            let most = native_max(self.host.pd.enabled);
+            let (w, h) = (av.geometry.base_width.min(most.0), av.geometry.base_height.min(most.1));
             self.host.frame = (w, h);
             self.host.video = vec![0; (w * h * 4) as usize];
         }
@@ -3598,6 +3608,20 @@ mod tests {
         show(&mut host, 0);
         assert_eq!(host.frame, (3, 2));
         assert_eq!(picture(&host), vec![1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn only_pokedaisy_hands_over_a_picture_of_the_screens_own_size() {
+        for (pokedaisy, size) in [(true, (960, 640)), (false, (640, 640))] {
+            let mut host = host_with(HashMap::new(), false);
+            host.pd.enabled = pokedaisy;
+            host.native = true;
+            host.format = PixelFormat::Xrgb8888;
+            let picture = vec![0x00ff_ffffu32; 960 * 640];
+            unsafe { copy_native_frame(&mut host, picture.as_ptr().cast(), 960, 640, 960 * 4) };
+            assert_eq!(host.frame, size);
+            assert_eq!(host.video.len(), (size.0 * size.1 * 4) as usize);
+        }
     }
 
     #[test]
