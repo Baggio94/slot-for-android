@@ -14,6 +14,11 @@
 //! its sides too, so it still fills it. The other way round, a picture that
 //! loses thin bands beside it loses a few lines.
 //!
+//! An N64 core also says where the game draws its picture in the frame (the
+//! game itself set it, in the console's video registers; `set_area`): what
+//! is around is cut from the first picture on, without measuring. Only the
+//! black a game draws in its own picture (Super Mario 64) is measured.
+//!
 //! The measures go on while the option is off, and the last frame is kept
 //! whole: turning it on or off shows at once, on a paused game too.
 
@@ -27,13 +32,21 @@ const WINDOW: usize = 18;
 /// (12 s), and how long a cut must last to be trusted again (1 min).
 const LONGEST: usize = WINDOW * 4;
 const TRUSTED: usize = WINDOW * 20;
+/// The pictures a smaller area must hold for: an interlaced game's two
+/// fields start a line apart.
+const HELD: usize = 20;
 /// Darker than this on every channel is black (a TV's black, not quite 0).
 const DARK: u8 = 24;
 /// At most this share of the frame per edge: more is a dark scene, not a band.
 const MOST: u32 = 4;
 /// Beside the picture, more than this share is the game's own black, kept
-/// whole: a camera's viewfinder (Pokemon Snap), a rifle's scope.
+/// whole: a rifle's scope. Less on the N64, for Pokemon Snap's viewfinder
+/// (8 % on each side).
 const BESIDE: u32 = 8;
+const BESIDE_N64: u32 = 14;
+/// Within the area the core says the game draws in, on any side: a
+/// viewfinder, a film scene's bands.
+const WITHIN: u32 = 20;
 
 #[derive(Default)]
 pub struct AutoCrop {
@@ -45,6 +58,8 @@ pub struct AutoCrop {
     size: (u32, u32),
     /// The bands found: left, top, right, bottom, in the frame's pixels.
     cut: [u32; 4],
+    /// What the core says is around the game's picture, in its last ones.
+    around: VecDeque<[u32; 4]>,
     /// Beside the picture, then above and below: the measures a cut waits
     /// for since bands were given back, and those since they last moved.
     waits: [Wait; 2],
@@ -72,7 +87,7 @@ impl AutoCrop {
     pub fn new(on: bool) -> Self { Self { on, ..Self::default() } }
 
     /// The cut now: left, top, right, bottom.
-    pub fn cut(&self) -> [u32; 4] { if self.on { self.filled(self.cut) } else { [0; 4] } }
+    pub fn cut(&self) -> [u32; 4] { if self.on { self.filled(self.found()) } else { [0; 4] } }
 
     /// The core draws for a screen of this shape. The scores and menus of
     /// a wide picture stay in the 4:3 of the middle, or take its whole
@@ -86,6 +101,35 @@ impl AutoCrop {
 
     /// The core shows its frame at this aspect from now on.
     pub fn set_aspect(&mut self, aspect: f32) { self.aspect = aspect; }
+
+    /// Where the core drew the game's picture in the frame to come: left,
+    /// top, right, bottom, then the frame's width and height it counts in
+    /// (all 0: it doesn't say).
+    pub fn set_area(&mut self, area: [i32; 6], frame: (u32, u32)) {
+        let [l, t, r, b, w, h] = area;
+        if w <= 0 || h <= 0 || frame.0 == 0 || frame.1 == 0 { self.around.clear(); return; }
+        let ((l, t), (r, b)) = ((l.clamp(0, w), t.clamp(0, h)), (r.clamp(0, w), b.clamp(0, h)));
+        if frame != self.size { self.around.clear(); }
+        // Under half the frame either way: a blank or odd picture.
+        if (r - l) * 2 < w || (b - t) * 2 < h { return; }
+        // Even counts, as the bands measured, and no thin line left.
+        let part = |lines: i32, of: i32, whole: u32| (lines as u32 * whole / of as u32 + 1) & !1;
+        if self.around.len() == HELD { self.around.pop_front(); }
+        self.around.push_back([part(l, w, frame.0), part(t, h, frame.1),
+            part(w - r, w, frame.0), part(h - b, h, frame.1)]);
+    }
+
+    /// What is around the game's picture, all its last ones whole.
+    fn around(&self) -> [u32; 4] {
+        std::array::from_fn(|i| self.around.iter().map(|a| a[i]).min().unwrap_or(0))
+    }
+
+    /// The bands: what is around the game's picture, and the black measured
+    /// further in.
+    fn found(&self) -> [u32; 4] {
+        let around = self.around();
+        std::array::from_fn(|i| around[i].max(self.cut[i]))
+    }
 
     /// The bands, and as much of the sides, or a few lines, as makes what is
     /// left the screen's shape; never of what holds the scores and menus, nor of a
@@ -114,7 +158,7 @@ impl AutoCrop {
     pub fn set_on(&mut self, on: bool, video: &mut Vec<u8>) -> Option<(u32, u32)> {
         if on == self.on { return None; }
         self.on = on;
-        if self.cut == [0; 4] { return None; }
+        if self.found() == [0; 4] { return None; }
         if on {
             let (w, h) = self.size;
             return (video.len() == (w * h * 4) as usize).then(|| self.keep(video));
@@ -126,7 +170,7 @@ impl AutoCrop {
     }
 
     /// The bands the game leaves now, cut or not.
-    pub fn bands(&self) -> [u32; 4] { self.cut }
+    pub fn bands(&self) -> [u32; 4] { self.found() }
 
     /// The whole frame's size while its bands are cut.
     pub fn whole_size(&self) -> Option<(u32, u32)> {
@@ -149,7 +193,7 @@ impl AutoCrop {
             self.frame = 0;
         }
         if self.frame % EVERY == 0 {
-            if let Some(found) = borders(video, w, h) {
+            if let Some(found) = borders(video, w, h).filter(|found| self.is_a_band(*found)) {
                 if self.samples.len() == LONGEST {
                     self.samples.pop_front();
                 }
@@ -159,6 +203,17 @@ impl AutoCrop {
         }
         self.frame = self.frame.wrapping_add(1);
         if self.cut() == [0; 4] { size } else { self.keep(video) }
+    }
+
+    /// Not black the game draws for effect, which stays.
+    fn is_a_band(&self, found: [u32; 4]) -> bool {
+        let (w, h) = self.size;
+        if self.around.is_empty() {
+            let most = w / if self.fill > 0.0 { BESIDE_N64 } else { BESIDE };
+            return found[0].max(found[2]) <= most;
+        }
+        let around = self.around();
+        (0..4).all(|i| found[i].saturating_sub(around[i]) <= if i % 2 == 0 { w } else { h } / WITHIN)
     }
 
     /// The bands across from each other on this side follow the measures,
@@ -222,8 +277,7 @@ pub fn worth_cutting(bands: [u32; 4], whole: (u32, u32)) -> bool {
 }
 
 /// The black bands around a frame: left, top, right, bottom. None for a
-/// frame black (or nearly) everywhere at its edges, which tells nothing,
-/// nor for one with a wide black on a side, which is the game's drawing.
+/// frame black (or nearly) everywhere at its edges, which tells nothing.
 pub fn borders(video: &[u8], w: u32, h: u32) -> Option<[u32; 4]> {
     let px = |x: u32, y: u32| {
         let o = ((y * w + x) * 4) as usize;
@@ -236,7 +290,7 @@ pub fn borders(video: &[u8], w: u32, h: u32) -> Option<[u32; 4]> {
     let bottom = (0..most_h).take_while(|&y| row_black(h - 1 - y)).count() as u32;
     let left = (0..most_w).take_while(|&x| col_black(x)).count() as u32;
     let right = (0..most_w).take_while(|&x| col_black(w - 1 - x)).count() as u32;
-    if top == most_h || bottom == most_h || left.max(right) > w / BESIDE {
+    if top == most_h || bottom == most_h || left == most_w || right == most_w {
         return None;
     }
     // Even counts: the picture keeps whole pairs of lines.
@@ -311,16 +365,47 @@ mod tests {
     }
 
     #[test]
+    fn the_area_the_game_draws_in_is_cut_from_its_first_picture() {
+        let mut crop = AutoCrop::new(true);
+        let bands = [40, 22, 30, 30];
+        let show = |crop: &mut AutoCrop, area, bands| {
+            crop.set_area(area, (720, 480));
+            crop.apply(&mut frame(720, 480, bands, 200), (720, 480));
+            crop.cut()
+        };
+        let area = [40, 22, 690, 450, 720, 480];
+        assert_eq!(show(&mut crop, area, bands), bands);
+        // A dark scene, or a viewfinder: nothing moves.
+        for _ in 0..600 { assert_eq!(show(&mut crop, area, [100, 56, 30, 64]), bands); }
+        // A blank picture: nothing either.
+        assert_eq!(show(&mut crop, [0, 0, 0, 0, 720, 480], [0; 4]), bands);
+        // An interlaced picture, a line up then a line down: all of it.
+        for i in 0..60 {
+            let off = 2 * (i % 2);
+            let cut = show(&mut crop, [40, 22 + off, 690, 450 + off, 720, 480], [40, 22, 30, 28]);
+            if i > 0 { assert_eq!(cut, [40, 22, 30, 28]); }
+        }
+        // A larger one shows whole at once.
+        assert_eq!(show(&mut crop, [0, 0, 720, 480, 720, 480], [0; 4]), [0; 4]);
+        // Black the game draws in its own picture is measured, on top.
+        for _ in 0..300 { show(&mut crop, [8, 0, 714, 480, 720, 480], [8, 14, 6, 18]); }
+        assert_eq!(crop.cut(), [8, 14, 6, 18]);
+    }
+
+    #[test]
     fn the_black_around_a_viewfinder_is_never_cut() {
         let mut crop = AutoCrop::new(true);
+        crop.set_fill(1.5, false);
+        crop.set_aspect(1.5);
         let play = |crop: &mut AutoCrop, bands, seconds| {
             for _ in 0..seconds * 60 { crop.apply(&mut frame(720, 480, bands, 200), (720, 480)); }
-            crop.cut()
+            crop.bands()
         };
         let bands = [8, 14, 6, 18];
         assert_eq!(play(&mut crop, bands, 5), bands);
-        // The camera held up for 20 s, then down.
-        assert_eq!(play(&mut crop, [130, 80, 130, 100], 20), bands, "the picture stays as it was");
+        // The camera held up for 20 s (Pokemon Snap's, its film counter on
+        // the right), then down.
+        assert_eq!(play(&mut crop, [66, 34, 8, 36], 20), bands, "the picture stays as it was");
         assert_eq!(play(&mut crop, bands, 1), bands);
     }
 

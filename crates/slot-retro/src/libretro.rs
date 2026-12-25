@@ -64,6 +64,9 @@ struct Host {
     frame: (u32, u32),
     /// The core's display aspect, from its geometry (0: not reported).
     aspect: f32,
+    /// Where the core drew the game's picture in the frame (slot.'s own
+    /// export of the two GLideN64 cores).
+    picture_area: Option<PictureAreaFn>,
     /// SET_ROTATION: the core's picture turned by this many 90° steps
     /// counter-clockwise (an upright Lynx game in Beetle Lynx). Native
     /// frames only; the aspect the core reports is the turned picture's.
@@ -691,6 +694,11 @@ unsafe extern "C" fn video_refresh(
                 h.frame = match h.auto_crop.as_mut() {
                     Some(crop) => {
                         crop.set_aspect(h.aspect);
+                        if let Some(area) = h.picture_area {
+                            let mut out = [0; 6];
+                            unsafe { area(&mut out) };
+                            crop.set_area(out, size);
+                        }
                         crop.apply(&mut h.video, size)
                     }
                     None => size,
@@ -893,6 +901,8 @@ type AudioSidecarSizeFn = unsafe extern "C" fn() -> usize;
 // possibly stale libretro RETRO_MEMORY_SAVE_RAM mirror after unserialize.
 type ActiveBatteryFn = unsafe extern "C" fn(*mut c_void, usize, *mut usize) -> bool;
 type GpspBackendFn = unsafe extern "C" fn() -> c_int;
+/// left, top, right, bottom, the frame's width and height it counts in.
+type PictureAreaFn = unsafe extern "C" fn(*mut [i32; 6]);
 // KPA mGBA: the solar sensor's light, 0..=255 (scripts/patch-mgba-sun.py).
 type SetSunFn = unsafe extern "C" fn(c_int);
 type MgbaGbLinkFaultFn = unsafe extern "C" fn() -> u32;
@@ -1107,6 +1117,8 @@ impl LibretroCore {
             unsafe { lib.get::<MgbaGbLinkFaultFn>(b"slot_mgba_gb_link_fault\0") }
                 .ok().map(|v| *v)
         } else { None };
+        let picture_area = unsafe { lib.get::<PictureAreaFn>(b"retro_slot_picture_area\0") }
+            .ok().map(|v| *v);
         let gpsp_backend = if is_gpsp {
             unsafe { lib.get::<GpspBackendFn>(b"slot_gpsp_backend_is_interpreter\0") }
                 .ok().map(|v| *v)
@@ -1154,6 +1166,7 @@ impl LibretroCore {
             pointer: (0, 0, false),
             analog: [[0; 4]; 4],
             auto_crop: None,
+            picture_area,
             shut_down: false,
             hw: None,
             hw_refused: false,
@@ -2166,6 +2179,7 @@ mod tests {
             pointer: (0, 0, false),
             analog: [[0; 4]; 4],
             auto_crop: None,
+            picture_area: None,
             shut_down: false,
             hw: None,
             hw_refused: false,
@@ -3697,7 +3711,7 @@ mod tests {
         host.auto_crop = Some(crate::auto_crop::AutoCrop::new(false));
         let mut picture = vec![0u32; 320 * 224];
         picture[320 * 14..320 * 210].fill(0x00ff_ffff);
-        let mut show = |host: &mut Host| for _ in 0..200 {
+        let show = |host: &mut Host| for _ in 0..200 {
             let _active = Active::bind(host);
             unsafe { video_refresh(picture.as_ptr().cast(), 320, 224, 320 * 4); }
         };
