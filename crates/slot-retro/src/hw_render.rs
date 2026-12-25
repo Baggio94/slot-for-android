@@ -329,6 +329,7 @@ impl HwRender {
         if w == 0 || h == 0 {
             return None;
         }
+        diagnose(self.fbo, w, h);
         let now = self.next;
         let before = 1 - now;
         unsafe {
@@ -418,6 +419,52 @@ impl Drop for HwRender {
         if self.live || self.fbo != 0 {
             self.stop();
         }
+    }
+}
+
+/// Temporary: what each of the core's framebuffers and programs holds.
+fn diagnose(ours: GLuint, w: u32, h: u32) {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    if n % 600 != 300 && n != 60 { return; }
+    let say = |t: String| crate::libretro::diag_line(&t);
+    unsafe {
+        let text = |name| { let p = gl::GetString(name); if p.is_null() { String::new() } else { std::ffi::CStr::from_ptr(p as *const _).to_string_lossy().into_owned() } };
+        say(format!("N64DIAG frame {n} ours {ours} size {w}x{h} error {:#x} {} / {}", gl::GetError(), text(gl::RENDERER), text(gl::VERSION)));
+        gl::BindBuffer(gl::PIXEL_PACK_BUFFER, 0);
+        for id in 1..64u32 {
+            if gl::IsFramebuffer(id) == 0 { continue; }
+            gl::BindFramebuffer(gl::READ_FRAMEBUFFER, id);
+            let status = gl::CheckFramebufferStatus(gl::READ_FRAMEBUFFER);
+            let (mut name, mut kind, mut depth) = (0, 0, 0);
+            gl::GetFramebufferAttachmentParameteriv(gl::READ_FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &mut kind);
+            if kind != 0 { gl::GetFramebufferAttachmentParameteriv(gl::READ_FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &mut name); }
+            gl::GetFramebufferAttachmentParameteriv(gl::READ_FRAMEBUFFER, gl::DEPTH_ATTACHMENT, gl::FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &mut depth);
+            while gl::GetError() != 0 {}
+            let mut px = vec![0u8; 64 * 4];
+            let mut lit = Vec::new();
+            for (x, y) in [(40, 40), (160, 120), (320, 240), (300, 380), (600, 400)] {
+                gl::ReadPixels(x, y, 8, 8, gl::RGBA, gl::UNSIGNED_BYTE, px.as_mut_ptr().cast());
+                lit.push(format!("{:02x}{:02x}{:02x}{:02x}", px[0], px[1], px[2], px[3]));
+            }
+            say(format!("N64DIAG fbo {id} status {status:#x} colour {kind:#x}:{name} depth {depth:#x} px {} read error {:#x}", lit.join(" "), gl::GetError()));
+        }
+        gl::BindFramebuffer(gl::READ_FRAMEBUFFER, 0);
+        let (mut good, mut bad) = (0, 0);
+        for id in 1..2000u32 {
+            if gl::IsProgram(id) == 0 { continue; }
+            let mut ok = 0;
+            gl::GetProgramiv(id, gl::LINK_STATUS, &mut ok);
+            if ok != 0 { good += 1; continue; }
+            bad += 1;
+            if bad < 4 {
+                let mut log = vec![0u8; 400]; let mut len = 0;
+                gl::GetProgramInfoLog(id, 399, &mut len, log.as_mut_ptr().cast());
+                say(format!("N64DIAG program {id} not linked: {}", String::from_utf8_lossy(&log[..len as usize])));
+            }
+        }
+        say(format!("N64DIAG programs {good} linked, {bad} not"));
+        while gl::GetError() != 0 {}
     }
 }
 

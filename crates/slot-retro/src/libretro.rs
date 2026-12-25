@@ -206,8 +206,8 @@ pub(crate) unsafe fn with_companions<R>(f: impl FnOnce(&Companions) -> R) -> Opt
 /// on every frame. Debug and info messages stay quiet, as before.
 unsafe extern "C" fn log_core(level: c_uint, fmt: *const c_char) {
     use std::sync::atomic::{AtomicU32, AtomicU64};
-    const WARN: c_uint = 2;
-    const PER_SECOND: u32 = 8;
+    const WARN: c_uint = 1;
+    const PER_SECOND: u32 = 60;
     static SECOND: AtomicU64 = AtomicU64::new(0);
     static LINES: AtomicU32 = AtomicU32::new(0);
     if level < WARN || fmt.is_null() { return; }
@@ -227,7 +227,23 @@ unsafe extern "C" fn log_core(level: c_uint, fmt: *const c_char) {
         }
         if let Ok(line) = CString::new(line) {
             // 5 = ANDROID_LOG_WARN, 6 = ANDROID_LOG_ERROR.
-            __android_log_write(if level > WARN { 6 } else { 5 }, c"SlotCore".as_ptr(), line.as_ptr());
+            __android_log_write(6, c"SlotCore".as_ptr(), line.as_ptr());
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    eprintln!("SlotCore: {line}");
+}
+
+/// Temporary: one line in the log, as an error so the KPA keeps it.
+pub(crate) fn diag_line(line: &str) {
+    #[cfg(target_os = "android")]
+    {
+        #[link(name = "log")]
+        unsafe extern "C" {
+            fn __android_log_write(priority: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+        }
+        if let Ok(line) = CString::new(line) {
+            unsafe { __android_log_write(6, c"SlotCore".as_ptr(), line.as_ptr()); }
         }
     }
     #[cfg(not(target_os = "android"))]
@@ -1593,6 +1609,13 @@ impl RetroCore for LibretroCore {
 
     fn load(&mut self, rom: &Path) -> Result<(), CoreError> {
         self.unload();
+        let dir = if cfg!(target_os = "android") { "/sdcard/Android/data/fyi.slot.konkr.beta/files" } else { "/tmp/rom" };
+        if let Ok(text) = std::fs::read_to_string(format!("{dir}/core-options.txt")) {
+            for (key, value) in text.lines().filter_map(|l| l.trim().split_once('=')) {
+                diag_line(&format!("N64DIAG option {key}={value}"));
+                self.set_option(key, value);
+            }
+        }
         // FBNeo always opens its ZIP by path, so avoid reading a redundant
         // archive into memory even for sets below 64 MiB. Other cores retain
         // their existing small-ROM data path.
