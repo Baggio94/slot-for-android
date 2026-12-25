@@ -118,7 +118,7 @@ assert version_script.read_text().count(name) == 1
 PY
 cmake -S "$SRC" -B "$BUILD" \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
-  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-31 \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-30 \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
   -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--no-as-needed -llog -Wl,--as-needed" \

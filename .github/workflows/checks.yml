@@ -112,8 +112,8 @@ jobs:
         run: |
           set -euo pipefail
           ndk_bin="$ANDROID_SDK_ROOT/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ndk_bin/aarch64-linux-android31-clang"
-          export CC_aarch64_linux_android="$ndk_bin/aarch64-linux-android31-clang"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ndk_bin/aarch64-linux-android30-clang"
+          export CC_aarch64_linux_android="$ndk_bin/aarch64-linux-android30-clang"
           export AR_aarch64_linux_android="$ndk_bin/llvm-ar"
           cargo build --locked -p slot-android --lib --target aarch64-linux-android
           test -s target/aarch64-linux-android/debug/libslot_android.so

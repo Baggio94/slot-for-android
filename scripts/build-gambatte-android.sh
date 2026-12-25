@@ -38,7 +38,7 @@ cp "$ROOT/cores/gambatte/net_serial_io.h" "$SRC/libgambatte/libretro/net_serial_
 # Upstream's own Android recipe (jni/Android.mk): RGB565 video, static libc++,
 # 16 KiB pages. Only the KONKR ABI is built.
 "$NDK/ndk-build" -C "$SRC/libgambatte/libretro/jni" -j4 \
-  APP_ABI=arm64-v8a APP_PLATFORM=android-31 \
+  APP_ABI=arm64-v8a APP_PLATFORM=android-30 \
   NDK_PROJECT_PATH="$SRC/libgambatte/libretro" \
   NDK_OUT="$OUT/obj" NDK_LIBS_OUT="$OUT/libs"
 CORE="$OUT/libs/arm64-v8a/libretro.so"
