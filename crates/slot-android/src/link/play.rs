@@ -28,6 +28,9 @@ const MAX_FUTURE_FRAMES: u64 = 256;
 // they reach Cable::accept, which tolerates duplicate *old input frames*.
 const MAX_STATE_CHUNK_PACKET: usize = 60_001;
 
+/// The last states compared (diagnostic build only).
+static DIAG: std::sync::Mutex<Vec<(u64, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
+
 fn report(detail: &str) {
     #[cfg(target_os = "android")]
     crate::game::log_launch_timing(detail);
@@ -789,6 +792,11 @@ impl LinkPlay {
                 if self.sync.as_ref().is_some_and(|sync| sync.due(frame)) {
                     if let Ok(state) = battery::capture(core, self.battery) {
                         hashes.push((frame, link_sync::state_hash(&state, self.battery)));
+                        if self.battery {
+                            let mut kept = DIAG.lock().unwrap();
+                            kept.push((frame, state));
+                            if kept.len() > 3 { kept.remove(0); }
+                        }
                     }
                 }
                 self.check_sync(&hashes, frame);
@@ -827,6 +835,17 @@ impl LinkPlay {
             self.wire.send(NETPACKET_RELIABLE, &packet);
         }
         if let Some(at) = sync.mismatch() {
+            if let Some((_, state)) = DIAG.lock().unwrap().iter().find(|(f, _)| *f == at) {
+                let role = if sync.host() { "host" } else { "join" };
+                for dir in ["/sdcard/Android/data/fyi.slot.konkr.beta/files", "/sdcard/slot-tests", "/sdcard/Download"] {
+                    let _ = std::fs::create_dir_all(dir);
+                    let path = format!("{dir}/desync-{at}-{role}.bin");
+                    match std::fs::write(&path, state) {
+                        Ok(()) => { report(&format!("Link desync state kept: {path}")); break; }
+                        Err(e) => report(&format!("Link desync state not kept: {path}: {e}")),
+                    }
+                }
+            }
             report(&format!("Link desync: the two consoles' states differ at frame {at} (resyncs before: {})",
                 sync.resyncs()));
             // Again within two checks of the last resync: the
