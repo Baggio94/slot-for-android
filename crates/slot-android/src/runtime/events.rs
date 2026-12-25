@@ -325,7 +325,12 @@ impl Engine {
             }
             Some(session) => match {
                 let save_at = Instant::now();
-                let saved = session.save_for_eject_in_background(with_state);
+                // Throwaway: `setprop debug.slot.failsave 1` makes the save fail.
+                let fails = std::process::Command::new("getprop").arg("debug.slot.failsave")
+                    .output().is_ok_and(|out| out.stdout.starts_with(b"1"));
+                let saved = if fails {
+                    Err("asked by debug.slot.failsave".to_string())
+                } else { session.save_for_eject_in_background(with_state) };
                 eject_save_took = Some(save_at.elapsed());
                 saved
             } {
