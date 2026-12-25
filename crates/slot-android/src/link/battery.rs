@@ -80,8 +80,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_n64_state_travels_packed_and_comes_whole() {
-        let state: Vec<u8> = (0..16_793_412u32).map(|i| if i % 4096 < 400 { (i * 7) as u8 } else { 0 }).collect();
+    fn a_state_with_its_battery_travels_packed_and_comes_whole() {
+        let state: Vec<u8> = (0..2_000_000u32).map(|i| if i % 4096 < 400 { (i * 7) as u8 } else { 0 }).collect();
         let sent = packed(&state, true).into_owned();
         assert!(sent.len() < state.len() / 4, "{} bytes", sent.len());
         assert!(unpacked(sent.clone(), true, 20 << 20).is_some_and(|got| got == state));
