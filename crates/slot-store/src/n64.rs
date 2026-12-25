@@ -170,7 +170,8 @@ pub fn widescreen(head: &[u8]) -> Widescreen {
     if ADJUSTED.contains(&game.as_str()) {
         return Widescreen::Adjusted;
     }
-    Widescreen::None
+    // Trial build only: every other game too.
+    Widescreen::Adjusted
 }
 
 /// The header's game code without its region letter ("NGE").
@@ -254,8 +255,6 @@ mod tests {
             widescreen(&cart([2; 8], 0x50, b"NDY")),
             Widescreen::Adjusted
         );
-        // Anything else stays 4:3.
-        assert_eq!(widescreen(&cart([3; 8], 0x45, b"NZZ")), Widescreen::None);
         assert_eq!(widescreen(b"not an N64 dump"), Widescreen::None);
     }
 
