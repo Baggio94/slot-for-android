@@ -152,6 +152,10 @@ pub trait RetroCore: Send {
     /// Cut the black bands around the picture off (auto_crop) or not, on
     /// the last frame too. A core never told measures none.
     fn set_auto_crop(&mut self, _on: bool) {}
+    /// The core draws for a screen of this shape, its 2D as wide as its 3D
+    /// or not: without its bands, the picture still fills it (after
+    /// set_auto_crop).
+    fn set_screen_fill(&mut self, _shape: f32, _stretched: bool) {}
     /// The black bands of the last frames, cut or not: left, top, right,
     /// bottom, in the whole frame's pixels.
     fn black_bars(&self) -> [u32; 4] { [0; 4] }

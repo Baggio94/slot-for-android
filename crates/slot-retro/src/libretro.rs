@@ -689,7 +689,10 @@ unsafe extern "C" fn video_refresh(
             let Some(hw) = h.hw.as_mut() else { return };
             if let Some(size) = hw.read_frame(width, height, &mut h.video) {
                 h.frame = match h.auto_crop.as_mut() {
-                    Some(crop) => crop.apply(&mut h.video, size),
+                    Some(crop) => {
+                        crop.set_aspect(h.aspect);
+                        crop.apply(&mut h.video, size)
+                    }
                     None => size,
                 };
             }
@@ -1748,6 +1751,10 @@ impl RetroCore for LibretroCore {
             Some(crop) => if let Some(size) = crop.set_on(on, &mut host.video) { host.frame = size; },
             None => host.auto_crop = Some(crate::auto_crop::AutoCrop::new(on)),
         }
+    }
+
+    fn set_screen_fill(&mut self, shape: f32, stretched: bool) {
+        if let Some(crop) = self.host.auto_crop.as_mut() { crop.set_fill(shape, stretched); }
     }
 
     fn black_bars(&self) -> [u32; 4] {

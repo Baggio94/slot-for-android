@@ -71,6 +71,10 @@ pub struct EmulationProfile {
     /// is its system's.
     #[serde(default)]
     pub crop_bars_override: Option<bool>,
+    /// A Nintendo 64 game's Widescreen (Siham 2026-12-25): its system's
+    /// until changed in the game, for one that doesn't draw well wide.
+    #[serde(default)]
+    pub n64_widescreen_override: Option<bool>,
 }
 
 pub const MOTION_MIN: u8 = 1;
@@ -169,7 +173,7 @@ impl EmulationProfile {
             pokemini_palette_override: None, pokemini_filter_override: None,
             pokemini_lcd_mode_override: None, pokemini_shake_override: None,
             vignette_override: None, curvature_override: None,
-            crop_bars_override: None }
+            crop_bars_override: None, n64_widescreen_override: None }
     }
     /// Materialise the *current* game's per-ROM settings without mutating
     /// Settings.json or any other game's configured defaults.
@@ -241,6 +245,7 @@ impl EmulationProfile {
         if let Some(value)=self.vignette_override { settings.set_crt_look(platform,false,value); }
         if let Some(value)=self.curvature_override { settings.set_crt_look(platform,true,value); }
         if let Some(value)=self.crop_bars_override { settings.crop_bars=value; }
+        if let Some(value)=self.n64_widescreen_override { settings.n64_keep_4_3=!value; }
         if platform==Platform::Pokemini {
             if let Some(value)=self.pokemini_palette_override { settings.pokemini_palette=value; }
             if let Some(value)=self.pokemini_filter_override { settings.pokemini_lcd_filter=value; }
@@ -336,6 +341,8 @@ impl EmulationProfile {
                     {view.no_sprite_limit_gg} else {view.no_sprite_limit_sms}),
             settings::CROP_BARS_KEY if crate::video_mode::home_console(platform) =>
                 self.crop_bars_override=Some(view.crop_bars),
+            settings::N64_WIDESCREEN_KEY if platform==Platform::N64 =>
+                self.n64_widescreen_override=Some(!view.n64_keep_4_3),
             settings::LEFT_BAR_SMS_KEY if platform==Platform::Sms =>
                 self.left_bar_override=Some(view.hide_left_bar_sms),
             settings::LEFT_BAR_NES_KEY if platform==Platform::Nes =>
@@ -724,6 +731,26 @@ mod tests {
         assert_eq!(restored, profile);
         assert!(!globals.responsive_loop);
         assert!(profile.change(11, false) && !profile.responsive_loop);
+    }
+
+    #[test]
+    fn widescreen_is_turned_off_for_one_n64_game_alone() {
+        let globals = Settings::first_install_defaults();
+        assert!(settings::CoreExtras::of(&globals).n64_widescreen, "on for every game");
+        let mut profile = EmulationProfile::from_settings(&globals);
+        assert!(profile.change_visual_and_gameplay(&globals, Platform::N64, settings::N64_WIDESCREEN_KEY, true));
+        let kept: EmulationProfile =
+            serde_json::from_str(&serde_json::to_string(&profile).unwrap()).unwrap();
+        let mut view = globals.clone();
+        kept.apply_visual_and_gameplay(&mut view, Platform::N64);
+        assert!(!settings::CoreExtras::of(&view).n64_widescreen, "4:3 in this game");
+        assert!(settings::CoreExtras::of(&globals).n64_widescreen, "the others stay wide");
+        // Another game with a profile of its own follows the system's.
+        let other = EmulationProfile::from_settings(&globals);
+        let mut off = globals.clone();
+        off.n64_keep_4_3 = true;
+        other.apply_visual_and_gameplay(&mut off, Platform::N64);
+        assert!(!settings::CoreExtras::of(&off).n64_widescreen);
     }
 
     #[test]

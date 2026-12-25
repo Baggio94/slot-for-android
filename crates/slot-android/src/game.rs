@@ -416,6 +416,9 @@ pub(crate) fn set_port_sticks(port: usize, axes: [i32; 4]) {
     }
 }
 
+/// Say at this launch where the N64 game turns its own 16:9 mode on?
+pub(crate) fn tell_own_widescreen(storage: &Path, game: &str) -> bool { n64::tell_own_widescreen(storage, game) }
+
 /// The players' Stick Dead Zone and Stick Range, in percent.
 pub(crate) fn tune_sticks(zone: u8, range: u8) { n64::tune_sticks(zone, range); }
 
