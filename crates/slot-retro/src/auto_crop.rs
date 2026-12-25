@@ -1,6 +1,7 @@
-//! Black bars cut off a core's picture (3.6.0, the N64's Crop Black Bars):
-//! many N64 games draw a smaller picture than their frame, with black
-//! bands around it, PAL games above and below. Every few frames the edges
+//! Black bars cut off a core's picture (Crop Black Bars, the N64's then
+//! every home console's): many N64 games draw a smaller picture than their
+//! frame, with black bands around it, PAL games above and below, and a few
+//! games of each console (Virtua Racing Deluxe) do the same. Every few frames the edges
 //! are measured; a band is cut once it has stayed black for a few seconds,
 //! and given back as soon as anything is drawn there, so a dark scene
 //! never eats into the picture for long.
@@ -53,17 +54,12 @@ impl AutoCrop {
         Some(self.size)
     }
 
-    /// The cropped picture's shape against the whole frame's: the display
-    /// aspect times this is the cropped picture's.
-    pub fn aspect_scale(&self) -> f32 {
-        let (w, h) = self.size;
-        if w == 0 || h == 0 || self.cut() == [0; 4] {
-            return 1.0;
-        }
-        let [l, t, r, b] = self.cut;
-        let kept_w = (w - l - r) as f32 / w as f32;
-        let kept_h = (h - t - b) as f32 / h as f32;
-        kept_w / kept_h
+    /// The bands the game leaves now, cut or not.
+    pub fn bands(&self) -> [u32; 4] { self.cut }
+
+    /// The whole frame's size while its bands are cut.
+    pub fn whole_size(&self) -> Option<(u32, u32)> {
+        (self.cut() != [0; 4]).then_some(self.size)
     }
 
     /// Measures the frame now and then, and cuts `video` (`size`, rows of
@@ -113,6 +109,22 @@ impl AutoCrop {
         std::mem::swap(video, &mut self.whole);
         (kw, kh)
     }
+}
+
+/// The shape of what is left of a `whole` frame shown at `aspect`, once cut
+/// down to `shown`: its pixels keep theirs.
+pub fn shown_aspect(aspect: f32, whole: (u32, u32), shown: (u32, u32)) -> f32 {
+    if whole == shown || whole.0 == 0 || whole.1 == 0 || shown.0 == 0 || shown.1 == 0 {
+        return aspect;
+    }
+    aspect * (shown.0 as f32 / whole.0 as f32) / (shown.1 as f32 / whole.1 as f32)
+}
+
+/// Bands worth offering Crop Black Bars for: a twentieth of the frame's
+/// lines or columns at least, both edges together.
+pub fn worth_cutting(bands: [u32; 4], whole: (u32, u32)) -> bool {
+    let [l, t, r, b] = bands;
+    l + r > 0 && (l + r) * 20 >= whole.0 || t + b > 0 && (t + b) * 20 >= whole.1
 }
 
 /// The black bands around a frame: left, top, right, bottom. None for a
@@ -169,7 +181,8 @@ mod tests {
         }
         assert_eq!(crop.cut(), bands);
         assert_eq!(size, (304, 192));
-        assert!((crop.aspect_scale() - (304.0 / 320.0) / (192.0 / 240.0)).abs() < 1e-6);
+        assert_eq!(crop.whole_size(), Some((320, 240)));
+        assert!((shown_aspect(4.0 / 3.0, (320, 240), size) - 304.0 / 192.0).abs() < 1e-5, "square pixels stay square");
         // The cut picture starts with the picture's first lit pixel.
         let mut v = frame(320, 240, bands, 200);
         crop.apply(&mut v, (320, 240));
@@ -184,6 +197,15 @@ mod tests {
     }
 
     #[test]
+    fn only_a_game_that_leaves_bands_is_offered_the_row() {
+        // Virtua Racing Deluxe: 14 lines above and below its 224.
+        assert!(worth_cutting([0, 14, 0, 14], (320, 224)));
+        assert!(worth_cutting([16, 0, 16, 0], (320, 240)));
+        assert!(!worth_cutting([0; 4], (320, 224)));
+        assert!(!worth_cutting([0, 2, 0, 2], (256, 224)), "a line or two is no band");
+    }
+
+    #[test]
     fn turned_on_or_off_the_paused_picture_changes_at_once() {
         let bands = [16, 12, 16, 12];
         let mut crop = AutoCrop::new(false);
@@ -192,7 +214,8 @@ mod tests {
             v = frame(320, 240, bands, 200);
             assert_eq!(crop.apply(&mut v, (320, 240)), (320, 240), "off: nothing cut");
         }
-        assert_eq!((crop.cut(), crop.aspect_scale()), ([0; 4], 1.0));
+        assert_eq!((crop.cut(), crop.whole_size()), ([0; 4], None));
+        assert_eq!(crop.bands(), bands, "known, for the menu's row");
         // Paused: no new frame comes.
         assert_eq!(crop.set_on(true, &mut v), Some((288, 216)));
         assert_eq!(v.len(), 288 * 216 * 4);

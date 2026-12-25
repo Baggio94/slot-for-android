@@ -573,8 +573,10 @@ impl GameSession {
         for (key, value) in extras.options(platform, which) {
             core.set_option(key, value);
         }
-        // The N64's Crop Black Bars, on unless turned off (3.6.0).
-        if which.n64() { core.set_auto_crop(!crate::settings::CoreExtras::current().n64_keep_black_bars); }
+        // Crop Black Bars: the home consoles' pictures are measured, cut or not.
+        if crate::video_mode::home_console(platform) {
+            core.set_auto_crop(crate::settings::CoreExtras::current().crops_bars(platform));
+        }
         // The N64's HD texture pack, linked by Android where the player
         // put it (3.6.0); ParaLLEl N64's GLideN64 doesn't look there.
         if matches!(which, Core::Mupen64PlusNext | Core::Joey64) {
@@ -609,6 +611,8 @@ impl GameSession {
             options: core.options(),
             primary_id: core.instance_id(),
             native_video: !platform.handheld() || which == Core::PokeDaisy,
+            auto_crop: crate::video_mode::home_console(platform)
+                .then(|| crate::settings::CoreExtras::current().crops_bars(platform)),
         });
         // A system slot. has no RetroAchievements for (PICO-8: 0) is never
         // wrapped. The Neo Geo's sets are RetroAchievements' Arcade ones,
@@ -1025,7 +1029,7 @@ impl GameSession {
                 | Platform::Pico8),
             port2: 0, ports34: [0; 2], layouts: [None, None],
             blending: None, slot_blending: crate::frame_blend::Mode::Off, jumped: false, hide_next: false,
-            runahead_video: Vec::new(), runahead_size: (0, 0), runahead_state: Vec::new(),
+            runahead_video: Vec::new(), runahead_size: (0, 0), runahead_whole: (0, 0), crop_seen: (0, 0), runahead_state: Vec::new(),
             // bsnes shows the frame before an unserialize on the first run
             // after it, so a predicted picture would be stale: no Run-Ahead.
             // The player's own PICO-8: a 33 MB state, none while Splore downloads.

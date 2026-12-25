@@ -91,8 +91,7 @@ impl GameSession {
             // Discard predicted audio without reallocating libretro's buffer.
             self.core.discard_audio();
         }
-        self.runahead_video.extend_from_slice(self.core.video_xrgb8888());
-        self.runahead_size = self.core.video_size();
+        self.keep_runahead_picture();
         let speculative_us = predicted.elapsed().as_micros() as u64;
         let restore_started = Instant::now();
         let restored = self.core.restore_speculative_state(&self.runahead_state)
@@ -122,6 +121,15 @@ impl GameSession {
 
     /// RetroArch "second instance" Run-Ahead. Returns false when the copy is
     /// unavailable, so the caller uses the single-instance path instead.
+    /// The predicted picture, from the instance that drew it.
+    pub(super) fn keep_runahead_picture(&mut self) {
+        let drew = self.runahead_secondary.as_deref().unwrap_or(&*self.core);
+        self.runahead_video.clear();
+        self.runahead_video.extend_from_slice(drew.video_xrgb8888());
+        self.runahead_size = drew.video_size();
+        self.runahead_whole = drew.whole_video_size();
+    }
+
     /// The real core is only serialized, never rewound: a failure here can
     /// never corrupt the real timeline.
     pub(super) fn prepare_runahead_second_instance(&mut self, buttons: u16, turbo: bool, frames: u8) -> bool {
@@ -173,10 +181,7 @@ impl GameSession {
         let copy = self.runahead_secondary.as_deref_mut().expect("booted above");
         match crate::runahead_secondary::predict(copy, &self.runahead_state,
             &inputs[..usize::from(frames)]) {
-            Ok((video, size)) => {
-                self.runahead_video.extend_from_slice(video);
-                self.runahead_size = size;
-            }
+            Ok(()) => self.keep_runahead_picture(),
             Err(error) => {
                 // Only the copy is affected: drop it and keep playing.
                 self.runahead_probe.failures += 1;

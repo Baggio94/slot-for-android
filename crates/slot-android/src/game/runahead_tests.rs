@@ -192,6 +192,8 @@ fn session(root: &Path, failure: Failure) -> (GameSession, Arc<Mutex<Calls>>) {
         slot_blending: crate::frame_blend::Mode::Off, jumped: false, hide_next: false,
         runahead_video: vec![],
         runahead_size: (0, 0),
+        runahead_whole: (0, 0),
+        crop_seen: (0, 0),
         runahead_state: vec![],
         runahead_unavailable: false,
         runahead_rollback_failed: false,

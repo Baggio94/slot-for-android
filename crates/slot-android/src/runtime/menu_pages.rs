@@ -354,6 +354,13 @@ impl Engine {
                     rows.push(209); keys.push(crate::settings::N64_SIXTY_FPS_KEY);
                 }
             }
+            // The other home consoles' Crop Black Bars, only in a game that
+            // leaves some now, or cuts them (Siham 2026-12-25).
+            if platform != Platform::N64 && video_mode::home_console(platform)
+                && (self.game_settings().crop_bars
+                    || self.game.as_ref().is_some_and(GameSession::leaves_black_bars)) {
+                rows.push(208); keys.push(crate::settings::CROP_BARS_KEY);
+            }
             // A 3.0 game's Bezel row only when this game has room for its
             // overlay: on the KPA a WonderSwan game held upright has, one
             // played across has none (Siham 2026-11-22).

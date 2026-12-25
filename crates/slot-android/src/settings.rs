@@ -271,6 +271,11 @@ pub struct Settings {
     /// (slot_retro::auto_crop). On unless turned off.
     #[serde(default)]
     pub n64_keep_black_bars: bool,
+    /// The other home consoles' Crop Black Bars (3.5.0): each game's own
+    /// (EmulationProfile::crop_bars_override), off unless turned on in it,
+    /// so never written here.
+    #[serde(skip)]
+    pub crop_bars: bool,
     /// Settings > Systems > Nintendo 64 > 60 FPS (3.6.0): Joey64's 60 fps
     /// code for the games that have one (slot_store::n64). Off by default;
     /// read when the game starts.
@@ -521,7 +526,7 @@ impl Default for Settings {
             hide_left_bar_sms: false, hide_left_bar_nes: false, fm_off_sms: false, ws_language: 0,
             pokemini_no_shake: false, neogeo_bios: 0, neogeo_region: 1, pce_six_buttons: false,
             n64_resolution: N64_RESOLUTION_DEFAULT, n64_rumble_pak: false, n64_widescreen: false,
-            n64_keep_black_bars: false, n64_sixty_fps: false, n64_no_touch_stick: false,
+            n64_keep_black_bars: false, crop_bars: false, n64_sixty_fps: false, n64_no_touch_stick: false,
             android_auto: true, android_all_apps: false, android_close_on_eject: false,
             frontend_animation: false,
             android_slot_press: PRESS_DEFAULT,
@@ -1467,6 +1472,7 @@ impl Settings {
             N64_PAK_KEY => self.n64_rumble_pak = !self.n64_rumble_pak,
             N64_WIDESCREEN_KEY => self.n64_widescreen = !self.n64_widescreen,
             N64_CROP_KEY => self.n64_keep_black_bars = !self.n64_keep_black_bars,
+            CROP_BARS_KEY => self.crop_bars = !self.crop_bars,
             N64_SIXTY_FPS_KEY => self.n64_sixty_fps = !self.n64_sixty_fps,
             N64_TOUCH_STICK_KEY => self.n64_no_touch_stick = !self.n64_no_touch_stick,
             ANDROID_AUTO_KEY => self.android_auto = !self.android_auto,
@@ -1659,6 +1665,9 @@ pub const N64_CROP_KEY: usize = 201;
 pub const N64_SIXTY_FPS_KEY: usize = 202;
 /// The Nintendo 64's Touch Stick (3.5.0), read at each touch.
 pub const N64_TOUCH_STICK_KEY: usize = 204;
+/// The other home consoles' Crop Black Bars (3.5.0), on the in-game Screen
+/// page of a game that leaves some.
+pub const CROP_BARS_KEY: usize = 205;
 /// Resolution's 2x: 640x480, as RetroArch starts the N64 on a phone.
 pub const N64_RESOLUTION_DEFAULT: u8 = 1;
 fn n64_resolution_default() -> u8 { N64_RESOLUTION_DEFAULT }
@@ -1745,6 +1754,7 @@ pub struct CoreExtras {
     pub n64_rumble_pak: bool,
     pub n64_widescreen: bool,
     pub n64_keep_black_bars: bool,
+    pub crop_bars: bool,
     pub n64_sixty_fps: bool,
     /// Not a setting: the game's 16:9 is a code or its own mode, shown
     /// stretched rather than GLideN64's adjusted picture (game/open.rs).
@@ -1762,7 +1772,7 @@ pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(Cor
     hide_left_bar_nes: false,
     nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false, neogeo_bios: 0,
     neogeo_region: 1, pce_six_buttons: false, n64_resolution: N64_RESOLUTION_DEFAULT,
-    n64_rumble_pak: false, n64_widescreen: false, n64_keep_black_bars: false,
+    n64_rumble_pak: false, n64_widescreen: false, n64_keep_black_bars: false, crop_bars: false,
     n64_sixty_fps: false, n64_wide_stretch: false, n64_transfer_pak: false, n64_netplay: false });
 
 impl CoreExtras {
@@ -1779,6 +1789,7 @@ impl CoreExtras {
             neogeo_region: s.neogeo_region, pce_six_buttons: s.pce_six_buttons,
             n64_resolution: s.n64_resolution, n64_rumble_pak: s.n64_rumble_pak,
             n64_widescreen: s.n64_widescreen, n64_keep_black_bars: s.n64_keep_black_bars,
+            crop_bars: s.crop_bars,
             n64_sixty_fps: s.n64_sixty_fps, n64_wide_stretch: false, n64_transfer_pak: false,
             n64_netplay: false }
     }
@@ -1799,6 +1810,11 @@ impl CoreExtras {
     pub fn for_netplay(&self) -> Self {
         Self { md_fm_nuked: false, fm_off_sms: false, no_sprite_limit_sms: false,
             no_sprite_limit_gg: false, ..*self }
+    }
+    /// Crop Black Bars for a game of this system: the N64's own row, on
+    /// unless turned off, or the game's.
+    pub fn crops_bars(&self, platform: slot_store::Platform) -> bool {
+        if platform == slot_store::Platform::N64 { !self.n64_keep_black_bars } else { self.crop_bars }
     }
     /// The core options these choices set for a system's core.
     /// GLideN64's 4:3 picture size for Settings > Nintendo 64 > Resolution.

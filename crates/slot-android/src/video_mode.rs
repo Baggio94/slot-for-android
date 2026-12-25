@@ -263,14 +263,21 @@ pub fn pokemini_scale(panel: (u32, u32)) -> u32 {
 pub fn home_mode_choices(platform: Platform, aspect: f32, frame: (u32, u32), square: bool,
     panel: (u32, u32)) -> ModeChoices
 {
+    picture_choices(platform, &Picture { aspect, whole: frame, shown: frame }, square, panel)
+}
+
+/// The same for a game's picture, its black bars cut or not.
+pub fn picture_choices(platform: Platform, picture: &Picture, square: bool, panel: (u32, u32))
+    -> ModeChoices
+{
     let out = (panel.0.max(1) as f32, panel.1.max(1) as f32);
     let size = |fit: slot_gfx::Fit| match fit {
         slot_gfx::Fit::SmartInteger(a, logical, crop) => slot_gfx::smart_integer_size(logical, a, out, crop),
         slot_gfx::Fit::Aspect(a) => if out.1 * a <= out.0 { (out.1 * a, out.1) } else { (out.0, out.0 / a) },
         _ => out,
     };
-    let a = size(home_fit(platform, VideoMode::Actual, aspect, frame, square));
-    let b = size(home_fit(platform, VideoMode::Aspect, aspect, frame, square));
+    let a = size(picture_fit(platform, VideoMode::Actual, picture, square));
+    let b = size(picture_fit(platform, VideoMode::Aspect, picture, square));
     ModeChoices { integer_ratio: same_size(a, b), ratio_stretch: same_size(b, out) }
 }
 
@@ -445,7 +452,8 @@ pub fn home_aspect(platform: Platform, core: f32, frame: (u32, u32), square: boo
         Platform::NeoGeo if (288..320).contains(&frame.0) => 4.0 / 3.0 * frame.0 as f32 / 320.0,
         Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms
         | Platform::NeoGeo | Platform::Pce | Platform::Sega32x if !square => 4.0 / 3.0,
-        Platform::N64 => 4.0 / 3.0,
+        // 4:3, or 16:9 under Widescreen: the shape its cores announce.
+        Platform::N64 => if core > 0.0 { core } else { 4.0 / 3.0 },
         Platform::Md | Platform::Sms => square_shape(platform, frame),
         // NES, SNES and PC Engine square pixels: the frame's own shape, as
         // home_fit draws it (8:7 for 256x224), whatever the core reports
@@ -509,6 +517,51 @@ pub fn home_fit(platform: Platform, mode: VideoMode, aspect: f32, frame: (u32, u
         VideoMode::Aspect => slot_gfx::Fit::Aspect(aspect),
         VideoMode::Stretch => slot_gfx::Fit::Stretch,
     }
+}
+
+/// A home console game's picture: the aspect its core announces, the whole
+/// frame it draws, and what Crop Black Bars leaves of it (the same when
+/// nothing is cut). Its size and shape are chosen from the whole frame, so
+/// a cut never changes its pixels' own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Picture {
+    pub aspect: f32,
+    pub whole: (u32, u32),
+    pub shown: (u32, u32),
+}
+
+impl Picture {
+    /// Before a game's first frame.
+    pub const NONE: Self = Self { aspect: 4.0 / 3.0, whole: (256, 224), shown: (256, 224) };
+
+    /// What is left of `logical`, the whole frame in its console's pixels.
+    fn cut(&self, logical: (u32, u32)) -> (u32, u32) {
+        let part = |all: u32, whole: u32, shown: u32| if whole == shown || whole == 0 { all }
+            else { (all as f32 * shown as f32 / whole as f32).round().max(1.0) as u32 };
+        (part(logical.0, self.whole.0, self.shown.0), part(logical.1, self.whole.1, self.shown.1))
+    }
+
+    fn shape(&self, aspect: f32) -> f32 {
+        slot_retro::auto_crop::shown_aspect(aspect, self.whole, self.shown)
+    }
+}
+
+/// home_fit for a game's picture, its black bars cut or not.
+pub fn picture_fit(platform: Platform, mode: VideoMode, picture: &Picture, square: bool)
+    -> slot_gfx::Fit
+{
+    match home_fit(platform, mode, picture.aspect, picture.whole, square) {
+        slot_gfx::Fit::Aspect(a) => slot_gfx::Fit::Aspect(picture.shape(a)),
+        slot_gfx::Fit::SmartInteger(a, logical, crop) =>
+            slot_gfx::Fit::SmartInteger(picture.shape(a), picture.cut(logical), crop),
+        fit => fit,
+    }
+}
+
+/// home_aspect and logical_frame for a game's picture, for its overlay.
+pub fn picture_shape(platform: Platform, picture: &Picture, square: bool) -> (f32, (u32, u32)) {
+    (picture.shape(home_aspect(platform, picture.aspect, picture.whole, square)),
+        picture.cut(logical_frame(platform, picture.whole)))
 }
 
 /// PokeDaisy's canvas: the game at a whole scale with the map rebuilt out
@@ -876,6 +929,42 @@ pub fn source_rect(platform: Platform, mode: VideoMode) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn black_bars_cut_leave_a_larger_picture_of_the_same_pixels() {
+        use slot_gfx::Fit;
+        // Virtua Racing Deluxe on the KONKR: 196 of its 224 lines.
+        let whole = Picture { aspect: 4.0 / 3.0, whole: (320, 224), shown: (320, 224) };
+        let cut = Picture { shown: (320, 196), ..whole };
+        for mode in [VideoMode::Actual, VideoMode::Aspect, VideoMode::Stretch] {
+            assert_eq!(picture_fit(Platform::Sega32x, mode, &whole, false),
+                home_fit(Platform::Sega32x, mode, 4.0 / 3.0, (320, 224), false), "nothing cut");
+        }
+        let Fit::Aspect(a) = picture_fit(Platform::Sega32x, VideoMode::Aspect, &cut, false) else { panic!() };
+        assert!((a - 4.0 / 3.0 * 224.0 / 196.0).abs() < 1e-5, "{a}");
+        assert!(matches!(picture_fit(Platform::Sega32x, VideoMode::Actual, &cut, false),
+            Fit::SmartInteger(b, (320, 196), _) if b == a));
+        assert_eq!(picture_fit(Platform::Sega32x, VideoMode::Stretch, &cut, false), Fit::Stretch);
+        let (shape, frame) = picture_shape(Platform::Sega32x, &cut, false);
+        assert_eq!((shape, frame), (a, (320, 196)));
+        // SNES high-res: still counted in its console's pixels.
+        let hires = Picture { aspect: 4.0 / 3.0, whole: (512, 448), shown: (512, 392) };
+        assert!(matches!(picture_fit(Platform::Snes, VideoMode::Actual, &hires, false),
+            Fit::SmartInteger(_, (256, 196), _)));
+    }
+
+    #[test]
+    fn an_n64_picture_keeps_the_shape_its_core_draws() {
+        use slot_gfx::Fit;
+        // Widescreen: 16:9, not squeezed to 4:3.
+        let wide = Picture { aspect: 16.0 / 9.0, whole: (640, 360), shown: (640, 360) };
+        assert_eq!(picture_fit(Platform::N64, VideoMode::Aspect, &wide, false), Fit::Aspect(16.0 / 9.0));
+        // Bands cut above and below: wider than 4:3, circles stay round.
+        let cut = Picture { aspect: 4.0 / 3.0, whole: (640, 480), shown: (640, 432) };
+        let Fit::Aspect(a) = picture_fit(Platform::N64, VideoMode::Aspect, &cut, false) else { panic!() };
+        assert!((a - 640.0 / 432.0).abs() < 1e-5, "{a}");
+        assert_eq!(home_aspect(Platform::N64, 0.0, (640, 480), false), 4.0 / 3.0);
+    }
+
     #[test]
     fn n64_widescreen_is_offered_on_16_10_screens_and_wider() {
         assert!(!widescreen_offered((960, 640)), "KONKR 3:2");

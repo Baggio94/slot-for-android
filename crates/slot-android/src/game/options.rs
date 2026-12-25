@@ -319,8 +319,25 @@ impl GameSession {
         self.set_core_option(key, value);
     }
 
-    /// The N64's Crop Black Bars, on the last frame too.
-    pub fn set_auto_crop(&mut self, on: bool) { self.core.set_auto_crop(on); }
+    /// Crop Black Bars, on the last frame too: Run-Ahead's picture is its
+    /// second instance's, or the core's own last frame.
+    pub fn set_auto_crop(&mut self, on: bool) {
+        self.core.set_auto_crop(on);
+        if let Some(spec) = self.runahead_secondary_spec.as_mut() { spec.auto_crop = Some(on); }
+        if let Some(copy) = self.runahead_secondary.as_mut() { copy.set_auto_crop(on); }
+        if !self.runahead_video.is_empty() { self.keep_runahead_picture(); }
+    }
+
+    /// The black bands around the picture shown, cut or not.
+    pub fn black_bars(&self) -> [u32; 4] {
+        self.runahead_secondary.as_ref().filter(|_| !self.runahead_video.is_empty())
+            .map_or_else(|| self.core.black_bars(), |copy| copy.black_bars())
+    }
+
+    /// The game leaves bands Crop Black Bars would cut.
+    pub fn leaves_black_bars(&self) -> bool {
+        slot_retro::auto_crop::worth_cutting(self.black_bars(), self.picture().whole)
+    }
 
     pub fn solar(&self) -> bool { self.solar.is_some() }
 

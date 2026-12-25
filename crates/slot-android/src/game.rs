@@ -474,6 +474,10 @@ pub struct GameSession {
     runahead_video: Vec<u8>,
     /// Width and height of `runahead_video`.
     runahead_size: (u32, u32),
+    /// The size of the frame it was cut from (Crop Black Bars).
+    runahead_whole: (u32, u32),
+    /// What Crop Black Bars cut off the last picture (take_crop_change).
+    crop_seen: (u32, u32),
     // Preserve the libretro state allocation across speculative frames.
     runahead_state: Vec<u8>,
     runahead_unavailable: bool,
@@ -913,6 +917,7 @@ impl GameSession {
         self.runahead_video.clear();
         self.runahead_video.extend_from_slice(self.core.video_xrgb8888());
         self.runahead_size = self.core.video_size();
+        self.runahead_whole = self.core.whole_video_size();
         let restored = self.core.restore_speculative_state(&self.runahead_state)
             .and_then(|_| self.core.restore_speculative_audio());
         if let Err(error) = restored {
@@ -965,7 +970,23 @@ impl GameSession {
         else { self.core.video_size() }
     }
 
-    /// The core's display aspect (0 when it reports none).
+    /// The picture of [`Self::frame`]: its shape, whole and as shown.
+    pub fn picture(&self) -> crate::video_mode::Picture {
+        crate::video_mode::Picture { aspect: self.core.display_aspect(), shown: self.frame_size(),
+            whole: if !self.runahead_video.is_empty() { self.runahead_whole }
+                else { self.core.whole_video_size() } }
+    }
+
+    /// True once when what Crop Black Bars cuts has changed: the picture has
+    /// another shape, so its overlay is placed again.
+    pub fn take_crop_change(&mut self) -> bool {
+        let picture = self.picture();
+        let cut = (picture.whole.0 - picture.shown.0.min(picture.whole.0),
+            picture.whole.1 - picture.shown.1.min(picture.whole.1));
+        std::mem::replace(&mut self.crop_seen, cut) != cut
+    }
+
+    /// The core's display aspect (0 when it reports none), for its whole frame.
     pub fn display_aspect(&self) -> f32 {
         self.core.display_aspect()
     }

@@ -67,6 +67,10 @@ pub struct EmulationProfile {
     pub vignette_override: Option<u8>,
     #[serde(default)]
     pub curvature_override: Option<u8>,
+    /// A home console game's Crop Black Bars (Siham 2026-12-25); the N64's
+    /// is its system's.
+    #[serde(default)]
+    pub crop_bars_override: Option<bool>,
 }
 
 pub const MOTION_MIN: u8 = 1;
@@ -164,7 +168,8 @@ impl EmulationProfile {
             sprite_limit_override: None, left_bar_override: None, ws_palette_override: None,
             pokemini_palette_override: None, pokemini_filter_override: None,
             pokemini_lcd_mode_override: None, pokemini_shake_override: None,
-            vignette_override: None, curvature_override: None }
+            vignette_override: None, curvature_override: None,
+            crop_bars_override: None }
     }
     /// Materialise the *current* game's per-ROM settings without mutating
     /// Settings.json or any other game's configured defaults.
@@ -235,6 +240,7 @@ impl EmulationProfile {
         }
         if let Some(value)=self.vignette_override { settings.set_crt_look(platform,false,value); }
         if let Some(value)=self.curvature_override { settings.set_crt_look(platform,true,value); }
+        if let Some(value)=self.crop_bars_override { settings.crop_bars=value; }
         if platform==Platform::Pokemini {
             if let Some(value)=self.pokemini_palette_override { settings.pokemini_palette=value; }
             if let Some(value)=self.pokemini_filter_override { settings.pokemini_lcd_filter=value; }
@@ -328,6 +334,8 @@ impl EmulationProfile {
                 if matches!(platform,Platform::Sms|Platform::Gg) =>
                 self.sprite_limit_override=Some(if platform==Platform::Gg
                     {view.no_sprite_limit_gg} else {view.no_sprite_limit_sms}),
+            settings::CROP_BARS_KEY if crate::video_mode::home_console(platform) =>
+                self.crop_bars_override=Some(view.crop_bars),
             settings::LEFT_BAR_SMS_KEY if platform==Platform::Sms =>
                 self.left_bar_override=Some(view.hide_left_bar_sms),
             settings::LEFT_BAR_NES_KEY if platform==Platform::Nes =>
@@ -716,6 +724,28 @@ mod tests {
         assert_eq!(restored, profile);
         assert!(!globals.responsive_loop);
         assert!(profile.change(11, false) && !profile.responsive_loop);
+    }
+
+    #[test]
+    fn crop_black_bars_is_each_home_console_games_own() {
+        let globals = Settings::first_install_defaults();
+        assert!(!globals.crop_bars, "no game is cut unless asked");
+        for platform in settings::CRT_PLATFORMS.into_iter().chain([Platform::Sega32x]) {
+            let mut profile = EmulationProfile::from_settings(&globals);
+            assert!(profile.change_visual_and_gameplay(&globals, platform, settings::CROP_BARS_KEY, true));
+            let kept: EmulationProfile =
+                serde_json::from_str(&serde_json::to_string(&profile).unwrap()).unwrap();
+            let mut view = globals.clone();
+            kept.apply_visual_and_gameplay(&mut view, platform);
+            assert!(settings::CoreExtras::of(&view).crops_bars(platform), "{platform:?}");
+            assert!(!settings::CoreExtras::of(&globals).crops_bars(platform));
+            // Off again: the game's own Off.
+            assert!(profile.change_visual_and_gameplay(&view, platform, settings::CROP_BARS_KEY, true));
+            assert_eq!(profile.crop_bars_override, Some(false));
+        }
+        let mut profile = EmulationProfile::from_settings(&globals);
+        assert!(!profile.change_visual_and_gameplay(&globals, Platform::Gba, settings::CROP_BARS_KEY, true));
+        assert!(settings::CoreExtras::of(&globals).crops_bars(Platform::N64), "the N64's row, on");
     }
 
     #[test]

@@ -167,6 +167,12 @@ impl RetroCore for Tracked {
     fn set_auto_crop(&mut self, on: bool) {
         self.core.set_auto_crop(on);
     }
+    fn black_bars(&self) -> [u32; 4] {
+        self.core.black_bars()
+    }
+    fn whole_video_size(&self) -> (u32, u32) {
+        self.core.whole_video_size()
+    }
     fn set_pointer(&mut self, x: i16, y: i16, pressed: bool) {
         self.core.set_pointer(x, y, pressed);
     }

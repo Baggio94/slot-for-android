@@ -3,6 +3,12 @@
 use super::*;
 
 impl GameSession {
+    /// The shape of the core's last frame as it is, its black bars cut or not.
+    fn thumbnail_aspect(&self) -> f32 {
+        slot_retro::auto_crop::shown_aspect(self.core.display_aspect(),
+            self.core.whole_video_size(), self.core.video_size())
+    }
+
     /// What the last checkpoint took, part by part (the eject's line).
     pub fn take_save_parts(&mut self) -> String { std::mem::take(&mut self.save_parts) }
 
@@ -234,7 +240,7 @@ impl GameSession {
         // state shows in RomM. Only with the sync on; never fails the save.
         let syncing = crate::runtime::ROMM_STATES.load(std::sync::atomic::Ordering::Acquire) == 2;
         let png = syncing.then(|| thumb::png_fit(self.core.video_xrgb8888(), self.core.video_size(),
-            self.core.display_aspect())).flatten();
+            self.thumbnail_aspect())).flatten();
         let mut picture = self.retroarch_export.clone().into_os_string();
         picture.push(".png");
         let picture = PathBuf::from(picture);
@@ -343,7 +349,7 @@ impl GameSession {
         if self.in_multiplayer() { return Err("Save States unavailable for Multiplayer sessions".into()); }
         let state = self.core.serialize().map_err(|e|e.to_string())?;
         let preview = thumb::png_fit(self.core.video_xrgb8888(), self.core.video_size(),
-            self.core.display_aspect()).unwrap_or_default();
+            self.thumbnail_aspect()).unwrap_or_default();
         let entries = self.ring.list().map_err(|e|e.to_string())?;
         let mut seconds = slot_store::parse_stamp(&stamp_now()).ok_or("Invalid system clock")?;
         let mut stamp = format_stamp(seconds);

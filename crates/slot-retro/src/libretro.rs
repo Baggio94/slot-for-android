@@ -85,7 +85,7 @@ struct Host {
     /// Each port's sticks for a core that reads them (the N64's): left X,
     /// left Y, right X, right Y.
     analog: [[i16; 4]; 4],
-    /// The black bands cut off OpenGL frames (the N64's Crop Black Bars).
+    /// The black bands around the frames, measured and cut (Crop Black Bars).
     auto_crop: Option<crate::auto_crop::AutoCrop>,
     // Borrowed memory descriptors, valid only while game/core are loaded.
     memory: Vec<MemoryDescriptor>,
@@ -697,6 +697,9 @@ unsafe extern "C" fn video_refresh(
         }
         if h.native {
             copy_native_frame(h, data, width, height, pitch);
+            if let Some(crop) = h.auto_crop.as_mut() {
+                h.frame = crop.apply(&mut h.video, h.frame);
+            }
             return;
         }
         let cols = width.min(GBA_W) as usize;
@@ -1747,6 +1750,14 @@ impl RetroCore for LibretroCore {
         }
     }
 
+    fn black_bars(&self) -> [u32; 4] {
+        self.host.auto_crop.as_ref().map_or([0; 4], |crop| crop.bands())
+    }
+
+    fn whole_video_size(&self) -> (u32, u32) {
+        self.host.auto_crop.as_ref().and_then(|crop| crop.whole_size()).unwrap_or(self.host.frame)
+    }
+
     fn shut_down(&self) -> bool { self.host.shut_down }
 
     fn link_step_fault(&self) -> bool {
@@ -1823,8 +1834,7 @@ impl RetroCore for LibretroCore {
     }
 
     fn display_aspect(&self) -> f32 {
-        let scale = self.host.auto_crop.as_ref().map_or(1.0, |crop| crop.aspect_scale());
-        if self.host.native { self.host.aspect * scale } else { 0.0 }
+        if self.host.native { self.host.aspect } else { 0.0 }
     }
 
     fn take_audio(&mut self) -> Vec<i16> {
@@ -3670,6 +3680,28 @@ mod tests {
             assert_eq!(host.frame, size);
             assert_eq!(host.video.len(), (size.0 * size.1 * 4) as usize);
         }
+    }
+
+    #[test]
+    fn a_software_cores_black_bars_are_measured_then_cut() {
+        let mut host = host_with(HashMap::new(), false);
+        host.native = true;
+        host.format = PixelFormat::Xrgb8888;
+        host.auto_crop = Some(crate::auto_crop::AutoCrop::new(false));
+        let mut picture = vec![0u32; 320 * 224];
+        picture[320 * 14..320 * 210].fill(0x00ff_ffff);
+        let mut show = |host: &mut Host| for _ in 0..200 {
+            let _active = Active::bind(host);
+            unsafe { video_refresh(picture.as_ptr().cast(), 320, 224, 320 * 4); }
+        };
+        show(&mut host);
+        assert_eq!(host.frame, (320, 224), "off: whole");
+        assert_eq!(host.auto_crop.as_ref().unwrap().bands(), [0, 14, 0, 14]);
+        host.auto_crop = Some(crate::auto_crop::AutoCrop::new(true));
+        show(&mut host);
+        assert_eq!(host.frame, (320, 196));
+        assert_eq!(host.video.len(), 320 * 196 * 4);
+        assert!(host.video.chunks_exact(4).all(|p| p[0] == 255));
     }
 
     #[test]

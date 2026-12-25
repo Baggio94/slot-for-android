@@ -150,8 +150,13 @@ pub trait RetroCore: Send {
     /// 0x7fff), for a core that reads them. Cores without sticks ignore it.
     fn set_analog(&mut self, _port: usize, _axes: [i16; 4]) {}
     /// Cut the black bands around the picture off (auto_crop) or not, on
-    /// the last frame too, for the cores drawing with OpenGL (the N64's).
+    /// the last frame too. A core never told measures none.
     fn set_auto_crop(&mut self, _on: bool) {}
+    /// The black bands of the last frames, cut or not: left, top, right,
+    /// bottom, in the whole frame's pixels.
+    fn black_bars(&self) -> [u32; 4] { [0; 4] }
+    /// The size of the frame `video_size` was cut from.
+    fn whole_video_size(&self) -> (u32, u32) { self.video_size() }
     /// The finger on the picture for a core that reads a touchscreen
     /// (libretro's pointer): -0x7fff to 0x7fff across, and down or not.
     fn set_pointer(&mut self, _x: i16, _y: i16, _pressed: bool) {}

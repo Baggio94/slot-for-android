@@ -43,8 +43,8 @@ impl Engine {
         match self.game.as_ref() {
             Some(session) if !platform.handheld() && session.display_aspect().is_finite()
                 && session.display_aspect() > 0.0 && session.frame_size().0 > 0
-                && session.frame_size().1 > 0 => video_mode::home_mode_choices(platform,
-                    session.display_aspect(), session.frame_size(), self.game_square(), panel),
+                && session.frame_size().1 > 0 => video_mode::picture_choices(platform,
+                    &session.picture(), self.game_square(), panel),
             _ => video_mode::mode_choices(platform, panel),
         }
     }
@@ -124,12 +124,11 @@ impl Engine {
             return;
         }
         if !platform.handheld() {
-            let aspect = self.game.as_ref().map_or(4.0 / 3.0, GameSession::display_aspect);
             self.gpu.set_picture(slot_gfx::WHOLE_TEXTURE);
             self.gpu.set_game_source_rect(slot_gfx::WHOLE_TEXTURE);
-            let frame = self.game.as_ref().map_or((256, 224), GameSession::frame_size);
-            self.gpu.set_game_fit(video_mode::home_fit(platform, self.video_mode, aspect,
-                frame, self.game_square()));
+            let picture = self.game.as_ref().map_or(video_mode::Picture::NONE, GameSession::picture);
+            self.gpu.set_game_fit(video_mode::picture_fit(platform, self.video_mode, &picture,
+                self.game_square()));
             self.gpu.set_game_top(self.picture_top);
             self.apply_game_look();
             return;
@@ -163,12 +162,11 @@ impl Engine {
         let align = crate::custom_overlay::align(hole);
         self.picture_top = false;
         if !platform.handheld() {
-            let aspect = self.game.as_ref().map_or(4.0 / 3.0, GameSession::display_aspect);
             self.gpu.set_picture(slot_gfx::WHOLE_TEXTURE);
             self.gpu.set_game_source_rect(slot_gfx::WHOLE_TEXTURE);
-            let frame = self.game.as_ref().map_or((256, 224), GameSession::frame_size);
-            self.gpu.set_game_fit(video_mode::home_fit(platform, self.video_mode, aspect,
-                frame, self.game_square()));
+            let picture = self.game.as_ref().map_or(video_mode::Picture::NONE, GameSession::picture);
+            self.gpu.set_game_fit(video_mode::picture_fit(platform, self.video_mode, &picture,
+                self.game_square()));
             self.gpu.set_game_top(false);
             self.gpu.set_game_bounds(Some((hole, align)));
             self.apply_game_look();
@@ -527,10 +525,8 @@ impl Engine {
     /// The home console's display aspect and frame size, for its overlay.
     pub(super) fn home_shape(&self) -> (f32, (u32, u32)) {
         let platform = self.current_cart_platform();
-        self.game.as_ref().map_or((4.0 / 3.0, (256, 224)), |session| (
-            video_mode::home_aspect(platform, session.display_aspect(), session.frame_size(),
-                self.game_square()),
-            video_mode::logical_frame(platform, session.frame_size())))
+        self.game.as_ref().map_or((4.0 / 3.0, (256, 224)), |session|
+            video_mode::picture_shape(platform, &session.picture(), self.game_square()))
     }
 
     /// Once at launch: the game's or system's own overlay is gone from the
@@ -912,6 +908,19 @@ impl Engine {
         }
     }
 
+    /// Crop Black Bars on the paused picture at once: the same frame, cut
+    /// or whole.
+    fn crop_paused_game(&mut self, on: bool) {
+        let dither = matches!(self.current_cart_platform(), Platform::Md | Platform::Sega32x) && self.game_dither();
+        if let Some(session) = self.game.as_mut() {
+            session.set_auto_crop(on);
+            let size = session.frame_size();
+            let picture = if dither { self.dither_blend.apply(session.frame(), size) } else { session.frame() };
+            self.gpu.upload_game_sized(picture, size);
+        }
+        self.apply_video_geometry();
+    }
+
     pub(super) fn change_game_screen_or_gameplay(&mut self, key: usize, right: bool) {
         if key == POKEDAISY_INTRO_KEY {
             if self.pokedaisy_running() { self.toggle_pokedaisy_intro(); }
@@ -939,12 +948,7 @@ impl Engine {
         if key == crate::settings::N64_CROP_KEY {
             if !self.settings.change(key,right) { return; }
             self.persist_settings();
-            let on=!self.settings.n64_keep_black_bars;
-            if let Some(session)=self.game.as_mut() {
-                session.set_auto_crop(on);
-                self.gpu.upload_game_sized(session.frame(), session.frame_size());
-            }
-            self.apply_video_geometry();
+            self.crop_paused_game(!self.settings.n64_keep_black_bars);
             return;
         }
         let linked=self.game.as_ref().is_some_and(GameSession::linked);
@@ -954,7 +958,7 @@ impl Engine {
         if relaunch || (linked && !matches!(key,0|1|2|21|22|23|24|25|26|27|44|45|46|47|48|49|60..=70
             |crate::settings::SHADER_SMS_KEY..=crate::settings::BEZEL_POKEMINI_KEY
             |crate::settings::SHADER_NEOGEO_KEY..=crate::settings::BEZEL_PCE_KEY
-            |crate::settings::BEZEL_PICO8_KEY
+            |crate::settings::BEZEL_PICO8_KEY | crate::settings::CROP_BARS_KEY
             |crate::settings::VIGNETTE_NES_KEY..=crate::settings::CURVATURE_PCE_KEY
             |crate::settings::SHADER_32X_KEY..=crate::settings::CURVATURE_N64_KEY)
             && Settings::lcd_effect_platform(key) != Some(platform)) {
@@ -997,6 +1001,10 @@ impl Engine {
         }
         if !save_profile_later(profile, &uri, core) { return; }
         self.game_emulation=Some(profile);
+        if key==crate::settings::CROP_BARS_KEY {
+            self.crop_paused_game(self.game_settings().crop_bars);
+            return;
+        }
         if (crate::settings::POKEMINI_FILTER_KEY..=crate::settings::POKEMINI_SHAKE_KEY).contains(&key)
             || key == crate::settings::LEFT_BAR_NES_KEY {
             // The core takes the game's own values at its next frame.

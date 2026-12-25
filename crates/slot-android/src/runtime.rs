@@ -944,7 +944,7 @@ const MENU_TEXT: [&str; 216] = [
     "Resolution",                         // 205, Nintendo 64: Native, 2x, 3x or 4x
     "Pak",                                // 206, Nintendo 64: Controller Pak or Rumble Pak
     "Widescreen",                         // 207, Nintendo 64: GLideN64's 16:9 hack
-    "Crop Black Bars",                    // 208, Nintendo 64: the bands around the picture cut off
+    "Crop Black Bars",                    // 208, home consoles: the bands around the picture cut off
     "60 FPS",                             // 209, Nintendo 64: Joey64's 60 fps codes
     "SAVE FAILED",                        // 210, Save and Eject couldn't save
     "Retry",                              // 211
@@ -1486,6 +1486,7 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         crate::settings::N64_PAK_KEY => N64_PAK_VALUES + usize::from(scoped.n64_rumble_pak),
         crate::settings::N64_WIDESCREEN_KEY => if scoped.n64_widescreen { 4 } else { OFF_VALUE },
         crate::settings::N64_CROP_KEY => if scoped.n64_keep_black_bars { OFF_VALUE } else { 4 },
+        crate::settings::CROP_BARS_KEY => if scoped.crop_bars { 4 } else { OFF_VALUE },
         crate::settings::N64_SIXTY_FPS_KEY => if scoped.n64_sixty_fps { 4 } else { OFF_VALUE },
         crate::settings::N64_TOUCH_STICK_KEY => if scoped.n64_no_touch_stick { OFF_VALUE } else { 4 },
         crate::settings::ANDROID_AUTO_KEY => if settings.android_auto {4} else {5},
@@ -3247,6 +3248,7 @@ impl Engine {
         self.push_low_battery(&mut low_battery);
         // PokeDaisy's view and menu as this frame leaves them.
         let mut pd_view_seen = None;
+        let mut crop_changed = false;
         let mut pd_menu_now = self.pokedaisy_menu;
         if let Some(session) = self.game.as_mut() {
             // Resume only after the remote has also left its pause menu;
@@ -3635,13 +3637,13 @@ impl Engine {
                     self.gpu.set_game_fit(if session.core_kind() == Core::PokeDaisy {
                         video_mode::pokedaisy_fit(self.pokedaisy_view, cart_platform, self.video_mode, size)
                     } else {
-                        video_mode::home_fit(cart_platform, self.video_mode,
-                            session.display_aspect(), session.frame_size(), square)
+                        video_mode::picture_fit(cart_platform, self.video_mode, &session.picture(), square)
                     });
                 }
                 if let Some(hud) = session.take_pokedaisy_hud() {
                     self.pokedaisy_hud.update(&mut self.gpu, hud);
                 }
+                crop_changed = session.take_crop_change();
                 pd_view_seen = session.take_pokedaisy_view();
                 pd_menu_now = session.pokedaisy_menu();
                 frame_phases.gpu_upload_us = upload_started.elapsed().as_micros() as u64;
@@ -3726,15 +3728,16 @@ impl Engine {
                     // left on a little CPU (Geolith, 3.2.0).
                     let (w, h) = session.frame_size();
                     crate::game::log_launch_timing(&format!(
-                        "Game picture: {} ({w}x{h}, {}), on CPU {}",
+                        "Game picture: {} ({w}x{h}, {}), black bars {:?}, on CPU {}",
                         crate::frame_phases::picture_light(session.frame()),
-                        session.core_kind().text(), crate::frame_phases::current_cpu()));
+                        session.core_kind().text(), session.black_bars(), crate::frame_phases::current_cpu()));
                 }
             });
             a12_draw_sample(session.linked() && session.core_kind() == Core::Mgba,
                 stepped, a12_native_started.elapsed().as_micros() as u64,
                 MGBA_CABLE_RECOVERY.load(Ordering::Acquire));
             let shut_down = session.shut_down();
+            if crop_changed { self.apply_video_geometry(); }
             if let Some(view) = pd_view_seen { self.keep_pokedaisy_view(view); }
             if pd_menu_now != self.pokedaisy_menu {
                 self.pokedaisy_menu = pd_menu_now;
