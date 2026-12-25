@@ -4,7 +4,10 @@
 //! games of each console (Virtua Racing Deluxe) do the same. Every few frames the edges
 //! are measured; a band is cut once it has stayed black for a few seconds,
 //! and given back as soon as anything is drawn there, so a dark scene
-//! never eats into the picture for long.
+//! never eats into the picture for long. The band across from it is given
+//! back with it (the picture doesn't jump sideways), and each time that
+//! happens the next cut waits longer: a game that draws in its bands now and
+//! then (Donkey Kong 64) doesn't zoom in and out.
 //!
 //! An N64 picture that loses its bands above and below is longer than the
 //! screen it was drawn for, wide (Widescreen) or 4:3: a little is taken off
@@ -20,6 +23,10 @@ use std::collections::VecDeque;
 const EVERY: u32 = 10;
 /// The measures a band must have held through to be cut: 3 s at 60 fps.
 const WINDOW: usize = 18;
+/// The longest wait for a cut after bands were given back, in measures
+/// (12 s), and how long a cut must last to be trusted again (1 min).
+const LONGEST: usize = WINDOW * 4;
+const TRUSTED: usize = WINDOW * 20;
 /// Darker than this on every channel is black (a TV's black, not quite 0).
 const DARK: u8 = 24;
 /// At most this share of the frame per edge: more is a dark scene, not a band.
@@ -35,6 +42,9 @@ pub struct AutoCrop {
     size: (u32, u32),
     /// The bands found: left, top, right, bottom, in the frame's pixels.
     cut: [u32; 4],
+    /// Beside the picture, then above and below: the measures a cut waits
+    /// for since bands were given back, and those since they last moved.
+    waits: [Wait; 2],
     /// The shape of the screen the picture fills (0: it doesn't), the
     /// middle of it that is never cut, whether to cut only what fills the
     /// screen, and the shape the core shows its frame at.
@@ -42,6 +52,12 @@ pub struct AutoCrop {
     safe: f32,
     whole_only: bool,
     aspect: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Wait {
+    length: usize,
+    steady: usize,
 }
 
 /// At most this share of the lines goes to fill a screen's width.
@@ -125,27 +141,50 @@ impl AutoCrop {
         if size != self.size {
             self.samples.clear();
             self.cut = [0; 4];
+            self.waits = Default::default();
             self.size = size;
             self.frame = 0;
         }
         if self.frame % EVERY == 0 {
             if let Some(found) = borders(video, w, h) {
-                if self.samples.len() == WINDOW {
+                if self.samples.len() == LONGEST {
                     self.samples.pop_front();
                 }
                 self.samples.push_back(found);
-                // Given back at once, cut only once held through the window.
-                let least = |i: usize| self.samples.iter().map(|s| s[i]).min().unwrap_or(0);
-                let held = [least(0), least(1), least(2), least(3)];
-                for i in 0..4 {
-                    if held[i] < self.cut[i] || self.samples.len() == WINDOW {
-                        self.cut[i] = held[i];
-                    }
-                }
+                for side in 0..2 { self.follow(side, found); }
             }
         }
         self.frame = self.frame.wrapping_add(1);
         if self.cut() == [0; 4] { size } else { self.keep(video) }
+    }
+
+    /// The bands across from each other on this side follow the measures,
+    /// the last one `found`: given back at once and together, cut only once
+    /// both held through the wait.
+    fn follow(&mut self, side: usize, found: [u32; 4]) {
+        let (a, b) = (side, side + 2);
+        let wait = &mut self.waits[side];
+        let (drawn_a, drawn_b) = (found[a] < self.cut[a], found[b] < self.cut[b]);
+        if drawn_a || drawn_b {
+            let (left_a, left_b) = (found[a].min(self.cut[a]), found[b].min(self.cut[b]));
+            self.cut[a] = if drawn_a { left_a } else { left_a.min(left_b) };
+            self.cut[b] = if drawn_b { left_b } else { left_b.min(left_a) };
+            *wait = Wait { length: (wait.length * 2).clamp(WINDOW, LONGEST), steady: 0 };
+            return;
+        }
+        wait.steady += 1;
+        if wait.steady >= TRUSTED { wait.length = 0; }
+        let length = wait.length.max(WINDOW);
+        if self.samples.len() < length { return; }
+        // What held, and whether the band is mostly wider: something crossed it.
+        let held = |i: usize| {
+            let mut seen: Vec<u32> = self.samples.iter().rev().take(length).map(|s| s[i]).collect();
+            seen.sort_unstable();
+            (seen[0], seen[length / 2] > seen[0])
+        };
+        let ((held_a, crossed_a), (held_b, crossed_b)) = (held(a), held(b));
+        self.cut[a] = if crossed_b { held_a.min(held_b) } else { held_a };
+        self.cut[b] = if crossed_a { held_b.min(held_a) } else { held_b };
     }
 
     /// Leaves what the cut keeps in `video`, and the whole frame aside.
@@ -239,13 +278,40 @@ mod tests {
         let mut v = frame(320, 240, bands, 200);
         crop.apply(&mut v, (320, 240));
         assert_eq!(v[0], 200);
-        // Something drawn in the band: the band comes back on the next measure.
+        // Something drawn in the band: it comes back on the next measure,
+        // with the one below, so the picture stays in the middle.
         for _ in 0..EVERY {
             let mut v = frame(320, 240, [8, 0, 8, 24], 200);
             size = crop.apply(&mut v, (320, 240));
         }
         assert_eq!(crop.cut()[1], 0);
-        assert_eq!(size, (304, 216));
+        assert_eq!(size, (304, 240));
+    }
+
+    #[test]
+    fn a_game_that_draws_in_its_bands_now_and_then_does_not_zoom_in_and_out() {
+        let mut crop = AutoCrop::new(true);
+        let bands = [16, 12, 16, 12];
+        // A flash in the left band for a frame, every 5 s, for a minute.
+        let mut widths = vec![320];
+        for i in 0..60 * 60u32 {
+            let shown = if i % 300 == 299 / EVERY * EVERY { [0, 12, 16, 12] } else { bands };
+            let (w, h) = crop.apply(&mut frame(320, 240, shown, 200), (320, 240));
+            if *widths.last().unwrap() != w { widths.push(w); }
+            if i >= 200 { assert_eq!(h, 216, "above and below nothing moved"); }
+        }
+        assert!(widths.len() <= 5, "the picture moved {} times: {widths:?}", widths.len() - 1);
+        // Left alone, the bands go again.
+        for _ in 0..12 * 60 + 60 { crop.apply(&mut frame(320, 240, bands, 200), (320, 240)); }
+        assert_eq!(crop.cut(), bands);
+    }
+
+    #[test]
+    fn the_bands_a_dark_scene_hid_are_right_at_the_first_lit_one() {
+        let mut crop = AutoCrop::new(true);
+        for _ in 0..(EVERY as usize * WINDOW) { crop.apply(&mut frame(720, 480, [90, 60, 90, 60], 200), (720, 480)); }
+        for _ in 0..EVERY { crop.apply(&mut frame(720, 480, [40, 22, 30, 30], 200), (720, 480)); }
+        assert_eq!(crop.cut(), [40, 22, 30, 30]);
     }
 
     /// A 720x480 picture drawn for the KONKR's 3:2, its bands held.
