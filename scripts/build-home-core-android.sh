@@ -32,12 +32,12 @@ case "$CORE" in
   snes9x)          REPO=snes9x;           PIN=af870e0e46e02c64818d02db221040cc06d4aafc; JNI=libretro/jni;                LICENCE=LICENSE ;;
   # bsnes from its author's tree, as RetroArch builds it (save state format
   # 115.1; libretro's own copy stopped at 115, so neither read the other's).
-  bsnes)           REPO=bsnes;            PIN=d217a2c6a465959876c142076a526dac3c9329f4; JNI=bsnes/target-libretro/jni;  LICENCE=LICENSE.txt; OWNER=bsnes-emu ;;
+  bsnes)           REPO=bsnes;            PIN=11fa5e7608b6cc887d900541feef38a5947a8c6f; JNI=bsnes/target-libretro/jni;  LICENCE=LICENSE.txt; OWNER=bsnes-emu ;;
   genesis_plus_gx) REPO=Genesis-Plus-GX;  PIN=b9c2316441978d4015ba30e9a95d9b0e6f8ee981; JNI=libretro/jni;                LICENCE=LICENSE.txt ;;
   # PicoDrive from its author's tree (2026-12-13), 80 fixes past libretro's
   # copy: the 32X's crash switching to 240 lines, SH2 code kept across a
   # ROM bank switch, CPU sync, FM states, DMA (NX Redux's finding).
-  picodrive)       REPO=picodrive;        PIN=f19ca59df9b8a10540619f28bfb46d26c8aae8e7; JNI=jni;                         LICENCE=COPYING; SUBMODULES=1; OWNER=irixxxx ;;
+  picodrive)       REPO=picodrive;        PIN=ea492ccde64acd11eb0e492001b9274d4d410d90; JNI=jni;                         LICENCE=COPYING; SUBMODULES=1; OWNER=irixxxx ;;
   # Gearsystem 3.9.26+ (2026-11-28), from its author's repository.
   gearsystem)      REPO=Gearsystem;       PIN=bcf7408f1b6872016d1492536ec9c9cab7ce7b10; JNI=platforms/libretro/jni;      LICENCE=LICENSE; OWNER=drhelius ;;
   # Beetle NeoPop (2026-06-14), RACE (2026-11-16), Beetle Cygne (2026-07-31).
@@ -60,7 +60,7 @@ case "$CORE" in
                    PREBUILD='perl ../../../dep/scripts/gamelist.pl -o ../../../dep/generated/driverlist.h -l ../../../../gamelist.txt ../../../burn/drv/neogeo/d_neogeo.cpp' ;;
   # Geolith runs its CPUs in lockstep, ten times FinalBurn Neo's work: -O3
   # as its own Makefile builds it everywhere but Android (3.2.0).
-  geolith)         REPO=geolith-libretro;      PIN=f91bfdee1e821c4078cea68187f72d7ee0f59d1b; JNI=libretro/jni; LICENCE=LICENSE
+  geolith)         REPO=geolith-libretro;      PIN=b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43; JNI=libretro/jni; LICENCE=LICENSE
                    EXTRA_CFLAGS='-O3' ;;
   # PC Engine (3.2): Beetle PCE FAST (2026-11-20), Beetle PCE (2026-11-22).
   # Its jni build leaves out the Makefile's USE_CHEATS: without it the core
@@ -82,11 +82,11 @@ case "$CORE" in
   parallel_n64)    REPO=parallel-n64;          PIN=df52ac47ba39cc9708ce493cd046950d8a51c886; JNI=jni; LICENCE=mupen64plus-core/LICENSES
                    EXTRA_CFLAGS='-fcommon'
                    NDK_ARGS=(GLES3=1 HAVE_PARALLEL=0 HAVE_PARALLEL_RSP=0) ;;
-  # Joey64's core (2026-12-15, the one Joey64 0.2.17 bundles), the third:
+  # Joey64's core (2026-12-24, the one Joey64 0.2.19 bundles), the third:
   # Mupen64Plus-Next changed for Android handhelds. Built as Joey64 builds
   # it (its libretro.c calls parallel-RDP whatever plugin draws); slot.
   # gives no Vulkan, so it draws with its GLideN64 (OpenGL ES 3).
-  joey64)          REPO=joey64-core; OWNER=JoeysRetroHandhelds; PIN=ad57eebf390f01fa7dc7fa1d10d68ed51cd4d180; JNI=libretro/jni; LICENCE=LICENSE
+  joey64)          REPO=joey64-core; OWNER=JoeysRetroHandhelds; PIN=e64f91e496ab468c691227c582acfe5638b4484d; JNI=libretro/jni; LICENCE=LICENSE
                    NDK_ARGS=(GLES3=1) ;;
   *) echo "Unknown home console core: $CORE" >&2; exit 1 ;;
 esac
