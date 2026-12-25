@@ -193,7 +193,7 @@ fn session(root: &Path, failure: Failure) -> (GameSession, Arc<Mutex<Calls>>) {
         runahead_video: vec![],
         runahead_size: (0, 0),
         runahead_whole: (0, 0),
-        crop_seen: (0, 0),
+        shape_seen: PictureShape::default(),
         runahead_state: vec![],
         runahead_unavailable: false,
         runahead_rollback_failed: false,

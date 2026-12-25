@@ -479,8 +479,8 @@ pub struct GameSession {
     runahead_size: (u32, u32),
     /// The size of the frame it was cut from (Crop Black Bars).
     runahead_whole: (u32, u32),
-    /// What Crop Black Bars cut off the last picture (take_crop_change).
-    crop_seen: (u32, u32),
+    /// The shape of the last picture (take_shape_change).
+    shape_seen: PictureShape,
     // Preserve the libretro state allocation across speculative frames.
     runahead_state: Vec<u8>,
     runahead_unavailable: bool,
@@ -992,13 +992,12 @@ impl GameSession {
                 else { self.core.whole_video_size() } }
     }
 
-    /// True once when what Crop Black Bars cuts has changed: the picture has
-    /// another shape, so its overlay is placed again.
-    pub fn take_crop_change(&mut self) -> bool {
-        let picture = self.picture();
-        let cut = (picture.whole.0 - picture.shown.0.min(picture.whole.0),
-            picture.whole.1 - picture.shown.1.min(picture.whole.1));
-        std::mem::replace(&mut self.crop_seen, cut) != cut
+    /// True once when the picture takes another shape, so its overlay is
+    /// placed again: Crop Black Bars cuts something else, or a Nintendo 64
+    /// game in Widescreen goes from a flat screen to a 3D one.
+    pub fn take_shape_change(&mut self) -> bool {
+        let shape = PictureShape::of(&self.picture());
+        std::mem::replace(&mut self.shape_seen, shape) != shape
     }
 
     /// The core's display aspect (0 when it reports none), for its whole frame.
@@ -1019,6 +1018,23 @@ impl GameSession {
 
 }
 
+/// What an overlay is placed around: what is cut off the picture, and the
+/// core's aspect in thousandths.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PictureShape {
+    cut: (u32, u32),
+    aspect: u32,
+}
+
+impl PictureShape {
+    fn of(picture: &crate::video_mode::Picture) -> Self {
+        Self {
+            cut: (picture.whole.0.saturating_sub(picture.shown.0), picture.whole.1.saturating_sub(picture.shown.1)),
+            aspect: (picture.aspect.max(0.0) * 1000.0).round() as u32,
+        }
+    }
+}
+
 impl Drop for GameSession {
     fn drop(&mut self) {
         // Closed as it should: cheats being tried worked.
@@ -1029,6 +1045,26 @@ impl Drop for GameSession {
         // Ejection, Android lifecycle teardown and failed launches must tell
         // the remote console the link ended, not leave an orphaned TCP session.
         self.end_multiplayer();
+    }
+}
+
+#[cfg(test)]
+mod picture_shape_tests {
+    use super::PictureShape;
+    use crate::video_mode::Picture;
+
+    #[test]
+    fn the_overlay_follows_a_widescreen_game_from_its_title_to_its_3d() {
+        let at = |aspect| PictureShape::of(&Picture { aspect, shown: (720, 480), whole: (720, 480) });
+        assert_ne!(at(4.0 / 3.0), at(1.5));
+        assert_eq!(at(1.5), at(1.5));
+    }
+
+    #[test]
+    fn the_overlay_follows_what_crop_black_bars_cuts() {
+        let cut = |rows: u32| PictureShape::of(&Picture { aspect: 4.0 / 3.0, shown: (320, 240 - rows), whole: (320, 240) });
+        assert_ne!(cut(0), cut(16));
+        assert_eq!(cut(16), cut(16));
     }
 }
 

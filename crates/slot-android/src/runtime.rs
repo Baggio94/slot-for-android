@@ -3273,7 +3273,7 @@ impl Engine {
         self.push_low_battery(&mut low_battery);
         // PokeDaisy's view and menu as this frame leaves them.
         let mut pd_view_seen = None;
-        let mut crop_changed = false;
+        let mut shape_changed = false;
         let mut pd_menu_now = self.pokedaisy_menu;
         if let Some(session) = self.game.as_mut() {
             // Resume only after the remote has also left its pause menu;
@@ -3673,7 +3673,7 @@ impl Engine {
                 if let Some(hud) = session.take_pokedaisy_hud() {
                     self.pokedaisy_hud.update(&mut self.gpu, hud);
                 }
-                crop_changed = session.take_crop_change();
+                shape_changed = session.take_shape_change();
                 pd_view_seen = session.take_pokedaisy_view();
                 pd_menu_now = session.pokedaisy_menu();
                 frame_phases.gpu_upload_us = upload_started.elapsed().as_micros() as u64;
@@ -3767,7 +3767,7 @@ impl Engine {
                 stepped, a12_native_started.elapsed().as_micros() as u64,
                 MGBA_CABLE_RECOVERY.load(Ordering::Acquire));
             let shut_down = session.shut_down();
-            if crop_changed { self.apply_video_geometry(); }
+            if shape_changed { self.apply_video_geometry(); }
             if let Some(view) = pd_view_seen { self.keep_pokedaisy_view(view); }
             if pd_menu_now != self.pokedaisy_menu {
                 self.pokedaisy_menu = pd_menu_now;

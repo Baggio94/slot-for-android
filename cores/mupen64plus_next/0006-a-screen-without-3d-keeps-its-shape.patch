@@ -1,0 +1,1322 @@
+diff --git a/GLideN64/src/DisplayWindow.h b/GLideN64/src/DisplayWindow.h
+index fe42b7f..4bbd81f 100644
+--- a/GLideN64/src/DisplayWindow.h
++++ b/GLideN64/src/DisplayWindow.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ #include "Types.h"
+ #include "GraphicsDrawer.h"
++#include "WideShape/WideShape.h"
+ 
+ class DisplayWindow
+ {
+@@ -30,7 +31,7 @@ public:
+ 	void updateScale();
+ 	f32 getScaleX() const { return m_scaleX; }
+ 	f32 getScaleY() const { return m_scaleY; }
+-	f32 getAdjustScale() const { return m_adjustScale; }
++	f32 getAdjustScale() const { return wideShapeDrawn() ? m_adjustScale : 1.0f; }
+ 	u32 getBuffersSwapCount() const { return m_buffersSwapCount; }
+ 	u32 getWidth() const { return m_width; }
+ 	u32 getHeight() const { return m_height; }
+@@ -38,7 +39,8 @@ public:
+ 	u32 getScreenHeight() const { return m_screenHeight; }
+ 	u32 getHeightOffset() const { return m_heightOffset; }
+ 	bool isFullscreen() const { return m_bFullscreen; }
+-	bool isAdjustScreen() const { return m_bAdjustScreen; }
++	/* slot.: a screen without a 3D view is drawn as the N64 has it (WideShape.h) */
++	bool isAdjustScreen() const { return m_bAdjustScreen && wideShapeDrawn(); }
+ 	bool isResizeWindow() const { return m_bResizeWindow; }
+ 
+ 	GraphicsDrawer & getDrawer() { return m_drawer; }
+diff --git a/GLideN64/src/RSP.cpp b/GLideN64/src/RSP.cpp
+index a6b6078..8a4d951 100644
+--- a/GLideN64/src/RSP.cpp
++++ b/GLideN64/src/RSP.cpp
+@@ -107,6 +107,40 @@ void RSP_CheckDLCounter()
+ 	}
+ }
+ 
++/* slot.: is the picture this list draws a wide one (WideShape.c)? The
++ * microcodes left out have other vertices or commands: those stay wide. */
++static
++void _wideShapeTask(u32 _ucodeData, u32 _list)
++{
++	bool readable = false;
++	switch (GBI.getMicrocodeType()) {
++	case F3D:
++	case F3DEX:
++	case F3DEX095:
++	case F3DEX2:
++	case F3DFLX2:
++	case F3DZEX2OOT:
++	case F3DZEX2MM:
++	case F3DEX2ACCLAIM:
++	case F3DSETA:
++	case L3D:
++	case L3DEX:
++	case L3DEX2:
++	case S2DEX_1_03:
++	case S2DEX_1_05:
++	case S2DEX_1_07:
++	case S2DEX2:
++		readable = true;
++		break;
++	}
++	const int drawn = wideShapeDrawn();
++	wideShapeTask(RDRAM, _ucodeData, _list, readable ? 1 : 0);
++	if (wideShapeDrawn() != drawn) {
++		gSP.changed |= CHANGED_VIEWPORT;
++		gDP.changed |= CHANGED_SCISSOR;
++	}
++}
++
+ void RSP_ProcessDList()
+ {
+ 	RSP.LLE = false;
+@@ -158,6 +192,8 @@ void RSP_ProcessDList()
+ 		if ((uc_start != RSP.uc_start) || (uc_dstart != RSP.uc_dstart))
+ 			gSPLoadUcodeEx(uc_start, uc_dstart, uc_dsize);
+ 
++		_wideShapeTask(uc_dstart, dlist_start);
++
+ 		depthBufferList().setCleared(false);
+ 
+ 		if (GBI.getMicrocodeType() == ZSortBOSS) {
+diff --git a/GLideN64/src/VI.cpp b/GLideN64/src/VI.cpp
+index cc9f988..b783b1b 100644
+--- a/GLideN64/src/VI.cpp
++++ b/GLideN64/src/VI.cpp
+@@ -252,6 +252,8 @@ void VI_UpdateScreen()
+ 	if (ConfigOpen)
+ 		return;
+ 
++	wideShapeScanout(*REG.VI_ORIGIN, *REG.VI_WIDTH);
++
+ 	perf.increaseVICount();
+ 	DisplayWindow & wnd = dwnd();
+ 	if (wnd.changeWindow())
+diff --git a/GLideN64/src/WideShape/WideShape.c b/GLideN64/src/WideShape/WideShape.c
+new file mode 100644
+index 0000000..9856e7d
+--- /dev/null
++++ b/GLideN64/src/WideShape/WideShape.c
+@@ -0,0 +1,72 @@
++/*
++ * slot.: a game drawn wide has screens without a 3D view (titles, logos,
++ * menus). Those are drawn as the N64 has them and shown at 4:3, so their
++ * backgrounds are not stretched and their fades cover them whole.
++ *
++ * The rule is Joey64's (wide.h and wide_shape.h, unchanged, Copyright (C)
++ * 2026 Joey64 contributors); this file puts it in front of GLideN64, after
++ * arMLEt's armlet_wide_task and armlet_wide_scanout.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "WideShape.h"
++#include "wide_shape.h"
++
++static struct ws_state s_shape;
++static int s_on;                /* the game's picture is wide */
++static int s_drawn = 1;         /* the picture being drawn is */
++static int s_shown = 1;         /* the picture shown is */
++static int s_read;              /* tasks since a list was read: a part of its picture in another microcode has its shape */
++static int s_quiet;             /* refreshes since the last task */
++static uint32_t s_width;        /* the width of the image shown behind that task */
++
++static uint32_t rdramWord(void *rdram, uint32_t address)
++{
++    return *(const uint32_t *)((const uint8_t *)rdram + (address & 0x7ffffc));
++}
++
++void wideShapeStart(int wide)
++{
++    memset(&s_shape, 0, sizeof(s_shape));
++    s_on = wide;
++    s_drawn = s_shown = 1;
++    s_shape.last = 1;
++    s_read = s_quiet = 0;
++    s_width = 0;
++}
++
++void wideShapeTask(uint8_t *rdram, uint32_t ucodeData, uint32_t list, int readable)
++{
++    int kind;
++    if (!s_on)
++        return;
++    s_quiet = 0;
++    kind = readable ? ws_kind_at(rdramWord, rdram, ucodeData & 0x7fffff) : WS_NONE;
++    if (kind != WS_NONE) {
++        s_drawn = ws_task(&s_shape, rdramWord, rdram, list & 0x7fffff, kind, -1);
++        s_read = 4;
++    } else if (s_read > 0) {
++        s_read--;
++        s_drawn = s_shape.last;
++    } else {
++        s_drawn = ws_task(&s_shape, rdramWord, rdram, 0, WS_NONE, 1);
++    }
++}
++
++void wideShapeScanout(uint32_t origin, uint32_t width)
++{
++    if (!s_on)
++        return;
++    s_shown = ws_shown(&s_shape, origin);
++    /* A picture the CPU made in place of the 3D (Rayman 2's title): no task
++     * for 12 refreshes and an image of another width. */
++    if (!s_quiet)
++        s_width = width;
++    if (s_quiet < 12)
++        s_quiet++;
++    if (s_quiet >= 12 && s_width && width != s_width)
++        s_shown = 0;
++}
++
++int wideShapeDrawn(void) { return !s_on || s_drawn; }
++int wideShapeShown(void) { return !s_on || s_shown; }
+diff --git a/GLideN64/src/WideShape/WideShape.h b/GLideN64/src/WideShape/WideShape.h
+new file mode 100644
+index 0000000..4451b64
+--- /dev/null
++++ b/GLideN64/src/WideShape/WideShape.h
+@@ -0,0 +1,26 @@
++/* slot.: which pictures of a wide game are shown at 4:3 (WideShape.c).
++ * SPDX-License-Identifier: GPL-2.0-or-later */
++#ifndef SLOT_WIDE_SHAPE_GLUE_H
++#define SLOT_WIDE_SHAPE_GLUE_H
++
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* a game starts; wide: its picture is wider than 4:3 */
++void wideShapeStart(int wide);
++/* a display list is about to be drawn; readable: its microcode has the
++ * commands and the vertices wide_shape.h knows */
++void wideShapeTask(uint8_t *rdram, uint32_t ucodeData, uint32_t list, int readable);
++/* the VI is about to show the image at origin */
++void wideShapeScanout(uint32_t origin, uint32_t width);
++/* the picture being drawn, the picture shown: 1 wide, 0 a 4:3 one */
++int wideShapeDrawn(void);
++int wideShapeShown(void);
++
++#ifdef __cplusplus
++}
++#endif
++#endif
+diff --git a/GLideN64/src/WideShape/f3d_fx.h b/GLideN64/src/WideShape/f3d_fx.h
+new file mode 100644
+index 0000000..fcf3a2e
+--- /dev/null
++++ b/GLideN64/src/WideShape/f3d_fx.h
+@@ -0,0 +1,34 @@
++/* The matrix wide.h and wide_shape.h read, from arMLEt's f3d_fx.h (Joey64's
++ * RSP): s15.16, 16 integer halfwords then 16 fraction halfwords.
++ * Copyright (C) 2026 arMLEt contributors
++ * SPDX-License-Identifier: GPL-2.0-or-later */
++#ifndef SLOT_WIDE_F3D_FX_H
++#define SLOT_WIDE_F3D_FX_H
++
++#include <stdint.h>
++
++struct f3d_mtx {
++    int16_t i[4][4];
++    uint16_t f[4][4];
++};
++
++/* out = a x b, row vectors; out may be a or b */
++static inline void f3d_mtx_mul_scalar(const struct f3d_mtx *a, const struct f3d_mtx *b, struct f3d_mtx *out)
++{
++    struct f3d_mtx m;
++    for (int r = 0; r < 4; r++)
++        for (int c = 0; c < 4; c++) {
++            int64_t sum = 0;
++            for (int k = 0; k < 4; k++) {
++                const int32_t x = (int32_t)((uint32_t)(uint16_t)a->i[r][k] << 16 | a->f[r][k]);
++                const int32_t y = (int32_t)((uint32_t)(uint16_t)b->i[k][c] << 16 | b->f[k][c]);
++                sum += (int64_t)x * y >> 16;
++            }
++            if (sum > INT32_MAX) sum = INT32_MAX;
++            if (sum < INT32_MIN) sum = INT32_MIN;
++            m.i[r][c] = (int16_t)(sum >> 16);
++            m.f[r][c] = (uint16_t)sum;
++        }
++    *out = m;
++}
++#endif
+diff --git a/GLideN64/src/WideShape/wide.h b/GLideN64/src/WideShape/wide.h
+new file mode 100644
+index 0000000..03390a5
+--- /dev/null
++++ b/GLideN64/src/WideShape/wide.h
+@@ -0,0 +1,231 @@
++/*
++ * Joey64 - wide.h: automatic geometry widescreen on arMLEt's native F3D path (development prototype, off unless N64_WIDE is set)
++ *
++ * After Azahar's WideScreenPolicy (src/video_core/pica/wide_screen_policy.h, e405eaba5): find the game's perspective projection by its shape and squeeze clip-space X of what it draws,
++ * so the 4:3 frame holds a wider view and a 16:9 picture shows it in proportion. On the N64 the projection is the G_MTX_PROJECTION matrix the microcode keeps in DMEM; the microcode
++ * multiplies it into the combined matrix (MP = MV x P) that every G_VTX uses. Squeezing column 0 of MP (the clip X output, row-vector convention) by k = 4/3 / target is exactly
++ * P' = P x diag(k, 1, 1, 1): the frustum widens, the RSP's own clipping and culling work on the widened frustum, Y, Z and W are untouched.
++ *
++ * A projection is taken for a perspective when its W column depends on position (rows 0-2 of column 3 not zero) and columns 0, 1 and 3 are
++ * orthogonal in rows 0-2; its aspect is |column 1| / |column 0| there. That is guPerspective's shape (column 3 = (0, 0, -s, 0)) and also a
++ * perspective with a view matrix multiplied onto the projection stack (rotation, translation, uniform scale: many games load lookAt there),
++ * since a rigid view keeps the columns' lengths and angles. Only a camera that fits its viewport is widened (wide_classify), so a widescreen
++ * code (which makes the game call guPerspective at 16:9) never stacks with it, and orthographic draws (HUD, skybox, fades: no W dependence) are left alone.
++ *
++ * A frustum whose centre is moved up or down (F-Zero X: column 1 = Y + s x column 3) is one too, its aspect taken from the part of column 1 that
++ * is at right angles to column 3: the squeeze doesn't touch Y. One moved sideways is left alone.
++ *
++ * Pure functions on struct f3d_mtx (no DMEM), unit-tested on the PC (tools/wide/test_wide.c).
++ *
++ * Copyright (C) 2026 Joey64 contributors
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef JOEY64_ARMLET_WIDE_H
++#define JOEY64_ARMLET_WIDE_H
++
++#include <stdint.h>
++#include <stdlib.h>
++#include <math.h>
++
++#include "f3d_fx.h"
++
++#define WIDE_RATIO_TOL 0.006            /* relative, as Azahar's RATIO_TOLERANCE */
++
++static inline int32_t wide_mtx_get(const struct f3d_mtx *m, int r, int c)
++{
++    return (int32_t)(((uint32_t)(uint16_t)m->i[r][c] << 16) | m->f[r][c]);
++}
++static inline void wide_mtx_set(struct f3d_mtx *m, int r, int c, int32_t v)
++{
++    m->i[r][c] = (int16_t)((uint32_t)v >> 16);
++    m->f[r][c] = (uint16_t)((uint32_t)v & 0xffff);
++}
++
++#define WIDE_ORTHO_TOL 0.01             /* the normalized dot products of columns 0, 1, 3 (rows 0-2) a perspective may have */
++#define WIDE_SHIFT_MAX 0.9              /* column 1 against column 3: how far a camera's centre may sit above or below the picture's (F-Zero X 0.35-0.56) */
++
++/* 1 when p is a perspective (see the top), its aspect in *aspect */
++static inline int wide_persp_aspect(const struct f3d_mtx *p, double *aspect)
++{
++    double c[3][3], n[3], shift = 0;
++    static const int col[3] = { 0, 1, 3 };
++    for (int k = 0; k < 3; k++) {
++        n[k] = 0;
++        for (int r = 0; r < 3; r++) {
++            c[k][r] = wide_mtx_get(p, r, col[k]) / 65536.0;
++            n[k] += c[k][r] * c[k][r];
++        }
++        n[k] = sqrt(n[k]);
++        if (!(n[k] > 1e-6))
++            return 0;
++    }
++    for (int a = 0; a < 3; a++)
++        for (int b = a + 1; b < 3; b++) {
++            double d = c[a][0] * c[b][0] + c[a][1] * c[b][1] + c[a][2] * c[b][2];
++            if (a == 1 && b == 2) {
++                shift = d / (n[1] * n[2]);              /* the picture's centre moved up or down */
++                if (fabs(shift) > WIDE_SHIFT_MAX)
++                    return 0;
++            } else if (fabs(d) > WIDE_ORTHO_TOL * n[a] * n[b])
++                return 0;
++        }
++    if (aspect)
++        *aspect = n[1] * (fabs(shift) > WIDE_ORTHO_TOL ? sqrt(1 - shift * shift) : 1) / n[0];
++    return 1;
++}
++
++static inline int wide_is_perspective(const struct f3d_mtx *p) { return wide_persp_aspect(p, 0); }
++
++/* the aspect a perspective p was made for: |column 1| / |column 0| (rows 0-2) */
++static inline double wide_aspect(const struct f3d_mtx *p)
++{
++    double a = 0;
++    wide_persp_aspect(p, &a);
++    return a;
++}
++
++/* 1 when p is a perspective made for `native` (4:3) */
++static inline int wide_matches(const struct f3d_mtx *p, double native)
++{
++    double a;
++    if (!wide_persp_aspect(p, &a))
++        return 0;
++    return fabs(a - native) <= WIDE_RATIO_TOL * native;
++}
++
++/* What a perspective of aspect a is in a viewport of half extents sx, sy (the microcode's scale words; 0 = not set yet). Games make their
++ * camera from their own viewport (Banjo-Kazooie 1.352 in 292x216, Super Smash Bros. 1.364 in 300x220, GoldenEye 1.455 in 320x220, half
++ * a split screen 2.667 in 320x120), so the camera is compared with that viewport, d = a / (sx / sy):
++ *  - an aspect of 4:3 is WIDE_NORMAL whatever the viewport (512x240, 640x240, 384x224: the pixels are not square there);
++ *  - d near 16:9 / 4:3: a widescreen camera drawn in a 4:3 viewport (a widescreen code, or the game's own option): WIDE_ALREADY;
++ *    also an aspect of 1.70-1.85 from d 1.15 up: codes put 16:9 whatever the viewport (GoldenEye 1.773 in 320x220 is d 1.22), and
++ *    one of 1.74-1.82 from d 1.02 up (Mario Tennis 1.784 in 384x224 is d 1.04; a game's own wide view, a letterbox such as 320x180,
++ *    is made from its viewport: d within 0.001 of 1 in every one of the ROM set's);
++ *  - d 0.74-1.29 otherwise: made for this viewport, the game's own 4:3 picture, WIDE_NORMAL. Above 1.10: PAL builds that keep the NTSC
++ *    picture's shape in more lines (Mario Kart 64 1.6 in 320x240, Pilotwings 64 1.694 in 310x224), Hexen 1.63. Down to 0.75: Shadowgate 64,
++ *    1.0 in 320x240.
++ * A viewport of 400 or more by 300 or less, or 400 or less by 300 or more, may be a 640x240 or a 320x480 picture's (Star Wars Episode I: Racer
++ * 1.357 in 612x228 and in 308x452, Top Gear Overdrive's half screens 2.667 in 580x120): d is also taken with its pixels twice as high or as
++ * wide, and widescreen by either is WIDE_ALREADY.
++ * Dolphin compares projection and viewport the same way (VideoCommon/VertexManagerBase.cpp). Anything else: WIDE_OTHER, left alone. */
++enum wide_kind { WIDE_OTHER, WIDE_NORMAL, WIDE_ALREADY };
++#define WIDE_VP_LO 0.74
++#define WIDE_VP_HI 1.29
++static inline int wide_d_wide(double a, double d)
++{
++    return (d >= 1.30 && d <= 1.37) || (a >= 1.70 && a <= 1.85 && d >= 1.15) || (a >= 1.74 && a <= 1.82 && d >= 1.02);
++}
++static inline int wide_d_normal(double d) { return d >= WIDE_VP_LO && d <= WIDE_VP_HI; }
++static inline enum wide_kind wide_classify(double a, int sx, int sy)
++{
++    double d, d2;
++    if (sx < 0) sx = -sx;
++    if (sy < 0) sy = -sy;
++    if (fabs(a - 4.0 / 3.0) <= WIDE_RATIO_TOL * 4.0 / 3.0)
++        return WIDE_NORMAL;
++    if (!sx || !sy)
++        return WIDE_OTHER;
++    d = d2 = a * sy / sx;
++    if (sx >= 800 && sy <= 600)                         /* (half extents in quarter pixels: 800 = 400 pixels) */
++        d2 = d * 2;
++    else if (sx <= 800 && sy >= 600)
++        d2 = d / 2;
++    if (wide_d_wide(a, d) || wide_d_wide(a, d2))
++        return WIDE_ALREADY;
++    return wide_d_normal(d) || wide_d_normal(d2) ? WIDE_NORMAL : WIDE_OTHER;
++}
++
++/* the squeeze for a target aspect, in 0.16 (16:9 from 4:3: 0.75 = 49152) */
++static inline int32_t wide_factor_q16(double native, double target)
++{
++    return (int32_t)lround(65536.0 * native / target);
++}
++
++/* column 0 of mp (clip X) times k (0.16), rounded to nearest; s15.16 wraps as the microcode's stores would not, so the result is clamped */
++static inline void wide_squeeze_x(struct f3d_mtx *mp, int32_t k_q16)
++{
++    for (int r = 0; r < 4; r++) {
++        int64_t v = (int64_t)wide_mtx_get(mp, r, 0) * k_q16;
++        v = (v + 32768) >> 16;
++        if (v > INT32_MAX) v = INT32_MAX;
++        if (v < INT32_MIN) v = INT32_MIN;
++        wide_mtx_set(mp, r, 0, (int32_t)v);
++    }
++}
++
++/* and back, to within one unit of the last place */
++static inline void wide_unsqueeze_x(struct f3d_mtx *mp, int32_t k_q16)
++{
++    for (int r = 0; r < 4; r++) {
++        int64_t v = (int64_t)wide_mtx_get(mp, r, 0) * 65536;
++        v = (v + (v < 0 ? -k_q16 / 2 : k_q16 / 2)) / k_q16;
++        if (v > INT32_MAX) v = INT32_MAX;
++        if (v < INT32_MIN) v = INT32_MIN;
++        wide_mtx_set(mp, r, 0, (int32_t)v);
++    }
++}
++
++/* A 64-byte block a microcode copies from RDRAM (words as the RSP's memory holds them), for the microcodes without a native build: a camera
++ * matrix of about 4:3 is squeezed in place. The viewport isn't known here, so only an aspect of 1.25-1.50 counts. 1: squeezed, 2: a 16:9 camera
++ * (a widescreen code's), 0: anything else (model matrices have no perspective column, vertices don't fit the shape). */
++#define WIDE_DMA_LO 1.25
++#define WIDE_DMA_HI 1.50
++static inline int wide_words_squeeze(uint32_t w[16], int32_t k_q16)
++{
++    struct f3d_mtx m;
++    double a;
++    if (!((w[1] | w[3] | w[5]) & 0xffff) && !((w[9] | w[11] | w[13]) & 0xffff))
++        return 0;                                       /* (column 3 of rows 0-2 is zero: no perspective, the common case) */
++    for (int i = 0; i < 8; i++) {
++        m.i[i / 2][i % 2 * 2] = (int16_t)(w[i] >> 16);
++        m.i[i / 2][i % 2 * 2 + 1] = (int16_t)w[i];
++        m.f[i / 2][i % 2 * 2] = (uint16_t)(w[8 + i] >> 16);
++        m.f[i / 2][i % 2 * 2 + 1] = (uint16_t)w[8 + i];
++    }
++    if (!wide_persp_aspect(&m, &a))
++        return 0;
++    if (a >= 1.70 && a <= 1.85)
++        return 2;
++    if (a < WIDE_DMA_LO || a > WIDE_DMA_HI)
++        return 0;
++    wide_squeeze_x(&m, k_q16);
++    for (int i = 0; i < 8; i += 2) {
++        w[i] = (uint32_t)(uint16_t)m.i[i / 2][0] << 16 | (w[i] & 0xffff);
++        w[8 + i] = (uint32_t)m.f[i / 2][0] << 16 | (w[8 + i] & 0xffff);
++    }
++    return 1;
++}
++
++/* N64_WIDE: unset, empty or "0" = off; "1" = 16:9; "W:H" = that aspect (W/H > 4/3, at most 4:1). Returns the 0.16 factor, or 0 when off. */
++static inline int32_t wide_parse_env(const char *e)
++{
++    double w, h;
++    char *end;
++    if (!e || !*e || (e[0] == '0' && !e[1]))
++        return 0;
++    if (e[0] == '1' && !e[1])
++        return wide_factor_q16(4.0 / 3.0, 16.0 / 9.0);
++    w = strtod(e, &end);
++    if (end == e || *end != ':')
++        return 0;
++    h = strtod(end + 1, &end);
++    if (*end || !(w > 0) || !(h > 0) || w / h <= 4.0 / 3.0 + 1e-9 || w / h > 4.0)
++        return 0;
++    return wide_factor_q16(4.0 / 3.0, w / h);
++}
++
++/* N64_WIDE across the microcodes (f3d.c holds the state and the counters): given the projection pj and the viewport's scale and translation, squeeze
++ * the product mp when pj is the game's own camera (wide_classify). The F3DEX / F3DEX2 matrices have f3d_mtx's layout (wide_mvp_any). A
++ * viewport loaded after the matrix makes the caller recompute the product. */
++int wide_camera(const struct f3d_mtx *pj, int sx, int sy);      /* 1: wide_mvp squeezes a product of pj in this viewport */
++extern int32_t g_wide_on;                                       /* the game has N64_WIDE on, whatever the picture being drawn has (f3d.c) */
++unsigned long armlet_wide_dma_hits(void);                       /* cameras squeezed as they were loaded, since the start */
++void wide_mvp(const struct f3d_mtx *pj, struct f3d_mtx *mp, int sx, int sy, int tx, int ty);
++int wide_product(struct f3d_mtx *mp, int sx, int sy, int tx, int ty);   /* the same where the product is all there is */
++int wide_force(struct f3d_mtx *mp, int sx, int sy, int tx, int ty);     /* and where the game put it over the microcode's (gSPForceMatrix) */
++#define wide_mvp_any(pj, mp, sx, sy, tx, ty) do { \
++        _Static_assert(sizeof(*(pj)) == sizeof(struct f3d_mtx) && sizeof(*(mp)) == sizeof(struct f3d_mtx), "matrix layout"); \
++        wide_mvp((const struct f3d_mtx *)(const void *)(pj), (struct f3d_mtx *)(void *)(mp), (sx), (sy), (tx), (ty)); \
++    } while (0)
++
++#endif
+diff --git a/GLideN64/src/WideShape/wide_shape.h b/GLideN64/src/WideShape/wide_shape.h
+new file mode 100644
+index 0000000..d2b4201
+--- /dev/null
++++ b/GLideN64/src/WideShape/wide_shape.h
+@@ -0,0 +1,757 @@
++/*
++ * Joey64 - wide_shape.h: which shape a picture is shown at with N64_WIDE on
++ *
++ * A picture with a 3D camera over most of it is drawn wide and shown at 16:9. One without (title screens, logos, menus, a menu with a small
++ * 3D view, a flat page a camera looks at squarely) is drawn exactly as with N64_WIDE off and shown at 4:3, so its backgrounds are not stretched and nothing is left in the bars.
++ * The display list is read ahead of the task, so a picture's shape is known before its first command: no picture is drawn one way and shown
++ * the other. Pure functions on big-endian words read through a callback; tested on the PC on save states (sweep) and by tools/wide.
++ *
++ * Copyright (C) 2026 Joey64 contributors
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef JOEY64_ARMLET_WIDE_SHAPE_H
++#define JOEY64_ARMLET_WIDE_SHAPE_H
++
++#include <stddef.h>
++#include <string.h>
++#include "wide.h"
++
++#define WS_GX 16
++#define WS_GY 12
++#define WS_CELLS (WS_GX * WS_GY)
++enum { WS_F3D, WS_F3DEX, WS_F3DEX2, WS_F3DEXBG, WS_S2DEX1, WS_S2DEX2, WS_SETA, WS_NONE };     /* (F3DEXBG: F3DEX2 with four triangles in one command) */
++typedef uint32_t (*ws_rd_fn)(void *t, uint32_t a);              /* the big-endian word at a RDRAM address */
++
++struct ws_tex { int l, t, r, b; int32_t s, tt, ds, dt; uint32_t a; int w; };    /* a 16-bit image's piece: whole pixels, S/T in 10.5 at its corner, steps 5.10, the image's address and width */
++#define WS_TEX 1024
++#define WS_CAMS 16
++#define WS_MTX 11
++#define WS_GEO_IN 20                    /* a 2D page has less 3D than this on it (percent), and stays one below WS_GEO_OUT */
++#define WS_GEO_OUT 22
++#define WS_RELIEF 0.2f                  /* corners loaded together that lie further apart than this are a scene */
++#define WS_IDLE 12                      /* so many refreshes without a task: another scene */
++/* what the RDP keeps from task to task: a picture can be made of several. pg: the image of a page whose first task had its background, with what that
++ * task covered (2D, 3D): the 3D its next tasks draw is judged together with it (Jikkyou J.League Perfect Striker's players on its team pages) */
++struct ws_rdp { uint32_t cimg; int cw, cur, sc[4]; uint32_t pg; int pbgc, pgeo; uint8_t pgg[WS_CELLS]; };
++struct ws_scan {
++    int ok;                             /* the list was read to its end, or to a camera over the whole picture */
++    int n;                              /* commands read */
++    uint32_t cimg;                      /* the picture's colour image (0: none set) */
++    int cw, box[4];                     /* its width, and what the scissors in it cover */
++    int cam, inner;                     /* the cells the cameras cover (percent); 1: the whole picture drawn smaller about its centre */
++    int scene;                          /* pictures with a camera are no pages in this microcode's games */
++    int full;                           /* something is drawn over the whole picture (a fill, one rectangle), 2: a fill */
++    int draws;                          /* textured draws into the picture (a fill or an untextured fade is none) */
++    int bgc, geo;                       /* percent of the picture: 2D images drawn before any camera's triangle; the cameras' triangles */
++    uint8_t gb[WS_CELLS], gg[WS_CELLS];
++    float relief, xl, xr;               /* while not deep: the deepest of those loads (a share of its W), and how far left and right the cameras' corners lie (clip X / W) */
++    int sheet;                          /* a page drawn as a shallow relief that ends just past the 4:3 sides (World Cup 98's and Rush 2's menus) */
++    int plane;                          /* the cameras show only planes that face them: a 2D page drawn in 3D (Kirby 64's pause; Toy Story 2's logos and title, its corners placed by hand; WCW Backstage Assault's title, in layers) */
++    int deep;                           /* corners loaded together under a camera lie at different depths (clip W): it shows more than pages that face it */
++    int over;                           /* a page after a camera's few triangles: images from side to side, strip after strip, over the whole picture (The New Tetris) */
++    int ncam, cams[WS_CAMS][4], ntex;
++    struct ws_tex tex[WS_TEX];
++};
++
++static inline uint32_t ws_seg(const uint32_t *seg, uint32_t a) { return (seg[a >> 24 & 15] + (a & 0xffffff)) & 0x7fffff; }
++static inline int ws_h(ws_rd_fn rd, void *t, uint32_t a) { uint32_t w = rd(t, a & ~3u); return (int16_t)(a & 2 ? w : w >> 16); }
++static inline void ws_mtx(ws_rd_fn rd, void *t, uint32_t a, struct f3d_mtx *m)
++{
++    for (int i = 0; i < 16; i++) {
++        m->i[i / 4][i % 4] = (int16_t)ws_h(rd, t, a + 2 * i);
++        m->f[i / 4][i % 4] = (uint16_t)ws_h(rd, t, a + 32 + 2 * i);
++    }
++}
++/* the kind of a microcode by its data's version string */
++static inline int ws_kind_of(const char *s)
++{
++    const char *g = strstr(s, "fifo ");
++    int v2;
++    if (!g) g = strstr(s, "xbus ");
++    if (g) for (g += 5; *g == ' '; g++) ;
++    v2 = g && *g == '2';
++    if (strstr(s, "S2DEX"))
++        return v2 ? WS_S2DEX2 : WS_S2DEX1;
++    if (v2 && strstr(s, "F3DEXBG"))
++        return WS_F3DEXBG;
++    if (strstr(s, "F3D") || strstr(s, "L3D"))
++        return v2 ? WS_F3DEX2 : WS_F3DEX;
++    return strstr(s, "SW Version") ? WS_F3D : WS_NONE;
++}
++/* a microcode whose data has no version string, by its first 256 bytes (FNV-1a over the words). SETA's games (Pachinko 365 Nichi, Morita Shougi 64,
++ * Eikou no Saint Andrews): plain F3D lists. Their pages have no camera; a painted course behind the golfer is no page */
++static inline int ws_unnamed(ws_rd_fn rd, void *t, uint32_t data)
++{
++    uint32_t h = 2166136261u;
++    for (int i = 0; i < 0x100; i += 4)
++        h = (h ^ rd(t, (data + i) & 0x7ffffc)) * 16777619u;
++    return h == 0xb245be1eu ? WS_SETA : WS_NONE;
++}
++static inline int ws_kind_at(ws_rd_fn rd, void *t, uint32_t data)
++{
++    char b[0x801];
++    for (int i = 0; i < 0x800; i += 4) {
++        uint32_t w = rd(t, (data + i) & 0x7ffffc);
++        for (int k = 0; k < 4; k++) {
++            char c = (char)(w >> (24 - 8 * k));
++            b[i + k] = c >= 32 && c < 127 ? c : ' ';
++        }
++    }
++    b[0x800] = 0;
++    { char *p = strstr(b, "RSP "); return p ? (p[60 < 0x800 - (p - b) ? 60 : 0x800 - (p - b)] = 0, ws_kind_of(p)) : ws_unnamed(rd, t, data); }
++}
++/* the picture is at least what a draw's scissor covers in its image; a scissor taller than any picture says nothing of its height */
++static inline void ws_box(struct ws_scan *s, const int *sc)
++{
++    int r = sc[2] < s->cw ? sc[2] : s->cw, b = sc[3];
++    if ((b - sc[1]) * 10 > s->cw * 9) b = s->cw >= 600 ? 480 : 240;
++    if (!s->box[2]) { s->box[0] = sc[0]; s->box[1] = sc[1]; s->box[2] = r; s->box[3] = b; return; }
++    if (sc[0] < s->box[0]) s->box[0] = sc[0];
++    if (sc[1] < s->box[1]) s->box[1] = sc[1];
++    if (r > s->box[2]) s->box[2] = r;
++    if (b > s->box[3]) s->box[3] = b;
++}
++static inline int ws_cover(const struct ws_scan *s, int *inner)
++{
++    int n = 0, L = s->box[0], T = s->box[1], W = s->box[2] - L, H = s->box[3] - T;
++    *inner = 0;
++    if (W <= 0 || H <= 0)
++        return 0;
++    for (int i = 0; i < WS_CELLS; i++) {
++        int x = L + W * (2 * (i % WS_GX) + 1) / (2 * WS_GX), y = T + H * (2 * (i / WS_GX) + 1) / (2 * WS_GY);
++        for (int k = 0; k < s->ncam; k++)
++            if (x >= s->cams[k][0] && y >= s->cams[k][1] && x < s->cams[k][2] && y < s->cams[k][3]) { n++; break; }
++    }
++    for (int k = 0; k < s->ncam; k++) {
++        const int *c = s->cams[k];
++        int w = c[2] - c[0], h = c[3] - c[1];
++        if (abs(c[0] + c[2] - 2 * L - W) * 50 <= 3 * W && abs(c[1] + c[3] - 2 * T - H) * 50 <= 6 * H && abs(w * H - h * W) * 20 <= w * H)
++            *inner = 1;
++    }
++    return n * 100 / WS_CELLS;
++}
++
++/* the cells a rectangle or a triangle covers (their middles). A triangle's corners are clip X Y W; no clipping needed: homogeneous edges */
++static inline void ws_mark(const struct ws_scan *s, uint8_t *g, int *n, int l, int t, int r, int b)
++{
++    int L = s->box[0], T = s->box[1], W = s->box[2] - L, H = s->box[3] - T, k = 0;
++    if (W <= 0 || H <= 0) { L = T = 0; W = s->cw; H = s->cw * 3 / 4; }
++    for (int i = 0; i < WS_CELLS; i++) {
++        int x = L + W * (2 * (i % WS_GX) + 1) / (2 * WS_GX), y = T + H * (2 * (i / WS_GX) + 1) / (2 * WS_GY);
++        if (x >= l && x < r && y >= t && y < b) g[i] = 1;
++        k += g[i];
++    }
++    *n = k * 100 / WS_CELLS;
++}
++static inline void ws_marktri(const struct ws_scan *s, uint8_t *g, int *n, const float *a, const float *b, const float *c, const int *vp, const int *sc)
++{
++    float m[3][3], d, px[3], py[3], pw[3];
++    int L = s->box[0], T = s->box[1], W = s->box[2] - L, H = s->box[3] - T, k = 0;
++    float hx = (vp[2] - vp[0]) * 0.5f, hy = (vp[3] - vp[1]) * 0.5f;
++    if (W <= 0 || H <= 0) { L = T = 0; W = s->cw; H = s->cw * 3 / 4; }
++    if (hx <= 0 || hy <= 0) return;
++    px[0] = a[0]; py[0] = a[1]; pw[0] = a[2]; px[1] = b[0]; py[1] = b[1]; pw[1] = b[2]; px[2] = c[0]; py[2] = c[1]; pw[2] = c[2];
++    if (pw[0] <= 0 && pw[1] <= 0 && pw[2] <= 0) return;
++    for (int i = 0; i < 3; i++) {
++        int u = (i + 1) % 3, v = (i + 2) % 3;
++        m[i][0] = py[u] * pw[v] - pw[u] * py[v]; m[i][1] = pw[u] * px[v] - px[u] * pw[v]; m[i][2] = px[u] * py[v] - py[u] * px[v];
++    }
++    d = px[0] * m[0][0] + py[0] * m[0][1] + pw[0] * m[0][2];
++    if (d == 0) return;
++    /* only the cells the triangle, the viewport and the scissor can reach */
++    int x0 = sc[0] > vp[0] ? sc[0] : vp[0], y0 = sc[1] > vp[1] ? sc[1] : vp[1], x1 = sc[2] < vp[2] ? sc[2] : vp[2], y1 = sc[3] < vp[3] ? sc[3] : vp[3];
++    if (pw[0] > 0 && pw[1] > 0 && pw[2] > 0) {
++        float lx = 1e9f, hx1 = -1e9f, ly = 1e9f, hy1 = -1e9f;
++        for (int i = 0; i < 3; i++) {
++            float x = vp[0] + hx * (1 + px[i] / pw[i]), y = vp[1] + hy * (1 - py[i] / pw[i]);
++            if (x < lx) lx = x;
++            if (x > hx1) hx1 = x;
++            if (y < ly) ly = y;
++            if (y > hy1) hy1 = y;
++        }
++        if (lx > x0) x0 = lx < x1 ? (int)lx : x1;
++        if (ly > y0) y0 = ly < y1 ? (int)ly : y1;
++        if (hx1 < x1) x1 = hx1 > x0 ? (int)hx1 + 1 : x0;
++        if (hy1 < y1) y1 = hy1 > y0 ? (int)hy1 + 1 : y0;
++    }
++    if (x0 >= x1 || y0 >= y1) return;
++    int c0 = (x0 - L) * WS_GX / W - 1, c1 = (x1 - L) * WS_GX / W + 1, r0 = (y0 - T) * WS_GY / H - 1, r1 = (y1 - T) * WS_GY / H + 1;
++    if (c0 < 0) c0 = 0;
++    if (r0 < 0) r0 = 0;
++    if (c1 >= WS_GX) c1 = WS_GX - 1;
++    if (r1 >= WS_GY) r1 = WS_GY - 1;
++    for (int cy = r0; cy <= r1; cy++) for (int cx = c0; cx <= c1; cx++) {
++        int x = L + W * (2 * cx + 1) / (2 * WS_GX), y = T + H * (2 * cy + 1) / (2 * WS_GY), in = !g[cy * WS_GX + cx] && x >= x0 && y >= y0 && x < x1 && y < y1;
++        float nx = (x - vp[0]) / hx - 1, ny = 1 - (y - vp[1]) / hy, w = 0;
++        for (int j = 0; j < 3 && in; j++) { float q = (m[j][0] * nx + m[j][1] * ny + m[j][2]) / d; if (q < 0) in = 0; w += q; }
++        if (in && w > 0) { g[cy * WS_GX + cx] = 1; k = 1; }
++    }
++    if (!k) return;
++    k = 0;
++    for (int i = 0; i < WS_CELLS; i++) k += g[i];
++    *n = k * 100 / WS_CELLS;
++}
++
++/* the last cycle's blender: colour in * 0 + colour in * 1 is opaque too */
++static inline int ws_opaque(int cyc, uint32_t oml)
++{
++    const int k = cyc == 1 ? 2 : 0;
++    return cyc >= 2 || !(oml & 0x4000) || ((oml >> (26 - k) & 3) == 3 && (oml >> (18 - k) & 3) == 2);
++}
++/* the list draws an opaque single-colour rectangle over all the cameras seen so far: what they drew is gone (Kirby 64's pause page) */
++static inline int ws_covered(const struct ws_scan *s, const int *sc, uint32_t a, uint32_t b, int cyc, uint32_t oml)
++{
++    int r[4] = { (int)(b >> 14 & 0x3ff), (int)(b >> 2 & 0x3ff), (int)(a >> 14 & 0x3ff) + (cyc >= 2), (int)(a >> 2 & 0x3ff) + (cyc >= 2) };
++    if (!ws_opaque(cyc, oml)) return 0;
++    for (int i = 0; i < 2; i++) { if (r[i] < sc[i]) r[i] = sc[i]; if (r[2 + i] > sc[2 + i]) r[2 + i] = sc[2 + i]; }
++    for (int i = 0; i < s->ncam; i++)
++        if (r[0] > s->cams[i][0] + 1 || r[1] > s->cams[i][1] + 1 || r[2] < s->cams[i][2] - 1 || r[3] < s->cams[i][3] - 1) return 0;
++    return s->ncam > 0;
++}
++static inline void ws_carry(struct ws_scan *s, const struct ws_rdp *z)      /* the image was set, nothing drawn yet */
++{
++    const int on = z->pg && z->pg == s->cimg;
++    s->bgc = on ? z->pbgc : 0;
++    s->geo = on ? z->pgeo : 0;
++    if (on) memcpy(s->gg, z->pgg, sizeof(s->gg));
++    else memset(s->gg, 0, sizeof(s->gg));
++}
++static inline void ws_scan(struct ws_scan *s, ws_rd_fn rd, void *t, uint32_t pc, int kind, struct ws_rdp *z)
++{
++    uint32_t seg[16] = { 0 }, ret[18], timg = 0, zimg = 0xffffffffu, la = 0, half1 = 0;
++    int sp = 0, *sc = z->sc, vp[4] = { 0, 0, 0, 0 }, have_pj = 0, cam = 0, added = 0, texon = 0, copy = 0;
++    int tw = 0, tsz = 0, tfm = 0, lw = 0, lblock = 0, lus = 0, lut = 0, l16 = 0, l32 = 0, tus[8] = { 0 }, tut[8] = { 0 }, tl[8] = { 0 };
++    struct f3d_mtx pj, m, r, mv[WS_MTX], fmt;
++    int forced = 0, fcam = 0;                            /* the game puts the product there itself (gSPForceMatrix): fmt; one of them was a camera's */
++    int mi = 0, mvok = 0, nin = 0, cov = 0, ct = 0;       /* ct: a camera's triangle was seen, so what comes now is not behind the 3D */
++    int ntri = 0, above = 0, below = -9, strips = 0;    /* the cameras' triangle commands; the images from side to side below each other: the first's top, the last's bottom, how many */
++    int lite = 0, cyc = 0;                              /* lite: the shape is clear unless something covers it, so only that is looked for */
++    uint32_t oml = 0x4000;
++    int tu = -1, td = 0, te = 0, tb = -1, nim = 0, tiled = 0;      /* opaque image tiles after the cameras: this row's top, bottom and right end so far, the bottom of the full rows above it */
++    uint32_t im[8], camim = 0;                          /* the images drawn into so far, and the one the last triangles went into */
++    float vx[128][3], vw[128], lw0[256], lw1[256];      /* how deep each corner lies, and the corners in use of each load */
++    uint8_t vl[128] = { 0 }, load = 0;                  /* the load a corner came with (0: not under a camera) */
++    memset(vx, 0, sizeof(vx));
++    memset(s, 0, offsetof(struct ws_scan, tex));
++    if (kind >= WS_NONE)
++        return;
++    if (kind == WS_SETA) { kind = WS_F3D; s->scene = 1; }
++    if (!sc[2]) sc[2] = sc[3] = 1024;
++    if (!z->cw) { z->cw = 320; z->cur = 1; }            /* (a list from a save state: its colour image was set before) */
++    s->cimg = z->cimg;
++    s->cw = z->cw;
++    if (z->pg) ws_carry(s, z);
++    pc &= 0x7ffff8;
++    while (s->n < 40000) {
++        uint32_t a = rd(t, pc), b = rd(t, pc + 4);
++        unsigned op = a >> 24;
++        int ex2 = kind == WS_F3DEX2 || kind == WS_F3DEXBG || kind == WS_S2DEX2, spr = kind == WS_S2DEX1 || kind == WS_S2DEX2;
++        s->n++;
++        pc = (pc + 8) & 0x7ffff8;
++        if (s->ncam && (!s->over || tiled) && z->cur) {
++            if (ex2 ? op >= 5 && op <= 7 : op == 0xbf || op == 0xb1 || op == 0xb5) { ntri++; camim = s->cimg; tu = tb = -1; if (tiled) s->over = tiled = 0; }     /* (Mario Tennis draws its players over a stored picture of the court) */
++            if (op == 0xe4 && ws_opaque(cyc, oml)) {    /* Indy Racing 2000's start page: tiles over a whole hidden race */
++                int own = s->cimg != camim;             /* (Mario Tennis copies its depth and its picture about in strips) */
++                for (int i = 0; i < nim && i < 8; i++) own |= la >= im[i] && la < im[i] + (uint32_t)s->cw * 480;
++                const int l = (int)(b >> 14 & 0x3ff), u = (int)(b >> 2 & 0x3ff), e = (int)(a >> 14 & 0x3ff) + (cyc >= 2), d = (int)(a >> 2 & 0x3ff) + (cyc >= 2);
++                if (l <= s->box[0] + 1 && (u <= s->box[1] + 1 || (tb >= 0 && abs(u - tb) <= 1))) { tu = u; td = d; te = e; }
++                else if (tu >= 0 && u == tu && d == td && l <= te + 1) { if (e > te) te = e; }
++                else tu = -1;
++                if (cyc < 2 && (oml & 0x1000)) {        /* only its solid texels are drawn: a palette's aren't looked up (Bakushou Jinsei 64's overlay) */
++                    own |= !l16 && !l32;
++                    for (int i = 0; i < 16 && !own; i++) {
++                        const uint32_t at = la + (uint32_t)((e - l) * (d - u) * i / 16) * (l32 ? 4 : 2);
++                        const uint32_t x = rd(t, at & 0x7ffffc);
++                        own = l32 ? (x & 0xff) < 0xf0 : !(x >> (at & 2 ? 0 : 16) & 1);
++                    }
++                }
++                if (own) tu = tb = -1;
++                if (tu >= 0 && te >= s->box[2] - 1) { tb = td; tu = -1; if (!s->over) s->over = tiled = s->box[2] > s->box[0] && tb >= s->box[3] - 1; }
++            }
++            if (op == 0xe4 && ntri <= 64 && !s->over) {
++                const int l = (int)(b >> 14 & 0x3ff), u = (int)(b >> 2 & 0x3ff), e = (int)(a >> 14 & 0x3ff) + 1, d = (int)(a >> 2 & 0x3ff) + 1, W = s->box[2] - s->box[0];
++                if (l <= s->box[0] + 4 && e >= s->box[2] - 4 && W > 0 && d - u <= W / 8) {
++                    if (abs(u - below) > 1) { above = u; strips = 0; }
++                    below = d; strips++;
++                    s->over = strips >= 8 && above <= s->box[1] + 8 && below >= s->box[3] - 16;
++                }
++            }
++        }
++        if (lite) {
++            if (op == 0xe4 || op == 0xe5) { pc = (pc + 16) & 0x7ffff8; continue; }
++            if (spr ? op < 0xaf || op == 0xda || op == 0xdc : ex2 ? op < 0xd7 || op == 0xd8 || (op == 0xda && ((a ^ 1) & 5) != 5 && !(a & 4)) : (op < 0xaf && op != 0x01 && op != 0x03 && op != 0x06) || (op >= 0xb1 && op <= 0xb3) || op == 0xb5 || op == 0xb6 || op == 0xbd || op == 0xbf || (op == 0x01 && !(a >> 16 & 1)))
++                if (op != (ex2 ? 0xdeu : 0x06u)) continue;
++            if (op > 0xef && op != 0xf3 && op != 0xf4 && op != 0xf6 && op < 0xfd) continue;
++        }
++        if (op >= 0xe4 && op != 0xe8 && op != 0xe7 && op != 0xe6 && op != 0xe9) {       /* the RDP's own */
++            if (op == 0xff) {
++                int w = (int)(a & 0xfff) + 1;
++                z->cur = w >= 256 && w <= 640;
++                if (z->cur) {
++                    uint32_t at = ws_seg(seg, b);
++                    im[nim++ & 7] = at;
++                    if (at == zimg) { z->cur = 0; continue; }
++                    if (at != s->cimg && !s->draws && !s->ncam) memset(s->box, 0, sizeof(s->box));
++                    s->cimg = z->cimg = at; s->cw = z->cw = w;
++                    if (z->pg && !s->draws && !s->ncam) ws_carry(s, z);
++                }
++            } else if (op == 0xed) {
++                sc[0] = (int)(a >> 14 & 0x3ff); sc[1] = (int)(a >> 2 & 0x3ff); sc[2] = (int)((b >> 12 & 0xfff) + 3) >> 2; sc[3] = (int)((b & 0xfff) + 3) >> 2;
++                if (added) added = 2;                   /* (Donkey Kong 64 draws a room through its doors, a scissor each) */
++            } else if (op == 0xfe) { zimg = ws_seg(seg, b);
++            } else if (op == 0xfd) { timg = ws_seg(seg, b); tw = (int)(a & 0xfff) + 1; tsz = a >> 19 & 3; tfm = a >> 21 & 7;
++            } else if (op == 0xf5) { int k = b >> 24 & 7; tl[k] = a >> 9 & 0x1ff;
++            } else if (op == 0xf2) { int k = b >> 24 & 7; tus[k] = a >> 12 & 0xfff; tut[k] = a & 0xfff;
++            } else if (op == 0xf4 || op == 0xf3) { la = timg; lw = tw; lblock = op == 0xf3; lus = a >> 12 & 0xfff; lut = a & 0xfff; l16 = tsz == 2 && !tfm; l32 = tsz == 3 && !tfm;
++            } else if (op == 0xef) { cyc = a >> 20 & 3; copy = cyc == 2; oml = b;
++            } else if (op == 0xe4 || op == 0xe5) {
++                uint32_t h1 = rd(t, pc + 4), h2 = rd(t, pc + 12);
++                int k = b >> 24 & 7;
++                pc = (pc + 16) & 0x7ffff8;
++                if (!z->cur) continue;
++                s->draws++;
++                if (op == 0xe4 && !ct && s->bgc < 70) ws_mark(s, s->gb, &s->bgc, (int)(b >> 14 & 0x3ff), (int)(b >> 2 & 0x3ff), (int)(a >> 14 & 0x3ff) + copy, (int)(a >> 2 & 0x3ff) + copy);
++                if (op == 0xe4 && l16 && s->ntex < WS_TEX && (!lblock || tl[k])) {
++                    struct ws_tex *x = &s->tex[s->ntex++];
++                    x->l = (int)(b >> 14 & 0x3ff); x->t = (int)(b >> 2 & 0x3ff); x->r = (int)(a >> 14 & 0x3ff) + copy; x->b = (int)(a >> 2 & 0x3ff) + copy;
++                    x->ds = (int16_t)(h2 >> 16); x->dt = (int16_t)h2;
++                    if (copy) x->ds /= 4;
++                    x->s = (int16_t)(h1 >> 16) - tus[k] * 8 + (lblock ? 0 : lus * 8); x->tt = (int16_t)h1 - tut[k] * 8 + (lblock ? 0 : lut * 8);
++                    x->a = la; x->w = lblock ? tl[k] * 4 : lw;
++                }
++            }
++            if (op == 0xf6 && z->cur && s->ncam && ws_covered(s, sc, a, b, cyc, oml)) {    /* the picture starts again here */
++                s->ncam = s->draws = s->ntex = s->bgc = s->geo = s->over = 0;
++                ntri = strips = tiled = 0; tu = tb = -1;
++                s->deep = 0; s->relief = s->xl = s->xr = 0;
++                memset(s->gb, 0, sizeof(s->gb)); memset(s->gg, 0, sizeof(s->gg));
++                s->ok = s->full = lite = ct = added = nin = mi = mvok = 0;
++            }
++            if ((op == 0xe4 || op == 0xf6) && z->cur) {
++                int W, H, l = (int)(b >> 14 & 0x3ff), u = (int)(b >> 2 & 0x3ff), e = (int)(a >> 14 & 0x3ff), d = (int)(a >> 2 & 0x3ff);
++                ws_box(s, sc);
++                if (l < sc[0]) l = sc[0];
++                if (u < sc[1]) u = sc[1];
++                if (e > sc[2]) e = sc[2];
++                if (d > sc[3]) d = sc[3];
++                W = s->box[2] - s->box[0]; H = s->box[3] - s->box[1];
++                if ((e - l) * 20 >= W * 19 && (d - u) * 20 >= H * 19)
++                    s->full = op == 0xf6 ? 2 : s->full ? s->full : 1;
++            }
++            continue;
++        }
++        if (op == (ex2 ? 0xdeu : 0x06u)) {
++            if (!(a >> 16 & 0xff)) { if (sp == 18) { if (lite) break; return; } ret[sp++] = pc; }
++            pc = ws_seg(seg, b) & 0x7ffff8;
++        } else if (op == (ex2 ? 0xdfu : 0xb8u)) {
++            if (!sp) { s->ok = 1; break; }
++            pc = ret[--sp];
++        } else if (op == (ex2 ? 0xdbu : 0xbcu)) {
++            int ix = ex2 ? a >> 16 & 0xff : a & 0xff, o = ex2 ? a & 0xffff : a >> 8 & 0xffff;
++            if (ix == 6) seg[o >> 2 & 15] = b & 0xffffff;
++        } else if (op == (ex2 ? 0xe1u : 0xb4u)) { half1 = b;
++        } else if (op == (ex2 ? 0xddu : 0xafu)) {               /* another microcode from here */
++            int k = ws_kind_at(rd, t, ws_seg(seg, half1));
++            if (k == WS_NONE) { if (lite) break; return; }
++            kind = k; have_pj = cam = forced = 0;
++        } else if (op == (ex2 ? 0xe3u : 0xbau)) {
++            int len = ex2 ? (int)(a & 0xff) + 1 : (int)(a & 0xff), sh = ex2 ? 32 - len - (int)(a >> 8 & 0xff) : (int)(a >> 8 & 0xff);
++            if (sh <= 20 && sh + len >= 22) { cyc = b >> 20 & 3; copy = cyc == 2; }
++        } else if (op == (ex2 ? 0xe2u : 0xb9u)) {
++            int len = ex2 ? (int)(a & 0xff) + 1 : (int)(a & 0xff), sh = ex2 ? 32 - len - (int)(a >> 8 & 0xff) : (int)(a >> 8 & 0xff);
++            if (sh >= 0 && len > 0 && sh + len <= 32) { uint32_t k = (len == 32 ? 0xffffffffu : (1u << len) - 1) << sh; oml = (oml & ~k) | (b & k); }
++        } else if (spr) {
++            int bg = kind == WS_S2DEX2 ? op == 0x09 ? 1 : op == 0x0a ? 2 : 0 : op == 0x01 ? 1 : op == 0x02 ? 2 : 0;
++            if (bg && z->cur) {
++                uint32_t p = ws_seg(seg, b);
++                int ix = ws_h(rd, t, p) & 0xffff, iw = ws_h(rd, t, p + 2) & 0xffff, fx = ws_h(rd, t, p + 4), fw = ws_h(rd, t, p + 6) & 0xffff;
++                int iy = ws_h(rd, t, p + 8) & 0xffff, fy = ws_h(rd, t, p + 12), fh = ws_h(rd, t, p + 14) & 0xffff, fs = ws_h(rd, t, p + 22) & 0xffff;
++                s->draws++;
++                ws_box(s, sc);
++                if (!ct && s->bgc < 70) ws_mark(s, s->gb, &s->bgc, fx / 4, fy / 4, (fx + fw) / 4, (fy + fh) / 4);
++                if (fs == 0x0002 && s->ntex < WS_TEX) {
++                    struct ws_tex *x = &s->tex[s->ntex++];
++                    x->l = fx / 4; x->t = fy / 4; x->r = (fx + fw) / 4; x->b = (fy + fh) / 4; x->s = ix; x->tt = iy; x->ds = x->dt = 1024;
++                    if (bg == 1) { x->ds = ws_h(rd, t, p + 28) & 0xffff; x->dt = ws_h(rd, t, p + 30) & 0xffff; }
++                    x->a = ws_seg(seg, rd(t, p + 16)); x->w = iw / 4;
++                }
++            } else if (z->cur && (kind == WS_S2DEX2 ? op == 1 || op == 2 || op == 0xda : op >= 3 && op <= 4))
++                s->draws++;
++        } else if (op == (ex2 ? 0xdau : 0x01u)) {
++            unsigned fl = ex2 ? (a & 0xff) ^ 1 : a >> 16 & 0xff;
++            if (forced) { forced = 0; cam = have_pj && wide_is_perspective(&pj); added = 0; }
++            if (fl & (ex2 ? 4 : 1)) {
++                ws_mtx(rd, t, ws_seg(seg, b), &m);
++                if ((fl & 2) || !have_pj) pj = m;
++                else { f3d_mtx_mul_scalar(&m, &pj, &r); pj = r; }
++                have_pj = 1; added = 0;
++                cam = wide_is_perspective(&pj);
++            } else {
++                ws_mtx(rd, t, ws_seg(seg, b), &m);
++                if ((fl & (ex2 ? 1 : 4)) && mi + 1 < WS_MTX) { mv[mi + 1] = mv[mi]; mi++; }
++                if ((fl & 2) || !mvok) mv[mi] = m;
++                else { f3d_mtx_mul_scalar(&m, &mv[mi], &r); mv[mi] = r; }
++                mvok = 1;
++            }
++        } else if (op == (ex2 ? 0xd8u : 0xbdu)) {
++            mi -= ex2 ? (int)(b / 64) : 1;
++            if (mi < 0) mi = 0;
++        } else if (op == (ex2 ? 0x01u : 0x04u)) {
++            /* only while it can change the answer: the 2D behind the cameras, the 3D on a full page, and whether the cameras show more than pages */
++            int xy = cam ? !s->deep || (s->bgc >= 70 && s->geo < WS_GEO_OUT) : !ct && s->bgc < 70, dw = cam && !s->deep;
++            if (z->cur) {
++                int nv = ex2 ? (int)(a >> 12 & 0xff) : kind == WS_F3D ? (int)(a >> 20 & 15) + 1 : (int)(a >> 10 & 0x3f);
++                int v0 = ex2 ? (int)(a >> 1 & 0x7f) - nv : kind == WS_F3D ? (int)(a >> 16 & 15) : (int)(a >> 17 & 0x7f);
++                uint32_t p = ws_seg(seg, b);
++                double c[4][4];
++                if (!((have_pj || forced) && (xy || dw))) { for (int i = 0; i < nv && !s->deep; i++) if (v0 + i >= 0 && v0 + i < 128) vl[v0 + i] = 0; continue; }
++                if (cam) { if (!++load) load = 1; lw0[load] = 1e30f; lw1[load] = -1e30f; }
++                if (forced) r = fmt;
++                else if (!mvok) { if (cam) s->deep = 1; continue; }
++                else f3d_mtx_mul_scalar(&mv[mi], &pj, &r);
++                for (int i = 0; i < 4; i++) for (int k = 0; k < 4; k++) c[i][k] = r.i[i][k] + r.f[i][k] / 65536.0;
++                for (int i = 0; i < nv; i++, p += 16) {
++                    double x = ws_h(rd, t, p), y = ws_h(rd, t, p + 2), h = ws_h(rd, t, p + 4), w = x * c[0][3] + y * c[1][3] + h * c[2][3] + c[3][3];
++                    if (xy && v0 + i >= 0 && v0 + i < 128) {
++                        float *o = vx[v0 + i];
++                        o[0] = (float)(x * c[0][0] + y * c[1][0] + h * c[2][0] + c[3][0]); o[1] = (float)(x * c[0][1] + y * c[1][1] + h * c[2][1] + c[3][1]); o[2] = (float)w;
++                    }
++                    if (v0 + i >= 0 && v0 + i < 128) { vw[v0 + i] = (float)w; vl[v0 + i] = cam ? load : 0; }
++                }
++            }
++        } else if (op == (ex2 ? 0xdcu : 0x03u)) {
++            if (((ex2 ? a : a >> 16) & 0xff) == (ex2 ? 8u : 0x80u)) {
++                uint32_t p = ws_seg(seg, b);
++                int sx = abs(ws_h(rd, t, p)), sy = abs(ws_h(rd, t, p + 2)), tx = ws_h(rd, t, p + 8), ty = ws_h(rd, t, p + 10);
++                vp[0] = (tx - sx) / 4; vp[1] = (ty - sy) / 4; vp[2] = (tx + sx) / 4; vp[3] = (ty + sy) / 4; added = 0;
++            } else if (((ex2 ? a : a >> 16) & 0xff) == (ex2 ? 0x0eu : 0x9eu)) {     /* (the first of four pieces, one after the other, in the older microcodes) */
++                int was = forced && cam;
++                ws_mtx(rd, t, ws_seg(seg, b), &fmt);
++                forced = 1;
++                cam = wide_is_perspective(&fmt);
++                if (cam) fcam = 1;
++                else if (fcam) cam = fmt.i[0][3] || fmt.f[0][3] || fmt.i[1][3] || fmt.f[1][3] || fmt.i[2][3] || fmt.f[2][3];     /* (a model stretched along one axis) */
++                if (!was) added = 0;
++            }
++        } else if (op == (ex2 ? 0xd7u : 0xbbu)) { texon = ex2 ? (a >> 1 & 0x7f) != 0 : (a & 0xff) != 0;
++        } else if (z->cur && ((kind == WS_F3DEXBG && op >= 0x10 && op < 0x20) || (ex2 ? op >= 5 && op <= 7 : op == 0xbf || (kind == WS_F3DEX && (op == 0xb1 || op == 0xb5))))) {
++            if (texon) s->draws++;
++            if (cam) ct = 1;
++            int mk = cam ? s->bgc >= 70 && s->geo < WS_GEO_OUT : texon && !ct && s->bgc < 70;
++            if (mk || (cam && !s->deep)) {
++                uint32_t e[4] = { ex2 || op == 0xb1 ? a : b, b };
++                int ne = (ex2 && op > 5) || op == 0xb1 ? 2 : 1;
++                if (ex2 && op >= 0x10) {                /* (vertex numbers x 2 in 6-bit fields; the last one's third is split between the words) */
++                    e[0] = (b >> 24 & 62) << 16 | (b >> 19 & 62) << 8 | (b >> 14 & 62); e[1] = (b >> 9 & 62) << 16 | (b >> 4 & 62) << 8 | (b << 1 & 62);
++                    e[2] = (a >> 9 & 62) << 16 | (a >> 4 & 62) << 8 | (a << 1 & 62); e[3] = (a >> 22 & 62) << 16 | (a >> 17 & 62) << 8 | (a >> 12 & 56) | (b >> 29 & 6);
++                    ne = 4;
++                }
++                for (int i = 0; i < ne; i++) {
++                    unsigned q = kind == WS_F3D ? 10 : 2, i0 = (e[i] >> 16 & 0xff) / q, i1 = (e[i] >> 8 & 0xff) / q, i2 = (e[i] & 0xff) / q;
++                    /* only the corners in use: the end of a load can be anything (A Bug's Life: zeros, or the last scene's) */
++                    const unsigned ix[3] = { i0, i1, i2 };
++                    for (int k = 0; cam && !s->deep && k < 3; k++) {
++                        const unsigned v = ix[k];
++                        if (v > 127 || !vl[v]) continue;
++                        if (vw[v] < lw0[vl[v]]) lw0[vl[v]] = vw[v];
++                        if (vw[v] > lw1[vl[v]]) lw1[vl[v]] = vw[v];
++                        if (vw[v] <= 0) { s->deep = 1; continue; }
++                        if (vx[v][0] < s->xl * vw[v]) s->xl = vx[v][0] / vw[v];
++                        if (vx[v][0] > s->xr * vw[v]) s->xr = vx[v][0] / vw[v];
++                        const float d = (lw1[vl[v]] - lw0[vl[v]]) / lw1[vl[v]];
++                        if (d > s->relief) s->relief = d;
++                        if (d > WS_RELIEF || (s->relief > 0.01f && (s->xl < -1.25f || s->xr > 1.25f))) s->deep = 1;     /* (neither a plane nor a sheet) */
++                    }
++                    if (mk && i0 < 128 && i1 < 128 && i2 < 128) ws_marktri(s, cam ? s->gg : s->gb, cam ? &s->geo : &s->bgc, vx[i0], vx[i1], vx[i2], vp, sc);
++                }
++            }
++            if (!cam || added == 1 || vp[2] <= vp[0]) continue;
++            int c[4], again = added == 2, k;
++            added = 1;
++            for (int i = 0; i < 2; i++) { c[i] = vp[i] > sc[i] ? vp[i] : sc[i]; c[2 + i] = vp[2 + i] < sc[2 + i] ? vp[2 + i] : sc[2 + i]; }
++            if (c[2] <= c[0] || c[3] <= c[1]) continue;
++            for (k = 0; again && k < s->ncam; k++)
++                if (c[0] >= s->cams[k][0] && c[1] >= s->cams[k][1] && c[2] <= s->cams[k][2] && c[3] <= s->cams[k][3]) break;
++            if (again && k < s->ncam) continue;         /* (inside what the cameras cover) */
++            k = s->ncam;
++            if (again && k && c[0] <= s->cams[k - 1][0] && c[1] <= s->cams[k - 1][1] && c[2] >= s->cams[k - 1][2] && c[3] >= s->cams[k - 1][3]) { k--; nin = -1; }      /* the same view, more of it */
++            else if (k == WS_CAMS) continue;
++            else s->ncam++;
++            memcpy(s->cams[k], c, sizeof(c));
++            ws_box(s, sc);
++        }
++        if (!lite && s->ncam && s->deep && (s->bgc < 70 || s->geo >= WS_GEO_OUT)) {
++            int in;
++            if (nin != s->ncam) { nin = s->ncam; cov = ws_cover(s, &in); }
++            if ((s->box[2] - s->box[0]) * 10 >= s->cw * 8 && cov >= 90) s->ok = lite = 1;
++        }
++    }
++    /* (half the columns from the left and all the lines: an interlaced picture in an image two lines wide, NBA in the Zone 2000) */
++    const int half = s->box[0] * 24 <= s->cw && s->box[2] * 2 <= s->cw && abs((s->box[0] + s->box[2]) * 2 - s->cw) <= 8 && (s->box[3] - s->box[1]) * 10 >= s->cw * 6;
++    if (s->cw && !half && ((s->box[2] - s->box[0]) * 10 < s->cw * 6 || s->box[3] - s->box[1] < 100)) {   /* (only a small part's scissor: the whole image) */
++        s->box[0] = s->box[1] = 0; s->box[2] = s->cw; s->box[3] = s->cw * 3 / 4;
++    }
++    s->cam = ws_cover(s, &s->inner);
++    s->plane = s->ncam && s->ok && !s->deep && s->relief <= 0.01f;
++    s->sheet = s->ncam && s->ok && !s->deep && !s->plane && s->xl <= -0.98f && s->xl >= -1.25f && s->xr >= 0.98f && s->xr <= 1.25f;
++}
++/* the pictures of the last few colour images, and the one being drawn */
++#define WS_BUFS 8
++struct ws_buf { uint32_t a; int cw, box[4], wide, own, shown; unsigned age; };     /* own: it had a camera or showed a wide picture; wide without it is only the last shape */
++struct ws_state {
++    struct ws_rdp z;
++    struct ws_buf buf[WS_BUFS];
++    unsigned age;
++    uint32_t fa;                        /* the picture being drawn: its image, whether a camera was seen, how it is drawn, tasks with draws, its cameras */
++    int have, fcam, fwide, ftasks, late, fown;
++    int blank;                          /* pictures in a row in which nothing was drawn (a black screen between two scenes) */
++    int fnone, flats;                   /* its lists so far drew nothing, after two pictures without a camera: fwide is only the last shape; how many had none */
++    int p_late, p_cov;                  /* the picture before it: a 2D task came before the camera's; what its cameras covered */
++    int wait;                           /* a page whose camera has drawn nothing yet was given one picture to show its 3D */
++    int play, page, idle;               /* play: the pictures since the last blank one were 3D, so a painted sky with little 3D before it is no page; page: the last was one; refreshes since the last task */
++    int last;                           /* the last picture's shape (1 wide) */
++    uint32_t jimg, jclr;                /* ws_jit: the image of the picture being drawn; one cleared by a task of its own */
++    int jcam, jcam0;                    /* this picture, the one before it had a camera */
++    int jgeo, jlow, jflat, jlate;       /* its % 3D; less than a page's 2D; it began as a page without a camera; and a camera came after that, here or in the one before */
++    int sig_ok, hint;                   /* sig: the last wide picture looked at; hint: a loaded state was in a wide picture */
++    int16_t sig[WS_CELLS];
++    struct ws_scan f;                   /* (cams of the picture so far; box) */
++    struct ws_scan s;
++};
++static inline struct ws_buf *ws_find(struct ws_state *w, uint32_t a)
++{
++    struct ws_buf *o = &w->buf[0];
++    for (int i = 0; i < WS_BUFS; i++) {
++        if (w->buf[i].cw && w->buf[i].a == a) return &w->buf[i];
++        if (!w->buf[i].cw || (o->cw && w->buf[i].age < o->age)) o = &w->buf[i];
++    }
++    memset(o, 0, sizeof(*o));
++    o->a = a;
++    return o;
++}
++/* a camera's few triangles on a full 2D page: a title with a 3D model (Mario Kart 64's flag), a room that is one painted picture */
++static inline int ws_page(const struct ws_scan *s) { return s->sheet || s->over || (s->ok && s->ncam && !s->scene && s->bgc >= 70 && s->geo < WS_GEO_IN); }
++static inline int ws_is_3d(const struct ws_scan *s) { return !s->plane && !ws_page(s) && (s->cam >= 50 || (s->ncam && s->inner)); }
++
++/* Backgrounds that are a picture drawn before (a frozen scene behind a pause menu): brightness on a grid, compared by correlation, so a
++ * dimmed, grey or smaller copy matches too. */
++static inline int ws_lum16(ws_rd_fn rd, void *t, uint32_t a)
++{
++    int v = ws_h(rd, t, a & 0x7ffffe);
++    return (v >> 11 & 31) * 2 + (v >> 6 & 31) * 5 + (v >> 1 & 31);
++}
++/* the background the scanned pieces make: 1 when they cover 70% of the picture */
++static inline int ws_background(const struct ws_scan *s, ws_rd_fn rd, void *t, int16_t *lum)
++{
++    int L = s->box[0], T = s->box[1], W = s->box[2] - L, H = s->box[3] - T, n = 0;
++    if (!s->ntex || W <= 0 || H <= 0)
++        return 0;
++    for (int i = 0; i < WS_CELLS; i++) {
++        int x = L + W * (2 * (i % WS_GX) + 1) / (2 * WS_GX), y = T + H * (2 * (i / WS_GX) + 1) / (2 * WS_GY);
++        lum[i] = -1;
++        for (int k = 0; k < s->ntex; k++) {             /* (the first: what is drawn over it is the menu) */
++            const struct ws_tex *q = &s->tex[k];
++            if (x < q->l || y < q->t || x >= q->r || y >= q->b || (q->r - q->l) * (q->b - q->t) * 100 < W * H)
++                continue;
++            { int u = (q->s + (((x - q->l) * q->ds) >> 5)) >> 5, v = (q->tt + (((y - q->t) * q->dt) >> 5)) >> 5;
++              if (u < 0 || v < 0) continue;
++              lum[i] = (int16_t)ws_lum16(rd, t, q->a + 2 * (uint32_t)(v * q->w + u)); n++; }
++            break;
++        }
++    }
++    return n * 10 >= WS_CELLS * 7;
++}
++static inline void ws_picture(uint32_t cimg, int cw, const int *box, ws_rd_fn rd, void *t, int16_t *lum)
++{
++    for (int i = 0; i < WS_CELLS; i++) {
++        int x = box[0] + (box[2] - box[0]) * (2 * (i % WS_GX) + 1) / (2 * WS_GX), y = box[1] + (box[3] - box[1]) * (2 * (i / WS_GX) + 1) / (2 * WS_GY);
++        lum[i] = (int16_t)ws_lum16(rd, t, cimg + 2 * (uint32_t)(y * cw + x));
++    }
++}
++static inline double ws_like(const int16_t *a, const int16_t *b)
++{
++    double n = 0, sa = 0, sb = 0, aa = 0, bb = 0, ab = 0;
++    for (int i = 0; i < WS_CELLS; i++) {
++        if (a[i] < 0 || b[i] < 0) continue;
++        n++; sa += a[i]; sb += b[i]; aa += (double)a[i] * a[i]; bb += (double)b[i] * b[i]; ab += (double)a[i] * b[i];
++    }
++    if (n < WS_CELLS / 2) return 0;
++    aa -= sa * sa / n; bb -= sb * sb / n; ab -= sa * sb / n;
++    return aa < 4 * n || bb < n ? 0 : ab / sqrt(aa * bb);          /* (one flat colour matches nothing) */
++}
++
++/* a picture without a camera: does it show a wide picture drawn before (as its background, or left in the image it draws on)? */
++static inline int ws_frozen(struct ws_state *w, ws_rd_fn rd, void *t)
++{
++    int16_t lum[WS_CELLS], pic[WS_CELLS];
++    const struct ws_scan *s = &w->s;
++    int bg = ws_background(s, rd, t, lum);
++    if (!bg) {
++        if (s->full || !s->cimg || (s->bgc >= 70 && w->flats)) return 0;       /* (what its own pieces cover isn't left in it: California Speed's title) */
++        ws_picture(s->cimg, s->cw, s->box, rd, t, lum);
++    }
++    if (w->hint) {                                      /* (the state was taken in a wide picture, and this one has a background) */
++        w->hint = 0;
++        memcpy(w->sig, lum, sizeof(lum));
++        return w->sig_ok = 1;
++    }
++    if (w->sig_ok && ws_like(lum, w->sig) >= 0.85)     /* (0.89: Mini Racers dims the race behind its pause menu and draws its pages on it) */
++        return 1;
++    for (int i = 0; i < WS_BUFS; i++) {
++        const struct ws_buf *b = &w->buf[i];
++        if (!b->cw || !b->wide || !b->own || b->age + 8 < w->age) continue;
++        ws_picture(b->a, b->cw, b->box, rd, t, pic);
++        if (ws_like(lum, pic) >= 0.85) {
++            memcpy(w->sig, pic, sizeof(pic));
++            return w->sig_ok = 1;
++        }
++    }
++    return 0;
++}
++/* one of the pictures just drawn is all black or all white: a fade ended, what comes next is another scene */
++static inline int ws_faded(const struct ws_state *w, ws_rd_fn rd, void *t)
++{
++    int16_t pic[WS_CELLS];
++    for (int i = 0; i < WS_BUFS; i++) {
++        const struct ws_buf *b = &w->buf[i];
++        int lo = 999, hi = -1;
++        if (!b->cw || b->age + 4 < w->age) continue;
++        ws_picture(b->a, b->cw, b->box, rd, t, pic);
++        for (int k = 0; k < WS_CELLS; k++) {
++            if (pic[k] < lo) lo = pic[k];
++            if (pic[k] > hi) hi = pic[k];
++        }
++        if (hi <= 16 || lo >= 232) return 1;            /* (of 248) */
++    }
++    return 0;
++}
++/* A graphics task is about to run: 1 its picture is drawn wide, 0 as the game has it (shown at 4:3). cam: -1 the list is read ahead; 0 or 1
++ * for a microcode that is not read, whether its last picture had a camera. */
++static inline int ws_task(struct ws_state *w, ws_rd_fn rd, void *t, uint32_t dl, int kind, int cam)
++{
++    struct ws_scan *s = &w->s;
++    struct ws_buf *b;
++    int in, is3d, page, wait;
++    if (cam < 0) {
++        if (w->z.pg && ws_find(w, w->z.pg)->shown) w->z.pg = 0;
++        ws_scan(s, rd, t, dl, kind, &w->z);
++    }
++    else {
++        if (cam && w->fa) ws_find(w, w->fa)->own = 1;
++        return w->last = cam;                           /* (no colour image known: the scanout takes the last shape) */
++    }
++    b = ws_find(w, s->cimg);
++    if (!w->have || w->fa != s->cimg || b->shown) {     /* another picture */
++        w->p_late = w->late;
++        w->p_cov = w->have ? ws_cover(&w->f, &in) : 0;
++        w->blank = w->have && !w->ftasks && !w->fcam ? w->blank + 1 : 0;
++        w->flats = w->have && !w->p_cov && !w->fcam ? w->flats + 1 : 0;
++        w->fa = s->cimg;
++        w->have = 1;
++        w->fcam = w->fwide = w->ftasks = w->late = w->fnone = w->fown = 0;
++        memset(&w->f, 0, offsetof(struct ws_scan, tex));
++        w->age++;
++        b->shown = 0;
++    }
++    if (w->idle >= WS_IDLE || (s->ok && !s->ncam && !s->draws))
++        w->play = 0;
++    w->idle = 0;
++    if (w->play && ws_page(s) && ws_faded(w, rd, t))
++        w->play = 0;
++    page = s->plane || s->over || (s->sheet && !w->play) || (s->ok && s->ncam && !s->scene && s->bgc >= 70 && !w->play && s->geo < (w->page ? WS_GEO_OUT : WS_GEO_IN));
++    wait = page && !s->plane && !s->sheet && !s->over && !w->page && !w->wait && !s->geo && w->last;     /* (the first picture of Super Mario 64's file select has its wood only) */
++    w->wait = wait;
++    if (s->ncam) w->page = page && !wait;
++    memcpy(w->f.box, s->box, sizeof(s->box));
++    for (int i = 0; i < s->ncam && !page && w->f.ncam < WS_CAMS; i++)
++        memcpy(w->f.cams[w->f.ncam++], s->cams[i], sizeof(s->cams[i]));
++    is3d = w->fcam || (!page && (s->cam >= 50 || (s->ncam && s->inner))) || ws_cover(&w->f, &in) >= 50 || (s->ncam && !page && w->p_cov >= 50);
++    if (is3d) {
++        if (!w->fcam && w->ftasks) w->late = 1;
++        w->fcam = w->fwide = w->play = 1;
++        w->hint = w->sig_ok = 0;
++    } else if (!w->fwide || w->fnone) {
++        w->fnone = s->ok && !s->draws && !s->ncam && (w->flats >= 2 || w->blank >= 2);     /* (Ken Griffey Jr.'s Slugfest, Custom Robo: each picture of the title begins with an empty list) */
++        if (w->p_late)
++            w->fwide = 1;                               /* (the camera's task comes after this one, as in the picture before) */
++        else if (!s->draws || !s->ok || wait)
++            w->fwide = w->last;                         /* (a cleared or faded picture says nothing) */
++        else
++            w->fown = w->fwide = ws_frozen(w, rd, t);
++        if (!w->fwide) w->play = 0;
++    }
++    if (w->fwide || w->z.pg != w->fa) w->z.pg = 0;
++    if (!w->fwide && page && s->bgc >= 70) {
++        w->z.pg = w->fa; w->z.pbgc = s->bgc; w->z.pgeo = s->geo;
++        memcpy(w->z.pgg, s->gg, sizeof(s->gg));
++    }
++    if (s->draws) w->ftasks++;
++    b->cw = s->cw;
++    memcpy(b->box, s->box, sizeof(b->box));
++    b->wide = w->fwide;
++    b->own = w->fcam || w->fown;
++    b->age = w->age;
++    return w->last = w->fwide;
++}
++/* The same for a task that runs on the recompiler, after ws_scan: 0 its picture is a flat page. The list that begins a picture (on another
++ * image, or covering all of it) tells, with or without a camera, and the ones after it have its shape (Perfect Striker's HUD is a flat
++ * camera's), unless they bring the 3D. */
++static inline int ws_jit(struct ws_state *w, ws_rd_fn rd, void *t)
++{
++    const struct ws_scan *s = &w->s;
++    const int seen = s->ok && s->ncam;
++    int page, full;
++    w->z.pg = 0;
++    if (!s->ok || (!s->ncam && !s->draws)) {            /* (a cleared picture says nothing) */
++        if (s->ok && s->full) w->jclr = s->cimg;
++        return s->ncam || !w->page;
++    }
++    /* (cleared by a task of its own: Chameleon Twist 2's title; not a sky's few pieces, the 3D comes in the next list: Evangelion) */
++    full = s->full || (w->jclr && w->jclr == s->cimg && s->draws >= 8);
++    w->jclr = 0;
++    if (s->cimg != w->jimg || !s->cimg || full) {
++        int16_t lum[WS_CELLS];
++        w->jcam0 = w->jcam; w->jcam = 0;
++        if (w->jimg && !w->page && s->cimg != w->jimg) {        /* the wide picture just done: is it this one's background? */
++            ws_picture(w->jimg, s->cw, s->box, rd, t, w->sig);
++            w->sig_ok = 1;
++        }
++        if (seen) {
++            page = !ws_is_3d(s) || (w->page && !s->scene && s->bgc >= 70 && s->geo < WS_GEO_OUT && s->geo <= w->jgeo + 4);
++            w->jflat = w->jlate = 0;
++        } else {
++            page = w->page;
++            /* (in pieces, without a clear: California Speed's title. A sky looks the same: the picture before must have had no 3D either) */
++            if ((full || (s->draws >= 8 && !w->jcam0 && w->jimg)) && s->bgc >= 70 && !w->jlate)
++                page = !(w->sig_ok && ws_background(s, rd, t, lum) && ws_like(lum, w->sig) >= 0.85);
++            w->jflat = page;
++        }
++        if (w->jlate) w->jlate--;
++        w->jimg = s->cimg; w->jgeo = s->geo; w->jlow = s->bgc < 70 && !s->plane && !s->over;
++    } else {
++        page = w->page && !(seen && !s->plane && !s->over && (s->geo >= WS_GEO_OUT || (w->jlow && ws_is_3d(s))));
++        if (w->page && !page && w->jflat) { w->jlate = 2; w->jflat = 0; }
++    }
++    if (seen) w->jcam = 1;
++    w->page = page;
++    if (page && s->bgc >= 70) {
++        w->z.pg = s->cimg; w->z.pbgc = s->bgc; w->z.pgeo = s->geo;
++        memcpy(w->z.pgg, s->gg, sizeof(s->gg));
++    }
++    return !page;
++}
++/* the shape of the picture the VI shows from this address */
++static inline int ws_shown(struct ws_state *w, uint32_t origin)
++{
++    struct ws_buf *o = 0;
++    origin &= 0x7fffff;
++    w->idle++;
++    for (int i = 0; i < WS_BUFS; i++) {
++        struct ws_buf *b = &w->buf[i];
++        if (b->cw && b->a && b->a <= origin && origin - b->a < (uint32_t)b->cw * 4 * 300 && (!o || b->a > o->a)) o = b;
++    }
++    if (!o) return w->last;
++    o->shown = 1;
++    return o->wide;
++}
++#endif
+diff --git a/Makefile.common b/Makefile.common
+index 72aef3a..06875d5 100644
+--- a/Makefile.common
++++ b/Makefile.common
+@@ -186,6 +186,7 @@ ifneq (,$(findstring win,$(platform)))
+ else
+ 	SOURCES_C += $(VIDEODIR_GLIDEN64)/src/osal/osal_files_unix.c
+ endif
++SOURCES_C += $(VIDEODIR_GLIDEN64)/src/WideShape/WideShape.c
+ 
+ ### DYNAREC ###
+ ifdef WITH_DYNAREC
+diff --git a/custom/GLideN64/mupenplus/Config_mupenplus.cpp b/custom/GLideN64/mupenplus/Config_mupenplus.cpp
+index 978f8ae..e3aeca3 100644
+--- a/custom/GLideN64/mupenplus/Config_mupenplus.cpp
++++ b/custom/GLideN64/mupenplus/Config_mupenplus.cpp
+@@ -15,6 +15,7 @@
+ extern "C" {
+ #include "main/util.h"
+ #include "GLideN64.custom.ini.h"
++#include "WideShape/WideShape.h"
+ }
+ 
+ Config config;
+@@ -153,6 +154,7 @@ extern "C" void Config_LoadConfig()
+ 	}
+ 
+ 	config.frameBufferEmulation.aspect = AspectRatio;
++	wideShapeStart(AspectRatio != Config::a43);
+ 	config.frameBufferEmulation.enable = EnableFBEmulation;
+ 	config.frameBufferEmulation.N64DepthCompare = EnableN64DepthCompare;
+ 
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index a925775..0f21262 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -45,6 +45,7 @@
+ #include "main/main.h"
+ #include "api/callbacks.h"
+ #include "main/cheat.h"
++#include "WideShape/WideShape.h"
+ #include "main/version.h"
+ #include "main/util.h"
+ #include "main/savestates.h"
+@@ -2042,6 +2043,21 @@ void retro_unload_game(void)
+     retro_savestate_complete = false;
+ }
+ 
++/* slot.: a wide game's screen without a 3D view is shown at 4:3 (GLideN64's
++ * WideShape.c): the frontend is told before the picture that changes. */
++static void wide_shape_geometry(void)
++{
++    static float shown;
++    struct retro_system_av_info info;
++    const float aspect = wideShapeShown() ? retro_screen_aspect : 4.0f / 3.0f;
++    if (aspect == shown)
++        return;
++    shown = aspect;
++    retro_get_system_av_info(&info);
++    info.geometry.aspect_ratio = aspect;
++    environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &info.geometry);
++}
++
+ void retro_run (void)
+ {
+     libretro_swap_buffer = false;
+@@ -2075,6 +2091,7 @@ void retro_run (void)
+     {
+        if(current_rdp_type == RDP_PLUGIN_GLIDEN64)
+        {
++          wide_shape_geometry();
+           video_cb(RETRO_HW_FRAME_BUFFER_VALID, retro_screen_width, retro_screen_height, 0);
+        }
+ #ifdef HAVE_THR_AL

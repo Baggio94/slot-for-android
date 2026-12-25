@@ -12,3 +12,9 @@ of their own follows Joey64's (app/.../video/GameExtras.kt, GPL-3.0).
 Which games keep GLideN64's "16:9 adjusted" picture follows the game list of
 the LaunchBox "N64 Widescreen Project" by Warped Polygon (names only; none
 of its files are used).
+
+Which screens keep their 4:3 shape in Widescreen (those without a 3D view)
+follows Joey64's own rule: wide.h and wide_shape.h
+(https://github.com/JoeysRetroHandhelds/joey64-core, Copyright (C) 2026 Joey64
+contributors, GNU GPL v2.0 or later). slot. adds them to GLideN64, unchanged,
+in cores/mupen64plus_next/ and cores/joey64/.

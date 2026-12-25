@@ -1032,7 +1032,7 @@ impl GameSession {
                 | Platform::Pico8),
             port2: 0, ports34: [0; 2], n64_dpads: Default::default(), layouts: [None, None],
             blending: None, slot_blending: crate::frame_blend::Mode::Off, jumped: false, hide_next: false,
-            runahead_video: Vec::new(), runahead_size: (0, 0), runahead_whole: (0, 0), crop_seen: (0, 0), runahead_state: Vec::new(),
+            runahead_video: Vec::new(), runahead_size: (0, 0), runahead_whole: (0, 0), shape_seen: PictureShape::default(), runahead_state: Vec::new(),
             // bsnes shows the frame before an unserialize on the first run
             // after it, so a predicted picture would be stale: no Run-Ahead.
             // The player's own PICO-8: a 33 MB state, none while Splore downloads.
