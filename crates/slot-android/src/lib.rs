@@ -88,6 +88,7 @@ mod battery_writer;
 mod audio_pcm;
 #[cfg(any(test, target_os = "android"))]
 mod audio_gap;
+mod ff_music;
 // F8 beta11: native-frame stage telemetry executes in Linux CI and Android.
 #[cfg(any(test, target_os = "android"))]
 mod frame_phases;

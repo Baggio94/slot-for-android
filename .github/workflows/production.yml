@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  # PokeDaisy 1.7.0's source, kept by slot. in the draft release
-  # pokedaisy-source-aa150a5 (the build never fetches PokeDaisy's own
+  # PokeDaisy 1.7.2's source, kept by slot. in the draft release
+  # pokedaisy-source-d0b220b (the build never fetches PokeDaisy's own
   # repository): only a token that can write sees a draft, so this small
   # job alone fetches it.
   pokedaisy-source:
@@ -25,12 +25,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           asset="$(gh api "repos/${{ github.repository }}/releases?per_page=100" --jq \
-            '.[] | select(.tag_name == "pokedaisy-source-aa150a5") | .assets[]
-              | select(.name == "pokedaisy-1.7.0-aa150a5-libretro-source.tar.gz") | .id' | head -n1)"
-          [ -n "$asset" ] || { echo "PokeDaisy 1.7.0 source not found in the draft release pokedaisy-source-aa150a5" >&2; exit 1; }
+            '.[] | select(.tag_name == "pokedaisy-source-d0b220b") | .assets[]
+              | select(.name == "pokedaisy-1.7.2-d0b220b-libretro-source.tar.gz") | .id' | head -n1)"
+          [ -n "$asset" ] || { echo "PokeDaisy 1.7.2 source not found in the draft release pokedaisy-source-d0b220b" >&2; exit 1; }
           gh api -H "Accept: application/octet-stream" \
             "repos/${{ github.repository }}/releases/assets/$asset" > pokedaisy-source.tar.gz
-          echo "5d4a19885a7b24fe5ef5f7f414b686c4fd8a008e23ebcb11e115f01693cd0029  pokedaisy-source.tar.gz" | sha256sum -c -
+          echo "dd99a425808f83491b78006079720aa4f0bf1ca2c4ae5b572d6dc91043b459e4  pokedaisy-source.tar.gz" | sha256sum -c -
       - uses: actions/upload-artifact@v6
         with:
           name: pokedaisy-source
@@ -184,7 +184,7 @@ jobs:
         if: steps.cores.outputs.cache-hit != 'true'
         run: |
           export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
-          # PokeDaisy 1.7.0's source (the pokedaisy-source job); the
+          # PokeDaisy 1.7.2's source (the pokedaisy-source job); the
           # script checks its SHA-256.
           export POKEDAISY_SOURCE="$RUNNER_TEMP/pokedaisy/pokedaisy-source.tar.gz"
           bash scripts/build-pokedaisy-android.sh
@@ -333,8 +333,8 @@ jobs:
               "mupen64plus_next": "8623e490a8773fcb6c10f424cebbdb0ac44e88ea",
               "parallel_n64": "df52ac47ba39cc9708ce493cd046950d8a51c886",
               "joey64": "ad57eebf390f01fa7dc7fa1d10d68ed51cd4d180",
-              # PokeDaisy 1.7.0 (mGBA 0.10.5 inside).
-              "pokedaisy": "aa150a548c4b6f5217c5f7969a4f2e19beb0cc35",
+              # PokeDaisy 1.7.2 (mGBA 0.10.5 inside).
+              "pokedaisy": "d0b220b253d761f1badb09b7686ccffd396965c6",
           }
           for name, revision in home.items():
               with zipfile.ZipFile(sys.argv[1]) as archive:

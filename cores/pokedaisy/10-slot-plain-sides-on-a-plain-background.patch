@@ -6,10 +6,10 @@ Blue, Crystal), and on a door's white or black and a room's dark outside
 the glow still blurred and bevelled the corners. Otherwise the glow, as
 before. Siham 2026-11-27.
 diff --git a/shared/src/commonMain/cpp/pk_wide_gb.c b/shared/src/commonMain/cpp/pk_wide_gb.c
-index 20e4ca8..3635e75 100644
+index cc36d96..0700f9d 100644
 --- a/shared/src/commonMain/cpp/pk_wide_gb.c
 +++ b/shared/src/commonMain/cpp/pk_wide_gb.c
-@@ -1355,7 +1355,35 @@ static bool gbEdgeAccOk;
+@@ -1398,7 +1398,35 @@ static bool gbEdgeAccOk;
  // middle went white (Crystal), then came back after it.
  static bool gbFading;
  
@@ -18,7 +18,7 @@ index 20e4ca8..3635e75 100644
 +// window's edges made a bevelled frame around a battle (Siham 2026-11-27).
 +#define GB_FLAT_SHARE 60   // per cent of the edge's pixels
 +static bool gbFlatOk;
-+static uint32_t gbFlat;
++static uint32_t gbFlatColour;
 +
 +static void gbFlatPrepare(const uint32_t* frame) {
 +    uint32_t cand = 0;
@@ -37,7 +37,7 @@ index 20e4ca8..3635e75 100644
 +            }
 +        }
 +    gbFlatOk = same * 100 >= GB_FLAT_SHARE * total;
-+    gbFlat = cand;
++    gbFlatColour = cand;
 +}
 +
  static void gbAmbientPrepare(const uint32_t* frame) {
@@ -45,11 +45,11 @@ index 20e4ca8..3635e75 100644
      if (gbFading) gbEdgeAccOk = false;
      for (int side = 0; side < 2; side++) {
          int x0 = side ? GBW - GB_AMBIENT_BAND : 0, y0 = side ? GBH - GB_AMBIENT_BAND : 0;
-@@ -1391,6 +1419,7 @@ static void gbAmbientPrepare(const uint32_t* frame) {
+@@ -1434,6 +1462,7 @@ static void gbAmbientPrepare(const uint32_t* frame) {
  /** The glow at screen pixel (X, Y), off the frame; `reach` is how far the window goes past each edge (left, right, top,
   * bottom), where it is dimmest. */
  static uint32_t gbGlowAt(const uint32_t* frame, int X, int Y, const int reach[4], uint32_t alpha) {
-+    if (gbFlatOk) return gbFlat | alpha;
++    if (gbFlatOk) return gbFlatColour | alpha;
      int ox = X < 0 ? -X : X >= GBW ? X - GBW + 1 : 0;
      int oy = Y < 0 ? -Y : Y >= GBH ? Y - GBH + 1 : 0;
      bool across = ox >= oy;   // from the left / right edge, else the top / bottom one

@@ -1,0 +1,65 @@
+slot. for Android: the HUD page scrolls when it is longer than the screen.
+With SCREEN EFFECTS (patch 05) and 1.7.2's SHINY HUNT and HEAL, a GBA
+game's HUD page has 14 rows: the last two were off a 3:2 screen, and HEAL
+could not be pressed (the page took twelve rows, as TAB BAR's).
+diff --git a/3ds/core/pd_ui.c b/3ds/core/pd_ui.c
+index a93a9a4..fec7c95 100644
+--- a/3ds/core/pd_ui.c
++++ b/3ds/core/pd_ui.c
+@@ -667,7 +667,9 @@ static void act(struct pd_ui* ui, int id) {
+     if (ui->overlay == PD_OVERLAY_MORE && (id == HIT_MORE_TAB_BAR || id == HIT_MORE || (id >= HIT_TAB && id < HIT_TAB + PD_TAB_COUNT)))
+         ui->overlay = id == HIT_MORE ? PD_OVERLAY_MORE : PD_OVERLAY_NONE;
+     if (ui->overlay == PD_OVERLAY_TAB_BAR || ui->overlay == PD_OVERLAY_HUD || ui->overlay == PD_OVERLAY_MORE) {
+-        if (id >= HIT_OPTION && id < HIT_OPTION + UI_BAR_CHOICES) {
++        // slot.: HUD has a row more (SCREEN EFFECTS), so its last part is past the TAB BAR's.
++        const int rows = ui->overlay == PD_OVERLAY_HUD ? 5 + PD_HUD_PARTS : UI_BAR_CHOICES;
++        if (id >= HIT_OPTION && id < HIT_OPTION + rows) {
+             ui_toggle_act(ui, id - HIT_OPTION);
+         } else if (id == HIT_NO || id == HIT_SCRIM || id == HIT_MORE) {
+             close_overlay(ui, PD_ACTION_NONE);
+diff --git a/3ds/core/pd_ui_settings.c b/3ds/core/pd_ui_settings.c
+index 7c5512e..f4360c2 100644
+--- a/3ds/core/pd_ui_settings.c
++++ b/3ds/core/pd_ui_settings.c
+@@ -1193,11 +1193,22 @@ static void toggle_page(struct pd_ui* ui, struct pd_canvas* c, const char* title
+     int y = CONTENT_Y + 4;
+     title_window(c, y, title);
+     y += TITLE_H + 4;
+-    int lf = pd_list_box(c, x, y, w, n * ROW_H + 2 * 7 + 4 + (note ? 16 : 0));
+-    int ix = x + lf + 4, iw = w - 2 * (lf + 4);
++    // slot.: a list longer than the screen (HUD's rows on a short one) shows the rows that fit, moved by the cursor.
++    static int top;
++    int fit = (c->h - y - (2 * 7 + 4 + (note ? 16 : 0)) - 2) / ROW_H;
++    if (fit >= n) fit = n;
++    if (fit < 1) fit = 1;
++    const int at = ui->focusId - HIT_OPTION;
++    if (ui->startId < 0 && ui->focusId < 0) top = 0;
++    if (at >= 0 && at < n) top = at < top ? at : at >= top + fit ? at - fit + 1 : top;
++    if (top > n - fit) top = n - fit;
++    int lf = pd_list_box(c, x, y, w, fit * ROW_H + 2 * 7 + 4 + (note ? 16 : 0));
++    int ix = x + lf + 4, iw = w - 2 * (lf + 4) - (fit < n ? SCROLL_BAR_W + 2 : 0);
+     int ry = y + lf + 2;
+     if (ui->startId < 0) ui->startId = HIT_OPTION;
+-    for (int i = 0; i < n; i++) {
++    if (top > 0) ui_add_hit(ui, ix - 4, ry - 2, iw + 8, 1, HIT_OPTION + top - 1); // where the cursor goes on to
++    if (top + fit < n) ui_add_hit(ui, ix - 4, ry + fit * ROW_H + 1, iw + 8, 1, HIT_OPTION + top + fit);
++    for (int i = top; i < top + fit; i++) {
+         bool sel = ui->pressedId == HIT_OPTION + i;
+         if (on) {
+             // A value of its own (HUD's LAYOUT / LOOK / SIZE), else ON / OFF.
+@@ -1214,9 +1225,14 @@ static void toggle_page(struct pd_ui* ui, struct pd_canvas* c, const char* title
+                     sel ? PD_VALUE_SHADOW : PD_LABEL_SHADOW);
+         }
+         ui_add_hit(ui, ix - 4, ry, iw + 8, ROW_H, HIT_OPTION + i);
+-        if (i < n - 1) ui_row_divider(c, ix - 2, ry + ROW_H - 1, iw + 4);
++        if (i < top + fit - 1) ui_row_divider(c, ix - 2, ry + ROW_H - 1, iw + 4);
+         ry += ROW_H;
+     }
++    if (fit < n) {
++        const int view = fit * ROW_H, total = n * ROW_H, bar = view * view / total;
++        const int bx = x + w - lf - SCROLL_BAR_W - 2;
++        pd_fill(c, bx, y + lf + 2 + top * ROW_H * (view - bar) / (total - view), SCROLL_BAR_W, bar, PD_LABEL);
++    }
+     if (note) pd_text_fit(c, ix, ry + 2, iw, note, PD_MUTED, PD_MUTED_SHADOW);
+ }
+ 

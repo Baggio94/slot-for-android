@@ -75,6 +75,10 @@ pub const PD_ENV_SET_HUD: c_uint = 0x20003;
 /// PokeDaisy 1.7.0 asks once at load whether the frontend draws the HUD:
 /// a PdHudMessage with this as `active`, which a host that does sets to 1.
 pub const PD_ENV_PROBE: c_int = -1;
+/// PokeDaisy 1.7.2's FF MUSIC STEADY: whether the sound it sends is at its
+/// real speed under fast-forward (a bool); NULL asks if the frontend then
+/// plays every sample.
+pub const PD_ENV_SET_AUDIO_REALTIME: c_uint = 0x2001C;
 #[repr(C)]
 pub struct PdHudMessage {
     pub pixels: *const u32,

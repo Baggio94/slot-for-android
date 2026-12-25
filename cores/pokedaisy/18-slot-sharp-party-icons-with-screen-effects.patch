@@ -9,18 +9,18 @@ icon's own 32x32 art (the same art as patch 15), laid sharp over the game
 like the HUD with SCREEN EFFECTS OFF. The rest of the HUD keeps the
 effect. LARGE (full HUD) is unchanged.
 diff --git a/libretro/pd_libretro.c b/libretro/pd_libretro.c
-index 08ac334..37a1b65 100644
+index 10a8e0b..8f28836 100644
 --- a/libretro/pd_libretro.c
 +++ b/libretro/pd_libretro.c
-@@ -1073,6 +1073,7 @@ static uint32_t *hudPixels;
+@@ -1722,6 +1722,7 @@ static const uint32_t *hudSent; // the picture last drawn: hudPixels, or draw_hu
   * changing its layout. Its old HUD still drives hit boxes and effects. */
  static uint32_t *hudSharpPixels;
  static bool hudSharpOn;
 +static bool hudSharpLift; // slot.: SCREEN EFFECTS ON: hudSharpPixels is the party icons alone, lifted out of the HUD
  static uint32_t hudDrawnKey;
  static int hudW, hudH;
- static int fieldFlags, hudFieldFrames;
-@@ -1286,14 +1287,17 @@ static void draw_hud(void) {
+ static int hudFieldFrames;
+@@ -2572,14 +2573,17 @@ static void draw_hud(void) {
      return;
    /* PD_ENV_SET_HUD currently accepts a maximum of 1024 pixels per axis.
     * Keep the legacy HUD if a larger canvas or an allocation cannot fit. */
@@ -34,15 +34,15 @@ index 08ac334..37a1b65 100644
    sharp=sharp && hudSharpPixels!=NULL;
    uint32_t key = hud_key(&game, &snap, &hudState, &settings) ^ (uint32_t)(w * 65599 + hh) ^
                   (uint32_t)settings.mapOpacity << 28;
--  if (key != hudDrawnKey || w != hudW || hh != hudH || sharp!=hudSharpOn) {
-+  if (key != hudDrawnKey || w != hudW || hh != hudH || sharp!=hudSharpOn ||
+-  if (key != hudDrawnKey || w != hudW || hh != hudH || hudSent != hudPixels || sharp!=hudSharpOn) {
++  if (key != hudDrawnKey || w != hudW || hh != hudH || hudSent != hudPixels || sharp!=hudSharpOn ||
 +      (sharp && lift!=hudSharpLift)) {
      hud_native_icons_begin(sharp);
      struct pd_canvas hc;
      pd_canvas_init(&hc, w, hh, hudPixels);
-@@ -1316,7 +1320,10 @@ static void draw_hud(void) {
-     hudW = w;
+@@ -2603,7 +2607,10 @@ static void draw_hud(void) {
      hudH = hh;
+     hudSent = hudPixels;
      hudSharpOn=sharp;
 -    if (sharp)
 +    hudSharpLift=lift;
@@ -52,17 +52,19 @@ index 08ac334..37a1b65 100644
        hud_native_icons_expand(hudPixels,w,hh,hudSharpPixels);
      else
        hud_native_icons_begin(false);
-@@ -1335,6 +1342,9 @@ static void draw_hud(void) {
+@@ -2619,6 +2626,11 @@ static void draw_hud(void) {
      hudNativeOn = false;
      if (!hudShown)
        return;
 +    // slot.: the party icons, lifted out of the HUD, go to the frontend at their own 32x32 art.
 +    hudNativeOn = hudSharpOn && hudSharpLift;
++    hudBox[0] = hudBox[1] = 0, hudBox[2] = CW, hudBox[3] = CH;
++    hudNativePx = 0;
 +    hudNativePct = hudPct;
      static uint32_t *hudSpread, *hudBig;
      if (!hudSpread)
        hudSpread = malloc((size_t)CANVAS_MAX_W * CANVAS_MAX_H * sizeof *hudSpread);
-@@ -2223,6 +2233,7 @@ RETRO_API void retro_unload_game(void) {
+@@ -5576,6 +5588,7 @@ RETRO_API void retro_unload_game(void) {
    free(hudSharpPixels);
    hudSharpPixels=NULL;
    hudSharpOn=false;
@@ -71,10 +73,10 @@ index 08ac334..37a1b65 100644
    free(ovScratch);
    ovPixels = ovScratch = NULL;
 diff --git a/linux/hud.c b/linux/hud.c
-index 226ac21..741485c 100644
+index 83ef2df..e82e226 100644
 --- a/linux/hud.c
 +++ b/linux/hud.c
-@@ -586,6 +586,33 @@ void hud_native_icons_expand(const uint32_t *pixels, int w, int h, uint32_t *out
+@@ -712,6 +712,33 @@ void hud_native_icons_expand(const uint32_t *pixels, int w, int h, uint32_t *out
    native_icons_enabled=false;
    native_icons_count=0;
  }
@@ -109,10 +111,10 @@ index 226ac21..741485c 100644
    const int n = 2 * PD_ICON;
    icon_scale2x();
 diff --git a/linux/hud.h b/linux/hud.h
-index 4e77fb3..61950c5 100644
+index 2a5a2f8..d586932 100644
 --- a/linux/hud.h
 +++ b/linux/hud.h
-@@ -61,6 +61,8 @@ bool hud_draw(struct pd_canvas *c, const struct pd_game *g, const struct pd_snap
+@@ -79,6 +79,8 @@ bool hud_crowded(const struct pd_game *g, const struct pd_snapshot *s, const str
   * ARGB picture. All drawing and hit testing keep their logical geometry. */
  void hud_native_icons_begin(bool enabled);
  void hud_native_icons_expand(const uint32_t *pixels, int w, int h, uint32_t *out);
