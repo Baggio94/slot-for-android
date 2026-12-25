@@ -156,6 +156,10 @@ const ADJUSTED: &[&str] = &[
     "NSO", "NBZ", "NBI", "NFB", "NSZ", "NCE", "NHN", "NEA", "NPO", "CPS", "NP3", "CP2", "NET",
     "NWQ", "NRD", "NRR", "NRG", "NR2", "NSF", "NRU", "NSG", "NGU", "NSK", "NK2", "NSW", "NSB",
     "NWA", "NWR", "NWM", "NW3", "NW2", "NWT", "NWD", "NTI", "NW4", "NWW", "NWX", "NXF", "NSP",
+    // Seen right on the KONKR: 1080 Snowboarding, Banjo-Kazooie, Blast Corps,
+    // Doom 64, Excitebike 64, Gex 3, Gex 64, Mario Party 2, Goemon, Ogre
+    // Battle 64, Turok, Vigilante 8, Wipeout 64.
+    "NTE", "NBK", "NBC", "NDM", "NMX", "NX3", "NX2", "NMW", "NG5", "NOB", "NTU", "NV8", "NWP",
 ];
 
 /// How this game goes 16:9: a code first (no setting to find in the
