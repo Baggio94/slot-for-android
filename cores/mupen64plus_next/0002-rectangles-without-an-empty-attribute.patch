@@ -1,0 +1,15 @@
+diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.cpp b/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.cpp
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.cpp
+@@ -29,7 +29,10 @@
+ 	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::position, true);
+ 	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::texcoord0, true);
+ 	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::texcoord1, true);
+-	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::barycoords, true);
++	// slot.: only with its pointer below, as for the triangles. Turned on
++	// with no buffer behind it, Arm's Mali driver draws nothing.
++	if (_glinfo.coverage)
++		m_cachedAttribArray->enableVertexAttribArray(rectAttrib::barycoords, true);
+ 	glVertexAttribPointer(rectAttrib::position, 4, GL_FLOAT, GL_FALSE, sizeof(RectVertex), (const GLvoid *)(offsetof(RectVertex, x)));
+ 	glVertexAttribPointer(rectAttrib::texcoord0, 2, GL_FLOAT, GL_FALSE, sizeof(RectVertex), (const GLvoid *)(offsetof(RectVertex, s0)));
+ 	glVertexAttribPointer(rectAttrib::texcoord1, 2, GL_FLOAT, GL_FALSE, sizeof(RectVertex), (const GLvoid *)(offsetof(RectVertex, s1)));
