@@ -234,6 +234,22 @@ unsafe extern "C" fn log_core(level: c_uint, fmt: *const c_char) {
     eprintln!("SlotCore: {line}");
 }
 
+/// Temporary: core options from `setprop debug.slot.opt1..8 key=value`.
+fn diag_options() -> Vec<String> {
+    #[cfg(target_os = "android")]
+    {
+        unsafe extern "C" { fn __system_property_get(name: *const c_char, value: *mut c_char) -> c_int; }
+        (1..=8).filter_map(|n| {
+            let name = CString::new(format!("debug.slot.opt{n}")).ok()?;
+            let mut value = [0u8; 128];
+            let len = unsafe { __system_property_get(name.as_ptr(), value.as_mut_ptr().cast()) };
+            (len > 0).then(|| String::from_utf8_lossy(&value[..len as usize]).into_owned())
+        }).collect()
+    }
+    #[cfg(not(target_os = "android"))]
+    std::env::var("SLOT_OPTS").unwrap_or_default().split(',').map(str::to_string).collect()
+}
+
 /// Temporary: one line in the log, as an error so the KPA keeps it.
 pub(crate) fn diag_line(line: &str) {
     #[cfg(target_os = "android")]
@@ -1609,9 +1625,8 @@ impl RetroCore for LibretroCore {
 
     fn load(&mut self, rom: &Path) -> Result<(), CoreError> {
         self.unload();
-        let dir = if cfg!(target_os = "android") { "/sdcard/Android/data/fyi.slot.konkr.beta/files" } else { "/tmp/rom" };
-        if let Ok(text) = std::fs::read_to_string(format!("{dir}/core-options.txt")) {
-            for (key, value) in text.lines().filter_map(|l| l.trim().split_once('=')) {
+        for line in diag_options() {
+            if let Some((key, value)) = line.trim().split_once('=') {
                 diag_line(&format!("N64DIAG option {key}={value}"));
                 self.set_option(key, value);
             }
