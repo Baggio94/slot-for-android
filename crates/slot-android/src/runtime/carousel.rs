@@ -80,6 +80,14 @@ impl Engine {
         }
     }
 
+    /// The playing game's cart has no face yet: it was resumed as slot.
+    /// opened, or the library changed while it ran. The in-game Screen page
+    /// and the eject show it.
+    pub(super) fn playing_cart_undrawn(&self) -> bool {
+        self.game.is_some() && self.shelves.get(self.active)
+            .is_some_and(|shelf| shelf.index < shelf.carts.len() && shelf.face(shelf.index).is_none())
+    }
+
     pub(super) fn prepare_visible(&mut self) {
         // The other themes' bars, four a frame once the shelf is up.
         if !self.pending_bars.is_empty() && self.born.elapsed() >= Duration::from_millis(300) {

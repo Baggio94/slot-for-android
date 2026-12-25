@@ -903,3 +903,13 @@ fn the_carts_about_to_come_on_screen_are_the_ones_the_shelf_goes_towards() {
     assert_eq!(s.coming(1), vec![(s.index + 40 - 4) % 40], "going left, the carts on the left");
     assert!(shelf_with(7).coming(6).is_empty(), "every cart is on screen already");
 }
+
+#[test]
+fn a_cart_not_drawn_yet_is_its_silhouette_never_a_plain_rectangle() {
+    let mut shelf = shelf_with(1);
+    let (silhouette, face) = (TexId::from_raw(7), TexId::from_raw(8));
+    shelf.set_shadow(silhouette);
+    assert_eq!(shelf.shown(0), Some(silhouette));
+    shelf.set_face(0, face);
+    assert_eq!(shelf.shown(0), Some(face));
+}

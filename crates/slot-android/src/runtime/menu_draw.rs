@@ -480,7 +480,7 @@ impl Engine {
         let (rest, scale) = shelf.selected_at();
         let start = out.len();
         SlotChrome {
-            cart, face: shelf.face(shelf.index), rest, scale,
+            cart, face: shelf.shown(shelf.index), rest, scale,
             seat: 1.0, alert: None, dim: 0.0, screen: 0.0, game: false, over: true,
             slot_faces: pick_slot_faces(self.slot_faces, self.home_slot_faces, Some(cart)),
         }.draw_with_cast_shadow(out, [None, None], None,

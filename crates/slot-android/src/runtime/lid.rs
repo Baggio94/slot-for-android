@@ -26,7 +26,7 @@ impl Engine {
                 // the 450ms seat animation and return on reverse ejection.
                 shelf.draw_row(Some(cart.stem.as_str()), 0.0, self.progress, 1.0, commands);
                 SlotChrome {
-                    cart, face: shelf.face(shelf.index), rest, scale,
+                    cart, face: shelf.shown(shelf.index), rest, scale,
                     seat: self.progress, alert: None, dim: 0.0,
                     screen: self.screen_power, game: true, over: false,
                     slot_faces: pick_slot_faces(self.slot_faces, self.home_slot_faces, Some(cart)),
@@ -383,7 +383,7 @@ impl Engine {
         let (rest, scale) = shelf.selected_at();
         shelf.draw_row(Some(cart.stem.as_str()), 0.0, 1.0, 1.0, commands);
         SlotChrome {
-            cart, face: shelf.face(shelf.index), rest, scale,
+            cart, face: shelf.shown(shelf.index), rest, scale,
             seat: 1.0, alert: None, dim: 0.0,
             screen: 0.0, game: true, over: false,
             slot_faces: pick_slot_faces(self.slot_faces, self.home_slot_faces, Some(cart)),

@@ -535,6 +535,11 @@ impl Shelf {
         self.faces.get(i).copied().flatten()
     }
 
+    /// Cart `i` as it is drawn now: its face, its silhouette until then.
+    pub fn shown(&self, i: usize) -> Option<TexId> {
+        self.face(i).or_else(|| self.silhouette(i))
+    }
+
     /// Cart `i`'s silhouette, drawn while its face isn't ready.
     pub fn silhouette(&self, i: usize) -> Option<TexId> {
         let cart = self.carts.get(i)?;

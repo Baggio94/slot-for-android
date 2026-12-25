@@ -3122,6 +3122,7 @@ impl Engine {
             self.screen_power = (self.screen_power + dt / SCREEN_POWER_ON_S).min(1.0);
             self.gpu.set_screen_power(self.screen_power);
         }
+        if self.playing_cart_undrawn() { self.prepare_visible(); }
         // Holding physical MENU saves, ejects, and returns to shelf without
         // requiring a second keypress or sending MENU to libretro.
         if self.game.is_some()
@@ -3701,7 +3702,7 @@ impl Engine {
                     let (rest, scale) = shelf.selected_at();
                     slot_ui::draw_ground_tinted(None, 0.0, &mut commands);
                     SlotChrome {
-                        cart, face: shelf.face(shelf.index), rest, scale,
+                        cart, face: shelf.shown(shelf.index), rest, scale,
                         seat: self.progress, alert: None, dim: 0.0,
                         screen: self.screen_power, game: true, over: false,
                         slot_faces: pick_slot_faces(self.slot_faces, self.home_slot_faces, Some(cart)),
@@ -4072,7 +4073,7 @@ impl Engine {
             let android_screen = self.android_powering || self.android_handed;
             SlotChrome {
                 cart,
-                face: shelf.face(shelf.index),
+                face: shelf.shown(shelf.index),
                 rest,
                 scale,
                 seat: self.progress,
