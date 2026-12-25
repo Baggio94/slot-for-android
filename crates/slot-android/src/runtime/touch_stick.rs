@@ -2,8 +2,8 @@
 //! game a finger put anywhere on the screen is the stick's centre, and
 //! moving it pushes the first player's stick that way, as far as the ring
 //! (NX Redux's floating stick). A ring and a knob show under the finger
-//! while it is down. Settings > Interface > Touchscreen turns it off with
-//! the rest of touch.
+//! while it is down. Settings > Systems > Nintendo 64 > Touch Stick turns
+//! it off, Settings > Controls > Touchscreen with the rest of touch.
 use super::*;
 use slot_gfx::TexId;
 

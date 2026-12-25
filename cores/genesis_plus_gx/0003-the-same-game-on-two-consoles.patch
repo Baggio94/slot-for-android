@@ -1,0 +1,197 @@
+diff --git a/core/input_hw/gamepad.c b/core/input_hw/gamepad.c
+index 24efa9e..bca596a 100644
+--- a/core/input_hw/gamepad.c
++++ b/core/input_hw/gamepad.c
+@@ -97,6 +97,37 @@ void gamepad_end_frame(int port, unsigned int cycles)
+   }
+ }
+ 
++/* Everything above, for a state (core/state.c): byte by byte, padding left out. */
++int gamepad_context_save(uint8 *state)
++{
++  int i, bufferptr = 0;
++  for (i=0; i<MAX_DEVICES; i++)
++  {
++    save_param(&gamepad[i].State, 1);
++    save_param(&gamepad[i].Counter, 1);
++    save_param(&gamepad[i].Timeout, 1);
++    save_param(&gamepad[i].Latency, 4);
++  }
++  save_param(flipflop, sizeof(flipflop));
++  save_param(&latch, 1);
++  return bufferptr;
++}
++
++int gamepad_context_load(uint8 *state)
++{
++  int i, bufferptr = 0;
++  for (i=0; i<MAX_DEVICES; i++)
++  {
++    load_param(&gamepad[i].State, 1);
++    load_param(&gamepad[i].Counter, 1);
++    load_param(&gamepad[i].Timeout, 1);
++    load_param(&gamepad[i].Latency, 4);
++  }
++  load_param(flipflop, sizeof(flipflop));
++  load_param(&latch, 1);
++  return bufferptr;
++}
++
+ INLINE unsigned char gamepad_read(int port)
+ {
+   /* D7 is not connected, D6 returns TH input state */
+diff --git a/core/input_hw/gamepad.h b/core/input_hw/gamepad.h
+index 1a04bf3..dc8fbae 100644
+--- a/core/input_hw/gamepad.h
++++ b/core/input_hw/gamepad.h
+@@ -42,6 +42,8 @@
+ 
+ /* Function prototypes */
+ extern void gamepad_reset(int port);
++extern int gamepad_context_save(uint8 *state);
++extern int gamepad_context_load(uint8 *state);
+ extern void gamepad_refresh(int port);
+ extern void gamepad_end_frame(int port, unsigned int cycles);
+ extern unsigned char gamepad_1_read(void);
+diff --git a/core/sound/ym2612.c b/core/sound/ym2612.c
+index 4c881cf..68373de 100644
+--- a/core/sound/ym2612.c
++++ b/core/sound/ym2612.c
+@@ -2279,6 +2279,23 @@ int YM2612SaveContext(unsigned char *state)
+   /* save YM2612 context */
+   save_param(&ym2612, sizeof(ym2612));
+ 
++  /* its pointers are set again by a load, and are this console's own: left
++     in, two consoles playing the same game never had the same state */
++#define clear_pointer(p) memset(state + ((unsigned char *)&(p) - (unsigned char *)&ym2612), 0, sizeof(p))
++  for (c=0; c<6; c++)
++  {
++    clear_pointer(ym2612.CH[c].connect1);
++    clear_pointer(ym2612.CH[c].connect2);
++    clear_pointer(ym2612.CH[c].connect3);
++    clear_pointer(ym2612.CH[c].connect4);
++    clear_pointer(ym2612.CH[c].mem_connect);
++    for (s=0; s<4; s++)
++    {
++      clear_pointer(ym2612.CH[c].SLOT[s].DT);
++    }
++  }
++#undef clear_pointer
++
+   /* save DT table index for each channel slots */
+   for (c=0; c<6; c++)
+   {
+diff --git a/core/state.c b/core/state.c
+index f830763..fb10e84 100644
+--- a/core/state.c
++++ b/core/state.c
+@@ -37,10 +37,48 @@
+  ****************************************************************************************/
+ 
+ #include "shared.h"
++#include "gamepad.h"
+ 
+ int8 fast_savestates = false;
+ int8 reset_do_not_clear_buffers = false;
+ 
++/* What the format leaves out and a load resets, though the game goes on
++ * otherwise without it: where the 68000 is in the bus refresh, how far the
++ * VDP is in its FIFO, the gamepads' reads, whether the Pause button is held.
++ * Multiplayer loads a state to correct a guess, on one console and not on the
++ * other: their games drifted apart. Kept at the state's unused end, which
++ * other versions ignore. */
++#define EXTRA_MAGIC "SLOTMORE"
++#define EXTRA_OFFSET (STATE_SIZE - 256)
++
++static void extra_context_save(unsigned char *state, int used)
++{
++  int bufferptr = EXTRA_OFFSET;
++  if (used > bufferptr) return;
++  save_param(EXTRA_MAGIC, 8);
++  save_param(&m68k.refresh_cycles, sizeof(m68k.refresh_cycles));
++  save_param(fifo_cycles, sizeof(fifo_cycles));
++  save_param(&hvc_latch, sizeof(hvc_latch));
++  save_param(&v_counter, sizeof(v_counter));
++  save_param(&odd_frame, sizeof(odd_frame));
++  bufferptr += gamepad_context_save(&state[bufferptr]);
++  system_context_save(&state[bufferptr]);
++}
++
++static void extra_context_load(unsigned char *state, int used)
++{
++  int bufferptr = EXTRA_OFFSET;
++  if ((used > bufferptr) || memcmp(&state[bufferptr], EXTRA_MAGIC, 8)) return;
++  bufferptr += 8;
++  load_param(&m68k.refresh_cycles, sizeof(m68k.refresh_cycles));
++  load_param(fifo_cycles, sizeof(fifo_cycles));
++  load_param(&hvc_latch, sizeof(hvc_latch));
++  load_param(&v_counter, sizeof(v_counter));
++  load_param(&odd_frame, sizeof(odd_frame));
++  bufferptr += gamepad_context_load(&state[bufferptr]);
++  system_context_load(&state[bufferptr]);
++}
++
+ int state_load(unsigned char *state)
+ {
+   int i, bufferptr = 0;
+@@ -192,6 +230,8 @@ int state_load(unsigned char *state)
+     sms_cart_switch(~io_reg[0x0E]);
+   }
+ 
++  extra_context_load(state, bufferptr);
++
+   return bufferptr;
+ }
+ 
+@@ -259,7 +299,14 @@ int state_save(unsigned char *state)
+   }
+ 
+   /* Z80 */ 
+-  save_param(&Z80, sizeof(Z80_Regs));
++  {
++    /* without its two pointers, this console's own (a load sets them) */
++    Z80_Regs regs;
++    memcpy(&regs, &Z80, sizeof(regs));
++    regs.daisy = NULL;
++    regs.irq_callback = NULL;
++    save_param(&regs, sizeof(regs));
++  }
+ 
+   /* External HW */
+   if (system_hw == SYSTEM_MCD)
+@@ -283,6 +330,8 @@ int state_save(unsigned char *state)
+     bufferptr += sms_cart_context_save(&state[bufferptr]);
+   }
+ 
++  extra_context_save(state, bufferptr);
++
+   /* return total size */
+   return bufferptr;
+ }
+diff --git a/core/system.c b/core/system.c
+index a0034af..3942836 100644
+--- a/core/system.c
++++ b/core/system.c
+@@ -55,6 +55,9 @@ uint32 system_clock;
+ int16 SVP_cycles = 800; 
+ 
+ static uint8 pause_b;
++
++void system_context_save(uint8 *state) { state[0] = pause_b; }
++void system_context_load(const uint8 *state) { pause_b = state[0]; }
+ static EQSTATE eq[2];
+ static int16 llp,rrp;
+ 
+diff --git a/core/system.h b/core/system.h
+index 714230a..ebff4b3 100644
+--- a/core/system.h
++++ b/core/system.h
+@@ -115,6 +115,8 @@ extern void audio_shutdown(void);
+ extern int audio_update(int16 *buffer);
+ extern void audio_set_equalizer(void);
+ extern void system_init(void);
++extern void system_context_save(uint8 *state);
++extern void system_context_load(const uint8 *state);
+ extern void system_reset(void);
+ extern void system_frame_gen(int do_skip);
+ extern void system_frame_scd(int do_skip);

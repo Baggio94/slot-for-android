@@ -730,7 +730,7 @@ enum ShelfOverlay {
     Apps,
 }
 
-const MENU_TEXT: [&str; 215] = [
+const MENU_TEXT: [&str; 216] = [
     "MENU",                             // 0
     "Library",                          // 1
     "Cart Studio",                      // 2
@@ -951,6 +951,7 @@ const MENU_TEXT: [&str; 215] = [
     "Cancel",                             // 212
     "Eject without saving",               // 213
     "Frontend Animation",                 // 214, Android: a frontend's game goes in with the animation
+    "Touch Stick",                        // 215, Nintendo 64: a finger on the picture moves the stick
 ];
 
 const EJECT_FAILURE_ROWS: [usize; 3] = [211, 212, 213];
@@ -1486,6 +1487,7 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         crate::settings::N64_WIDESCREEN_KEY => if scoped.n64_widescreen { 4 } else { OFF_VALUE },
         crate::settings::N64_CROP_KEY => if scoped.n64_keep_black_bars { OFF_VALUE } else { 4 },
         crate::settings::N64_SIXTY_FPS_KEY => if scoped.n64_sixty_fps { 4 } else { OFF_VALUE },
+        crate::settings::N64_TOUCH_STICK_KEY => if scoped.n64_no_touch_stick { OFF_VALUE } else { 4 },
         crate::settings::ANDROID_AUTO_KEY => if settings.android_auto {4} else {5},
         crate::settings::ANDROID_ALL_APPS_KEY => if settings.android_all_apps {4} else {5},
         crate::settings::FRONTEND_ANIMATION_KEY => if settings.frontend_animation {4} else {5},

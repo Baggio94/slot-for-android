@@ -330,6 +330,12 @@ fn the_n64_page_offers_resolution_and_pak_read_at_game_start() {
     assert_eq!(name(&s, crate::settings::N64_SIXTY_FPS_KEY), "OFF", "off unless turned on");
     assert!(s.change(crate::settings::N64_SIXTY_FPS_KEY, true));
     assert_eq!(name(&s, crate::settings::N64_SIXTY_FPS_KEY), "ON");
+    assert_eq!(MENU_TEXT[215], "Touch Stick");
+    assert!(keys.contains(&crate::settings::N64_TOUCH_STICK_KEY), "on a touchscreen handheld");
+    assert_eq!(name(&s, crate::settings::N64_TOUCH_STICK_KEY), "ON", "on unless turned off");
+    assert!(s.change(crate::settings::N64_TOUCH_STICK_KEY, true));
+    assert_eq!(name(&s, crate::settings::N64_TOUCH_STICK_KEY), "OFF");
+    assert!(s.touchscreen, "the rest of touch stays");
     // Rotate's values stay last.
     assert_eq!(SETTING_VALUE_NAMES[ROTATE_VALUES], "INSERTED CART");
     assert_eq!(SETTING_VALUE_NAMES[CART_SHADOW_VALUES], "SOFT");
