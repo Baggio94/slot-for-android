@@ -1,0 +1,86 @@
+slot. for Android: 1.7.2's new settings on the list slot. shows.
+A frontend that keeps its own fast-forward, volume and rewind (no
+PD_ENV_SET_PLAYBACK) gets PokeDaisy's short SETTINGS, which had none of
+the game helpers, no FF MUSIC and no SPOILERS, the row the companion's own
+question sends the player to. Each is shown where the game has it.
+diff --git a/3ds/core/pd_ui_settings.c b/3ds/core/pd_ui_settings.c
+index b5b8f6e..7c5512e 100644
+--- a/3ds/core/pd_ui_settings.c
++++ b/3ds/core/pd_ui_settings.c
+@@ -433,6 +433,43 @@ static bool has_front(const struct pd_host_info* host, const char* grp) {
+     return false;
+ }
+ 
++// slot.: the game helpers on the short list too, each where this game has it: without them a frontend that keeps its own
++// fast-forward and volume (no PD_ENV_SET_PLAYBACK) offers no way to turn them on.
++static void helper_rows(struct pd_ui* ui, struct pd_canvas* c, int ix, int* yp, int iw, const struct pd_host_info* host) {
++    const struct pd_settings* st = ui->settings;
++    const struct { bool shown, on; enum setting_row row; const char* name; } ROWS[] = {
++        { host->tmsSupported == 1, st->reusableTms, SETTING_REUSABLE_TMS, "REUSABLE TMS" },
++        { host->textSupported, st->instantText, SETTING_INSTANT_TEXT, "INSTANT TEXT" },
++        { host->repelRefillSupported, st->autoRefill, SETTING_AUTO_REFILL, "AUTO REFILL" },
++        { host->lowHpBeepSupported, st->lowHpBeep, SETTING_LOW_HP_BEEP, "LOW HP BEEP" },
++        { host->fieldPoisonSupported, st->fieldPoison, SETTING_FIELD_POISON, "FIELD POISON" },
++        { host->noHmsSupported, st->noHms, SETTING_NO_HMS, "NO HMS NEEDED" },
++        { host->expShareSupported, st->expShare, SETTING_EXP_SHARE, "EXP SHARE" },
++        { host->alwaysCatchSupported && !host->nuzlockeOn, st->alwaysCatch, SETTING_ALWAYS_CATCH, "ALWAYS CATCH" },
++        { host->easyFishingSupported, st->easyFishing, SETTING_EASY_FISHING, "EASY FISHING" },
++        { host->bossRetrySupported, st->bossRetry, SETTING_BOSS_RETRY, "BOSS RETRY" },
++        { host->undoTurnSupported && !host->nuzlockeOn, st->undoTurn, SETTING_UNDO_TURN, "UNDO TURN" },
++        { host->healPartySupported, st->healParty, SETTING_HEAL_PARTY, "HEAL THE PARTY" },
++        { host->runningShoesSupported, st->runningShoes, SETTING_RUNNING_SHOES, "RUNNING SHOES" },
++        { host->hideBattleMenuSupported, st->hideBattleMenu, SETTING_HIDE_BATTLE_MENU, "HIDE BATTLE MENU" },
++        { host->tradeEvoSupported, st->tradeEvos, SETTING_TRADE_EVOS, "TRADE EVOS" },
++        { host->quickHatchSupported, st->quickHatch, SETTING_QUICK_HATCH, "QUICK HATCH" },
++        { host->wildPinSupported, st->wildPin, SETTING_WILD_PIN, "WILD PIN" },
++    };
++    for (size_t i = 0; i < sizeof ROWS / sizeof *ROWS; i++)
++        if (ROWS[i].shown) setting(ui, c, ix, yp, iw, ROWS[i].row, ROWS[i].name, ROWS[i].on ? "ON" : "OFF");
++    if (host->shinyOddsSupported) setting(ui, c, ix, yp, iw, SETTING_SHINY_ODDS, "SHINY ODDS", shiny_odds_label(st->shinyOdds));
++    if (host->levelCapSupported) {
++        char lv[24], n[8];
++        snprintf(n, sizeof n, "%d", host->levelCapLevel);
++        setting(ui, c, ix, yp, iw, SETTING_LEVEL_CAP, "LEVEL CAP",
++                !st->levelCap ? "OFF" : host->levelCapLevel > 0 ? PD_TRF1(lv, "LV {0}", n) : "ON");
++    }
++    if (host->gameClockSupported)
++        setting(ui, c, ix, yp, iw, SETTING_GAME_CLOCK, "GAME CLOCK",
++                GAME_CLOCK_NAMES[st->gameClock >= 0 && st->gameClock < 4 ? st->gameClock : 0]);
++}
++
+ /* The short list (the libretro cores' companion, and the desktop host's rows with it) in the app's groups and order:
+  * MAKEOVER, FF / SPEED, GAMEPLAY, SCREEN, COMPANION, CONTROLS, APP; a group with nothing to show draws no heading.
+  * SAVE / LOAD / LEAVE under a line at the end, as the app's CLOSE GAME / RESTART GAME. */
+@@ -468,6 +505,9 @@ static void compact_rows(struct pd_ui* ui, struct pd_canvas* c, int ix, int* yp,
+     if (st->ffSpeed) snprintf(buf, sizeof(buf), "%dx", st->ffSpeed);
+     else snprintf(buf, sizeof(buf), "MAX");
+     if (!host || !host->frontendOwnsPlayback) setting(ui, c, ix, yp, iw, SETTING_FF, "FAST-FORWARD", buf);
++    // slot.: FF MUSIC where its songs can keep their own speed.
++    if (host && host->ffSteadySupported)
++        setting(ui, c, ix, yp, iw, SETTING_FF_MUSIC, "FF MUSIC", FF_MUSIC_NAMES[ff_music_of(st, true)]);
+     front_rows(ui, c, ix, yp, iw, host, "FF / SPEED");
+     pendingGroup = "GAMEPLAY";
+     if (host && host->hasFlightArea) {
+@@ -483,6 +523,7 @@ static void compact_rows(struct pd_ui* ui, struct pd_canvas* c, int ix, int* yp,
+         setting(ui, c, ix, yp, iw, SETTING_AUTO_RUN, "AUTO-RUN", st->autoRun ? "ON" : "OFF");
+     if (host && host->hasFontType && host->fieldSupported)
+         setting(ui, c, ix, yp, iw, SETTING_RUN_INDOORS, "RUN INDOORS", st->runIndoors ? "ON" : "OFF");
++    if (host && host->hasCoreRows) helper_rows(ui, c, ix, yp, iw, host); // slot.
+     front_rows(ui, c, ix, yp, iw, host, "GAMEPLAY");
+     pendingGroup = "SCREEN";
+     if (!host || !host->hideScreenMode)
+@@ -538,6 +579,14 @@ static void compact_rows(struct pd_ui* ui, struct pd_canvas* c, int ix, int* yp,
+     pendingGroup = "COMPANION";
+     snprintf(buf, sizeof(buf), pd_tr("%d TABS"), ui_bar_count(ui));
+     setting(ui, c, ix, yp, iw, SETTING_TAB_BAR, "TAB BAR", buf);
++    // slot.: the row SPOILERS' question names, and the area map's.
++    if (host && host->spoilersSupported)
++        setting(ui, c, ix, yp, iw, SETTING_SPOILERS, "SPOILERS", pd_spoil_hiding() ? "HIDE" : "SHOW");
++    if (host && host->areaMapSupported) {
++        setting(ui, c, ix, yp, iw, SETTING_MAP_OPENS_ON, "MAP OPENS ON",
++                MAP_OPENS_NAMES[st->mapOpensOn >= 0 && st->mapOpensOn < 3 ? st->mapOpensOn : 0]);
++        setting(ui, c, ix, yp, iw, SETTING_MAP_ITEMS, "MAP ITEMS", st->mapItems ? "ON" : "OFF");
++    }
+     front_rows(ui, c, ix, yp, iw, host, "COMPANION");
+     pendingGroup = "CONTROLS";
+     front_rows(ui, c, ix, yp, iw, host, "CONTROLS");

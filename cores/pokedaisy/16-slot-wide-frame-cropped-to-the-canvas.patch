@@ -6,11 +6,13 @@ each row whole from a negative x: 40 pixels before the frontend buffer,
 which broke the heap and crashed slot. when the game closed. The slow path
 already clipped; this one now crops the same way.
 
+diff --git a/libretro/pd_libretro.c b/libretro/pd_libretro.c
+index a3259a7..10a8e0b 100644
 --- a/libretro/pd_libretro.c
 +++ b/libretro/pd_libretro.c
-@@ -507,20 +507,27 @@
+@@ -630,21 +630,28 @@ static void draw_game_fast(void) {
    if (wideReady) {
-     const int ws = 1; // wide_window's pixels: 1:1 (ZOOM's canvas is shown smaller by the frontend)
+     const int ws = canvasScale; // wide_window's pixels: 1:1 (ZOOM's canvas is shown smaller by the frontend)
      int wx = (CW - (int)wideW * ws) / 2, wy = (CH - (int)wideH * ws) / 2;
 +    // slot.: a wide frame wider than the canvas (ORIGINAL picked while the frontend holds the game: no new frame
 +    // yet) is cropped to the canvas, never written past its rows' ends or before the buffer.
@@ -18,6 +20,7 @@ already clipped; this one now crops the same way.
 +    const int x1 = wx + (int)wideW * ws > CW ? (CW - wx) / ws : (int)wideW;
 +    if (x1 <= x0)
 +      return;
+     side_bars_fill(wx, wy, (int)wideW, (int)wideH, out565);
      for (unsigned y = 0; y < wideH; y++) {
        int cy = wy + (int)y * ws;
        if (cy < 0 || cy + ws > CH)

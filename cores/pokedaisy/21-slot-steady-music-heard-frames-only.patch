@@ -1,0 +1,50 @@
+slot. for Android: FF MUSIC STEADY counts only the frames that are heard.
+The recorded song goes on by the time each frame lasts. slot.'s Run-Ahead
+runs frames whose sound it throws away, and a held or paused game is drawn
+again: neither moves the song now, else it ran ahead of itself.
+diff --git a/libretro/pd_libretro.c b/libretro/pd_libretro.c
+index 8f28836..2cf32cc 100644
+--- a/libretro/pd_libretro.c
++++ b/libretro/pd_libretro.c
+@@ -3296,6 +3296,7 @@ static struct pd_ffm_clip songClip; // loaded while it's songKey's
+ static uint32_t songClipKey;
+ static bool steadyOn;          // the clip is playing now (and the frontend told so)
+ static double steadyCarry, steadyRuns = 1;
++static bool soundHeard = true; // slot.: not Run-Ahead's frames, whose sound the frontend throws away (the song stays where it is)
+ static bool realtimeSent;
+ static bool ffUsed;            // FF ran in this game: only then are songs recorded (a player who never fast-forwards
+ static uint32_t songAsked;     // keeps their disk), each heard one asked for once
+@@ -3502,7 +3503,7 @@ static size_t quiet_audio(const int16_t *d, size_t frames) {
+     steady_play(frames);
+     return frames;
+   }
+-  if (songKey)
++  if (songKey && soundHeard)
+     songPos += frames; // the song goes on at the game's own pace
+   if (!audioQuiet)
+     return sound_out(SOUND_GAME, d, frames);
+@@ -6897,6 +6898,8 @@ RETRO_API void retro_run(void) {
+ #endif
+   bool late = frameLate;
+   frameLate = false;
++  int avHeard = 3;
++  soundHeard = !(realEnv && realEnv(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &avHeard)) || (avHeard & 2);
+   // Fast-forward uses the same reconstructed view. If the frontend signals audio pressure, repeat a whole
+   // gameplay frame rather than drawing a sharp center over soft margins.
+   bool ff = false;
+@@ -6945,6 +6948,7 @@ RETRO_API void retro_run(void) {
+     if (wideSupported && ASPECT() != PD_ASPECT_ORIGINAL)
+       wide_tick(); // the view laid out again for the canvas as it is now, from the game as it was
+     static const int16_t still[2 * 1024];
++    soundHeard = false; // slot.: the song waits with the game
+     PD_BE_AUDIO(still, 549);
+   } else if (!paused) {
+     if (polishedActions && !rewinding && settings.wildOff &&
+@@ -7017,6 +7021,7 @@ RETRO_API void retro_run(void) {
+     pf_add(PF_WIDE, pc - pb);
+   } else {
+     static const int16_t silence[2 * 1024];
++    soundHeard = false; // slot.: the song waits with the game
+     PD_BE_AUDIO(silence, 549);
+   }
+ 

@@ -3,10 +3,10 @@ slot. for Android: PokeDaisy's quick menu and HUD on any screen.
   (drawn 1:1, it shrank to the middle of the menu's larger canvas).
 - The HUD sent to slot. at the size it has in the picture (pct 100).
 diff --git a/libretro/pd_libretro.c b/libretro/pd_libretro.c
-index 53894ce..6a321ef 100644
+index 5014b27..fce8d7e 100644
 --- a/libretro/pd_libretro.c
 +++ b/libretro/pd_libretro.c
-@@ -431,6 +431,23 @@ static void draw_wide_quick_background(void) {
+@@ -495,6 +495,23 @@ static void draw_wide_quick_background(void) {
    }
  }
  
@@ -28,31 +28,23 @@ index 53894ce..6a321ef 100644
 +}
 +
  enum { CANVAS_EXPAND, CANVAS_ZOOM, CANVAS_MENU };
- static int game_scale(unsigned w, unsigned h) {
-   int sx = CW / canvasScale / (int)w, sy = CH / canvasScale / (int)h;
-@@ -1254,7 +1271,10 @@ static void draw_hud(void) {
-     hudOx = hudOy = 0;
-     hudTW = CW;
-     hudTH = CH;
--    hudPct = small ? 50 : 100;
-+    // slot.: the HUD at the size it has in the picture. Each quarter at half that (PokeDaisy's own host, a PC window)
-+    // was too small on a handheld's screen.
-+    hudPct = 100;
-+    (void)small;
-     hudScale = 1;
-     // A frontend that draws it takes the picture at its own size instead: the same quarters, each drawn once to the
-     // window, so SMALL and NORMAL are as sharp at 1x as they are at 2x (the spread below halves them at 1x).
-@@ -3325,10 +3345,12 @@ RETRO_API void retro_run(void) {
+ /* The ASPECT the picture follows: ORIGINAL while WINGS shows (the game at its own shape, the wings round it), the
+  * setting otherwise. The setting itself is left as the player set it, so EXPAND comes back when WINGS goes. */
+@@ -7152,11 +7169,15 @@ RETRO_API void retro_run(void) {
        canvas = gameCanvas;
      }
    } else if (quickOpen && ovPixels) {
--    if (polishedActions && wideReady && settings.aspect != PD_ASPECT_ORIGINAL)
+-    if (polishedActions && wideReady && ASPECT() != PD_ASPECT_ORIGINAL)
 +    // slot.: the paused game at the size it was shown, whatever the menu's canvas. The quick menu's canvas is larger
 +    // than the game's (its icons and text sharp): drawn 1:1 in it, the picture shrank to its middle.
-+    if (wideReady && settings.aspect != PD_ASPECT_ORIGINAL)
++    if (wideReady && ASPECT() != PD_ASPECT_ORIGINAL)
        draw_wide_quick_background();
-     else
--      draw_game();
+-    else
++    else if (wingsOn) {
+       draw_game();
+-    wings_paint(false);
++      wings_paint(false);
++    } else
 +      draw_game_quick_background();
      dim(0x55);
      struct pd_canvas qc;

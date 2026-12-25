@@ -1,0 +1,31 @@
+slot. for Android: HUD > LAYOUT > WINGS.
+Its canvas is the screen's own pixels, the game several times larger in it:
+slot. is told as for the companion (SLOT_ENV_MENU), so no shader or LCD
+Effect draws a grid over single screen pixels. A Game Boy game's quick menu,
+its own picture (patch 13), keeps WINGS under it.
+diff --git a/libretro/pd_libretro.c b/libretro/pd_libretro.c
+index 2cf32cc..ff323cf 100644
+--- a/libretro/pd_libretro.c
++++ b/libretro/pd_libretro.c
+@@ -2997,7 +2997,8 @@ static bool canvas_reserve(size_t n) {
+  * game's picture on the canvas (not the companion filling it, nor a Game Boy game's quick menu, which takes the canvas). */
+ static void wings_sync(void) {
+   wingsOn = wingsFits && settings.hud && settings.hudLayout == PD_HUD_WINGS && game.cfg &&
+-            !(companion && !dualOn && !companion_window()) && !(quickOpen && !PD_BE_IS_GBA());
++            !(companion && !dualOn && !companion_window()) &&
++            !(quickOpen && !PD_BE_IS_GBA() && !quick_layer()); // slot.: its own picture leaves the canvas to WINGS
+ }
+ 
+ static int want_canvas(void) {
+@@ -7518,8 +7519,9 @@ RETRO_API void retro_run(void) {
+     realEnv(PD_ENV_SET_COMPANION_PANEL, &panel);
+   }
+   {
+-    // slot.: the quick menu as its own picture leaves the game's look on (its shader): only the companion is a menu.
+-    const int menu = companion || (quickOpen && !quick_layer());
++    // slot.: the quick menu as its own picture leaves the game's look on (its shader): only the companion is a menu, and
++    // HUD > LAYOUT's WINGS, whose canvas is the screen's own pixels with the game several times larger in it.
++    const int menu = companion || wingsOn || (quickOpen && !quick_layer());
+     if (menu != slotMenuSent && realEnv) {
+       bool on = menu;
+       realEnv(SLOT_ENV_MENU, &on);

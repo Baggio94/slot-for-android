@@ -5,10 +5,10 @@ it (HUD on, CORNERS, GLASS, NORMAL, RING, X for the companion, SCENIC,
 VISITED, BIRD, AUTO-RUN off, 5 tabs, language AUTO). A settings file
 already written keeps its values.
 diff --git a/3ds/core/pd_settings.c b/3ds/core/pd_settings.c
-index 1ffa685..b76a846 100644
+index 8d7b8bf..03793eb 100644
 --- a/3ds/core/pd_settings.c
 +++ b/3ds/core/pd_settings.c
-@@ -21,8 +21,8 @@ void pd_settings_defaults(struct pd_settings* s) {
+@@ -29,8 +29,8 @@ void pd_settings_defaults(struct pd_settings* s) {
      s->hudLayout = PD_HUD_CORNERS;
      s->hudLook = PD_HUD_GLASS;
      s->hudSize = PD_HUD_NORMAL;
@@ -19,7 +19,7 @@ index 1ffa685..b76a846 100644
      s->scaling = PD_SCALE_INTEGER;
      s->ffAudio = false;
      s->ffMusicOff = false;
-@@ -30,9 +30,9 @@ void pd_settings_defaults(struct pd_settings* s) {
+@@ -41,9 +41,9 @@ void pd_settings_defaults(struct pd_settings* s) {
      s->runIndoors = false;
      s->quickGrid = false;
      s->lcdFilter = false;
@@ -31,7 +31,7 @@ index 1ffa685..b76a846 100644
      s->hideHints = false;
      s->oneTapMoves = false;
      s->battleGen5 = false;
-@@ -48,7 +48,7 @@ void pd_settings_defaults(struct pd_settings* s) {
+@@ -75,7 +75,7 @@ void pd_settings_defaults(struct pd_settings* s) {
      s->gameVolume = 100;
      s->gameMuted = false;
      s->autoRun = false;
@@ -39,4 +39,4 @@ index 1ffa685..b76a846 100644
 +    s->darkMode = true; // slot.: DARK MODE on
      s->ffNormal = false;
      s->cheats = false;
-     s->theme = 8; // POKéDAISY
+     s->theme = 8; // POKEDAISY

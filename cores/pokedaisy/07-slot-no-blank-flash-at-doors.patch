@@ -8,11 +8,11 @@ before anything draws it, at every canvas size (ZOOM's AUTO ZOOM IN
 changes it at the door). Screen off after a frame of several colours: that
 frame is repeated. One line in the log the first times it happens.
 diff --git a/libretro/pd_libretro.c b/libretro/pd_libretro.c
-index 58b032e..33beb17 100644
+index 2705395..a3bbc09 100644
 --- a/libretro/pd_libretro.c
 +++ b/libretro/pd_libretro.c
-@@ -2425,6 +2425,50 @@ static void playback_sync(void) {
-   }
+@@ -6015,6 +6015,50 @@ static void scene_speed_tick(void) {
+   realEnv(PD_ENV_SET_SCENE_SPEED, &sceneSent);
  }
  
 +/* slot.: a Game Boy game's blank screen between two black ones not shown. Pokemon Red, Blue and Yellow fade to black
@@ -62,23 +62,32 @@ index 58b032e..33beb17 100644
  RETRO_API void retro_run(void) {
    if (!haveGame) {
      mgba_retro_run();
-@@ -3033,6 +3077,7 @@ RETRO_API void retro_run(void) {
+@@ -6799,6 +6843,7 @@ RETRO_API void retro_run(void) {
      companionClosing = false;
    bool paused = (companion && !companionRuns) || hudFocus || (quickOpen && !flyAsk) || companionClosing;
-   const bool expanded = wideSupported && settings.aspect != PD_ASPECT_ORIGINAL;
+   const bool expanded = wideSupported && ASPECT() != PD_ASPECT_ORIGINAL;
 +  bool blankHeld = false; // gb_blank_hold, once the frame has run
    const bool repeat = late && canDupe && haveGameFrame && !paused && !quickOpen &&
                        (!ff || (expanded && !repeatedFrame));
    maskGame = paused || companion;
-@@ -3101,6 +3146,7 @@ RETRO_API void retro_run(void) {
+@@ -6810,7 +6855,7 @@ RETRO_API void retro_run(void) {
+   wasPaused = paused || companion;
+   shortcutExclusive = false;
+   if (hold && !paused) {
+-    if (wideSupported && settings.aspect != PD_ASPECT_ORIGINAL)
++    if (wideSupported && ASPECT() != PD_ASPECT_ORIGINAL)
+       wide_tick(); // the view laid out again for the canvas as it is now, from the game as it was
+     static const int16_t still[2 * 1024];
+     PD_BE_AUDIO(still, 549);
+@@ -6874,6 +6919,7 @@ RETRO_API void retro_run(void) {
                   gb_field_release_wild(core, gbf, romData, romLen))
          gbWildHeld = false;
      }
 +    blankHeld = gb_blank_hold() == GB_HOLD_REPEAT && canDupe && haveGameFrame && !paused && !quickOpen;
+     if (gbFollow)
+       gb_follow_frame(); // FOLLOWER on a Game Boy game: into the frame before EXPAND reads it
      if (repeat && expanded)
-       pk_wide_skip(core, wideSource); // Keep the RAM history current for the next drawn frame.
-     else
-@@ -3337,7 +3383,7 @@ RETRO_API void retro_run(void) {
+@@ -7160,7 +7206,7 @@ RETRO_API void retro_run(void) {
    }
  
  
@@ -88,26 +97,26 @@ index 58b032e..33beb17 100644
      realVideo(NULL, (unsigned)CW, (unsigned)CH, (size_t)CW * 2);
      PF_SKIPPED();
 diff --git a/shared/src/commonMain/cpp/pk_wide.h b/shared/src/commonMain/cpp/pk_wide.h
-index 849fe2e..1181886 100644
+index f7b66ec..57aaba7 100644
 --- a/shared/src/commonMain/cpp/pk_wide.h
 +++ b/shared/src/commonMain/cpp/pk_wide.h
-@@ -367,6 +367,8 @@ int pk_wide_gb_view(struct mCore* core, const uint32_t* frame, uint32_t* out, st
- /** pk_wide_glow's twin for a Game Boy game: the frame over its menus' bars. */
- int pk_wide_gb_glow(struct mCore* core, const uint32_t* frame, uint32_t* out, struct PkWideView view);
+@@ -380,6 +380,8 @@ int pk_wide_gb_glow(struct mCore* core, const uint32_t* frame, uint32_t* out, st
  int pk_wide_gb_scene(void);
+ int pk_wide_gb_in_battle(void);
+ int pk_wide_gb_in_menu(void);
 +/** slot.: the Game Boy's screen is off (LCDC bit 7 clear) as the frame ends. 0 for anything else. */
 +int pk_wide_gb_lcd_off(struct mCore* core);
  int pk_wide_gb_wants_close(void);
  int pk_wide_gb_last_mode(void);
  int pk_wide_gb_last_score(void);
 diff --git a/shared/src/commonMain/cpp/pk_wide_gb.c b/shared/src/commonMain/cpp/pk_wide_gb.c
-index c7ffe53..e7d0aa6 100644
+index afca86d..256c0c1 100644
 --- a/shared/src/commonMain/cpp/pk_wide_gb.c
 +++ b/shared/src/commonMain/cpp/pk_wide_gb.c
-@@ -1503,6 +1503,10 @@ void pk_wide_gb_reset(void) {
- }
- 
+@@ -1566,6 +1566,10 @@ void pk_wide_gb_reset(void) {
  int pk_wide_gb_scene(void) { return gbLastScene; }
+ int pk_wide_gb_in_battle(void) { return gbLastBattle; }
+ int pk_wide_gb_in_menu(void) { return gbLastMenu; }
 +int pk_wide_gb_lcd_off(struct mCore* core) {
 +    if (!core || core->platform(core) != mPLATFORM_GB || !core->board) return 0;
 +    return !(((struct GB*) core->board)->memory.io[GB_REG_LCDC] & 0x80);

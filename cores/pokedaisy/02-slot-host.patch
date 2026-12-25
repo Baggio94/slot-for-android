@@ -12,10 +12,10 @@ slot. for Android's host changes to PokeDaisy's libretro core:
 - The companion's clock runs (TAP TO FLIP THE CARD, the MAP cursor's blink).
 - The menu buttons offer X, Y, L3 (and the HUD's NONE): slot. keeps L2 and R2.
 diff --git a/3ds/core/pd_ui.c b/3ds/core/pd_ui.c
-index 3261ca4..a24dd2c 100644
+index a027975..8ff7eae 100644
 --- a/3ds/core/pd_ui.c
 +++ b/3ds/core/pd_ui.c
-@@ -778,6 +778,7 @@ static void cycle_button(struct pd_settings* s, int row) {
+@@ -1038,6 +1038,7 @@ static void cycle_button(struct pd_settings* s, int row) {
      for (int step = 1; step <= PD_BUTTONS; step++) {
          int next = (old + step) % PD_BUTTONS;
          if (next == PD_BTN_NONE && mine != &s->hudBtn) continue;
@@ -24,7 +24,7 @@ index 3261ca4..a24dd2c 100644
          for (int i = 0; i < 3; i++)
              if (all[i] != mine && *all[i] == next && next != PD_BTN_NONE) other = all[i];
 diff --git a/libretro/pd_libretro.c b/libretro/pd_libretro.c
-index 489a338..53894ce 100644
+index a340c37..5014b27 100644
 --- a/libretro/pd_libretro.c
 +++ b/libretro/pd_libretro.c
 @@ -11,6 +11,7 @@
@@ -35,7 +35,7 @@ index 489a338..53894ce 100644
  
  #include "field_items.h"
  #include "flash.h"
-@@ -63,17 +64,30 @@ static const unsigned retroId[NKEYS] = {
+@@ -92,17 +93,30 @@ static const unsigned retroId[NKEYS] = {
      RETRO_DEVICE_ID_JOYPAD_L2,    RETRO_DEVICE_ID_JOYPAD_R2,   RETRO_DEVICE_ID_JOYPAD_SELECT, RETRO_DEVICE_ID_JOYPAD_L3};
  
  /* ---- the options this layer adds to mGBA's ---- */
@@ -68,7 +68,7 @@ index 489a338..53894ce 100644
  /* diatom's "behind schedule" signal, given just before each frame (its frame skip): this frame's heavy drawing is left out. */
  static bool frameLate;
  static void audio_status(bool active, unsigned occupancy, bool underrun) {
-@@ -640,6 +654,39 @@ static void dim(int alpha) {
+@@ -740,6 +754,39 @@ static void dim(int alpha) {
  static bool canDupe, haveGameFrame, repeatedFrame;
  static bool companion; // over the game, or alone: its notices go at the top, clear of the buttons below
  static bool companionClosing; // closed and its button still held: the game stays paused, so the press never reaches it
@@ -107,8 +107,8 @@ index 489a338..53894ce 100644
 +}
  static void present(void) {
    if (messageFrames > 0) {
-     int ny = companion ? 2 : CH - 50;
-@@ -650,7 +697,13 @@ static void present(void) {
+     // One line; a longer one (why a game kit wasn't used) wraps, up to four.
+@@ -756,7 +803,13 @@ static void present(void) {
    if (!direct565)
      for (size_t i = 0; i < (size_t)CW * CH; i++)
        out565[i] = to565(cvs[i]);
@@ -123,7 +123,7 @@ index 489a338..53894ce 100644
    direct565 = false;
    repeatedFrame = false;
  }
-@@ -676,7 +729,11 @@ static int key_of(int btn) {
+@@ -782,7 +835,11 @@ static int key_of(int btn) {
  }
  static void apply_aspect_option(void);
  /* Asked again whenever the frontend says an option changed, and once after the settings file is read. */
@@ -136,7 +136,7 @@ index 489a338..53894ce 100644
  
  static void poll_keys(void) {
    held = 0;
-@@ -975,6 +1032,7 @@ static int fieldFlags, hudFieldFrames;
+@@ -1624,6 +1681,7 @@ static int hudFieldFrames;
  
  /* the quick menu and the game-code jobs: PC, FLY, FLASH, REPEL, BIKE (fly.c, flash.c, field_items.c) */
  static bool quickOpen;
@@ -144,7 +144,7 @@ index 489a338..53894ce 100644
  static int quickSel;
  static const struct pd_config *flyCfg;
  /* FLASH: the config whose functions this ROM has, and a pick waiting for a frame the game can be called in (counts the
-@@ -1009,12 +1067,25 @@ static const char *repelNames[REPEL_KINDS];
+@@ -1661,12 +1719,25 @@ static const char *repelNames[REPEL_KINDS];
  static uint32_t *ovScratch; // the quick menu spread over the canvas (blend_overlay_area)
  static uint32_t *ovPixels; // the quick menu's canvas, see-through where nothing is drawn
  static const unsigned char *romData;
@@ -169,18 +169,23 @@ index 489a338..53894ce 100644
  static bool gbWildHeld;
 -static size_t romLen;
  static bool polishedActions;
- static struct pd_binput polishedInput;
- 
-@@ -1515,7 +1586,7 @@ static void zoom_host_update(void) {
- static void canvas_update(bool notify) {
-   int w = menuW, h = menuH, scale = 1;
+ /* The shared battle input (pd_binput.h, the app's BattleInputController): the BATTLE tab's FIGHT / BAG / POKEMON / RUN and
+  * moves press the game's own menus. A GBA game's, and Polished Crystal's (which also runs its field actions through it). */
+@@ -2898,10 +2969,9 @@ static void canvas_update(bool notify) {
    unsigned fw = gameW ? gameW : (unsigned)baseGW, fh = gameH ? gameH : (unsigned)baseGH;
--  if (PD_BE_IS_GBA() && !companion && settings.aspect == PD_ASPECT_ORIGINAL && fw && fh) {
-+  if (!companion && settings.aspect == PD_ASPECT_ORIGINAL && fw && fh && (PD_BE_IS_GBA() || !quickOpen)) {
-     w = (int)fw;
-     h = (int)fh;
-   } else if (panelW) {
-@@ -1555,22 +1626,48 @@ static void canvas_update(bool notify) {
+   wings_relayout((int)fw, (int)fh);
+   wings_sync();
+-  // A GBA game on ORIGINAL, or a screen whose AUTO ZOOM IN row says NO EXPAND: the game's own frame, no wide margins.
+-  // A Game Boy game on ORIGINAL keeps the panel's canvas (its Quick Menu is drawn there, never doubled), and takes its
+-  // bare frame for NO EXPAND only while the Quick Menu is shut.
+-  const bool bare = PD_BE_IS_GBA() ? ASPECT() == PD_ASPECT_ORIGINAL || want_original() : want_original() && !quickOpen;
++  // A game on ORIGINAL, or a screen whose AUTO ZOOM IN row says NO EXPAND: the game's own frame, no wide margins. A Game
++  // Boy game keeps the panel's canvas while the Quick Menu is open (it is drawn there, never doubled).
++  const bool bare = (ASPECT() == PD_ASPECT_ORIGINAL || want_original()) && (PD_BE_IS_GBA() || !quickOpen);
+   if (wingsOn) {
+     w = wingsL.w;
+     h = wingsL.h;
+@@ -2952,22 +3022,48 @@ static void canvas_update(bool notify) {
  
  /* The frontend's ASPECT row (pokedaisy_aspect), for a host that can draw past the game's edges: auto leaves the core's
   * own ASPECT setting be. A change resizes the canvas at once and tells the frontend (it presents the new geometry). */
@@ -235,7 +240,7 @@ index 489a338..53894ce 100644
  static void apply_panel_option(void) {
    const char *v = pd_option("pokedaisy_panel");
    int w = 0, h = 0;
-@@ -1656,6 +1753,8 @@ RETRO_API bool retro_load_game(const struct retro_game_info *g) {
+@@ -3643,6 +3739,8 @@ RETRO_API bool retro_load_game(const struct retro_game_info *g) {
    snprintf(pdGamePath, sizeof pdGamePath, "%s", g->path ? g->path : "");
    PD_BE_AFTER_LOAD(g);
    choose_canvas();
@@ -244,7 +249,7 @@ index 489a338..53894ce 100644
    read_options();
    {
      // Only a host that says it draws them (PD_ENV_PROBE): a frontend answering every private command true kept nothing.
-@@ -1729,7 +1828,17 @@ RETRO_API bool retro_load_game(const struct retro_game_info *g) {
+@@ -3744,7 +3842,17 @@ RETRO_API bool retro_load_game(const struct retro_game_info *g) {
    pd_whole_scale_art = true; // the party's backdrop and the region map at whole scales: even pixels
    pd_look_apply(&game, &settings); // DARK MODE (pd_game_detect applied the game's windows with no settings)
    autoRunFlip = 0;
@@ -262,9 +267,9 @@ index 489a338..53894ce 100644
    // A resident frontend loads the core again in the same process: nothing of the last game may survive.
    memset(&snap, 0, sizeof snap);
    memset(&hudState, 0, sizeof hudState);
-@@ -2229,12 +2338,20 @@ RETRO_API void retro_run(void) {
+@@ -5834,6 +5942,13 @@ RETRO_API void retro_run(void) {
+     cheats_apply();
    }
-   playback_sync();
    apply_aspect_option(); // the frontend's ASPECT can change mid-game: a lookup a frame, a resize only when it does
 +  // slot.: the frontend's menu asks for this frame drawn again from the game as it is (SLOT_ENV_HOLD). mGBA doesn't run,
 +  // so it doesn't ask whether an option changed: the frontend's ASPECT and colours are read here, for the frame to show.
@@ -275,7 +280,8 @@ index 489a338..53894ce 100644
 +    read_options();
    apply_panel_option();  // so can its window: the canvas is laid out for the panel again when that changes
    zoom_host_update();    // the companion's ZOOM list follows the game's size and the window
-   canvas_update(true);   // the companion's ASPECT / ZOOM may have changed: resize only when it does
+   struct pd_dual_screen dual;
+@@ -5855,6 +5970,7 @@ RETRO_API void retro_run(void) {
    struct pd_web_companion web;
    memset(&web, 0, sizeof web);
    const bool webOn = realEnv && realEnv(PD_ENV_WEB_COMPANION, &web) && web.enabled;
@@ -283,7 +289,7 @@ index 489a338..53894ce 100644
    quickBtn = key_of(settings.quickBtn);
    companionBtn = key_of(settings.companionBtn);
    hudBtn = key_of(settings.hudBtn);
-@@ -2824,7 +2941,12 @@ RETRO_API void retro_run(void) {
+@@ -6594,7 +6710,12 @@ RETRO_API void retro_run(void) {
      shortcutBlocked |= held;
    wasPaused = paused || companion;
    shortcutExclusive = false;
@@ -297,7 +303,7 @@ index 489a338..53894ce 100644
      if (polishedActions && !rewinding && settings.wildOff &&
          !polished_wild_hold(core, game.sha1, pd_lr_read_memory, core)) {
        settings.wildOff = false;
-@@ -3177,6 +3299,12 @@ RETRO_API void retro_run(void) {
+@@ -7005,6 +7126,12 @@ RETRO_API void retro_run(void) {
      // FONT TYPE: PIXEL SMALL (the app's default) or PIXEL, for the companion alone; the HUD and the quick menu keep
      // Pixel Operator as before.
      pd_font_size_set(!settings.fontPixel);
@@ -310,7 +316,7 @@ index 489a338..53894ce 100644
      pd_ui_draw(&ui, &canvas, &game, &snap, &host);
      pd_font_size_set(0);
      if (gen2)
-@@ -3281,6 +3409,15 @@ RETRO_API void retro_run(void) {
+@@ -7129,6 +7256,15 @@ RETRO_API void retro_run(void) {
      struct pd_companion_panel panel = {cvs, CW, CH};
      realEnv(PD_ENV_SET_COMPANION_PANEL, &panel);
    }
@@ -324,5 +330,5 @@ index 489a338..53894ce 100644
 +  }
 +  ccFrame = !companion && !quickOpen;
    present();
-   haveGameFrame = !companion && !quickOpen && !hudFocus;
+   haveGameFrame = !(companion && !dualOn) && !quickOpen && !hudFocus;
    PF_T(td2);
