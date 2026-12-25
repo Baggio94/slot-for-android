@@ -303,6 +303,7 @@ fn the_n64_page_offers_resolution_and_pak_read_at_game_start() {
         let options = extras.options(Platform::N64, core);
         assert!(options.contains(&("mupen64plus-43screensize", "640x480")), "{core:?}");
         assert!(options.contains(&("mupen64plus-pak1", "rumble")), "{core:?}");
+        assert!(options.contains(&("mupen64plus-EnableLegacyBlending", "False")), "Mario Tennis shows every player to pick");
     }
     let options = extras.options(Platform::N64, slot_store::Core::ParallelN64);
     assert!(options.contains(&("parallel-n64-pak1", "rumble")));
