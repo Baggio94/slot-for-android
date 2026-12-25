@@ -721,6 +721,7 @@ impl Engine {
             update_version_face: None,
             menu_seen: 0,
             menu_opened: now,
+            pause_rests: false,
             marquee: std::cell::Cell::new(None),
             title_marquee: std::cell::Cell::new(None),
             menu_cursor_y: 0.0,

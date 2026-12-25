@@ -427,6 +427,17 @@ static GAME_FPS_MILLIHZ: AtomicI32 = AtomicI32::new(0);
 fn pause_rests(since_input_ms: i64, since_opened_ms: u128, key_held: bool, moving: bool) -> bool {
     since_input_ms >= 500 && since_opened_ms >= 1_200 && !key_held && !moving
 }
+
+/// Tells Kotlin once per drawn frame, never in the middle of one: its VSync
+/// callback reads PAUSE_QUIET on another thread, and a false seen while a
+/// resting menu was being drawn ended the rest about once a second.
+fn publish_pause_rest(rests: bool) {
+    PAUSE_QUIET.store(rests, Ordering::SeqCst);
+    // A key that came in meanwhile keeps the last word.
+    if rests && uptime_ms() - LAST_INPUT_AT.load(Ordering::SeqCst) < 500 {
+        PAUSE_QUIET.store(false, Ordering::SeqCst);
+    }
+}
 // Android reports the exact device model before the first EGL surface is made.
 // Used only to choose initial settings when no stored settings file exists.
 static RPC_DEFAULT_RESPONSIVE: AtomicBool = AtomicBool::new(false);
@@ -2312,6 +2323,8 @@ struct Engine {
     update_version_face: Option<(slot_gfx::TexId,u32,u32)>,
     menu_seen: u8,
     menu_opened: Instant,
+    /// This frame showed a paused menu at rest (publish_pause_rest).
+    pause_rests: bool,
     /// The long text scrolling now (page, row) and since when.
     /// (page, row, travel), since when, last drawn.
     marquee: std::cell::Cell<Option<((usize, usize, u32), Instant, Instant)>>,
@@ -2777,9 +2790,10 @@ impl Engine {
     }
 
     fn draw(&mut self, vsync_frame_ns: i64, mut on_pcm_ready: impl FnMut()) {
+        // Said again below by a paused menu at rest, and told to Kotlin once
+        // the frame is drawn (publish_pause_rest).
+        self.pause_rests = false;
         if !self.gpu.graphics_ready() { return; }
-        // Said again below by a paused menu at rest.
-        PAUSE_QUIET.store(false, Ordering::Release);
         GAME_FPS_MILLIHZ.store(self.game.as_ref().map_or(0, |game| (game.fps * 1000.0).round() as i32),
             Ordering::Release);
         self.update_menu_palette();
@@ -3174,8 +3188,8 @@ impl Engine {
             let moving = self.screen_panel() || matches!(self.overlay, ShelfOverlay::Multiplayer)
                 || self.game.as_ref().is_some_and(GameSession::linked)
                 || self.hud.visible(self.born.elapsed().as_millis() as u64) || self.ra_popup.busy();
-            PAUSE_QUIET.store(pause_rests(uptime_ms() - LAST_INPUT_AT.load(Ordering::Acquire),
-                self.menu_opened.elapsed().as_millis(), self.menu_held.is_some(), moving), Ordering::Release);
+            self.pause_rests = pause_rests(uptime_ms() - LAST_INPUT_AT.load(Ordering::Acquire),
+                self.menu_opened.elapsed().as_millis(), self.menu_held.is_some(), moving);
             return;
         }
         if self.game.is_some() && self.select_down_at.is_some_and(
