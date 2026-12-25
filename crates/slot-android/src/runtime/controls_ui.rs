@@ -98,6 +98,9 @@ impl Engine {
         fp == BUILTIN || self.pad_devices.iter().any(|d| d.fp == fp)
     }
 
+    /// Port 1's controller is connected.
+    fn port1_here(&self) -> bool { port1_connected(&self.controls, &self.pad_devices) }
+
     /// Built-in on a square screen, where Controller and its value share
     /// too narrow a row (the RG Rotate, Siham 2026-11-19).
     fn builtin_name() -> &'static str {
@@ -360,7 +363,8 @@ impl Engine {
     /// The controller on a port has no stick: its N64 Controls choose what
     /// the D-pad plays.
     fn stickless(&self, port: usize) -> bool {
-        !has_stick(&self.controls, &self.pad_devices, self.controls.on_port(port).unwrap_or(""))
+        !has_stick(&self.controls, &self.pad_devices,
+            self.controls.playing_on(port, self.port1_here()))
     }
 
     /// A Port page's rows: C and Z only for a controller Android says has
@@ -430,7 +434,7 @@ impl Engine {
             self.persist_controls();
             set_message(format!("Controller 2: {}", self.pad_name(Some(fp.as_str()))));
         }
-        let port = self.controls.port_of(&fp);
+        let port = self.controls.playing_port(&fp, self.port1_here());
         let Some(slot) = self.controls.slot_code(&fp, code, stick) else {
             self.pad_held.press(device, held, Sink::Nowhere);
             return;
@@ -473,7 +477,8 @@ impl Engine {
     /// (players 3 and 4 too; a controller playing nobody, nothing).
     pub(super) fn pad_sticks(&mut self, device: i32, axes: [i32; 4]) {
         let fp = self.device_fp(device);
-        if let Some(port) = self.controls.port_of(&fp).or_else(|| self.more_players.port_of(&fp)) {
+        if let Some(port) = self.controls.playing_port(&fp, self.port1_here())
+            .or_else(|| self.more_players.port_of(&fp)) {
             crate::game::set_port_sticks(port, axes);
         }
     }
@@ -1237,12 +1242,18 @@ fn has_stick(controls: &controls::Controls, devices: &[Device], fp: &str) -> boo
     if fp == BUILTIN { controls.hotkeys.sticks } else { devices.iter().any(|d| d.fp == fp && d.sticks) }
 }
 
+/// Whether Port 1's controller is connected (the handheld's own always is).
+fn port1_connected(controls: &controls::Controls, devices: &[Device]) -> bool {
+    controls.on_port(0).is_none_or(|fp| fp == BUILTIN || devices.iter().any(|d| d.fp == fp))
+}
+
 /// The N64 players (Port 1, Port 2, players 3 and 4) whose controller has
 /// a stick.
 pub(super) fn stick_pads(controls: &controls::Controls, devices: &[Device],
     more: &more_players::MorePlayers) -> [bool; 4]
 {
-    [controls.on_port(0).unwrap_or(""), controls.on_port(1).unwrap_or(""),
+    let port1 = port1_connected(controls, devices);
+    [controls.playing_on(0, port1), controls.playing_on(1, port1),
         more.controller(0), more.controller(1)]
         .map(|fp| has_stick(controls, devices, fp))
 }
@@ -1271,6 +1282,9 @@ mod stick_pad_tests {
         assert_eq!(stick_pads(&controls, &devices, &more), [false, true, false, false], "the KONKR has none");
         controls.hotkeys.sticks = true;
         assert!(stick_pads(&controls, &devices, &more)[0], "a handheld with sticks");
+        // Port 1's controller is off: the handheld's stick plays there.
+        controls.assign(0, "away");
+        assert!(stick_pads(&controls, &devices, &more)[0]);
     }
 }
 

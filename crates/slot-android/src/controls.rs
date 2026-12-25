@@ -213,6 +213,23 @@ impl Controls {
         self.ports.get(port).map(String::as_str).filter(|fp| !fp.is_empty())
     }
 
+    /// The port `fp` plays on now. While Port 1's controller is off
+    /// (`port1_here`: it is connected), the handheld's own controls play
+    /// there: the handheld is never left without a player 1. The choice in
+    /// Settings > Controls stays, for when that controller comes back.
+    pub fn playing_port(&self, fp: &str, port1_here: bool) -> Option<usize> {
+        if fp == BUILTIN && !port1_here { Some(0) } else { self.port_of(fp) }
+    }
+
+    /// Who plays on `port` now (playing_port), "" for nobody.
+    pub fn playing_on(&self, port: usize, port1_here: bool) -> &str {
+        match self.on_port(port).unwrap_or("") {
+            _ if port == 0 && !port1_here => BUILTIN,
+            BUILTIN if !port1_here => "",
+            fp => fp,
+        }
+    }
+
     pub fn pad(&self, fp: &str) -> Pad {
         self.pads.get(fp).cloned().unwrap_or_default()
     }
@@ -1641,6 +1658,24 @@ mod tests {
         assert!(controls.candidates(1, &[BUILTIN.into()]).contains(&PAD.to_owned()));
         controls.cycle(1, false, &[BUILTIN.into()]);
         assert_eq!(controls.on_port(1), None);
+    }
+
+    #[test]
+    fn the_handheld_plays_while_port_ones_controller_is_off() {
+        let mut controls = Controls::default();
+        controls.assign(1, PAD);
+        controls.assign(0, PAD);
+        assert_eq!(controls.playing_port(BUILTIN, true), Some(1), "two players");
+        assert_eq!(controls.playing_port(PAD, true), Some(0));
+        // The controller is switched off: the handheld plays the game alone.
+        assert_eq!(controls.playing_port(BUILTIN, false), Some(0));
+        assert_eq!(controls.playing_on(0, false), BUILTIN);
+        assert_eq!(controls.playing_on(1, false), "");
+        // The handheld on no port at all too.
+        controls.cycle(1, true, &[BUILTIN.into()]);
+        assert_eq!(controls.port_of(BUILTIN), None);
+        assert_eq!(controls.playing_port(BUILTIN, false), Some(0));
+        assert_eq!(controls.on_port(0), Some(PAD), "its port waits for it");
     }
 
     #[test]
