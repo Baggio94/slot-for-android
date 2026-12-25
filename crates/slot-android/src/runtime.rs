@@ -1196,13 +1196,16 @@ const SHORT_VALUES: [(&str, &str); 3] = [
 ];
 /// Labels too long for their value on a narrow screen (the RG Rotate's
 /// square one, Siham 2026-11-19).
-fn narrow_label(label: &str) -> &str {
-    if out_w() >= 600 { return label; }
+fn narrow_label(label: &str) -> &str { label_on(label, out_w()) }
+/// narrow_label on a canvas `width` pixels wide.
+fn label_on(label: &str, width: u32) -> &str {
+    if width >= 600 { return label; }
     match label {
         "Fast Forward Sound" => "FF Sound",
         "Sync Saves with RomM" => "Sync with RomM",
         "Sync States with RomM" => "Sync States",
         "Wi-Fi & Bluetooth" => "Wi-Fi & BT",
+        "Frontend Animation" => "Frontend Anim.",
         _ => label,
     }
 }

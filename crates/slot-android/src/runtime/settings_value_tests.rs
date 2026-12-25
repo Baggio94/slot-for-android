@@ -460,3 +460,39 @@ fn androids_page_holds_its_own_settings_only() {
     assert!(animated.change(FRONTEND_ANIMATION_KEY, true));
     assert!(animated.frontend_animation);
 }
+
+/// The rows added in 3.5.0 on the narrowest screens (the RG Rotate's square
+/// one): beside its label and the carets, a value has room at 10 % smaller
+/// at most, in its short form if it has one. Nothing scrolls.
+#[test]
+fn the_new_rows_fit_a_square_screen() {
+    let caret = |right| slot_ui::quick_caret_face(right).w as f32;
+    let pad = slot_ui::MENU_PAD as f32 * 0.79;
+    let w = |text: &str| slot_ui::quick_face_width(text) as f32 * 0.79;
+    let short = |value: &'static str| SHORT_VALUES.iter().find(|(whole, _)| *whole == value).map_or(value, |v| v.1);
+    let rows = [
+        (205, vec!["NATIVE", "2×", "3×", "4×"]), (206, vec!["CONTROLLER PAK", "RUMBLE PAK"]),
+        (207, vec!["ON", "OFF"]), (208, vec!["ON", "OFF"]), (209, vec!["ON", "OFF"]),
+        (214, vec!["ON", "OFF"]), (215, vec!["ON", "OFF"]),
+    ];
+    let mut long = Vec::new();
+    for (text, values) in rows {
+        let label = label_on(MENU_TEXT[text], 480);
+        for value in values {
+            // draw_values' arithmetic.
+            let room = 480.0 - 34.0 - 22.0 - (37.0 + w(label) + 18.0 + caret(false) + 8.0 - pad);
+            let fits = |value: &str| w(value) * 0.9 <= room;
+            if !fits(value) && !fits(short(value)) { long.push(format!("{label} / {value}: {} > {room}", w(value) * 0.9)); }
+        }
+    }
+    // Controls > Port's row on a handheld without a stick.
+    for value in ["Stick", "N64 D-Pad"] {
+        let room = 480.0 - 34.0 - 22.0 - (37.0 + w("D-Pad") - pad + 18.0 + caret(false) + 8.0);
+        if w(value) * 0.9 > room { long.push(format!("D-Pad / {value}")); }
+    }
+    // SAVE FAILED's rows and the headings stand alone.
+    for text in [203, 204, 211, 212, 213] {
+        if w(MENU_TEXT[text]) > 480.0 - 74.0 + pad { long.push(MENU_TEXT[text].into()); }
+    }
+    assert!(long.is_empty(), "{long:#?}");
+}
