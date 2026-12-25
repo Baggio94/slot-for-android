@@ -173,6 +173,9 @@ impl RetroCore for Tracked {
     fn set_throttle(&mut self, throttle: slot_retro::Throttle) {
         self.core.set_throttle(throttle);
     }
+    fn audio_realtime(&self) -> bool {
+        self.core.audio_realtime()
+    }
     fn set_hold(&mut self, hold: bool) {
         self.core.set_hold(hold);
     }

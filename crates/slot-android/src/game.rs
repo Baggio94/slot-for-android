@@ -933,6 +933,12 @@ impl GameSession {
         if self.core_kind == Core::PokeDaisy { self.core.set_throttle(throttle); }
     }
 
+    /// PokeDaisy under Fast Forward: its music is at its own speed
+    /// (ff_music), so the sound is played whole.
+    pub fn audio_realtime(&self) -> bool {
+        self.core_kind == Core::PokeDaisy && self.core.audio_realtime()
+    }
+
     /// PokeDaisy's paused game drawn again as it is, without running it: a
     /// view, a colour or a shader changed in slot.'s menu shows at once.
     /// The game doesn't move, so its save can't change. False for any

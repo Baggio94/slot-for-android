@@ -106,6 +106,10 @@ struct Host {
 struct PdHost {
     enabled: bool,
     throttle: c_uint,
+    /// Under fast-forward, the game's frames run each second.
+    throttle_rate: f32,
+    /// PD_ENV_SET_AUDIO_REALTIME, as last said.
+    realtime: bool,
     hold: bool,
     view: Option<String>,
     menu: bool,
@@ -271,6 +275,11 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
         }
         GET_VFS_INTERFACE => with_companions(|_| ()).is_some() && crate::companions::answer(data),
         PD_ENV_SET_HUD => with_host(|h| pd_set_hud(h, data)).unwrap_or(false),
+        PD_ENV_SET_AUDIO_REALTIME => with_host(|h| {
+            if !h.pd.enabled { return false; }
+            if !data.is_null() { h.pd.realtime = *(data as *const bool); }
+            true
+        }).unwrap_or(false),
         SLOT_ENV_VIEW => with_host(|h| {
             if !h.pd.enabled || data.is_null() { return false; }
             let view = std::ffi::CStr::from_ptr(data as *const c_char).to_string_lossy().into_owned();
@@ -296,7 +305,7 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
             if !h.pd.enabled || data.is_null() { return false; }
             let state = &mut *(data as *mut ThrottleState);
             state.mode = h.pd.throttle;
-            state.rate = if h.pd.throttle == THROTTLE_FAST_FORWARD { 0.0 } else { 60.0 };
+            state.rate = if h.pd.throttle == THROTTLE_FAST_FORWARD { h.pd.throttle_rate } else { 60.0 };
             true
         }).unwrap_or(false),
         GET_FASTFORWARDING => with_host(|h| {
@@ -326,9 +335,12 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
         // as always, so the player's states stay the same size.
         GET_AUDIO_VIDEO_ENABLE => {
             if data.is_null() { return false; }
-            match with_host(|h| (h.in_frame, h.hidden)) {
-                Some((true, hidden)) => {
-                    *(data as *mut c_int) = AV_ENABLE_AUDIO | if hidden { 0 } else { AV_ENABLE_VIDEO };
+            // PokeDaisy alone is told that a speculative frame's sound is
+            // thrown away: it counts where the song is by what is heard.
+            match with_host(|h| (h.in_frame, h.hidden, h.pd.enabled && h.suppress_speculative_rumble)) {
+                Some((true, hidden, unheard)) => {
+                    *(data as *mut c_int) = if unheard { 0 } else { AV_ENABLE_AUDIO }
+                        | if hidden { 0 } else { AV_ENABLE_VIDEO };
                     true
                 }
                 _ => false,
@@ -1653,9 +1665,16 @@ impl RetroCore for LibretroCore {
     fn set_throttle(&mut self, throttle: Throttle) {
         self.host.pd.throttle = match throttle {
             Throttle::Normal => THROTTLE_NONE,
-            Throttle::FastForward => THROTTLE_FAST_FORWARD,
+            Throttle::FastForward { frames_per_second } => {
+                self.host.pd.throttle_rate = frames_per_second;
+                THROTTLE_FAST_FORWARD
+            }
             Throttle::Rewinding => THROTTLE_REWINDING,
         };
+    }
+
+    fn audio_realtime(&self) -> bool {
+        self.host.pd.realtime
     }
 
     fn set_hold(&mut self, hold: bool) {
@@ -2430,6 +2449,50 @@ mod tests {
         }
         assert_eq!(probe.active, 1, "slot. says it draws PokeDaisy's HUD");
         assert!(!host.pd.hud_changed, "the question is not a HUD");
+    }
+
+    #[test]
+    fn pokedaisy_says_when_its_music_is_at_its_real_speed() {
+        let mut other = host_with(HashMap::new(), false);
+        {
+            let _active = Active::bind(&mut other);
+            assert!(!unsafe { environment(PD_ENV_SET_AUDIO_REALTIME, ptr::null_mut()) });
+        }
+        let mut host = host_with(HashMap::new(), false);
+        host.pd.enabled = true;
+        host.pd.throttle = THROTTLE_FAST_FORWARD;
+        host.pd.throttle_rate = 239.0;
+        let mut state = ThrottleState { mode: 0, rate: 0.0 };
+        let mut on = true;
+        {
+            let _active = Active::bind(&mut host);
+            assert!(unsafe { environment(PD_ENV_SET_AUDIO_REALTIME, ptr::null_mut()) },
+                "asked whether every sample is played");
+            assert!(unsafe { environment(GET_THROTTLE_STATE, &mut state as *mut _ as *mut c_void) });
+        }
+        assert!(!host.pd.realtime, "the question is not an answer");
+        assert_eq!((state.mode, state.rate), (THROTTLE_FAST_FORWARD, 239.0));
+        {
+            let _active = Active::bind(&mut host);
+            assert!(unsafe { environment(PD_ENV_SET_AUDIO_REALTIME, &mut on as *mut bool as *mut c_void) });
+        }
+        assert!(host.pd.realtime);
+    }
+
+    #[test]
+    fn pokedaisy_alone_is_told_a_speculative_frame_is_not_heard() {
+        for pokedaisy in [false, true] {
+            let mut host = host_with(HashMap::new(), false);
+            host.pd.enabled = pokedaisy;
+            host.in_frame = true;
+            host.suppress_speculative_rumble = true;
+            let mut av: c_int = -1;
+            {
+                let _active = Active::bind(&mut host);
+                assert!(unsafe { environment(GET_AUDIO_VIDEO_ENABLE, &mut av as *mut c_int as *mut c_void) });
+            }
+            assert_eq!(av & AV_ENABLE_AUDIO != 0, !pokedaisy);
+        }
     }
 
     #[test]

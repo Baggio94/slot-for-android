@@ -361,6 +361,11 @@ impl Engine {
     pub(super) fn fast_forward_key(&mut self, pressed: bool) {
         // Fast Forward Off (original Slot 1.8.1): R2 does nothing.
         if pressed && self.live_game_options().ff_speed == 0 { return; }
+        // PokeDaisy's music may go on at its own speed: what is queued is
+        // played, and the frame that knows sets the speaker's speed.
+        let pokedaisy = self.pokedaisy_running();
+        let keep = pokedaisy && (!(self.ff_held || self.ff_latched)
+            || self.game.as_ref().is_some_and(|game| game.audio_realtime()));
         if pressed {
             if self.ff_latched {
                 self.ff_latched = false;
@@ -374,14 +379,15 @@ impl Engine {
             }
             self.rewind_held = false;
             self.hud.release_rewind();
-            AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear();
         } else if self.ff_held {
             self.ff_held = false;
             self.ff_last_release = Some(Instant::now());
         }
-        AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        if !keep { AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
         AUDIO_SPEED_PERMILLE.store(
-            if self.ff_latched || self.ff_held {
+            if pokedaisy && (self.ff_latched || self.ff_held) {
+                AUDIO_SPEED_PERMILLE.load(Ordering::Acquire)
+            } else if self.ff_latched || self.ff_held {
                 // MAX: Android stretches sound up to 6x at most.
                 i32::from(self.live_game_options().ff_speed.min(6)) * 1000
             } else { 1000 },

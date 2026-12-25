@@ -625,6 +625,7 @@ impl Engine {
             ra_resampled: Vec::with_capacity(4096),
             gap_fill: Default::default(),
             gap_filled: Vec::new(),
+            ff_music: Default::default(),
             home_pcm_resampler: crate::ra_sync::Resampler::default(),
             link_audio_tail: Vec::new(),
             link_waits: 0,

@@ -2143,6 +2143,8 @@ struct Engine {
     /// A solo game too slow for its sound (audio_gap).
     gap_fill: crate::audio_gap::GapFill,
     gap_filled: Vec<i16>,
+    /// PokeDaisy's music at its own speed under Fast Forward.
+    ff_music: crate::ff_music::Pace,
     ra_resampled: Vec<i16>,
     home_pcm_resampler: crate::ra_sync::Resampler,
     /// Multiplayer: the last frame's sound and the waits since, for the
@@ -3233,8 +3235,17 @@ impl Engine {
             // LinkPlay::frame holds either core while peer_paused is true.
             session.set_link_paused(false);
             session.set_throttle(if self.rewind_held { slot_retro::Throttle::Rewinding }
-                else if self.ff_held || self.ff_latched { slot_retro::Throttle::FastForward }
-                else { slot_retro::Throttle::Normal });
+                else if self.ff_held || self.ff_latched {
+                    let speed = if live.ff_speed == crate::settings::FF_MAX { 6 } else { live.ff_speed };
+                    let queued = AUDIO.lock().unwrap_or_else(|e| e.into_inner()).len() / 2
+                        + AUDIO_OUT_QUEUED_FRAMES.load(Ordering::Acquire).max(0) as usize;
+                    let capacity = AUDIO_OUT_CAPACITY_FRAMES.load(Ordering::Acquire).max(0) as usize;
+                    slot_retro::Throttle::FastForward { frames_per_second: self.ff_music.rate(
+                        Instant::now(), session.fps * f64::from(speed), queued, capacity) }
+                } else {
+                    self.ff_music.reset();
+                    slot_retro::Throttle::Normal
+                });
             // In-game HUD replaces the shelf chrome; never let the upper
             // Android indicators remain visible on the first game frame.
             SHELF_INDICATOR_FLAGS.store(0, Ordering::Release);
@@ -3479,8 +3490,14 @@ impl Engine {
                     ff_frame_cost = frame_started.elapsed();
                     if ff_max && last { self.game_accum = 0.0; }
                     let samples = session.take_audio();
-                    let queue_pcm = (!fast || (live.ff_sound &&
-                        FF_AUDIO_SUPPORTED.load(Ordering::Acquire)))
+                    // PokeDaisy's music at its own speed: played as at 1x.
+                    let realtime = fast && session.audio_realtime();
+                    if fast && session.core_kind() == Core::PokeDaisy {
+                        AUDIO_SPEED_PERMILLE.store(if realtime { 1000 }
+                            else { i32::from(live.ff_speed.min(6)) * 1000 }, Ordering::Release);
+                    }
+                    let queue_pcm = (!fast || (live.ff_sound && (realtime ||
+                        FF_AUDIO_SUPPORTED.load(Ordering::Acquire))))
                         && !samples.is_empty();
                     if queue_pcm {
                         // Only the committed timeline's PCM is forwarded.
@@ -3508,7 +3525,7 @@ impl Engine {
                             // RETROARCH keeps at most one output buffer
                             // waiting here, so audio can never lag the picture
                             // by more than that even if production runs fast.
-                            let limit = if ra_sync && !fast {
+                            let limit = if ra_sync && (!fast || realtime) {
                                 crate::ra_sync::fifo_limit_shorts(
                                     AUDIO_OUT_CAPACITY_FRAMES.load(Ordering::Acquire).max(0) as usize)
                             } else { 96_000 };
@@ -3536,6 +3553,7 @@ impl Engine {
                     session.recycle_audio(samples);
                 }
                 self.gap_fill.ran(stepped as f64 * period);
+                self.ff_music.ran(stepped);
                 // Solo display-clocked play and MAX start afresh. Linked
                 // home games carry their bounded debt to the next callback.
                 if ra_display_clocked || ff_max { self.game_accum = 0.0; }

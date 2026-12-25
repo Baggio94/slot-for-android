@@ -174,6 +174,7 @@ impl GameSession {
                 .map_err(|e| format!("Cannot allocate private Link session: {e}"))?
         } else { solo_core_root.clone() };
         std::fs::create_dir_all(&core_root).map_err(|e| e.to_string())?;
+        if which == Core::PokeDaisy { crate::ff_music::trim_songs(&core_root); }
         // PokeDaisy's in-game save is mGBA's own file (the same emulator);
         // its save states and its companion's settings stay in its folder.
         let battery_root = if which == Core::PokeDaisy && linked_boot.is_none() {

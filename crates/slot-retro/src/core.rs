@@ -91,12 +91,13 @@ pub struct PdHud {
 
 /// How fast the frontend runs the game, for a core that asks (libretro's
 /// throttle state): PokeDaisy draws less under fast-forward and keeps its
-/// ZOOM while rewinding.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+/// ZOOM while rewinding. Fast-forward says how many of the game's frames
+/// run each second, which paces the music PokeDaisy plays at its own speed.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub enum Throttle {
     #[default]
     Normal,
-    FastForward,
+    FastForward { frames_per_second: f32 },
     Rewinding,
 }
 
@@ -156,6 +157,10 @@ pub trait RetroCore: Send {
     fn set_pointer(&mut self, _x: i16, _y: i16, _pressed: bool) {}
     /// How fast the game runs, for a core that asks (PokeDaisy).
     fn set_throttle(&mut self, _throttle: Throttle) {}
+    /// PokeDaisy under fast-forward: the sound of the last frame is the
+    /// music at its real speed (FF MUSIC STEADY), already as long as the
+    /// time it is for: every sample is to be played.
+    fn audio_realtime(&self) -> bool { false }
     /// PokeDaisy: the next frame draws the game again as it is, without
     /// running it (slot.'s menu shows a change on the paused game).
     fn set_hold(&mut self, _hold: bool) {}
