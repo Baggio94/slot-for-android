@@ -276,6 +276,11 @@ pub struct Settings {
     /// read when the game starts.
     #[serde(default)]
     pub n64_sixty_fps: bool,
+    /// Settings > Systems > Nintendo 64 > Touch Stick (3.5.0) turned off:
+    /// a finger on the picture no longer moves the stick. The rest of touch
+    /// stays, unless Settings > Controls > Touchscreen is off.
+    #[serde(default)]
+    pub n64_no_touch_stick: bool,
     /// Settings > Systems > Android (3.5.0): the apps Android files as
     /// games on its shelf, every app too, and whether a game is closed
     /// when its cart comes out (left in the background by default).
@@ -516,7 +521,7 @@ impl Default for Settings {
             hide_left_bar_sms: false, hide_left_bar_nes: false, fm_off_sms: false, ws_language: 0,
             pokemini_no_shake: false, neogeo_bios: 0, neogeo_region: 1, pce_six_buttons: false,
             n64_resolution: N64_RESOLUTION_DEFAULT, n64_rumble_pak: false, n64_widescreen: false,
-            n64_keep_black_bars: false, n64_sixty_fps: false,
+            n64_keep_black_bars: false, n64_sixty_fps: false, n64_no_touch_stick: false,
             android_auto: true, android_all_apps: false, android_close_on_eject: false,
             frontend_animation: false,
             android_slot_press: PRESS_DEFAULT,
@@ -1463,6 +1468,7 @@ impl Settings {
             N64_WIDESCREEN_KEY => self.n64_widescreen = !self.n64_widescreen,
             N64_CROP_KEY => self.n64_keep_black_bars = !self.n64_keep_black_bars,
             N64_SIXTY_FPS_KEY => self.n64_sixty_fps = !self.n64_sixty_fps,
+            N64_TOUCH_STICK_KEY => self.n64_no_touch_stick = !self.n64_no_touch_stick,
             ANDROID_AUTO_KEY => self.android_auto = !self.android_auto,
             ANDROID_ALL_APPS_KEY => self.android_all_apps = !self.android_all_apps,
             ANDROID_EJECT_KEY => self.android_close_on_eject = !self.android_close_on_eject,
@@ -1651,6 +1657,8 @@ pub const N64_WIDESCREEN_KEY: usize = 200;
 pub const N64_CROP_KEY: usize = 201;
 /// The Nintendo 64's 60 FPS (3.6.0), read when a game starts.
 pub const N64_SIXTY_FPS_KEY: usize = 202;
+/// The Nintendo 64's Touch Stick (3.5.0), read at each touch.
+pub const N64_TOUCH_STICK_KEY: usize = 204;
 /// Resolution's 2x: 640x480, as RetroArch starts the N64 on a phone.
 pub const N64_RESOLUTION_DEFAULT: u8 = 1;
 fn n64_resolution_default() -> u8 { N64_RESOLUTION_DEFAULT }

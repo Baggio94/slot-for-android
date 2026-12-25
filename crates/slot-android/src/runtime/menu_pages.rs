@@ -212,6 +212,9 @@ impl Engine {
                     }
                     rows.push(209); keys.push(crate::settings::N64_SIXTY_FPS_KEY);
                     rows.push(206); keys.push(crate::settings::N64_PAK_KEY);
+                    if controls_ui::has_touchscreen() {
+                        rows.push(215); keys.push(crate::settings::N64_TOUCH_STICK_KEY);
+                    }
                 }
                 Platform::Ws => {
                     rows.push(165); keys.push(WS_LANGUAGE_KEY);
