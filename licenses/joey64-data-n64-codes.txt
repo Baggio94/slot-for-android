@@ -20,3 +20,9 @@ contributors, GNU GPL v2.0 or later). slot. adds them to GLideN64, unchanged,
 in cores/mupen64plus_next/ and cores/joey64/.
 The backgrounds and fades that keep the whole width follow the rules of its
 wide2d.h, written again for GLideN64 (Wide2D.c in the same patches).
+
+The black borders Crop Black Bars cuts (crates/slot-store/data/n64_borders.tsv
+and n64_edges.tsv) are the ones Joey64 measured, game by game:
+app/src/main/assets/gametrim.tsv and app/.../video/GameCrop.kt of
+https://github.com/JoeysRetroHandhelds/Joey64 (commit bf56028770d9), GNU GPL
+v3.0.

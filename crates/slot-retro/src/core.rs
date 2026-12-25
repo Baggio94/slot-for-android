@@ -156,6 +156,9 @@ pub trait RetroCore: Send {
     /// or not: without its bands, the picture still fills it (after
     /// set_auto_crop).
     fn set_screen_fill(&mut self, _shape: f32, _stretched: bool) {}
+    /// The game's own black border, known: left, top, right, bottom, in
+    /// shares of the frame (after set_auto_crop).
+    fn set_border(&mut self, _border: Option<[f32; 4]>) {}
     /// The black bands of the last frames, cut or not: left, top, right,
     /// bottom, in the whole frame's pixels.
     fn black_bars(&self) -> [u32; 4] { [0; 4] }

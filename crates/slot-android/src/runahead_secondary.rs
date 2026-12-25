@@ -26,6 +26,9 @@ pub struct Spec {
     pub native_video: bool,
     /// Crop Black Bars of a home console game, on or off; None elsewhere.
     pub auto_crop: Option<bool>,
+    /// How it cuts an N64 game's (set_screen_fill, set_border).
+    pub screen_fill: Option<(f32, bool)>,
+    pub border: Option<[f32; 4]>,
 }
 
 impl Spec {
@@ -77,6 +80,8 @@ pub fn open(spec: &Spec, battery: Option<&[u8]>) -> Result<Box<dyn RetroCore>, S
     }
     core.set_native_video(spec.native_video);
     if let Some(on) = spec.auto_crop { core.set_auto_crop(on); }
+    if let Some((shape, stretched)) = spec.screen_fill { core.set_screen_fill(shape, stretched); }
+    core.set_border(spec.border);
     core.load(&spec.rom).map_err(|e| e.to_string())?;
     if let Some(battery) = battery {
         core.load_save_ram(battery).map_err(|e| e.to_string())?;
@@ -114,6 +119,8 @@ mod tests {
             primary_id: 1,
             native_video: false,
             auto_crop: None,
+            screen_fill: None,
+            border: None,
         }
     }
 

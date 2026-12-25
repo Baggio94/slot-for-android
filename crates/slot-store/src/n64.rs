@@ -66,6 +66,39 @@ pub fn sixty_fps_code(head: &[u8]) -> Option<&'static str> {
     code_in(SIXTY_FPS, &header_key(head)?)
 }
 
+const BORDERS: &str = include_str!("../data/n64_borders.tsv");
+const EDGES: &str = include_str!("../data/n64_edges.tsv");
+/// A line of an N64 picture (240), in the tables' ten thousandths.
+const LINE: f32 = 10000.0 / 240.0;
+
+/// A game code's four numbers in one of the border tables.
+fn sides_in(table: &str, code: &str) -> Option<[f32; 4]> {
+    let row = table.lines().find_map(|line| line.strip_prefix(code)?.strip_prefix('\t'))?;
+    let mut sides = row.split('\t').map(|n| n.parse::<f32>());
+    let mut next = || sides.next()?.ok();
+    Some([next()?, next()?, next()?, next()?])
+}
+
+/// The black a game leaves around its picture and what it draws at the
+/// edges for a TV to hide, as Joey64 measured them: left, top, right,
+/// bottom, in shares of the frame. None for a game its tables don't have.
+pub fn border(head: &[u8]) -> Option<[f32; 4]> {
+    let code = game_code(head)?;
+    let region = header_key(head).and_then(|key| u8::from_str_radix(key.rsplit('-').next()?, 16).ok())?;
+    let whole = format!("{code}{}", region as char);
+    let black = sides_in(BORDERS, &whole).map(|[left, top, right, bottom]| {
+        // GLideN64 draws the picture a line higher in the frame.
+        let up = top.min(LINE);
+        [left, top - up, right, bottom + up]
+    });
+    let edges = sides_in(EDGES, &whole).or_else(|| sides_in(EDGES, &code)).map(|sides| sides.map(|n| n / 2400.0));
+    let black = black.map(|sides| sides.map(|n| n / 10000.0));
+    match (black, edges) {
+        (Some(black), Some(edges)) => Some(std::array::from_fn(|i| black[i].max(edges[i]))),
+        (one, other) => one.or(other),
+    }
+}
+
 /// How a game is shown wider than 4:3 when Widescreen is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Widescreen {
@@ -210,6 +243,39 @@ mod tests {
         assert_eq!(to_z64(&v64).as_deref(), Some(&z64[..]));
         assert_eq!(to_z64(&n64).as_deref(), Some(&z64[..]));
         assert_eq!(to_z64(b"NES\x1a"), None);
+    }
+
+    #[test]
+    fn a_games_black_border_is_the_one_seen_on_the_konkr() {
+        let of = |code: &str| {
+            let mut z64 = vec![0u8; 0x40];
+            z64[..4].copy_from_slice(&Z64);
+            z64[0x3B..0x3F].copy_from_slice(code.as_bytes());
+            border(&z64)
+        };
+        // Measured on the KONKR in 720x480 frames: left, top, right, bottom.
+        for (code, seen) in [("NBKE", [40, 22, 30, 30]), ("NGEE", [8, 0, 8, 6]), ("NPFE", [8, 0, 6, 6]),
+            ("NSMP", [8, 40, 8, 44]), ("NKTP", [8, 40, 6, 44]), ("NM8E", [30, 18, 32, 16])]
+        {
+            let border = of(code).expect(code);
+            for i in 0..4 {
+                let pixels = border[i] * if i % 2 == 0 { 720.0 } else { 480.0 };
+                assert!((pixels - seen[i] as f32).abs() <= 5.0, "{code} side {i}: {pixels} for {}", seen[i]);
+            }
+        }
+        // Ocarina of Time draws junk 8 lines in, in every region.
+        for code in ["CZLE", "NZLP"] { assert!(of(code).unwrap().iter().all(|n| *n >= 8.0 / 240.0 - 1e-6)); }
+        // Wave Race 64's Japanese copy has the USA one's edges.
+        assert_eq!(of("NWRJ").map(|b| b[1]), of("NWRE").map(|b| b[1]));
+        assert_eq!(of("????"), None);
+        // Every row is whole, and leaves most of the picture.
+        for table in [BORDERS, EDGES] {
+            for line in table.lines().filter(|line| !line.starts_with('#')) {
+                let (code, _) = line.split_once('\t').unwrap();
+                let sides = sides_in(table, code).expect(line);
+                assert!(sides.iter().all(|n| (0.0..=1500.0).contains(n)), "{line}");
+            }
+        }
     }
 
     #[test]

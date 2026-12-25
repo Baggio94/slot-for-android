@@ -289,6 +289,8 @@ pub(super) struct Extras {
     /// Joey64's 60 fps code, for the cores that run it (Mupen64Plus-Next
     /// and Joey64: ParaLLEl N64 has no CountPerOp).
     pub sixty_fps: Option<&'static str>,
+    /// Its black border, for Crop Black Bars.
+    pub border: Option<[f32; 4]>,
 }
 
 impl Extras {
@@ -298,12 +300,13 @@ impl Extras {
         let read = core.n64()
             && std::fs::File::open(rom).and_then(|mut file| file.read_exact(&mut head)).is_ok();
         if !read {
-            return Extras { widescreen: slot_store::n64::Widescreen::None, sixty_fps: None };
+            return Extras { widescreen: slot_store::n64::Widescreen::None, sixty_fps: None, border: None };
         }
         let sixty = matches!(core, slot_store::Core::Mupen64PlusNext | slot_store::Core::Joey64);
         Extras {
             widescreen: slot_store::n64::widescreen(&head),
             sixty_fps: sixty.then(|| slot_store::n64::sixty_fps_code(&head)).flatten(),
+            border: slot_store::n64::border(&head),
         }
     }
 }
