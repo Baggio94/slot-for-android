@@ -1410,13 +1410,17 @@ mod tests {
         let mut h = LinkPlay::begin(&mut host, Role::Host, LinkKind::Cable, host_wire).unwrap().with_rollback(true);
         let mut g = LinkPlay::begin(&mut guest, Role::Join, LinkKind::Cable, guest_wire).unwrap().with_rollback(true);
         assert!(h.rollback_on() && g.rollback_on());
-        let early = play(&mut h, &mut host, &mut g, &mut guest, &clock, 0..150);
-        // Read soon: the session's own report takes them every 5 s, which a
-        // busy machine may need for all the turns.
-        let (rollbacks, replayed, ahead) = h.rollback.as_mut().unwrap().take_counts();
+        // Read as it goes: the session's own report takes them every 5 s,
+        // which a busy machine may need for all the turns.
+        let (mut ran_h, mut ran_g) = (0, 0);
+        let (mut rollbacks, mut replayed, mut ahead) = (0, 0, 0);
+        for from in (0..1500).step_by(100) {
+            let ran = play(&mut h, &mut host, &mut g, &mut guest, &clock, from..from + 100);
+            let counts = h.rollback.as_mut().unwrap().take_counts();
+            (ran_h, ran_g) = (ran_h + ran.0, ran_g + ran.1);
+            (rollbacks, replayed, ahead) = (rollbacks + counts.0, replayed + counts.1, ahead.max(counts.2));
+        }
         assert!(rollbacks > 0 && replayed > 0 && ahead > 1, "guesses were corrected ({rollbacks}, {replayed}, {ahead})");
-        let rest = play(&mut h, &mut host, &mut g, &mut guest, &clock, 150..1500);
-        let (ran_h, ran_g) = (early.0 + rest.0, early.1 + rest.1);
         // Six turns each way: step by step would wait most turns.
         assert!(ran_h > 1300 && ran_g > 1300, "ran {ran_h} and {ran_g} of 1500");
         same_history(&host, &guest, confirmed(&h).min(confirmed(&g)));
