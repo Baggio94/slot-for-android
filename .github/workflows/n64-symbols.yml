@@ -1,0 +1,26 @@
+name: N64 symbols
+on:
+  push:
+    branches: [tmp/n64-symbols]
+permissions:
+  contents: read
+jobs:
+  symbols:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Name the crash's addresses
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
+          [ -d "$ANDROID_NDK_HOME" ] || yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" >/dev/null
+          bash scripts/build-home-core-android.sh mupen64plus_next > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          SO="$(find .build/mupen64plus_next/obj -name libretro.so | head -1)"
+          "$BIN/llvm-readelf" -n "$SO" | grep -i build
+          "$BIN/llvm-readelf" -n .build/mupen64plus_next/libs/arm64-v8a/libretro.so | grep -i build
+          for a in 0x103390 0x10709c 0x10e088 0x10e1b8 0x10e750 0x10e81c 0xfd464 0x284880 0x28a674 0x215ebc 0x213ee4 0x272288; do
+            echo "== $a"
+            "$BIN/llvm-symbolizer" --obj="$SO" --functions --demangle "$(printf '0x%x' $((a - 4)))"
+            "$BIN/llvm-nm" -n --defined-only --demangle "$SO" | awk -v a="${a#0x}" 'BEGIN{while(length(a)<16)a="0"a} $1<=a{l=$0} END{print "nm: " l}'
+          done
+          grep -m3 -n "c++\|clang" build.log || true
