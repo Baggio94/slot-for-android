@@ -179,7 +179,7 @@ pub const SYSTEMS: [System; 18] = [
     System {
         platform: Platform::N64, name: "Nintendo 64", dir: "N64",
         extensions: &["z64", "n64", "v64", "ndd"], folders: &["n64", "n64dd"],
-        romm: &["n64", "nintendo-64", "nintendo64"],
+        romm: &["n64", "nintendo-64", "nintendo64", "64dd", "n64dd"],
         retroachievements: 2, screenscraper: 14,
         cores: [Core::Mupen64PlusNext, Core::ParallelN64], picture: (320, 240), handheld: false,
     },

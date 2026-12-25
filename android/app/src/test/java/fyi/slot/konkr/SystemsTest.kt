@@ -182,6 +182,10 @@ class SystemsTest {
         assertEquals("Joey64", Systems.coreFolder("joey64", "v64"))
         assertEquals("Mupen64Plus-Next", Systems.coreFolder("pokedaisy", "z64"))
         assertEquals("N64", Romm.platformOf("n64"))
+        assertEquals("N64", Romm.platformOf("64dd"))
+        assertEquals("n64dd", Romm.folderNames("64dd", Systems.N64).first())
+        assertEquals("n64", Romm.folderNames("n64", Systems.N64).first())
+        assertEquals("sega32x", Romm.folderNames("sega32", Systems.SEGA32X).first())
         // Zelda: Ocarina of Time (USA) keeps its save on battery-backed SRAM.
         val zelda = n64Header("THE LEGEND OF ZELDA", 'E', 0xEC7011B7)
         for ((ext, bytes) in listOf("z64" to zelda, "v64" to swapped(zelda, 2), "n64" to swapped(zelda, 4))) {

@@ -36,7 +36,7 @@ import java.util.Locale
 internal object Romm {
     internal const val TAG = "SlotRomm"
     internal const val MAX_JSON = 32 * 1024 * 1024
-    /** An in-game save: a few hundred KB at most (GBA 128 KB, N64 none). */
+    /** An in-game save: a few hundred KB at most (GBA 128 KB, N64 290 KB). */
     internal const val MAX_SAVE = 4 * 1024 * 1024
     /** A BIOS from the server: a full neogeo.zip (every Universe BIOS) is
      *  more than a save's 4 MB; BiosLibrary takes up to 16 MB. */
@@ -89,6 +89,8 @@ internal object Romm {
         // A SuperGrafx game goes to its own folder, where the scan knows it
         // as one (Beetle PCE), whatever its file's extension.
         "supergrafx" -> listOf("supergrafx")
+        // A 64DD disk plays on ParaLLEl N64 alone.
+        "64dd", "n64dd" -> listOf("n64dd", "n64")
         else -> (Systems.row(platform) ?: Systems.row(Systems.MD))!!.folders
     }
 
