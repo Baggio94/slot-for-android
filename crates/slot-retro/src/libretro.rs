@@ -34,6 +34,15 @@ enum PixelFormat {
     Rgb565,
 }
 
+/// The N64 cores answer for no option by themselves: one nobody sets stays 0
+/// (Mupen64Plus-Next then has a texture cache of 0 textures and crashes at
+/// the first one, no framebuffer emulation and a stick that never moves). As
+/// in RetroArch, each starts at the default the core declares: the first of
+/// its values. slot.'s own choices come over it.
+fn reads_every_option(key: &str) -> bool {
+    key.starts_with("mupen64plus-") || key.starts_with("parallel-n64-")
+}
+
 struct Host {
     video: Vec<u8>,
     /// false: frames are centred in the 240x160 Game Boy Advance canvas.
@@ -438,7 +447,16 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
                 list.insert(key.to_string(), values);
                 p = p.add(1);
             }
-            with_host(|h| { h.declared = list; h.declared_desc = descs; }).is_some()
+            with_host(|h| {
+                for (key, values) in &list {
+                    if !reads_every_option(key) || h.options.contains_key(key) { continue; }
+                    if let Some(default) = values.first().and_then(|v| CString::new(v.as_str()).ok()) {
+                        h.options.insert(key.clone(), default);
+                    }
+                }
+                h.declared = list;
+                h.declared_desc = descs;
+            }).is_some()
         }
         GET_RUMBLE_INTERFACE => {
             if data.is_null() {
@@ -2414,6 +2432,27 @@ mod tests {
             !host.declared.contains_key("mgba_sgb_border"),
             "a key the core never declared came back declared"
         );
+    }
+
+    #[test]
+    fn an_n64_core_reads_its_own_defaults_for_the_options_slot_leaves_alone() {
+        let chosen = HashMap::from([("mupen64plus-pak1".to_string(), CString::new("rumble").unwrap())]);
+        let mut host = host_with(chosen, false);
+        let active = Active::bind(&mut host);
+        let entries = [
+            (c"mupen64plus-MaxTxCacheSize", c"Max texture cache size; 8000|1500|4000"),
+            (c"mupen64plus-pak1", c"Player 1 Pak; memory|rumble|none"),
+            (c"fceumm_region", c"Region; Auto|NTSC|PAL"),
+        ];
+        let mut list: Vec<Variable> = entries.iter()
+            .map(|(key, value)| Variable { key: key.as_ptr(), value: value.as_ptr() }).collect();
+        list.push(Variable { key: ptr::null(), value: ptr::null() });
+        assert!(unsafe { environment(SET_VARIABLES, list.as_ptr() as *mut c_void) });
+        drop(active);
+        let read = |key: &str| host.options.get(key).and_then(|v| v.to_str().ok());
+        assert_eq!(read("mupen64plus-MaxTxCacheSize"), Some("8000"));
+        assert_eq!(read("mupen64plus-pak1"), Some("rumble"), "slot.'s own choice stays");
+        assert_eq!(read("fceumm_region"), None, "the other cores keep their own");
     }
 
     #[test]
