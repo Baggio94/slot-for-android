@@ -1628,6 +1628,7 @@ impl RetroCore for LibretroCore {
         for line in diag_options() {
             if let Some((key, value)) = line.trim().split_once('=') {
                 diag_line(&format!("N64DIAG option {key}={value}"));
+                if key == "slot-fix-vao" { hw_render::FIX_VAO.store(1, Ordering::Relaxed); }
                 self.set_option(key, value);
             }
         }

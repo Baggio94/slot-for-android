@@ -329,6 +329,7 @@ impl HwRender {
         if w == 0 || h == 0 {
             return None;
         }
+        vertex_arrays();
         diagnose(self.fbo, w, h);
         let now = self.next;
         let before = 1 - now;
@@ -419,6 +420,38 @@ impl Drop for HwRender {
         if self.live || self.fbo != 0 {
             self.stop();
         }
+    }
+}
+
+/// Temporary: set by the option slot-fix-vao=1.
+pub(crate) static FIX_VAO: AtomicU32 = AtomicU32::new(0);
+
+/// Temporary: the core's vertex arrays, and with the option an attribute
+/// turned on with no buffer behind it is turned off.
+fn vertex_arrays() {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let show = n == 1 || n == 60 || n == 300;
+    let fix = FIX_VAO.load(Ordering::Relaxed) != 0 && n < 120;
+    if !show && !fix { return; }
+    unsafe {
+        for id in 1..64u32 {
+            if gl::IsVertexArray(id) == 0 { continue; }
+            gl::BindVertexArray(id);
+            let mut on = String::new();
+            for a in 0..12u32 {
+                let (mut enabled, mut buffer) = (0, 0);
+                gl::GetVertexAttribiv(a, gl::VERTEX_ATTRIB_ARRAY_ENABLED, &mut enabled);
+                gl::GetVertexAttribiv(a, gl::VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &mut buffer);
+                if enabled != 0 { on.push_str(&format!(" {a}:{buffer}")); }
+                if fix && enabled != 0 && buffer == 0 {
+                    gl::DisableVertexAttribArray(a);
+                    on.push_str("(turned off)");
+                }
+            }
+            if show || on.contains("off") { crate::libretro::diag_line(&format!("N64DIAG frame {n} vao {id} attributes{on}")); }
+        }
+        gl::BindVertexArray(0);
     }
 }
 
