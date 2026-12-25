@@ -6,6 +6,10 @@
 //! and given back as soon as anything is drawn there, so a dark scene
 //! never eats into the picture for long.
 //!
+//! A picture drawn wide (the N64's Widescreen) that loses its bands above
+//! and below is longer than the screen it was drawn for: a little is taken
+//! off its sides too, so it still fills it.
+//!
 //! The measures go on while the option is off, and the last frame is kept
 //! whole: turning it on or off shows at once, on a paused game too.
 
@@ -30,13 +34,46 @@ pub struct AutoCrop {
     size: (u32, u32),
     /// The bands found: left, top, right, bottom, in the frame's pixels.
     cut: [u32; 4],
+    /// The shape of the screen a wide picture fills (0: none does), the
+    /// middle of it that is never cut, and the shape the core shows its
+    /// frame at.
+    fill: f32,
+    safe: f32,
+    aspect: f32,
 }
+
+/// What the N64 draws in.
+const TV: f32 = 4.0 / 3.0;
 
 impl AutoCrop {
     pub fn new(on: bool) -> Self { Self { on, ..Self::default() } }
 
     /// The cut now: left, top, right, bottom.
-    pub fn cut(&self) -> [u32; 4] { if self.on { self.cut } else { [0; 4] } }
+    pub fn cut(&self) -> [u32; 4] { if self.on { self.filled(self.cut) } else { [0; 4] } }
+
+    /// The core draws wider than 4:3 for a screen of this shape. Its
+    /// scores and menus stay in the 4:3 of the middle, or are stretched
+    /// with the picture: then only what a TV's edges hid may go.
+    pub fn set_fill(&mut self, shape: f32, stretched: bool) {
+        self.fill = shape;
+        self.safe = if stretched { shape * 0.93 } else { TV };
+    }
+
+    /// The core shows its frame at this aspect from now on.
+    pub fn set_aspect(&mut self, aspect: f32) { self.aspect = aspect; }
+
+    /// The bands, and as much of the sides as makes what is left the
+    /// screen's shape; never of what holds the scores and menus, nor on a
+    /// screen shown at 4:3.
+    fn filled(&self, bands: [u32; 4]) -> [u32; 4] {
+        let ([l, t, r, b], (w, h)) = (bands, self.size);
+        if self.fill <= 0.0 || self.aspect <= TV + 0.01 || t + b == 0 || w == 0 || h == 0 { return bands; }
+        // How many of the frame's columns a shape takes over so many rows.
+        let columns = |shape: f32, rows: u32| shape / self.aspect * rows as f32 * w as f32 / h as f32;
+        let kept = columns(self.fill, h - t - b).max(columns(self.safe, h));
+        let side = ((w as f32 - kept) / 2.0).max(0.0) as u32 & !1;
+        [l.max(side), t, r.max(side), b]
+    }
 
     /// Turns the cut on or off for the frame in `video` too: returns its
     /// new size, or None when it stays as it is.
@@ -98,7 +135,7 @@ impl AutoCrop {
 
     /// Leaves what the cut keeps in `video`, and the whole frame aside.
     fn keep(&mut self, video: &mut Vec<u8>) -> (u32, u32) {
-        let [l, t, r, b] = self.cut;
+        let [l, t, r, b] = self.cut();
         let (w, h) = self.size;
         let (kw, kh) = (w - l - r, h - t - b);
         self.whole.clear();
@@ -194,6 +231,43 @@ mod tests {
         }
         assert_eq!(crop.cut()[1], 0);
         assert_eq!(size, (304, 216));
+    }
+
+    /// A 720x480 picture drawn for the KONKR's 3:2, its bands held.
+    fn wide(bands: [u32; 4], aspect: f32, stretched: bool) -> (AutoCrop, (u32, u32)) {
+        let mut crop = AutoCrop::new(true);
+        crop.set_fill(1.5, stretched);
+        crop.set_aspect(aspect);
+        let mut size = (0, 0);
+        for _ in 0..(EVERY as usize * WINDOW) {
+            size = crop.apply(&mut frame(720, 480, bands, 200), (720, 480));
+        }
+        (crop, size)
+    }
+
+    #[test]
+    fn a_wide_picture_still_fills_the_screen_without_its_bands() {
+        // Super Mario 64 (USA): 14 lines above, 18 below.
+        let (_, size) = wide([8, 14, 6, 18], 1.5, false);
+        assert_eq!(size, (672, 448));
+        assert!((shown_aspect(1.5, (720, 480), size) - 1.5).abs() < 0.005);
+        // Wave Race 64: the 4:3 in the middle keeps its scores.
+        assert_eq!(wide([18, 58, 20, 58], 1.5, false).1, (640, 364));
+        // Mario Golf's scores are stretched with it: a hair off each side.
+        assert_eq!(wide([16, 12, 16, 20], 1.5, true).1, (672, 448));
+        assert_eq!(wide([18, 58, 20, 58], 1.5, true).1, (672, 364));
+        // Nothing above or below: only its own bands go.
+        assert_eq!(wide([8, 0, 6, 0], 1.5, false).1, (706, 480));
+    }
+
+    #[test]
+    fn a_flat_screen_of_a_wide_game_keeps_its_sides() {
+        let (mut crop, size) = wide([8, 14, 6, 18], TV, false);
+        assert_eq!(size, (706, 448));
+        // The game goes on to its 3D: the sides follow on that very frame.
+        crop.set_aspect(1.5);
+        assert_eq!(crop.apply(&mut frame(720, 480, [8, 14, 6, 18], 200), (720, 480)), (672, 448));
+        assert_eq!(crop.bands(), [8, 14, 6, 18], "what the game leaves, for the menu's row");
     }
 
     #[test]

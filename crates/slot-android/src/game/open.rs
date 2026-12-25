@@ -578,6 +578,12 @@ impl GameSession {
         // Crop Black Bars: the home consoles' pictures are measured, cut or not.
         if crate::video_mode::home_console(platform) {
             core.set_auto_crop(crate::settings::CoreExtras::current().crops_bars(platform));
+            // Widescreen: without its bands above and below, the picture
+            // still fills the screen.
+            if wide != slot_store::n64::Widescreen::None {
+                let stretched = wide != slot_store::n64::Widescreen::Adjusted;
+                core.set_wide_fill(crate::video_mode::wide_shape(panel, stretched), stretched);
+            }
         }
         // The N64's HD texture pack, linked by Android where the player
         // put it (3.6.0); ParaLLEl N64's GLideN64 doesn't look there.
