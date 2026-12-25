@@ -83,6 +83,15 @@ internal object N64TransferPak {
         }
     }
 
+    /** Has the player never saved in this Game Boy game? Its RAM is then all
+     *  0xFF or all 0 (a clock kept after it, 48 bytes or fewer, aside). */
+    fun neverSaved(save: ByteArray): Boolean {
+        val ram = save.size - save.size % 512
+        if (ram == 0) return true
+        val first = save[0]
+        return (first == 0xff.toByte() || first == 0.toByte()) && (1 until ram).all { save[it] == first }
+    }
+
     private fun side(rom: File, ext: String) = File(rom.path + "." + ext)
 
     /**
@@ -91,7 +100,10 @@ internal object N64TransferPak {
      * didn't close) stays as it is: its save goes back first, natively.
      */
     fun plug(context: Context, rom: File) {
-        if (side(rom, "tpak").isFile) return
+        if (side(rom, "tpak").isFile) {
+            SlotLog.i(MainActivity.TAG, "Transfer Pak: still plugged")
+            return
+        }
         for (ext in listOf("gb", "sav")) side(rom, ext).delete()
         val kind = try {
             rom.inputStream().use { input ->
@@ -120,7 +132,8 @@ internal object N64TransferPak {
             for (folder in SAVE_FOLDERS) {
                 val save = File(context.filesDir, "Saves/$folder/$stem.srm")
                 if (save.isFile && save.length() > 0 &&
-                    (best == null || save.lastModified() > best.second.lastModified())) best = game to save
+                    (best == null || save.lastModified() > best.second.lastModified()) &&
+                    !neverSaved(save.readBytes())) best = game to save
             }
         }
         val (game, save) = best ?: return

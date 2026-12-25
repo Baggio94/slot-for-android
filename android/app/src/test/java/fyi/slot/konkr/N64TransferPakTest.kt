@@ -37,6 +37,16 @@ class N64TransferPakTest {
         assertFalse(N64TransferPak.fits(N64TransferPak.Kind.MARIO_GOLF, "GBA", "", "Mario Golf - Advance Tour"))
     }
 
+    @Test fun aCartNeverSavedStaysOutOfThePak() {
+        val erased = ByteArray(32 * 1024) { 0xff.toByte() }
+        assertTrue(N64TransferPak.neverSaved(erased))
+        assertTrue(N64TransferPak.neverSaved(ByteArray(32 * 1024)))
+        assertTrue(N64TransferPak.neverSaved(ByteArray(0)))
+        // The clock mGBA keeps after the RAM says nothing about a save.
+        assertTrue(N64TransferPak.neverSaved(erased + ByteArray(48) { 7 }))
+        assertFalse(N64TransferPak.neverSaved(erased.copyOf().also { it[0x2598] = 0x8f.toByte() }))
+    }
+
     @Test fun theCartsRamSizeComesFromItsHeader() {
         val rom = ByteArray(0x150)
         rom[0x147] = 0x13; rom[0x149] = 3
