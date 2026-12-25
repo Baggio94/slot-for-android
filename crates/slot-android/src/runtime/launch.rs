@@ -67,8 +67,10 @@ impl Engine {
                 self.ra_service.as_ref()) {
                 Ok(session) => {
                     // An N64 game drawn at 16:9 by its own mode: say where
-                    // the game turns it on.
-                    if let Some(place) = session.n64_wide_hint {
+                    // the game turns it on, its first launches only.
+                    if let Some(place) = session.n64_wide_hint
+                        .filter(|_| crate::game::tell_own_widescreen(&storage, rom_stem))
+                    {
                         set_message(format!("16:9: turn it on in the game ({place})"));
                     }
                     self.link_identity = if platform == Platform::Gba {

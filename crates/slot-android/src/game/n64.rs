@@ -243,6 +243,24 @@ pub(super) fn wide_options(core: slot_store::Core, wide: slot_store::n64::Widesc
     }
 }
 
+/// The launches of a game that say where its own 16:9 mode is.
+const OWN_WIDESCREEN_TELLS: usize = 3;
+
+/// Is this launch one of the first that say where the game turns its own
+/// 16:9 mode on? Counts it. The list (a line per launch told) stays on the
+/// handheld: another one may have another screen.
+pub(super) fn tell_own_widescreen(storage: &std::path::Path, game: &str) -> bool {
+    let list = storage.join("n64-widescreen-told.txt");
+    let mut told = std::fs::read_to_string(&list).unwrap_or_default();
+    if told.lines().filter(|line| *line == game).count() >= OWN_WIDESCREEN_TELLS { return false; }
+    told.push_str(game);
+    told.push('\n');
+    if let Err(error) = slot_store::atomic_write(&list, told.as_bytes()) {
+        super::log_launch_timing(&format!("N64 Widescreen message not counted: {error}"));
+    }
+    true
+}
+
 /// What the cart header says about the N64 game's 16:9 and 60 fps.
 pub(super) struct Extras {
     pub widescreen: slot_store::n64::Widescreen,
@@ -271,6 +289,19 @@ impl Extras {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_games_own_widescreen_is_told_at_its_first_launches_only() {
+        let dir = std::env::temp_dir().join(format!("slot-n64-told-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for _ in 0..OWN_WIDESCREEN_TELLS {
+            assert!(tell_own_widescreen(&dir, "Donkey Kong 64 (USA)"));
+        }
+        assert!(!tell_own_widescreen(&dir, "Donkey Kong 64 (USA)"));
+        assert!(tell_own_widescreen(&dir, "Perfect Dark (USA)"), "each game has its own count");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_wide_picture_has_the_screens_shape() {
