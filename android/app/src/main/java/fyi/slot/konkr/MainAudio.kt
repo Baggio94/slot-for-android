@@ -92,7 +92,7 @@ internal fun MainActivity.startAudio() {
                 val speedNow = nativeAudioSpeedPermille().coerceIn(1000, 6000)
                 val lowLatency = speedNow <= 1000
                 val homeNetplay = lowLatency && nativeHomeNetplayActive()
-                val reserveMs = if (lowLatency) nativeAudioReserveMs().coerceIn(0, 200) else 0
+                val reserveMs = if (lowLatency) trialReserve(nativeAudioReserveMs()).coerceIn(0, 200) else 0
                 if (player == null || rate != wanted || lowLatency != playerLowLatency ||
                     reserveMs != playerReserveMs ||
                     homeNetplay != playerHomeNetplay ||
@@ -442,4 +442,20 @@ internal fun MainActivity.stopAudio() {
     audioFrameSignal.release()
     audioThread?.interrupt()
     audioThread = null
+}
+
+/** Trial: `setprop debug.slot.sound 51|85|128` for an N64 game, read at the start and every 20 s. */
+private var trialAt = 0L
+private var trialMs = -1
+private fun trialReserve(wanted: Int): Int {
+    if (wanted == 0) return 0
+    val now = SystemClock.elapsedRealtime()
+    if (trialAt == 0L || now - trialAt > 20_000L) {
+        trialAt = now
+        trialMs = try {
+            Runtime.getRuntime().exec(arrayOf("getprop", "debug.slot.sound")).inputStream
+                .bufferedReader().readText().trim().toIntOrNull() ?: -1
+        } catch (_: Exception) { -1 }
+    }
+    return when (trialMs) { -1 -> wanted; 51 -> 0; else -> trialMs }
 }
