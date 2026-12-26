@@ -1,0 +1,246 @@
+diff --git a/GLideN64/src/BufferCopy/ColorBufferToRDRAM.cpp b/GLideN64/src/BufferCopy/ColorBufferToRDRAM.cpp
+index 66c8f62..910b76f 100644
+--- a/GLideN64/src/BufferCopy/ColorBufferToRDRAM.cpp
++++ b/GLideN64/src/BufferCopy/ColorBufferToRDRAM.cpp
+@@ -246,6 +246,20 @@ void ColorBufferToRDRAM::copyToRDRAM(u32 _address, bool _sync)
+ 	_copy(m_pCurFrameBuffer->m_startAddress, m_pCurFrameBuffer->m_startAddress + numBytes, _sync);
+ }
+ 
++void ColorBufferToRDRAM::requestCopy(u32 _address)
++{
++	if (!isMemoryWritable(RDRAM + _address, gDP.colorImage.width << gDP.colorImage.size >> 1))
++		return;
++	if (!_prepareCopy(_address))
++		return;
++	const FrameBuffer& buffer = *m_pCurFrameBuffer;
++	const u32 stride = buffer.m_width << buffer.m_size >> 1;
++	const u32 end = buffer.m_startAddress + ((buffer.m_width * buffer.m_height) << buffer.m_size >> 1);
++	const u32 most = std::min((u32)VI_GetMaxBufferHeight(buffer.m_width), cutHeight(buffer.m_startAddress, buffer.m_height, stride));
++	const u32 rows = std::min((end - buffer.m_startAddress) / stride, most);
++	m_pCurFrameBuffer->requestPixels(buffer.m_width, std::min(most, 1u + rows), buffer.m_size);
++}
++
+ void ColorBufferToRDRAM::copyChunkToRDRAM(u32 _startAddress)
+ {
+ 	const u32 endAddress = (_startAddress & ~0xfff) + 0x1000;
+diff --git a/GLideN64/src/BufferCopy/ColorBufferToRDRAM.h b/GLideN64/src/BufferCopy/ColorBufferToRDRAM.h
+index dd48096..6170f61 100644
+--- a/GLideN64/src/BufferCopy/ColorBufferToRDRAM.h
++++ b/GLideN64/src/BufferCopy/ColorBufferToRDRAM.h
+@@ -20,6 +20,8 @@ public:
+ 	void destroy();
+ 
+ 	void copyToRDRAM(u32 _address, bool _sync);
++	/* The first half of a synchronous copyToRDRAM to come: the GPU is asked, nothing waits. */
++	void requestCopy(u32 _address);
+ 	void copyChunkToRDRAM(u32 _startAddress);
+ 
+ 	static ColorBufferToRDRAM & get();
+diff --git a/GLideN64/src/FrameBuffer.cpp b/GLideN64/src/FrameBuffer.cpp
+index 151be1c..19c1ea5 100644
+--- a/GLideN64/src/FrameBuffer.cpp
++++ b/GLideN64/src/FrameBuffer.cpp
+@@ -31,6 +31,23 @@
+ using namespace std;
+ using namespace graphics;
+ 
++#include <functional>
++#include <chrono>
++#include <cstdlib>
++#ifdef __ANDROID__
++#include <android/log.h>
++#include <sys/system_properties.h>
++static int trialMode() { char v[PROP_VALUE_MAX] = {0}; __system_property_get("debug.slot.aux", v); return atoi(v); }
++#else
++#define ANDROID_LOG_ERROR 0
++#define __android_log_print(a, b, ...) (fprintf(stderr, __VA_ARGS__), fprintf(stderr, "\n"))
++static int trialMode() { const char* v = getenv("SLOT_AUX"); return v ? atoi(v) : 0; }
++#endif
++static double trialNow() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
++static int trialNew = 0;
++static double trialNewTime = 0.;
++const char* trialReader = "?";
++
+ FrameBuffer::FrameBuffer()
+ 	: m_copyFBO(ObjectHandle::defaultFramebuffer)
+ 	, m_ColorBufferFBO(0)
+@@ -545,6 +562,11 @@ graphics::ObjectHandle FrameBuffer::getColorFbFbo()
+ 	return m_ColorBufferFBO;
+ }
+ 
++void FrameBuffer::requestPixels(u32 _width, u32 _height, u32 _size)
++{
++	m_bufferReader->requestPixels(0, 0, _width, _height, _size);
++}
++
+ const u8 * FrameBuffer::readPixels(s32 _x0, s32 _y0, u32 _width, u32 _height, u32 _size, bool _sync)
+ {
+ 	return m_bufferReader->readPixels(_x0, _y0, _width, _height, _size, _sync);
+@@ -885,7 +907,9 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+ 		// Wasn't found or removed, create a new one
+ 		m_list.emplace_front();
+ 		FrameBuffer & buffer = m_list.front();
++		const double tNew = trialNow();
+ 		buffer.init(_address, _format, _size, _width, _cfb);
++		trialNewTime += trialNow() - tNew; ++trialNew;
+ 		m_pCurrent = &buffer;
+ 		RDRAMtoColorBuffer::get().copyFromRDRAM(m_pCurrent);
+ 		if (_cfb)
+@@ -927,9 +951,32 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+ 
+ void FrameBufferList::copyAux()
+ {
++	const int mode = trialMode();
++	const double t0 = trialNow();
++	static double tCopy = 0., tRemove = 0., tStart = 0.;
++	static int syncs = 0, withAux = 0, buffers = 0, pixels = 0;
++	++syncs;
++	int here = 0;
++	if (mode & 1) {
++		for (auto iter = m_list.begin(); iter != m_list.end(); ++iter) {
++			if (iter->isAuxiliary() && !(config.frameBufferEmulation.copyDepthToRDRAM == Config::cdSoftwareRender && iter->m_depthClearOnly))
++				ColorBufferToRDRAM::get().requestCopy(iter->m_startAddress);
++		}
++	}
++	struct Tail { ~Tail() { f(); } std::function<void()> f; } tail{[&] {
++		tCopy += trialNow() - t0; buffers += here; if (here) ++withAux;
++		if (t0 - tStart > 2.) {
++			__android_log_print(ANDROID_LOG_ERROR, "SlotCore", "AUX mode %d reader %s: %d syncs, %d with aux, %d buffers, %d kpixels, copy %.1f ms, new buffers %d in %.1f ms, in %.2f s",
++				mode, trialReader, syncs, withAux, buffers, pixels / 1000, tCopy * 1000., trialNew, trialNewTime * 1000., t0 - tStart);
++			tStart = t0; syncs = withAux = buffers = pixels = 0; tCopy = 0.; trialNew = 0; trialNewTime = 0.;
++		}
++	}};
+ 	for (auto iter = m_list.begin(); iter != m_list.end(); ++iter) {
+ 		if (!iter->isAuxiliary())
+ 			continue;
++		++here; pixels += iter->m_width * iter->m_height;
++		static int shown = 0;
++		if (shown < 60) { ++shown; __android_log_print(ANDROID_LOG_ERROR, "SlotCore", "AUX buffer %06x %ux%u size %u depthClearOnly %d scale %.1f tex %dx%d", iter->m_startAddress, iter->m_width, iter->m_height, iter->m_size, iter->m_depthClearOnly, iter->m_scale, iter->m_pTexture->width, iter->m_pTexture->height); }
+ 		// Don't overwrite software-rendered depth in RDRAM with a buffer that only cleared it.
+ 		if (config.frameBufferEmulation.copyDepthToRDRAM == Config::cdSoftwareRender && iter->m_depthClearOnly)
+ 			continue;
+diff --git a/GLideN64/src/FrameBuffer.h b/GLideN64/src/FrameBuffer.h
+index 893f867..a8d13eb 100644
+--- a/GLideN64/src/FrameBuffer.h
++++ b/GLideN64/src/FrameBuffer.h
+@@ -35,6 +35,7 @@ struct FrameBuffer
+ 	bool isAuxiliary() const;
+ 	CachedTexture * getColorFbTexture();
+ 	graphics::ObjectHandle getColorFbFbo();
++	void requestPixels(u32 _width, u32 _height, u32 _size);
+ 	const u8 * readPixels(s32 _x0, s32 _y0, u32 _width, u32 _height, u32 _size, bool _sync);
+ 	void cleanUp();
+ 
+diff --git a/GLideN64/src/Graphics/ColorBufferReader.cpp b/GLideN64/src/Graphics/ColorBufferReader.cpp
+index 372b242..ee036e7 100644
+--- a/GLideN64/src/Graphics/ColorBufferReader.cpp
++++ b/GLideN64/src/Graphics/ColorBufferReader.cpp
+@@ -59,7 +59,7 @@ namespace graphics {
+ 	}
+ 
+ 
+-	const u8 * ColorBufferReader::readPixels(s32 _x0, s32 _y0, u32 _width, u32 _height, u32 _size, bool _sync)
++	ColorBufferReader::ReadColorBufferParams ColorBufferReader::_params(s32 _x0, s32 _y0, u32 _width, u32 _height, u32 _size, bool _sync) const
+ 	{
+ 		const FramebufferTextureFormats & fbTexFormat = gfxContext.getFramebufferTextureFormats();
+ 
+@@ -80,6 +80,17 @@ namespace graphics {
+ 			params.colorFormatBytes = fbTexFormat.monochromeFormatBytes;
+ 		}
+ 
++		return params;
++	}
++
++	void ColorBufferReader::requestPixels(s32 _x0, s32 _y0, u32 _width, u32 _height, u32 _size)
++	{
++		_requestPixels(_params(_x0, _y0, _width, _height, _size, true));
++	}
++
++	const u8 * ColorBufferReader::readPixels(s32 _x0, s32 _y0, u32 _width, u32 _height, u32 _size, bool _sync)
++	{
++		const ReadColorBufferParams params = _params(_x0, _y0, _width, _height, _size, _sync);
+ 		u32 heightOffset = 0;
+ 		u32 stride = 0;
+ 		const u8* pixelData = _readPixels(params, heightOffset, stride);
+diff --git a/GLideN64/src/Graphics/ColorBufferReader.h b/GLideN64/src/Graphics/ColorBufferReader.h
+index c119ae9..8e60696 100644
+--- a/GLideN64/src/Graphics/ColorBufferReader.h
++++ b/GLideN64/src/Graphics/ColorBufferReader.h
+@@ -13,6 +13,8 @@ public:
+ 
+ 	virtual const u8 * readPixels(s32 _x0, s32 _y0, u32 _width, u32 _height, u32 _size, bool _sync);
+ 	virtual void cleanUp() = 0;
++	/* Asks the GPU for the pixels a readPixels(_sync) to come will want, without waiting for them. */
++	void requestPixels(s32 _x0, s32 _y0, u32 _width, u32 _height, u32 _size);
+ 
+ protected:
+ 	struct ReadColorBufferParams {
+@@ -31,6 +33,8 @@ protected:
+ 	std::vector<u8> m_tempPixelData;
+ 
+ private:
++	ReadColorBufferParams _params(s32 _x0, s32 _y0, u32 _width, u32 _height, u32 _size, bool _sync) const;
++	virtual void _requestPixels(const ReadColorBufferParams&) {}
+ 	const u8* _convertFloatTextureBuffer(const u8* _gpuData, u32 _width, u32 _height, u32 _heightOffset, u32 _stride);
+ 	const u8* _convertIntegerTextureBuffer(const u8* _gpuData, u32 _width, u32 _height,u32 _heightOffset, u32 _stride, u32 _colorsPerPixel);
+ 	virtual const u8 * _readPixels(const ReadColorBufferParams& _params, u32& _heightOffset, u32& _stride) = 0;
+diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.cpp b/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.cpp
+index ac825de..9c0b2db 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.cpp
+@@ -44,6 +44,15 @@ void ColorBufferReaderWithPixelBuffer::_initBuffers()
+ 	m_bindBuffer->bind(Parameter(GL_PIXEL_PACK_BUFFER), ObjectHandle::null);
+ }
+ 
++void ColorBufferReaderWithPixelBuffer::_requestPixels(const ReadColorBufferParams& _params)
++{
++	m_bindBuffer->bind(Parameter(GL_PIXEL_PACK_BUFFER), ObjectHandle(m_PBO[m_curIndex]));
++	glReadPixels(_params.x0, _params.y0, m_pTexture->width, _params.height,
++		GLenum(_params.colorFormat), GLenum(_params.colorType), 0);
++	m_bindBuffer->bind(Parameter(GL_PIXEL_PACK_BUFFER), ObjectHandle::null);
++	m_requested = true;
++}
++
+ const u8 * ColorBufferReaderWithPixelBuffer::_readPixels(const ReadColorBufferParams& _params, u32& _heightOffset,
+ 	u32& _stride)
+ {
+@@ -51,7 +60,10 @@ const u8 * ColorBufferReaderWithPixelBuffer::_readPixels(const ReadColorBufferPa
+ 	GLenum type = GLenum(_params.colorType);
+ 
+ 	m_bindBuffer->bind(Parameter(GL_PIXEL_PACK_BUFFER), ObjectHandle(m_PBO[m_curIndex]));
+-	glReadPixels(_params.x0, _params.y0, m_pTexture->width, _params.height, format, type, 0);
++	if (m_requested && _params.sync)
++		m_requested = false;
++	else
++		glReadPixels(_params.x0, _params.y0, m_pTexture->width, _params.height, format, type, 0);
+ 	// If Sync, read pixels from the buffer, copy them to RDRAM.
+ 	// If not Sync, read pixels from the buffer, copy pixels from the previous buffer to RDRAM.
+ 	if (!_params.sync) {
+diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.h b/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.h
+index f2508cd..ccbd1da 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.h
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.h
+@@ -16,6 +16,8 @@ public:
+ 	void cleanUp() override;
+ 
+ private:
++	void _requestPixels(const ReadColorBufferParams& _params) override;
++	bool m_requested = false;
+ 	void _initBuffers();
+ 	void _destroyBuffers();
+ 
+diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp b/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp
+index 0d80351..b161718 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp
+@@ -377,8 +377,10 @@ graphics::PixelReadBuffer * ContextImpl::createPixelReadBuffer(size_t _sizeInByt
+ 	return nullptr;
+ }
+ 
++extern const char* trialReader;
+ graphics::ColorBufferReader * ContextImpl::createColorBufferReader(CachedTexture * _pTexture)
+ {
++	trialReader = m_glInfo.eglImage ? "eglimage" : m_glInfo.bufferStorage ? "storage" : !m_glInfo.isGLES2 ? "pbo" : "readpixels";
+ #if defined(EGL) && defined(OS_ANDROID)
+ 	if (m_glInfo.eglImage)
+ 		return new ColorBufferReaderWithEGLImage(_pTexture, m_cachedFunctions->getCachedBindTexture());
