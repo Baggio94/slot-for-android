@@ -550,6 +550,8 @@ open class MainActivity : Activity() {
     // Frame Pacing NATIVE: render continuously and let the blocking buffer
     // swap pace the core, as RetroArch does.
     @Volatile internal var raSwapLoopApplied = false
+    // TRIAL ONLY: `setprop debug.slot.finish 0` leaves out the GPU wait.
+    @Volatile internal var trialFinish = true
     // A paused game's menu at rest, drawn PAUSE_DRAW_MS apart.
     internal var pauseDozing = false
     internal var lastPauseDraw = 0L
@@ -1179,7 +1181,7 @@ open class MainActivity : Activity() {
                 }
                 // RetroArch's GPU Hard Sync in the swap-paced loop: queue only
                 // a finished picture, so the compositor never waits on our GPU.
-                if (raSwapLoopApplied) GLES20.glFinish()
+                if (raSwapLoopApplied && trialFinish) GLES20.glFinish()
                 // Beta9: record the ID of the frame swapped AFTER this
                 // callback and query earlier EGL presentation timestamps.
                 // Driver can report unsupported; no rendering changes.

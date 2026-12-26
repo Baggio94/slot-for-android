@@ -47,6 +47,11 @@ internal fun MainActivity.updateDisplaySyncMode() {
         ", playing=${nativeIsPlaying()}")
     displaySyncApplied = enabled
     raSwapLoopApplied = swapLoop
+    trialFinish = runCatching {
+        Runtime.getRuntime().exec(arrayOf("getprop", "debug.slot.finish")).inputStream
+            .bufferedReader().use { it.readText().trim() }
+    }.getOrDefault("") != "0"
+    SlotLog.i(TAG, "TRIAL finish=$trialFinish")
     pauseDozing = dozing
     if (enabled && !swapLoop) {
         view.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
