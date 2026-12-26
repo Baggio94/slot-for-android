@@ -48,6 +48,8 @@ const SIXTY_FPS: &str = include_str!("../data/n64_60fps.tsv");
 const WIDESCREEN: &str = include_str!("../data/n64_widescreen.tsv");
 /// RetroArch's codes for games Joey64's list doesn't have.
 const WIDESCREEN_RETROARCH: &str = include_str!("../data/n64_widescreen_retroarch.tsv");
+/// Codes slot. carried over to another version of their game.
+const WIDESCREEN_SLOT: &str = include_str!("../data/n64_widescreen_slot.tsv");
 
 /// A game's line in one of the code tables (key, name, code): its code.
 fn code_in(table: &'static str, key: &str) -> Option<&'static str> {
@@ -234,7 +236,8 @@ pub fn widescreen(head: &[u8]) -> Widescreen {
     let Some(key) = header_key(head) else {
         return Widescreen::None;
     };
-    if let Some(code) = code_in(WIDESCREEN, &key).or_else(|| code_in(WIDESCREEN_RETROARCH, &key)) {
+    let code = [WIDESCREEN, WIDESCREEN_RETROARCH, WIDESCREEN_SLOT].into_iter().find_map(|table| code_in(table, &key));
+    if let Some(code) = code {
         return Widescreen::Code(code);
     }
     let game = game_code(head).unwrap_or_default();
@@ -403,6 +406,27 @@ mod tests {
         z64[0x10..0x18].copy_from_slice(&[0xEC, 0x58, 0xEA, 0xBF, 0xAD, 0x7C, 0x71, 0x69]);
         z64[0x3B..0x3F].copy_from_slice(b"NDOE");
         assert_eq!(widescreen(&z64), Widescreen::Own("Options > Screen Size"));
+    }
+
+    #[test]
+    fn super_mario_64_is_as_wide_in_europe_as_in_america() {
+        let code = |crc: [u8; 8], region: u8| {
+            let mut z64 = vec![0u8; 0x40];
+            z64[..4].copy_from_slice(&Z64);
+            z64[0x10..0x18].copy_from_slice(&crc);
+            z64[0x3B..0x3F].copy_from_slice(&[b'N', b'S', b'M', region]);
+            let wide = widescreen(&z64);
+            assert_eq!(wide.at(1.5), Widescreen::Adjusted, "3:2: GLideN64's picture for both");
+            let Widescreen::Code(code) = wide else { panic!("a code") };
+            code
+        };
+        let america = code([0x63, 0x5A, 0x2B, 0xFF, 0x8B, 0x02, 0x23, 0x26], b'E');
+        let europe = code([0xA0, 0x3C, 0xF0, 0x36, 0xBC, 0xC1, 0xC5, 0xD2], b'P');
+        // The same code, but for the two functions' places and the way back.
+        let moved: Vec<(&str, &str)> = america.split('+').zip(europe.split('+')).filter(|(a, e)| a != e).collect();
+        assert_eq!(america.split('+').count(), europe.split('+').count());
+        assert_eq!(moved.len(), 2 + 2 + 6);
+        assert!(moved.iter().all(|(a, e)| a.starts_with("817F062") || a[8..] == e[8..]));
     }
 
     #[test]
