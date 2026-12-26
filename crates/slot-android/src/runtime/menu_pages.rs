@@ -714,6 +714,11 @@ impl Engine {
                 self.apply_cart_shadow();
                 self.persist_settings();
             }
+            203 => {
+                // Android turns the whole display 180 degrees on its next frame.
+                self.settings.flip_screen=!self.settings.flip_screen;
+                self.persist_settings();
+            }
             156 => {
                 self.settings.test_shelf=!self.settings.test_shelf;
                 self.rebuild_test_shelf();
