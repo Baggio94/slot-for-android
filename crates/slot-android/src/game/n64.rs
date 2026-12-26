@@ -291,6 +291,8 @@ pub(super) struct Extras {
     pub sixty_fps: Option<&'static str>,
     /// Its black border, for Crop Black Bars.
     pub border: Option<[f32; 4]>,
+    /// The share of the lines its picture is squashed in (European games).
+    pub squashed: Option<f32>,
 }
 
 impl Extras {
@@ -301,7 +303,7 @@ impl Extras {
             && std::fs::File::open(rom).and_then(|mut file| file.read_exact(&mut head)).is_ok();
         if !read {
             return Extras {
-                widescreen: slot_store::n64::Widescreen::None, wide_while: None, sixty_fps: None, border: None,
+                widescreen: slot_store::n64::Widescreen::None, wide_while: None, sixty_fps: None, border: None, squashed: None,
             };
         }
         let sixty = matches!(core, slot_store::Core::Mupen64PlusNext | slot_store::Core::Joey64);
@@ -310,6 +312,7 @@ impl Extras {
             wide_while: slot_store::n64::wide_while(&head),
             sixty_fps: sixty.then(|| slot_store::n64::sixty_fps_code(&head)).flatten(),
             border: slot_store::n64::border(&head),
+            squashed: slot_store::n64::squashed(&head),
         }
     }
 }

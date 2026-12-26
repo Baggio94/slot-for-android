@@ -99,6 +99,23 @@ pub fn border(head: &[u8]) -> Option<[f32; 4]> {
     }
 }
 
+/// The lines of a European console's frame that hold an American one's
+/// picture: 240 of 288.
+const EUROPEAN: f32 = 240.0 / 288.0;
+
+/// A European game that shows its American picture as it is, squashed between
+/// black bands above and below (Mario Kart 64): the share of the frame's
+/// lines the whole American frame takes there. None for every other game.
+pub fn squashed(head: &[u8]) -> Option<f32> {
+    let game = game_code(head)?;
+    let region = header_key(head).and_then(|key| u8::from_str_radix(key.rsplit('-').next()?, 16).ok())? as char;
+    if matches!(region, 'E' | 'J') { return None; }
+    let lines = |region: char| sides_in(BORDERS, &format!("{game}{region}"))
+        .map(|[_, top, _, bottom]| 1.0 - (top + bottom) / 10000.0);
+    let share = lines(region)? / lines('E').or_else(|| lines('J'))?;
+    ((share - EUROPEAN).abs() < 0.02).then_some(EUROPEAN)
+}
+
 /// How a game is shown wider than 4:3 when Widescreen is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Widescreen {
@@ -257,6 +274,24 @@ mod tests {
         assert_eq!(to_z64(&v64).as_deref(), Some(&z64[..]));
         assert_eq!(to_z64(&n64).as_deref(), Some(&z64[..]));
         assert_eq!(to_z64(b"NES\x1a"), None);
+    }
+
+    #[test]
+    fn a_european_game_with_the_american_picture_is_known() {
+        let of = |code: &str| {
+            let mut z64 = vec![0u8; 0x40];
+            z64[..4].copy_from_slice(&Z64);
+            z64[0x3B..0x3F].copy_from_slice(code.as_bytes());
+            squashed(&z64)
+        };
+        // Mario Kart 64, Super Mario 64, Wave Race 64 in Europe.
+        for code in ["NKTP", "NSMP", "NWRP"] { assert_eq!(of(code), Some(240.0 / 288.0), "{code}"); }
+        // The same in America, Banjo-Kazooie made for Europe's lines, and a
+        // game the tables don't have.
+        for code in ["NKTE", "NSME", "NBKP", "NZZP"] { assert_eq!(of(code), None, "{code}"); }
+        let games = BORDERS.lines().filter(|line| !line.starts_with('#'))
+            .filter(|line| of(&line[..4]).is_some()).count();
+        assert_eq!(games, 78);
     }
 
     #[test]

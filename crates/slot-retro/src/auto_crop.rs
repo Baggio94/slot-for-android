@@ -16,7 +16,9 @@
 //!
 //! A Nintendo 64 game Joey64 measured (slot-store's n64_borders) has the
 //! same cut for the whole play, from its first picture on (`set_border`);
-//! only a little more black is still measured, inside it.
+//! only a little more black is still measured, inside it. A European game
+//! that shows its American picture squashed between two bands gets its shape
+//! back once they are cut (`set_squashed`).
 //!
 //! The measures go on while the option is off, and the last frame is kept
 //! whole: turning it on or off shows at once, on a paused game too.
@@ -57,6 +59,9 @@ pub struct AutoCrop {
     /// The game's known border: left, top, right, bottom, in shares of the
     /// frame.
     border: Option<[f32; 4]>,
+    /// The share of the frame's lines that holds the game's whole picture,
+    /// squashed (0: it isn't).
+    squashed: f32,
     /// Beside the picture, then above and below: the measures a cut waits
     /// for since bands were given back, and those since they last moved.
     waits: [Wait; 2],
@@ -110,6 +115,19 @@ impl AutoCrop {
     /// bottom, in shares of the frame.
     pub fn set_border(&mut self, border: Option<[f32; 4]>) { self.border = border; }
 
+    /// The game shows its picture squashed in this share of the lines.
+    pub fn set_squashed(&mut self, share: Option<f32>) { self.squashed = share.unwrap_or(0.0); }
+
+    /// The share of the lines the game's whole picture takes.
+    fn lines(&self) -> f32 { if self.squashed > 0.0 { self.squashed } else { 1.0 } }
+
+    /// What the frame's shape is multiplied by to give a squashed picture
+    /// its own back: 1 while its bands are shown.
+    pub fn stretch(&self) -> f32 {
+        let [_, t, _, b] = self.cut();
+        if t + b > 0 { self.lines() } else { 1.0 }
+    }
+
     /// The game's border in this frame, in whole pairs of pixels, the last
     /// line of black gone too.
     fn known(&self) -> [u32; 4] {
@@ -142,17 +160,19 @@ impl AutoCrop {
         let ([l, t, r, b], (w, h)) = (bands, self.size);
         let flat = self.fill > TV + 0.05 && self.aspect <= TV + 0.01;
         if self.fill <= 0.0 || self.aspect <= 0.0 || flat || bands == [0; 4] || w == 0 || h == 0 { return bands; }
-        // How many of the frame's columns a shape takes over so many rows.
-        let columns = |shape: f32, rows: u32| shape / self.aspect * rows as f32 * w as f32 / h as f32;
-        let (enough, safe) = (columns(self.fill, h - t - b), columns(self.safe, h));
+        // The rows the game's whole picture takes (all, unless squashed), and
+        // how many of the frame's columns a shape takes over so many rows.
+        let whole = h as f32 * self.lines();
+        let columns = |shape: f32, rows: f32| shape / self.aspect * rows * w as f32 / whole;
+        let (enough, safe) = (columns(self.fill, (h - t - b) as f32), columns(self.safe, whole));
         if self.whole_only && enough < safe * NEARLY { return bands; }
         let kept = enough.max(safe);
         let side = ((w as f32 - kept) / 2.0).max(0.0) as u32 & !1;
         let (l, r) = (l.max(side), r.max(side));
         // Narrower than the screen now: how many lines too many for it?
-        let lines = self.aspect / self.fill * (w - l - r) as f32 * h as f32 / w as f32;
+        let lines = self.aspect / self.fill * (w - l - r) as f32 * whole / w as f32;
         let over = (h - t - b) as f32 - lines;
-        if over < 1.0 || over > h as f32 * LINES { return [l, t, r, b]; }
+        if over < 1.0 || over > whole * LINES { return [l, t, r, b]; }
         let each = (over / 2.0).round() as u32;
         [l, t + each, r, b + each]
     }
@@ -521,6 +541,29 @@ mod tests {
             assert_eq!(size, left);
             assert!((shown_aspect(16.0 / 9.0, (640, 360), size) - 16.0 / 9.0).abs() < 0.02);
         }
+    }
+
+    #[test]
+    fn a_squashed_european_picture_gets_its_shape_back() {
+        // Mario Kart 64 (Europe) on the KONKR: its race, wide, fills the
+        // screen; its menus and a 4:3 race have the screen's height.
+        let border = Some([0.0125, 0.0868, 0.0109, 0.0902]);
+        let of = |on: bool, aspect: f32, size: (u32, u32), fill: Option<f32>| {
+            let mut crop = AutoCrop::new(on);
+            if let Some(shape) = fill { crop.set_fill(shape, true); }
+            crop.set_aspect(aspect);
+            crop.set_border(border);
+            crop.set_squashed(Some(240.0 / 288.0));
+            let shown = crop.apply(&mut frame(size.0, size.1, [0; 4], 200), size);
+            shown_aspect(aspect * crop.stretch(), size, shown)
+        };
+        for (shape, width) in [(1.5, 720), (1.6, 768), (16.0 / 9.0, 854), (TV, 640)] {
+            let race = of(true, shape, (width, 480), Some(shape));
+            assert!((race / shape - 1.0).abs() < 0.01, "{shape}: {race}");
+        }
+        assert!((of(true, TV, (640, 480), Some(1.5)) - TV).abs() < 0.03);
+        assert!((of(true, TV, (640, 480), None) - TV).abs() < 0.03);
+        assert_eq!(of(false, 1.5, (720, 480), Some(1.5)), 1.5, "its bands shown, all as the console has it");
     }
 
     #[test]

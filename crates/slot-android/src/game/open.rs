@@ -597,7 +597,7 @@ impl GameSession {
                 if let Some((shape, stretched)) = super::n64::screen_fill(wide, panel) {
                     core.set_screen_fill(shape, stretched);
                 }
-                core.set_border(n64.border);
+                core.set_border(n64.border, n64.squashed);
             }
         }
         // The N64's HD texture pack, linked by Android where the player
@@ -643,6 +643,7 @@ impl GameSession {
                 .then(|| crate::settings::CoreExtras::current().crops_bars(platform)),
             screen_fill: which.n64().then(|| super::n64::screen_fill(wide, panel)).flatten(),
             border: n64.border,
+            squashed: n64.squashed,
         });
         // A system slot. has no RetroAchievements for (PICO-8: 0) is never
         // wrapped. The Neo Geo's sets are RetroAchievements' Arcade ones,

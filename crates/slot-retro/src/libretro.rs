@@ -1799,8 +1799,11 @@ impl RetroCore for LibretroCore {
         if let Some(crop) = self.host.auto_crop.as_mut() { crop.set_fill(shape, stretched); }
     }
 
-    fn set_border(&mut self, border: Option<[f32; 4]>) {
-        if let Some(crop) = self.host.auto_crop.as_mut() { crop.set_border(border); }
+    fn set_border(&mut self, border: Option<[f32; 4]>, squashed: Option<f32>) {
+        if let Some(crop) = self.host.auto_crop.as_mut() {
+            crop.set_border(border);
+            crop.set_squashed(squashed);
+        }
     }
 
     fn black_bars(&self) -> [u32; 4] {
@@ -1902,7 +1905,8 @@ impl RetroCore for LibretroCore {
     }
 
     fn display_aspect(&self) -> f32 {
-        if self.host.native { self.host.aspect } else { 0.0 }
+        let tall = self.host.auto_crop.as_ref().map_or(1.0, |crop| crop.stretch());
+        if self.host.native { self.host.aspect * tall } else { 0.0 }
     }
 
     fn take_audio(&mut self) -> Vec<i16> {
