@@ -921,6 +921,7 @@ impl GameSession {
             && !self.sma4_runahead_guard && !self.in_multiplayer() && self.link.is_none()
             && !self.runahead_unavailable && self.core.speculative_audio_supported();
         if !(self.runahead_supported() || pokedaisy_once) || self.runahead_rollback_failed { return false; }
+        self.core.set_gpu_video(false);
         if self.core.serialize_into(&mut self.runahead_state).is_err()
             || self.core.capture_speculative_audio().is_err() { return false; }
         self.core.set_frame_skip(false);
@@ -980,6 +981,15 @@ impl GameSession {
     pub fn frame(&self) -> &[u8] {
         if !self.runahead_video.is_empty() { &self.runahead_video }
         else { self.core.video_xrgb8888() }
+    }
+
+    /// The game's pictures stay on the GPU from the next one on, for a core
+    /// that draws there, or come as pixels again, this one at once.
+    pub fn show_from_gpu(&mut self, on: bool) { self.core.set_gpu_video(on && self.runahead_video.is_empty()); }
+
+    /// The last picture, when it stayed on the GPU: [`Self::frame`] isn't it.
+    pub fn gpu_frame(&self) -> Option<slot_retro::hw_render::GpuPicture> {
+        if self.runahead_video.is_empty() { self.core.gpu_video() } else { None }
     }
 
     /// Width and height of [`Self::frame`].

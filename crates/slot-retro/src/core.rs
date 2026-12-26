@@ -164,6 +164,14 @@ pub trait RetroCore: Send {
     fn black_bars(&self) -> [u32; 4] { [0; 4] }
     /// The size of the frame `video_size` was cut from.
     fn whole_video_size(&self) -> (u32, u32) { self.video_size() }
+    /// A core that draws on the GPU leaves its pictures there (`gpu_video`)
+    /// from the next frame on, or hands them over as pixels again, the last
+    /// one at once.
+    fn set_gpu_video(&mut self, _on: bool) {}
+    /// The last frame, when it was left on the GPU.
+    fn gpu_video(&self) -> Option<crate::hw_render::GpuPicture> { None }
+    /// `video_xrgb8888` is the last frame, also one left on the GPU.
+    fn settle_video(&mut self) {}
     /// The finger on the picture for a core that reads a touchscreen
     /// (libretro's pointer): -0x7fff to 0x7fff across, and down or not.
     fn set_pointer(&mut self, _x: i16, _y: i16, _pressed: bool) {}

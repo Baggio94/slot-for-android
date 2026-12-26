@@ -2867,6 +2867,8 @@ impl Engine {
         let unpaused = self.game.is_some() && matches!(self.overlay, ShelfOverlay::None)
             && self.polaroids.is_none() && !self.exiting_screen && !self.lid_covered;
         GAME_UNPAUSED.store(unpaused, Ordering::Release);
+        // A paused game's picture is there as pixels, for the menus.
+        if !unpaused { if let Some(game) = self.game.as_mut() { game.show_from_gpu(false); } }
         if self.game.is_some() || self.inserted ||
             (!matches!(self.overlay, ShelfOverlay::None | ShelfOverlay::Core) && !self.footer_feedback_menu()) {
             SHELF_TOAST_ALLOWED.store(false, Ordering::Release);
@@ -3272,6 +3274,12 @@ impl Engine {
         let blending = self.game_blending(cart_platform);
         if let Some(game) = self.game.as_mut() { game.set_frame_blending(blending); }
         let dither = matches!(cart_platform, Platform::Md | Platform::Sega32x) && self.game_dither();
+        // Nothing here needs its pixels: a core that draws on the GPU leaves
+        // its picture there.
+        if let Some(game) = self.game.as_mut() {
+            game.show_from_gpu(profile.run_ahead_frames == 0 && !dither
+                && game.slot_blending() == crate::frame_blend::Mode::Off);
+        }
         if self.tilt_on {
             let [x, y] = self.tilt.step(slot_retro::sensors::gravity());
             self.gpu.set_light(x, y);
@@ -3670,9 +3678,13 @@ impl Engine {
                     // before any shader draws the picture.
                     let size = session.frame_size();
                     if session.take_jump() { self.frame_blend.reset(); }
-                    let picture = self.frame_blend.apply(session.slot_blending(), session.frame(), size);
-                    let picture = if dither { self.dither_blend.apply(picture, size) } else { picture };
-                    self.gpu.upload_game_sized(picture, size);
+                    if let Some(on_gpu) = session.gpu_frame() {
+                        self.gpu.take_game_from(on_gpu.fbo, on_gpu.frame, on_gpu.cut, on_gpu.bottom_up);
+                    } else {
+                        let picture = self.frame_blend.apply(session.slot_blending(), session.frame(), size);
+                        let picture = if dither { self.dither_blend.apply(picture, size) } else { picture };
+                        self.gpu.upload_game_sized(picture, size);
+                    }
                     let square = video_mode::square_game(cart_platform, panel_size(),
                         session.square_listed());
                     self.gpu.set_game_fit(if session.core_kind() == Core::PokeDaisy {

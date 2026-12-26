@@ -151,6 +151,15 @@ impl Compositor {
         self.game.upload_sized(xrgb8888, size);
     }
 
+    /// A frame a core left in its own framebuffer: see GamePass.
+    pub fn take_game_from(&mut self, fbo: u32, frame: (u32, u32), cut: [u32; 4], bottom_up: bool) {
+        self.game.take_from(fbo, frame, cut, bottom_up);
+    }
+
+    /// The game's picture, for the tests: see GamePass.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn game_pixels(&self) -> (u32, Vec<u8>) { self.game.game_pixels() }
+
     pub fn set_game_fit(&mut self, fit: crate::Fit) {
         self.game.set_fit(fit);
     }
