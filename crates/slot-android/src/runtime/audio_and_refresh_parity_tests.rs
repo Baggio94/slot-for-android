@@ -15,6 +15,14 @@ fn audio_options_appear_only_in_system_settings_not_paused_game() {
 }
 
 #[test]
+fn only_a_nintendo_64_game_starts_with_a_longer_sound_reserve() {
+    assert_eq!(audio_reserve_ms(Platform::N64), 85);
+    for platform in [Platform::Gba, Platform::Snes, Platform::Md, Platform::Sega32x] {
+        assert_eq!(audio_reserve_ms(platform), 0);
+    }
+}
+
+#[test]
 fn audio_values_preserve_rotate_value_offsets() {
     assert_eq!(MENU_TEXT[176], "Audio Filter");
     assert_eq!(SETTING_VALUE_NAMES[AUDIO_OPTION_VALUES], "RF");

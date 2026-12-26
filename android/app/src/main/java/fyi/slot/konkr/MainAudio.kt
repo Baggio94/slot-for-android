@@ -54,6 +54,8 @@ internal fun MainActivity.startAudio() {
         // so Fast Forward runs on an ordinary track instead.
         var playerLowLatency = false
         var playerHomeNetplay = false
+        // The reserve the track was made for (nativeAudioReserveMs).
+        var playerReserveMs = 0
         var preloadTargetFrames = 0
         // slot.'s own volume (#157) on this track: -1 = not set yet.
         var trackVolume = -1
@@ -90,7 +92,9 @@ internal fun MainActivity.startAudio() {
                 val speedNow = nativeAudioSpeedPermille().coerceIn(1000, 6000)
                 val lowLatency = speedNow <= 1000
                 val homeNetplay = lowLatency && nativeHomeNetplayActive()
+                val reserveMs = if (lowLatency) nativeAudioReserveMs().coerceIn(0, 200) else 0
                 if (player == null || rate != wanted || lowLatency != playerLowLatency ||
+                    reserveMs != playerReserveMs ||
                     homeNetplay != playerHomeNetplay ||
                     (!lowLatency && speedNow > playerSpeedRoom)) {
                     player?.release()
@@ -106,7 +110,7 @@ internal fun MainActivity.startAudio() {
                     // Fast Forward: Android time-stretches only with a buffer
                     // of at least its minimum times the speed (3.2.1-beta4: at
                     // 3x and more the 16 KiB one was refused, FF silent).
-                    val bufferBytes = if (lowLatency) maxOf(16384, minBytes * 2)
+                    val bufferBytes = if (lowLatency) maxOf(16384, minBytes * 2, wanted * reserveMs / 1000 * 4)
                         else maxOf(16384, minBytes * 2,
                             ((minBytes.toLong() * speedNow * 5 / 4000 + 3) / 4 * 4).toInt())
                     playerSpeedRoom = if (lowLatency) 1000 else speedNow
@@ -131,6 +135,7 @@ internal fun MainActivity.startAudio() {
                         }
                         .build()
                     playerLowLatency = lowLatency
+                    playerReserveMs = reserveMs
                     // Rate control must target the buffer Android really gave us.
                     val capacityFrames = player.bufferCapacityInFrames
                     if (capacityFrames > 0 && capacityFrames != bufferBytes / 4) {
@@ -143,7 +148,8 @@ internal fun MainActivity.startAudio() {
                     bufferTuner = null
                     if (lowLatency && !homeNetplay && capacityFrames > 0 && !legacyAudioBuffer() &&
                         !nativeLinkActive()) {
-                        val tuner = AudioBufferTuner(wanted, minBytes / 4, capacityFrames)
+                        val tuner = AudioBufferTuner(wanted, minBytes / 4, capacityFrames,
+                            maxOf(reserveMs, AudioBufferTuner.START_MS))
                         val got = player.setBufferSizeInFrames(tuner.frames)
                         if (got > 0) {
                             bufferTuner = tuner

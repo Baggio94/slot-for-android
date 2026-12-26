@@ -215,6 +215,8 @@ open class MainActivity : Activity() {
     external fun nativeCanRefreshLibrary(): Boolean
     external fun nativeAudioClockCounters(): LongArray
     external fun nativeAudioSampleRate(): Int
+    /** The sound the running game starts with in reserve, in ms (0: the usual start). */
+    external fun nativeAudioReserveMs(): Int
     // RETROARCH pacing: panel refresh (mHz) and AudioTrack fill for rate control.
     external fun nativeSetDisplayRefresh(millihz: Int)
     external fun nativeSetAudioOutputDepth(queuedFrames: Int, capacityFrames: Int)

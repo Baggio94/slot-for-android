@@ -384,6 +384,16 @@ static AUDIO_FIFO_DROPPED_SHORTS: AtomicU64 = AtomicU64::new(0);
 static AUDIO: Mutex<VecDeque<i16>> = Mutex::new(VecDeque::new());
 static PLAYING: AtomicBool = AtomicBool::new(false);
 static SAMPLE_RATE: AtomicI32 = AtomicI32::new(0);
+/// The sound the running game starts with in reserve, in ms (0: the usual
+/// start, AudioBufferTuner.kt).
+static AUDIO_RESERVE_MS: AtomicI32 = AtomicI32::new(0);
+
+/// An N64 game takes a tenth of a second or more over some frames, while it
+/// makes an effect's shader the first time: it starts with the 85 ms its
+/// sound grew to anyway, cut by cut (RetroArch keeps 128).
+pub(crate) fn audio_reserve_ms(platform: Platform) -> i32 {
+    if platform == Platform::N64 { 85 } else { 0 }
+}
 // RETROARCH pacing inputs from Kotlin: the panel refresh rate (mHz) and the
 // AudioTrack queue depth/capacity in frames, sampled by the audio worker.
 static DISPLAY_REFRESH_MILLIHZ: AtomicI32 = AtomicI32::new(0);

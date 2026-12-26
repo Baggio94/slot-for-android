@@ -292,6 +292,7 @@ impl Engine {
                     self.buttons = 0;
                     // RETROARCH resamples to 48kHz; open AudioTrack there once.
                     let ra_sync = !session.linked();
+                    AUDIO_RESERVE_MS.store(audio_reserve_ms(self.current_cart_platform()), Ordering::Release);
                     SAMPLE_RATE.store(if ra_sync { crate::ra_sync::OUTPUT_RATE }
                         else { session.sample_rate }, Ordering::Release);
                     self.ra_resampler.reset();

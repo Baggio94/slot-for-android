@@ -16,6 +16,12 @@ class AudioBufferTunerTest {
         assertEquals(1000, AudioBufferTuner(48000, 480, 1000).frames)
     }
 
+    @Test fun aNintendo64GameStartsWithTheWholeReserve() {
+        // The KONKR: 85 ms at once, instead of 51 ms growing by 8.
+        assertEquals(4080, AudioBufferTuner(48000, 2052, 4104, 85).frames)
+        assertEquals(4000, AudioBufferTuner(48000, 2052, 4000, 85).frames)
+    }
+
     @Test fun growsByEightMillisecondsOnUnderrunsUpToTheWholeTrack() {
         val tuner = AudioBufferTuner(48000, 480, 2000)
         assertNull(tuner.afterUnderruns(0))
