@@ -924,6 +924,25 @@ struct AudioSidecar {
 pub const OPTION_CHEAT_PREFIX: &str = "fbneo-cheat-";
 /// A cheat code that sets a core option: "option:<key>=<value>".
 pub const OPTION_CHEAT: &str = "option:";
+/// A code of slot.'s own (the N64's Widescreen and 60 FPS): the N64 cores
+/// leave it out of the states they save, so a state never keeps it once the
+/// setting is off (their cheat patches).
+pub const OWN_CODE: &str = "own:";
+/// The same, at work only while its first line's condition holds.
+pub const OWN_CODE_WHILE: &str = "own-while:";
+
+/// How a core is handed a code: its number, whose top two bits tell slot.'s
+/// own codes from the player's, and its text.
+fn numbered_code(index: usize, code: &str) -> (c_uint, &str) {
+    let index = index as c_uint;
+    if let Some(code) = code.strip_prefix(OWN_CODE) {
+        (index | 1 << 30, code)
+    } else if let Some(code) = code.strip_prefix(OWN_CODE_WHILE) {
+        (index | 2 << 30, code)
+    } else {
+        (index, code)
+    }
+}
 
 /// "[Cheat][mslug] Infinite Lives" -> "Infinite Lives".
 fn option_cheat_name(desc: &str) -> String {
@@ -1613,8 +1632,9 @@ impl RetroCore for LibretroCore {
         let (Some(reset), Some(set)) = (self.api.cheat_reset, self.api.cheat_set) else { return };
         unsafe { reset() };
         for (index, code) in codes.iter().enumerate() {
-            let Ok(code) = CString::new(code.as_str()) else { continue };
-            unsafe { set(index as std::ffi::c_uint, true, code.as_ptr()) };
+            let (number, code) = numbered_code(index, code);
+            let Ok(code) = CString::new(code) else { continue };
+            unsafe { set(number, true, code.as_ptr()) };
         }
     }
 
@@ -3498,6 +3518,14 @@ mod tests {
         }
 
         TEST_DISCONNECTED_CLIENT.with(|c| assert_eq!(c.get(), None, "nothing was ever connected"));
+    }
+
+    #[test]
+    fn a_core_tells_slots_own_codes_from_the_players() {
+        assert_eq!(numbered_code(0, "8033B21D 0008"), (0, "8033B21D 0008"));
+        assert_eq!(numbered_code(1, "own:81003D86 3FE3"), (0x4000_0001, "81003D86 3FE3"));
+        assert_eq!(numbered_code(2, "own-while:D002A8C3 000B+81003D86 3FE3"),
+            (0x8000_0002, "D002A8C3 000B+81003D86 3FE3"));
     }
 
     #[test]

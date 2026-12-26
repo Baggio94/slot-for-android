@@ -199,6 +199,18 @@ const ADJUSTED: &[&str] = &[
     "NMV", "NRS", "NRZ",
 ];
 
+/// Games drawn wide only while a line's condition holds, 4:3 the rest of the
+/// time: header key, condition. GoldenEye places the text of its menus for
+/// 4:3 on folders drawn in 3D: wide, the folder grows and the text does not
+/// follow. Its current menu is "in a mission" (11) there.
+const WIDE_WHILE: [(&str, &str); 1] = [("DCBC50D1-09FD1AA3-45", "D002A8C3 000B")];
+
+/// The condition this game's widescreen code waits for, when it has one.
+pub fn wide_while(head: &[u8]) -> Option<&'static str> {
+    let key = header_key(head)?;
+    WIDE_WHILE.iter().find(|(game, _)| *game == key).map(|(_, condition)| *condition)
+}
+
 /// How this game goes 16:9: a code first (no setting to find in the
 /// game), then its own mode, then GLideN64's adjusted picture.
 pub fn widescreen(head: &[u8]) -> Widescreen {

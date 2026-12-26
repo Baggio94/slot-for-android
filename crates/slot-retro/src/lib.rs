@@ -16,7 +16,7 @@ pub use ffi::{
     NETPACKET_BROADCAST, NETPACKET_FLUSH_HINT, NETPACKET_RELIABLE, NETPACKET_UNRELIABLE,
     NETPACKET_UNSEQUENCED,
 };
-pub use libretro::{set_http_hook, HttpHook, LibretroCore, OPTION_CHEAT};
+pub use libretro::{set_http_hook, HttpHook, LibretroCore, OPTION_CHEAT, OWN_CODE, OWN_CODE_WHILE};
 pub use memory_cheats::MEMORY_CHEAT;
 pub use link::{Link, LinkChannel, LoopbackLink};
 pub use mock::MockCore;

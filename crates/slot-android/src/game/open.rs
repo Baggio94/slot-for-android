@@ -1083,7 +1083,7 @@ impl GameSession {
             cheat_file: linked_boot.is_none()
                 .then(|| crate::cheats::saved_path(storage, platform, rom_stem)),
             cheats: Vec::new(),
-            built_in_codes: [wide_code.clone(), sixty_fps.map(str::to_string)].into_iter().flatten().collect(),
+            built_in_codes: super::n64::own_codes(wide_code.as_deref(), n64.wide_while, sixty_fps),
             n64_widescreen_known: known != slot_store::n64::Widescreen::None,
             n64_sixty_fps_known: n64.sixty_fps.is_some(),
             transfer_pak: transfer_pak.then(|| rom.to_path_buf()),
