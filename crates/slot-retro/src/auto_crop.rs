@@ -80,6 +80,10 @@ const LINES: f32 = 0.04;
 /// Where the scores take the picture's whole width, the share of it that
 /// always stays: a TV hid up to 5 % on each side, where no game put any.
 const SEEN: f32 = 0.91;
+/// A picture that wants a little less than that is cut down to it all the
+/// same: a line or two of black stay rather than all of it (a night sky
+/// makes Perfect Dark's look taller).
+const NEARLY: f32 = 0.96;
 /// What the N64 draws in.
 const TV: f32 = 4.0 / 3.0;
 
@@ -92,7 +96,7 @@ impl AutoCrop {
     /// The core draws for a screen of this shape. The scores and menus of
     /// a wide picture stay in the 4:3 of the middle, or take its whole
     /// width (`stretched`, and any 4:3 one): then only what a TV's edges
-    /// hid may go, and only when that is enough to fill the screen.
+    /// hid may go, and only when that fills the screen, or nearly.
     pub fn set_fill(&mut self, shape: f32, stretched: bool) {
         self.fill = shape;
         self.safe = if stretched { shape * SEEN } else { TV };
@@ -141,7 +145,7 @@ impl AutoCrop {
         // How many of the frame's columns a shape takes over so many rows.
         let columns = |shape: f32, rows: u32| shape / self.aspect * rows as f32 * w as f32 / h as f32;
         let (enough, safe) = (columns(self.fill, h - t - b), columns(self.safe, h));
-        if self.whole_only && enough < safe { return bands; }
+        if self.whole_only && enough < safe * NEARLY { return bands; }
         let kept = enough.max(safe);
         let side = ((w as f32 - kept) / 2.0).max(0.0) as u32 & !1;
         let (l, r) = (l.max(side), r.max(side));
@@ -454,8 +458,9 @@ mod tests {
 
     #[test]
     fn a_games_own_16_9_fills_a_16_9_screen() {
-        // Donkey Kong 64, then Perfect Dark, whose black is above and below.
-        for (bands, left) in [([22, 12, 22, 18], (588, 330)), ([8, 16, 6, 16], (584, 328))] {
+        // Donkey Kong 64, then Perfect Dark, whose black is above and below,
+        // and there under a night sky.
+        for (bands, left) in [([22, 12, 22, 18], (588, 330)), ([8, 16, 6, 16], (584, 328)), ([8, 18, 6, 16], (584, 326))] {
             let mut crop = AutoCrop::new(true);
             crop.set_fill(16.0 / 9.0, true);
             crop.set_aspect(16.0 / 9.0);
@@ -463,7 +468,7 @@ mod tests {
             crop.set_border(Some([l / 640.0, t / 360.0, r / 640.0, b / 360.0]));
             let size = crop.apply(&mut frame(640, 360, bands, 200), (640, 360));
             assert_eq!(size, left);
-            assert!((shown_aspect(16.0 / 9.0, (640, 360), size) - 16.0 / 9.0).abs() < 0.01);
+            assert!((shown_aspect(16.0 / 9.0, (640, 360), size) - 16.0 / 9.0).abs() < 0.02);
         }
     }
 
