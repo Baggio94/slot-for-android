@@ -1,0 +1,109 @@
+diff --git a/GLideN64/src/GraphicsDrawer.cpp b/GLideN64/src/GraphicsDrawer.cpp
+index 6a46f16..60ce534 100644
+--- a/GLideN64/src/GraphicsDrawer.cpp
++++ b/GLideN64/src/GraphicsDrawer.cpp
+@@ -849,6 +849,15 @@ bool GraphicsDrawer::_canDraw() const
+ 	return config.frameBufferEmulation.enable == 0 || frameBufferList().getCurrent() != nullptr;
+ }
+ 
++/* slot.: does a 2D drawing of a wide picture keep the whole width (Wide2D.c)? */
++static bool _keepsWidth(f32 _left, f32 _top, f32 _right, f32 _bottom)
++{
++	const f32 width = static_cast<f32>(VI.width);
++	const f32 height = static_cast<f32>(VI.height);
++	wide2dScissor(gDP.scissor.ulx, gDP.scissor.uly, gDP.scissor.lrx, gDP.scissor.lry, width, height);
++	return wide2dKeepsWidth(_left, _top, _right, _bottom, width, height) != 0;
++}
++
+ /* slot.: how the triangles about to be drawn sit in a wide picture (Wide2D.c).
+  * Those of an orthographic view (w is 1 all over) are 2D. */
+ GraphicsDrawer::FlatShape GraphicsDrawer::_flatShape() const
+@@ -876,7 +885,7 @@ GraphicsDrawer::FlatShape GraphicsDrawer::_flatShape() const
+ 	/* Pieces far apart (a score on the left, lives on the right) are no background. */
+ 	if (area < (right - left) * (bottom - top) * 0.8f)
+ 		return FlatShape::Narrow;
+-	return wide2dKeepsWidth(left, top, right, bottom, static_cast<f32>(VI.width), static_cast<f32>(VI.height)) ?
++	return _keepsWidth(left, top, right, bottom) ?
+ 		FlatShape::Whole : FlatShape::Narrow;
+ }
+ 
+@@ -1545,7 +1554,7 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
+ 	if (wnd.isAdjustScreen() && !bUseFbTexture &&
+ 		(_params.forceAjustScale ||
+ 		((gDP.colorImage.width > VI.width * 98 / 100) &&
+-		!wide2dKeepsWidth(_params.ulx, _params.uly, _params.lrx, _params.lry, static_cast<f32>(VI.width), static_cast<f32>(VI.height)) &&
++		!_keepsWidth(_params.ulx, _params.uly, _params.lrx, _params.lry) &&
+ 		(static_cast<u32>(_params.lrx - _params.ulx) < VI.width * 9 / 10))))
+ 	{
+ 		const float scale = wnd.getAdjustScale();
+diff --git a/GLideN64/src/WideShape/Wide2D.c b/GLideN64/src/WideShape/Wide2D.c
+index e762806..3074324 100644
+--- a/GLideN64/src/WideShape/Wide2D.c
++++ b/GLideN64/src/WideShape/Wide2D.c
+@@ -18,6 +18,8 @@
+ 
+ static uint8_t s_now[ROWS][COLS];       /* covered by 2D in this picture */
+ static uint8_t s_full[ROWS];            /* rows covered from side to side in the last one */
++static float s_margin;                  /* what the game leaves empty on each side */
++static int s_first, s_last = COLS;      /* the columns between */
+ 
+ static int cell(float at, float size, int cells)
+ {
+@@ -29,6 +31,21 @@ void wide2dStart(void)
+ {
+     memset(s_now, 0, sizeof(s_now));
+     memset(s_full, 0, sizeof(s_full));
++    s_margin = 0.0f;
++    s_first = 0;
++    s_last = COLS;
++}
++
++void wide2dScissor(float left, float top, float right, float bottom, float width, float height)
++{
++    const float beside = width - right;
++    /* the same on both sides and a twelfth at most (Joey64's wide2d.h): not the box of a text */
++    if ((bottom - top) * 5.0f < height * 2.0f)
++        return;
++    s_margin = left > 0.0f && beside > 0.0f && left - beside <= 4.0f && beside - left <= 4.0f &&
++        left * 12.0f <= width && beside * 12.0f <= width ? (left > beside ? left : beside) : 0.0f;
++    s_first = cell(s_margin, width, COLS);
++    s_last = COLS - s_first;
+ }
+ 
+ void wide2dNextPicture(void)
+@@ -36,10 +53,10 @@ void wide2dNextPicture(void)
+     int x, y, rows = 0;
+     for (y = 0; y < ROWS; y++) {
+         int covered = 0;
+-        for (x = 0; x < COLS; x++)
++        for (x = s_first; x < s_last; x++)
+             covered += s_now[y][x];
+         /* an N64 picture often leaves a few columns empty at its sides */
+-        s_full[y] = covered * 20 >= COLS * 19;
++        s_full[y] = covered * 20 >= (s_last - s_first) * 19;
+         rows += s_full[y];
+     }
+     /* A low band is a status bar or a line of text, not a background. */
+@@ -64,7 +81,7 @@ int wide2dKeepsWidth(float left, float top, float right, float bottom, float wid
+             s_now[y][x] = 1;
+         }
+     }
+-    if (left * 50 <= width && right * 50 >= width * 49)
++    if ((left - s_margin) * 50 <= width && (right + s_margin) * 50 >= width * 49)
+         return 1;
+     cells = (x1 - x0) * (y1 - y0);
+     return cells > 0 && behind && covered * 4 <= cells;
+diff --git a/GLideN64/src/WideShape/WideShape.h b/GLideN64/src/WideShape/WideShape.h
+index 609d8c2..5e30b5b 100644
+--- a/GLideN64/src/WideShape/WideShape.h
++++ b/GLideN64/src/WideShape/WideShape.h
+@@ -22,6 +22,9 @@ int wideShapeShown(void);
+ 
+ /* The 2D of a wide picture (Wide2D.c), in N64 pixels of a picture width x
+  * height: 1 when it keeps the whole width, 0 when it is narrowed. */
++/* the scissor in use: a game that keeps the same margin on both sides has its
++ * picture between them (Super Smash Bros.: 10 .. 310) */
++void wide2dScissor(float left, float top, float right, float bottom, float width, float height);
+ int wide2dKeepsWidth(float left, float top, float right, float bottom, float width, float height);
+ void wide2dStart(void);
+ void wide2dNextPicture(void);
