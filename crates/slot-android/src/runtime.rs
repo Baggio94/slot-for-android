@@ -1013,7 +1013,7 @@ fn test_carts() -> Vec<slot_store::Cart> {
 /// SETTING_VALUE_NAMES' "OFF".
 const OFF_VALUE: usize = 5;
 /// Every Settings value face, by index: setting_face gives these indices.
-const SETTING_VALUE_NAMES: [&str; 261] = ["2×", "3×", "4×", "6×", "ON", "OFF",
+const SETTING_VALUE_NAMES: [&str; 262] = ["2×", "3×", "4×", "6×", "ON", "OFF",
                               "LCD3x", "Grid", "Dot", "Simpletex",
                               "STANDARD", "RESPONSIVE", "1 FRAME", "2 FRAMES",
                               "DISPLAY SYNC", "TURBO A/B", "A/B",
@@ -1116,7 +1116,7 @@ const SETTING_VALUE_NAMES: [&str; 261] = ["2×", "3×", "4×", "6×", "ON", "OFF
                                "STICK", "D-PAD",
                                // OVERCLOCK_VALUES: a game's Overclock steps that
                                // N64_STICK_VALUES has not (150 % is there).
-                               "125%", "200%",
+                               "125%", "200%", "OFF (TRY 200%)",
                                // RG Rotate (ROTATE_VALUES on): keep these 21 last.
                                "INSERTED CART", "FULL CART", "LAST FRAME",
                                "DRIFTING SHELF", "LAST PLAYED", "RANDOM CART", "BLACK",
@@ -1194,8 +1194,9 @@ const CART_SHADOW_VALUES: usize = N64_PAK_VALUES - 3;
 const N64_PAK_VALUES: usize = N64_TOUCH_VALUES - 2;
 /// Its Touch Control: the stick, the D-pad (then OFF).
 const N64_TOUCH_VALUES: usize = OVERCLOCK_VALUES - 2;
-/// A game's Overclock: 125 % and 200 % (150 % is N64_STICK_VALUES', OFF its own).
-const OVERCLOCK_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 2;
+/// A game's Overclock: 125 % and 200 % (150 % is N64_STICK_VALUES', OFF its
+/// own), then an N64 game's OFF that may run smoother at 200 %.
+const OVERCLOCK_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 3;
 /// The first RG Rotate value in SETTING_VALUE_NAMES.
 const ROTATE_VALUES: usize = SETTING_VALUE_NAMES.len() - 21;
 /// The themes' names come after SETTING_VALUE_NAMES among the value faces,

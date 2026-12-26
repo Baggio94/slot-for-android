@@ -366,6 +366,7 @@ fn the_n64_page_offers_resolution_and_pak_read_at_game_start() {
     // A game's Overclock: OFF, 125 %, 150 %, 200 %.
     assert_eq!(MENU_TEXT[218], "Overclock");
     assert_eq!([100, 125, 150, 200].map(|p| SETTING_VALUE_NAMES[overclock_value(p)]), ["OFF", "125%", "150%", "200%"]);
+    assert_eq!(SETTING_VALUE_NAMES[OVERCLOCK_VALUES + 2], "OFF (TRY 200%)", "an N64 game that may run smoother");
     // Rotate's values stay last.
     assert_eq!(SETTING_VALUE_NAMES[ROTATE_VALUES], "INSERTED CART");
     assert_eq!(SETTING_VALUE_NAMES[CART_SHADOW_VALUES], "SOFT");

@@ -18,6 +18,31 @@ from pathlib import Path
 DATS = "https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/no-intro/"
 SNES = "Nintendo - Super Nintendo Entertainment System"
 MD = "Sega - Mega Drive - Genesis"
+N64 = "Nintendo - Nintendo 64"
+
+# N64 games whose frame rate rises with a faster CPU (Emulation General
+# Wiki, Overclocking: Mupen64Plus's VI Refresh and 1964's overclock). Off
+# by default: the handheld must have the power. Known by the cart header's
+# media and game code (its first three serial letters), every region.
+N64_TITLES = [
+    r"^Bug's Life, A \(", r"^Aidyn Chronicles", r"^Armorines", r"^Big Mountain 2000",
+    r"^Carmageddon 64", r"^Conker's Bad Fur Day", r"^Destruction Derby 64",
+    r"^Donald Duck - (Goin' Quackers|Quack Attack)", r"^Duck Dodgers", r"^Daffy Duck Starring as Duck Dodgers", r"^Earthworm Jim 3D",
+    r"^Extreme-G \(", r"^Extreme-G XG2", r"^F1 Racing Championship", r"^F1 Pole Position 64",
+    r"^Gex 3 - Deep Cover Gecko", r"^GoldenEye 007", r"^Hot Wheels - Turbo Racing",
+    r"^Human Grand Prix - The New Generation", r"^Jet Force Gemini", r"^Star Twins",
+    r"^Jeremy McGrath Supercross 2000", r"^Kobe Bryant in NBA Courtside", r"^Madden Football 64",
+    r"^Madden NFL (99|2000|2001|2002)", r"^Milo's Astro Lanes", r"^Monaco Grand Prix", r"^Racing Simulation 2",
+    r"^Monster Truck Madness 64", r"^NASCAR (99|2000)", r"^NBA in the Zone '98", r"^NBA Pro 98",
+    r"^Off Road Challenge", r"^Perfect Dark \(", r"^Quake II \(", r"^Rakugakids", r"^Rayman 2",
+    r"^Roadsters", r"^StarCraft 64", r"^Starshot - Space Circus Fever", r"^Super Robot Spirits",
+    r"^Taz Express", r"^New Tetris, The", r"^Tom Clancy's Rainbow Six", r"^Tonic Trouble",
+    r"^Toy Story 2", r"^Transformers - Beast Wars Transmetals", r"^Turok 2 - Seeds of Evil",
+    r"^Violence Killer - Turok New Generation", r"^V-Rally Edition 99", r"^WCW vs. nWo - World Tour",
+    r"^World Cup 98", r"^South Park Rally",
+    # Multiplayer races only (several screens at once).
+    r"^Mario Kart 64", r"^San Francisco Rush",
+]
 
 # Each list: (Rust name, DAT, what it fixes, title patterns).
 LISTS = [
@@ -64,6 +89,9 @@ LISTS = [
         r"^Uchuu Senkan Gomora \(", r"^Valis \(", r"^Viewpoint \(",
         r"^Wonder Boy III - Monster Lair", r"^WWF WrestleMania - The Arcade Game",
         r"^World of Illusion Starring", r"^I Love Mickey and Donald", r"^Zero Tolerance \(",
+        # Regen's 68000 at 1.5x (Emulation General Wiki, Overclocking):
+        # Rambo III's slowdown and Altered Beast's flicker gone.
+        r"^Rambo III \(", r"^Altered Beast \(", r"^Juuouki \(",
     ]),
     # Duke Nukem 3D: right at 10 MHz, too fast at 12 (same list).
     ("MD_CPU_LIGHT", MD, "Mega Drive games that want only a little more 68000", [
@@ -106,6 +134,29 @@ def main() -> None:
             out.append(f"    0x{crc:08X}, // {title}")
         out.append("];")
         out.append("")
+    text = dat_text(N64, folder)
+    serials = re.findall(r'game \(\s*name "([^"]+)".*?serial "([^"]+)"', text, re.S)
+    missing = [p for p in N64_TITLES if not any(re.search(p, t) for t, _ in serials)]
+    if missing:
+        sys.exit(f"N64_CPU: no dump for {missing}")
+    codes = {}
+    for title, serial in serials:
+        if any(re.search(p, title) for p in N64_TITLES) and len(serial) >= 3:
+            codes.setdefault(serial[:3], title)
+    # A code another known game also carries is left out (Donkey Kong 64's
+    # NDO, Mario Party's NLB, Nightmare Creatures' NNC, a soccer game's
+    # NWK): its game has another code, or is a LodgeNet or prototype dump.
+    for title, serial in serials:
+        known = not re.search(r"\((Proto|Audio|LodgeNet|Itch\.io)\)|\(World\)", title)
+        if serial[:3] in codes and known and not any(re.search(p, title) for p in N64_TITLES):
+            del codes[serial[:3]]
+    out.append("/// N64 games whose frame rate rises with a faster CPU: the cart")
+    out.append("/// header's media and game code (bytes 0x3B-0x3D).")
+    out.append("pub const N64_CPU: &[&str] = &[")
+    for code in sorted(codes):
+        out.append(f'    "{code}", // {codes[code]}')
+    out.append("];")
+    out.append("")
     target = Path(__file__).resolve().parents[2] / "crates/slot-android/src/game_fixes/lists.rs"
     target.write_text("\n".join(out))
     print(f"wrote {target}")
