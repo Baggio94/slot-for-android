@@ -74,6 +74,35 @@ fn pokemini_frame_blending_comes_second_to_last() {
 }
 
 #[test]
+fn nes_snes_mega_drive_and_pc_engine_keep_their_sprite_limit_unless_turned_off() {
+    use crate::settings::{SPRITE_LIMIT_MD_KEY, SPRITE_LIMIT_NES_KEY, SPRITE_LIMIT_PCE_KEY, SPRITE_LIMIT_SNES_KEY};
+    for (platform, key, core, option, removed) in [
+        (Platform::Nes, SPRITE_LIMIT_NES_KEY, Core::Fceumm, "fceumm_nospritelimit", "enabled"),
+        (Platform::Nes, SPRITE_LIMIT_NES_KEY, Core::Nestopia, "nestopia_nospritelimit", "enabled"),
+        (Platform::Snes, SPRITE_LIMIT_SNES_KEY, Core::Snes9x, "snes9x_reduce_sprite_flicker", "enabled"),
+        (Platform::Snes, SPRITE_LIMIT_SNES_KEY, Core::Bsnes, "bsnes_ppu_no_sprite_limit", "ON"),
+        (Platform::Md, SPRITE_LIMIT_MD_KEY, Core::GenesisPlusGx, "genesis_plus_gx_no_sprite_limit", "enabled"),
+        (Platform::Md, SPRITE_LIMIT_MD_KEY, Core::Picodrive, "picodrive_sprlim", "enabled"),
+        (Platform::Pce, SPRITE_LIMIT_PCE_KEY, Core::BeetlePceFast, "pce_fast_nospritelimit", "enabled"),
+        (Platform::Pce, SPRITE_LIMIT_PCE_KEY, Core::BeetlePce, "pce_nospritelimit", "enabled"),
+    ] {
+        let keys = Engine::system_page_keys(platform);
+        let at = keys.iter().position(|&k| k == key).unwrap();
+        assert_eq!(MENU_TEXT[Engine::system_page_rows(platform)[at]], "Sprite Limit");
+        assert!(Engine::extra_rows(platform, true).1.contains(&key), "{platform:?}: in game too");
+        let mut s = Settings::default();
+        let value = |s: &Settings| crate::settings::CoreExtras::of(s).options(platform, core)
+            .into_iter().find(|(name, _)| *name == option).map(|(_, value)| value);
+        assert_ne!(value(&s), Some(removed), "{core:?}: as on the console");
+        assert!(s.change(key, true));
+        assert_eq!(value(&s), Some(removed), "{core:?}: less flicker");
+        assert_ne!(crate::settings::CoreExtras::of(&s).for_netplay().options(platform, core)
+            .into_iter().find(|(name, _)| *name == option).map(|(_, value)| value), Some(removed),
+            "{core:?}: two consoles keep the limit");
+    }
+}
+
+#[test]
 fn the_nes_page_offers_hide_side_bars() {
     let keys = Engine::system_page_keys(Platform::Nes);
     let at = keys.iter().position(|&k| k == crate::settings::LEFT_BAR_NES_KEY).unwrap();
@@ -85,7 +114,7 @@ fn the_nes_page_offers_hide_side_bars() {
         (Core::Nestopia, "nestopia", "nestopia_audio_filter"),
     ] {
         let options = extras.options(Platform::Nes, core);
-        assert_eq!(options.len(), 3, "{core:?}: both side bars and audio filter");
+        assert_eq!(options.len(), 4, "{core:?}: both side bars, audio filter and sprite limit");
         for side in ["h_left", "h_right"] {
             let key = format!("{prefix}_overscan_{side}");
             assert_eq!(options.iter().find(|(name, _)| *name == key).map(|(_, value)| *value),
@@ -214,7 +243,7 @@ fn menu_keys() -> Vec<(String, usize, Platform)> {
         for key in GAMEPLAY_KEYS {
             keys.push(("Gameplay".into(), key, platform));
         }
-        for key in INTERFACE_KEYS.into_iter().chain([10, 11, 12]).chain(16..=20)
+        for key in INTERFACE_KEYS.into_iter().chain(EMULATION_KEYS).chain(16..=20)
             // 85 is Android's "Lock the screen" right, not a setting.
             .chain(ROTATE_KEYS.into_iter().filter(|&key| key != 85)) {
             keys.push(("Interface/Emulation/General".into(), key, platform));
@@ -334,6 +363,9 @@ fn the_n64_page_offers_resolution_and_pak_read_at_game_start() {
     let mut steps = |key| (0..8).map(|_| { let now = name(&s, key); s.change(key, true); now }).collect::<Vec<_>>();
     assert_eq!(steps(N64_STICK_ZONE_KEY), ["20%", "25%", "30%", "5%", "10%", "15%", "20%", "25%"]);
     assert_eq!(steps(N64_STICK_RANGE_KEY), ["100%", "110%", "120%", "130%", "140%", "150%", "80%", "90%"]);
+    // A game's Overclock: OFF, 125 %, 150 %, 200 %.
+    assert_eq!(MENU_TEXT[218], "Overclock");
+    assert_eq!([100, 125, 150, 200].map(|p| SETTING_VALUE_NAMES[overclock_value(p)]), ["OFF", "125%", "150%", "200%"]);
     // Rotate's values stay last.
     assert_eq!(SETTING_VALUE_NAMES[ROTATE_VALUES], "INSERTED CART");
     assert_eq!(SETTING_VALUE_NAMES[CART_SHADOW_VALUES], "SOFT");

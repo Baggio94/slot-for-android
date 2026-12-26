@@ -730,7 +730,7 @@ enum ShelfOverlay {
     Apps,
 }
 
-const MENU_TEXT: [&str; 218] = [
+const MENU_TEXT: [&str; 219] = [
     "MENU",                             // 0
     "Library",                          // 1
     "Cart Studio",                      // 2
@@ -954,6 +954,7 @@ const MENU_TEXT: [&str; 218] = [
     "Touch Control",                      // 215, Nintendo 64: a finger on the picture is the stick or the D-pad
     "Stick Dead Zone",                    // 216, Nintendo 64: how far a controller's stick moves for nothing
     "Stick Range",                        // 217, Nintendo 64: how far a full push goes
+    "Overclock",                          // 218, a game's Emulation: its CPU faster, its slowdowns gone
 ];
 
 const EJECT_FAILURE_ROWS: [usize; 3] = [211, 212, 213];
@@ -1012,7 +1013,7 @@ fn test_carts() -> Vec<slot_store::Cart> {
 /// SETTING_VALUE_NAMES' "OFF".
 const OFF_VALUE: usize = 5;
 /// Every Settings value face, by index: setting_face gives these indices.
-const SETTING_VALUE_NAMES: [&str; 259] = ["2×", "3×", "4×", "6×", "ON", "OFF",
+const SETTING_VALUE_NAMES: [&str; 261] = ["2×", "3×", "4×", "6×", "ON", "OFF",
                               "LCD3x", "Grid", "Dot", "Simpletex",
                               "STANDARD", "RESPONSIVE", "1 FRAME", "2 FRAMES",
                               "DISPLAY SYNC", "TURBO A/B", "A/B",
@@ -1113,6 +1114,9 @@ const SETTING_VALUE_NAMES: [&str; 259] = ["2×", "3×", "4×", "6×", "ON", "OFF
                                "CONTROLLER PAK", "RUMBLE PAK",
                                // N64_TOUCH_VALUES: the Nintendo 64's Touch Control.
                                "STICK", "D-PAD",
+                               // OVERCLOCK_VALUES: a game's Overclock steps that
+                               // N64_STICK_VALUES has not (150 % is there).
+                               "125%", "200%",
                                // RG Rotate (ROTATE_VALUES on): keep these 21 last.
                                "INSERTED CART", "FULL CART", "LAST FRAME",
                                "DRIFTING SHELF", "LAST PLAYED", "RANDOM CART", "BLACK",
@@ -1189,7 +1193,9 @@ const CART_SHADOW_VALUES: usize = N64_PAK_VALUES - 3;
 /// The Nintendo 64's Pak: Controller Pak, Rumble Pak.
 const N64_PAK_VALUES: usize = N64_TOUCH_VALUES - 2;
 /// Its Touch Control: the stick, the D-pad (then OFF).
-const N64_TOUCH_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 2;
+const N64_TOUCH_VALUES: usize = OVERCLOCK_VALUES - 2;
+/// A game's Overclock: 125 % and 200 % (150 % is N64_STICK_VALUES', OFF its own).
+const OVERCLOCK_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 2;
 /// The first RG Rotate value in SETTING_VALUE_NAMES.
 const ROTATE_VALUES: usize = SETTING_VALUE_NAMES.len() - 21;
 /// The themes' names come after SETTING_VALUE_NAMES among the value faces,
@@ -1541,6 +1547,10 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         // The 3.0 systems' own options: the limit is ON as on the console.
         crate::settings::SPRITE_LIMIT_SMS_KEY => if scoped.no_sprite_limit_sms {5}else{4},
         crate::settings::SPRITE_LIMIT_GG_KEY => if scoped.no_sprite_limit_gg {5}else{4},
+        crate::settings::SPRITE_LIMIT_NES_KEY => if scoped.no_sprite_limit_nes {5}else{4},
+        crate::settings::SPRITE_LIMIT_SNES_KEY => if scoped.no_sprite_limit_snes {5}else{4},
+        crate::settings::SPRITE_LIMIT_MD_KEY => if scoped.no_sprite_limit_md {5}else{4},
+        crate::settings::SPRITE_LIMIT_PCE_KEY => if scoped.no_sprite_limit_pce {5}else{4},
         crate::settings::NGP_LANGUAGE_KEY => EXTRA_VALUES + usize::from(scoped.ngp_language.min(1)),
         crate::settings::WS_PALETTE_KEY => match scoped.ws_palette.min(3) {
             0 => 19, n => EXTRA_VALUES + 1 + usize::from(n) },
@@ -1853,6 +1863,15 @@ const DARKEN_KEY: usize = 106;
 /// "10%" among the setting values; 20 % to 100 % follow.
 const PERCENT_VALUES: usize = 125;
 /// A look's value face: OFF at 0 %, then 10 % to 100 %.
+/// A game's Overclock (game_fixes::STEPS): OFF, 125 %, 150 %, 200 %.
+fn overclock_value(percent: u8) -> usize {
+    match percent {
+        0..=100 => OFF_VALUE,
+        101..=137 => OVERCLOCK_VALUES,
+        138..=175 => N64_STICK_VALUES + 7,
+        _ => OVERCLOCK_VALUES + 1,
+    }
+}
 fn percent_value(percent: u8) -> usize {
     match percent.min(100) / 10 { 0 => 5, tens => PERCENT_VALUES + usize::from(tens) - 1 }
 }
@@ -1889,6 +1908,9 @@ const SAVES_STATES_ROW: usize = 4;
 /// old value is the default until a system or game chooses.
 /// Multiplayer Rollback (193) has no row since 3.3.0: always on (Siham 2026-12-06).
 const GAMEPLAY_ROWS: [usize; 5] = [27, 28, 37, 30, 39];
+/// Settings > Emulation: Show Stats, Frame Pacing, Run-Ahead.
+const EMULATION_ROWS: [usize; 3] = [51, 52, 55];
+const EMULATION_KEYS: [usize; 3] = [10, 11, 12];
 const GAMEPLAY_KEYS: [usize; 5] = [4, 5, 6, 8, 9];
 
 /// Settings > Status Bar (Siham 2026-11-09).
@@ -3063,7 +3085,7 @@ impl Engine {
             ShelfOverlay::InterfaceSettings { row } => (10u8, row, interface_rows().0.len()),
             ShelfOverlay::RotateSettings { row } => (18u8, row, ROTATE_ROWS.len()),
             ShelfOverlay::WallpaperSettings { row } => (19u8, row, self.wallpaper_rows().0.len()),
-            ShelfOverlay::EmulationSettings { row } => (8u8, row, 3usize),
+            ShelfOverlay::EmulationSettings { row } => (8u8, row, EMULATION_ROWS.len()),
             ShelfOverlay::PauseEmulationSettings { row } =>
                 (9u8, row, self.pause_emulation_rows().len()),
             ShelfOverlay::ScreenSettings { row } => {

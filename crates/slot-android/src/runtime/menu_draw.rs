@@ -439,6 +439,7 @@ impl Engine {
         use crate::settings::*;
         Settings::lcd_effect_platform(key).is_some()
             || matches!(key, SPRITE_LIMIT_SMS_KEY | SPRITE_LIMIT_GG_KEY | LEFT_BAR_SMS_KEY | LEFT_BAR_NES_KEY
+            | SPRITE_LIMIT_NES_KEY | SPRITE_LIMIT_SNES_KEY | SPRITE_LIMIT_MD_KEY | SPRITE_LIMIT_PCE_KEY
             | WS_PALETTE_KEY
             | POKEMINI_PALETTE_KEY | POKEMINI_FILTER_KEY | POKEMINI_LCD_MODE_KEY)
             || (SHADER_SMS_KEY..=SHADER_GG_KEY).contains(&key)
@@ -795,7 +796,7 @@ impl Engine {
                 self.draw_settings_menu(147, &ROTATE_ROWS, row, &ROTATE_KEYS, out);
             }
             ShelfOverlay::EmulationSettings { row } => {
-                self.draw_settings_menu(50, &[51, 52, 55], row, &[10, 11, 12], out);
+                self.draw_settings_menu(50, &EMULATION_ROWS, row, &EMULATION_KEYS, out);
             }
             ShelfOverlay::PauseEmulationSettings { row } => {
                 // One value per visible row, from the same list as the rows.

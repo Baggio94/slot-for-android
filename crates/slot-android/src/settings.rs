@@ -216,6 +216,17 @@ pub struct Settings {
     pub no_sprite_limit_sms: bool,
     #[serde(default)]
     pub no_sprite_limit_gg: bool,
+    /// The home consoles' Sprite Limit (3.5.0): left on, as on the
+    /// console, unless turned off for the system or a game (less flicker;
+    /// a few games use the limit for their effects).
+    #[serde(default)]
+    pub no_sprite_limit_nes: bool,
+    #[serde(default)]
+    pub no_sprite_limit_snes: bool,
+    #[serde(default)]
+    pub no_sprite_limit_md: bool,
+    #[serde(default)]
+    pub no_sprite_limit_pce: bool,
     #[serde(default)]
     pub ngp_language: u8,
     #[serde(default)]
@@ -293,6 +304,11 @@ pub struct Settings {
     pub n64_stick_zone: u8,
     #[serde(default = "n64_stick_range_default")]
     pub n64_stick_range: u8,
+    /// The game's Overclock (3.5.0), in percent, when changed in its
+    /// Emulation page (EmulationProfile::overclock_override); else its list's
+    /// (game_fixes.rs). Never written here.
+    #[serde(skip)]
+    pub overclock: Option<u8>,
     /// Settings > Systems > Android (3.5.0): the apps Android files as
     /// games on its shelf, every app too, and whether a game is closed
     /// when its cart comes out (left in the background by default).
@@ -529,12 +545,15 @@ impl Default for Settings {
             show_recents: false, show_titles: false, volume: 100, shelves_grid: false, shelves_off: false, test_shelf: false, cart_shadow: 1, touchscreen: true, home_bezel_three_two: false,
             pokemini_lcd_filter: 0,
             no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
+            no_sprite_limit_nes: false, no_sprite_limit_snes: false, no_sprite_limit_md: false,
+            no_sprite_limit_pce: false,
             ws_palette: 0, pokemini_palette: 0, pokemini_lcd_mode: 0,
             hide_left_bar_sms: false, hide_left_bar_nes: false, fm_off_sms: false, ws_language: 0,
             pokemini_no_shake: false, neogeo_bios: 0, neogeo_region: 1, pce_six_buttons: false,
             n64_resolution: N64_RESOLUTION_DEFAULT, n64_rumble_pak: false, n64_keep_4_3: false,
             n64_keep_black_bars: false, crop_bars: false, n64_sixty_fps: false, n64_touch: 0,
             n64_stick_zone: N64_STICK_ZONE_DEFAULT, n64_stick_range: N64_STICK_RANGE_DEFAULT,
+            overclock: None,
             android_auto: true, android_all_apps: false, android_close_on_eject: false,
             frontend_animation: false,
             android_slot_press: PRESS_DEFAULT,
@@ -1453,6 +1472,10 @@ impl Settings {
             POKEMINI_FILTER_KEY => self.pokemini_lcd_filter = step_index(self.pokemini_lcd_filter, 3, right),
             SPRITE_LIMIT_SMS_KEY => self.no_sprite_limit_sms = !self.no_sprite_limit_sms,
             SPRITE_LIMIT_GG_KEY => self.no_sprite_limit_gg = !self.no_sprite_limit_gg,
+            SPRITE_LIMIT_NES_KEY => self.no_sprite_limit_nes = !self.no_sprite_limit_nes,
+            SPRITE_LIMIT_SNES_KEY => self.no_sprite_limit_snes = !self.no_sprite_limit_snes,
+            SPRITE_LIMIT_MD_KEY => self.no_sprite_limit_md = !self.no_sprite_limit_md,
+            SPRITE_LIMIT_PCE_KEY => self.no_sprite_limit_pce = !self.no_sprite_limit_pce,
             NGP_LANGUAGE_KEY => self.ngp_language = step_index(self.ngp_language, 2, right),
             WS_PALETTE_KEY => self.ws_palette = step_index(self.ws_palette, WS_PALETTES.len() as u8, right),
             POKEMINI_PALETTE_KEY => self.pokemini_palette =
@@ -1688,6 +1711,13 @@ pub const N64_TOUCH_CONTROLS: [TouchControl; 3] = [TouchControl::Stick, TouchCon
 /// The Nintendo 64's Stick Dead Zone and Stick Range (3.5.0), read at each frame.
 pub const N64_STICK_ZONE_KEY: usize = 206;
 pub const N64_STICK_RANGE_KEY: usize = 207;
+/// A game's Emulation > Overclock (3.5.0).
+pub const OVERCLOCK_KEY: usize = 208;
+/// Settings > Systems > NES, SNES, Mega Drive and PC Engine > Sprite Limit (3.5.0).
+pub const SPRITE_LIMIT_NES_KEY: usize = 209;
+pub const SPRITE_LIMIT_SNES_KEY: usize = 210;
+pub const SPRITE_LIMIT_MD_KEY: usize = 211;
+pub const SPRITE_LIMIT_PCE_KEY: usize = 212;
 pub const N64_STICK_ZONES: [u8; 6] = [5, 10, 15, 20, 25, 30];
 pub const N64_STICK_RANGES: [u8; 8] = [80, 90, 100, 110, 120, 130, 140, 150];
 pub const N64_STICK_ZONE_DEFAULT: u8 = 20;
@@ -1761,6 +1791,10 @@ pub static POKEMINI_LCD_FILTER: std::sync::atomic::AtomicU8 = std::sync::atomic:
 pub struct CoreExtras {
     pub no_sprite_limit_sms: bool,
     pub no_sprite_limit_gg: bool,
+    pub no_sprite_limit_nes: bool,
+    pub no_sprite_limit_snes: bool,
+    pub no_sprite_limit_md: bool,
+    pub no_sprite_limit_pce: bool,
     pub ngp_language: u8,
     pub ws_palette: u8,
     pub pokemini_filter: u8,
@@ -1788,20 +1822,30 @@ pub struct CoreExtras {
     /// Not a setting: the core opened for Multiplayer, with the options
     /// that run the same on two consoles (GameSession::open_n64).
     pub n64_netplay: bool,
+    /// The game's own Overclock, None for its list's.
+    pub overclock: Option<u8>,
+    /// Not a setting: the game's list (game_fixes::Speed::of), set as the
+    /// game opens.
+    pub speed: crate::game_fixes::Speed,
 }
 pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(CoreExtras {
     no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
+    no_sprite_limit_nes: false, no_sprite_limit_snes: false, no_sprite_limit_md: false,
+    no_sprite_limit_pce: false,
     ws_palette: 0, pokemini_filter: 0, pokemini_palette: 0, pokemini_lcd_mode: 0,
     hide_left_bar_sms: false, fm_off_sms: false, ws_language: 0, pokemini_no_shake: false,
     hide_left_bar_nes: false,
     nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false, neogeo_bios: 0,
     neogeo_region: 1, pce_six_buttons: false, n64_resolution: N64_RESOLUTION_DEFAULT,
     n64_rumble_pak: false, n64_widescreen: true, n64_keep_black_bars: false, crop_bars: false,
-    n64_sixty_fps: false, n64_transfer_pak: false, n64_netplay: false });
+    n64_sixty_fps: false, n64_transfer_pak: false, n64_netplay: false, overclock: None,
+    speed: crate::game_fixes::Speed::None });
 
 impl CoreExtras {
     pub fn of(s: &Settings) -> Self {
         Self { no_sprite_limit_sms: s.no_sprite_limit_sms, no_sprite_limit_gg: s.no_sprite_limit_gg,
+            no_sprite_limit_nes: s.no_sprite_limit_nes, no_sprite_limit_snes: s.no_sprite_limit_snes,
+            no_sprite_limit_md: s.no_sprite_limit_md, no_sprite_limit_pce: s.no_sprite_limit_pce,
             ngp_language: s.ngp_language, ws_palette: s.ws_palette,
             pokemini_filter: s.pokemini_lcd_filter, pokemini_palette: s.pokemini_palette,
             pokemini_lcd_mode: s.pokemini_lcd_mode, hide_left_bar_sms: s.hide_left_bar_sms,
@@ -1815,7 +1859,8 @@ impl CoreExtras {
             n64_widescreen: !s.n64_keep_4_3, n64_keep_black_bars: s.n64_keep_black_bars,
             crop_bars: s.crop_bars,
             n64_sixty_fps: s.n64_sixty_fps, n64_transfer_pak: false,
-            n64_netplay: false }
+            n64_netplay: false, overclock: s.overclock,
+            speed: crate::game_fixes::Speed::None }
     }
     pub fn store(s: &Settings) {
         POKEMINI_LCD_FILTER.store(s.pokemini_lcd_filter, std::sync::atomic::Ordering::Release);
@@ -1833,7 +1878,8 @@ impl CoreExtras {
     /// (the two would drift apart); the rest stays each player's own.
     pub fn for_netplay(&self) -> Self {
         Self { md_fm_nuked: false, fm_off_sms: false, no_sprite_limit_sms: false,
-            no_sprite_limit_gg: false, ..*self }
+            no_sprite_limit_gg: false, no_sprite_limit_nes: false, no_sprite_limit_snes: false,
+            no_sprite_limit_md: false, no_sprite_limit_pce: false, overclock: None, ..*self }
     }
     /// Crop Black Bars for a game of this system: the N64's own row, on
     /// unless turned off, or the game's.
@@ -1850,20 +1896,29 @@ impl CoreExtras {
         use slot_store::{Core, Platform};
         let pick = |list: &[&'static str], at: u8| list[(at as usize).min(list.len() - 1)];
         let nes_bar = if self.hide_left_bar_nes { "8" } else { "0" };
-        match (platform, core) {
+        let on = |no_limit: bool| if no_limit { "enabled" } else { "disabled" };
+        let mut options = match (platform, core) {
             (Platform::Nes, Core::Fceumm) => vec![
                 ("fceumm_overscan_h_left", nes_bar), ("fceumm_overscan_h_right", nes_bar),
                 ("fceumm_sndlowpass", if self.nes_audio_filter { "enabled" } else { "disabled" }),
+                ("fceumm_nospritelimit", on(self.no_sprite_limit_nes)),
             ],
             // Nestopia's analogue-output filter is not the RF modulator:
             // map the core's own closest equivalent instead of doing nothing.
             (Platform::Nes, Core::Nestopia) => vec![
                 ("nestopia_overscan_h_left", nes_bar), ("nestopia_overscan_h_right", nes_bar),
                 ("nestopia_audio_filter", if self.nes_audio_filter { "enabled" } else { "disabled" }),
+                ("nestopia_nospritelimit", on(self.no_sprite_limit_nes)),
             ],
+            (Platform::Snes, Core::Snes9x) =>
+                vec![("snes9x_reduce_sprite_flicker", on(self.no_sprite_limit_snes))],
+            (Platform::Snes, Core::Bsnes) =>
+                vec![("bsnes_ppu_no_sprite_limit", if self.no_sprite_limit_snes { "ON" } else { "OFF" })],
+            (Platform::Md, Core::Picodrive) => vec![("picodrive_sprlim", on(self.no_sprite_limit_md))],
             (Platform::Md, Core::GenesisPlusGx) => vec![
                 ("genesis_plus_gx_ym2612",
                     if self.md_fm_nuked { "nuked (ym2612)" } else { "mame (ym2612)" }),
+                ("genesis_plus_gx_no_sprite_limit", on(self.no_sprite_limit_md)),
             ],
             (Platform::Sms, Core::GenesisPlusGx) => vec![
                 ("genesis_plus_gx_no_sprite_limit", if self.no_sprite_limit_sms { "enabled" } else { "disabled" }),
@@ -1942,14 +1997,24 @@ impl CoreExtras {
                 vec![("geolith_region", pick(&["eu", "us", "jp"], self.neogeo_region))],
             (Platform::Pce, Core::BeetlePceFast) => {
                 let pad = if self.pce_six_buttons { "6 Buttons" } else { "2 Buttons" };
-                vec![("pce_fast_default_joypad_type_p1", pad), ("pce_fast_default_joypad_type_p2", pad)]
+                vec![("pce_fast_default_joypad_type_p1", pad), ("pce_fast_default_joypad_type_p2", pad),
+                    ("pce_fast_nospritelimit", on(self.no_sprite_limit_pce))]
             }
             (Platform::Pce, Core::BeetlePce) => {
                 let pad = if self.pce_six_buttons { "6 Buttons" } else { "2 Buttons" };
-                vec![("pce_default_joypad_type_p1", pad), ("pce_default_joypad_type_p2", pad)]
+                vec![("pce_default_joypad_type_p1", pad), ("pce_default_joypad_type_p2", pad),
+                    ("pce_nospritelimit", on(self.no_sprite_limit_pce))]
             }
             _ => Vec::new(),
+        };
+        // The game's Overclock: its own, else its list's (nothing for a
+        // game off the lists left as it is: the core's own speed).
+        if !crate::game_fixes::steps(platform).is_empty()
+            && (self.overclock.is_some() || self.speed != crate::game_fixes::Speed::None) {
+            options.extend(crate::game_fixes::options(core, self.speed,
+                self.overclock.unwrap_or(self.speed.percent())));
         }
+        options
     }
 }
 
@@ -2211,6 +2276,29 @@ mod audio_parity_tests {
         let own = CoreExtras::of(&Settings::default());
         assert_eq!(own.for_netplay().options(Platform::Md, Core::GenesisPlusGx),
             own.options(Platform::Md, Core::GenesisPlusGx));
+    }
+
+    #[test]
+    fn a_game_that_slows_down_starts_overclocked_and_two_consoles_share_its_list() {
+        use crate::game_fixes::Speed;
+        let mut s = Settings::default();
+        let mut own = CoreExtras::of(&s);
+        own.speed = Speed::NeoGeoCpu;
+        assert_eq!(value(&own.options(Platform::NeoGeo, Core::FbNeo), "fbneo-cpu-speed-adjust"), Some("200%".into()));
+        s.overclock = Some(100);
+        let mut own = CoreExtras::of(&s);
+        own.speed = Speed::NeoGeoCpu;
+        assert_eq!(value(&own.options(Platform::NeoGeo, Core::FbNeo), "fbneo-cpu-speed-adjust"), Some("100%".into()));
+        // Two consoles playing together run the game alike: as the list says.
+        assert_eq!(value(&own.for_netplay().options(Platform::NeoGeo, Core::FbNeo), "fbneo-cpu-speed-adjust"),
+            Some("200%".into()));
+        // A game off the lists: the console's own speed until changed; the
+        // 32X has none.
+        let mut plain = CoreExtras::of(&Settings::default());
+        assert_eq!(value(&plain.options(Platform::Md, Core::GenesisPlusGx), "genesis_plus_gx_overclock"), None);
+        plain.overclock = Some(125);
+        assert_eq!(value(&plain.options(Platform::Md, Core::GenesisPlusGx), "genesis_plus_gx_overclock"), Some("125".into()));
+        assert_eq!(value(&plain.options(Platform::Sega32x, Core::Picodrive), "picodrive_overclk68k"), None);
     }
 
     #[test]

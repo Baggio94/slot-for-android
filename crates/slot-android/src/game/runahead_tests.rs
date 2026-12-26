@@ -185,7 +185,7 @@ fn session(root: &Path, failure: Failure) -> (GameSession, Arc<Mutex<Calls>>) {
         frame_count: 0,
         full_pad: false,
         upright: false, square_listed: false, colour: false,
-        second_player: false, ports34: [0; 2], n64_dpads: Default::default(), n64_netplay: false,
+        second_player: false, ports34: [0; 2], n64_dpads: Default::default(), n64_netplay: false, speed: Default::default(),
         port2: 0,
         layouts: [None, None],
         blending: None,

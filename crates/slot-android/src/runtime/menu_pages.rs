@@ -185,7 +185,10 @@ impl Engine {
         let (mut rows, mut keys): (Vec<usize>, Vec<usize>) = match platform {
             Platform::Sms => (vec![164, 168], vec![SPRITE_LIMIT_SMS_KEY, LEFT_BAR_SMS_KEY]),
             Platform::Gg => (vec![164], vec![SPRITE_LIMIT_GG_KEY]),
-            Platform::Nes => (vec![175], vec![LEFT_BAR_NES_KEY]),
+            Platform::Nes => (vec![164, 175], vec![crate::settings::SPRITE_LIMIT_NES_KEY, LEFT_BAR_NES_KEY]),
+            Platform::Snes => (vec![164], vec![crate::settings::SPRITE_LIMIT_SNES_KEY]),
+            Platform::Md => (vec![164], vec![crate::settings::SPRITE_LIMIT_MD_KEY]),
+            Platform::Pce => (vec![164], vec![crate::settings::SPRITE_LIMIT_PCE_KEY]),
             Platform::Ws => (vec![171], vec![WS_PALETTE_KEY]),
             Platform::Pokemini => (vec![163, 172, 166, 170],
                 vec![POKEMINI_FILTER_KEY, POKEMINI_PALETTE_KEY, POKEMINI_LCD_MODE_KEY, POKEMINI_SHAKE_KEY]),
@@ -689,8 +692,14 @@ impl Engine {
         // Multiplayer: Show Stats alone (its input delay and ping); the
         // pacing and Run-Ahead rows would change the linked game's cadence.
         if game.is_some_and(GameSession::linked) { return (vec![51], vec![10]); }
-        pause_emulation_page(game.map(GameSession::core_kind), self.current_cart_platform(),
-            game.is_some_and(GameSession::solar), game.is_some_and(GameSession::motion))
+        let (mut rows, mut keys) = pause_emulation_page(game.map(GameSession::core_kind), self.current_cart_platform(),
+            game.is_some_and(GameSession::solar), game.is_some_and(GameSession::motion));
+        // Overclock, for every game of a system that has it.
+        if game.is_some() && !crate::game_fixes::steps(self.current_cart_platform()).is_empty() {
+            rows.push(218);
+            keys.push(crate::settings::OVERCLOCK_KEY);
+        }
+        (rows, keys)
     }
 
     pub(super) fn pause_emulation_rows(&self) -> Vec<usize> { self.pause_emulation().0 }
@@ -901,12 +910,16 @@ impl Engine {
                 crate::pokedaisy_view::View::Expand
             } else { crate::pokedaisy_view::View::Original }));
         }
+        if key == crate::settings::OVERCLOCK_KEY {
+            return Some(overclock_value(self.game_overclock()));
+        }
         let profile = if matches!(self.overlay, ShelfOverlay::PauseEmulationSettings { .. }) {
             self.current_emulation()
         } else { EmulationProfile::from_settings(&self.settings) };
         let scoped = if matches!(self.overlay,
             ShelfOverlay::PauseScreenSettings { .. } |
-            ShelfOverlay::PauseGameplaySettings { .. }) {
+            ShelfOverlay::PauseGameplaySettings { .. } |
+            ShelfOverlay::PauseEmulationSettings { .. }) {
             self.game_settings()
         } else { self.settings.clone() };
         let video = match self.overlay {

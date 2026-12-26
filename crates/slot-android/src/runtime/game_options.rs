@@ -1011,6 +1011,7 @@ impl Engine {
             return;
         }
         if (crate::settings::POKEMINI_FILTER_KEY..=crate::settings::POKEMINI_SHAKE_KEY).contains(&key)
+            || (crate::settings::SPRITE_LIMIT_NES_KEY..=crate::settings::SPRITE_LIMIT_PCE_KEY).contains(&key)
             || key == crate::settings::LEFT_BAR_NES_KEY {
             // The core takes the game's own values at its next frame.
             let extras=crate::settings::CoreExtras::of(&self.game_settings());
@@ -1067,6 +1068,10 @@ impl Engine {
             set_message("Not available during Multiplayer.".into());
             return;
         }
+        if key == crate::settings::OVERCLOCK_KEY {
+            self.change_game_overclock(right);
+            return;
+        }
         if key == 12 && self.game.as_ref().is_some_and(|game|
             game.sma4_runahead_blocked()) {
             set_message("Run-Ahead off to protect saves.".into());
@@ -1101,6 +1106,34 @@ impl Engine {
         self.ra_sync_steps.reset();
         self.frame_delay.reset();
         AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// The game's Overclock in percent: its own, else its list's (OFF,
+    /// 100, off the lists).
+    pub(super) fn game_overclock(&self) -> u8 {
+        self.game_emulation.and_then(|profile| profile.overclock_override)
+            .or_else(|| self.game.as_ref().map(|game| game.speed().percent()))
+            .unwrap_or(100)
+    }
+
+    /// The game's Overclock, one step: the core takes it at its next frame
+    /// (bsnes's Super FX at the game's next start).
+    fn change_game_overclock(&mut self, right: bool) {
+        let Some(uri) = self.selected_rom_uri() else { return; };
+        let core = self.selected_emulation_core();
+        let platform = self.current_cart_platform();
+        let mut profile = self.game_emulation
+            .unwrap_or_else(|| EmulationProfile::from_settings(&self.settings));
+        profile.overclock_override = Some(crate::game_fixes::step(platform, self.game_overclock(), right));
+        if !save_profile_later(profile, &uri, core) { return; }
+        self.game_emulation = Some(profile);
+        let extras = crate::settings::CoreExtras::of(&self.game_settings());
+        if let Some(session) = self.game.as_mut() {
+            session.apply_core_extras(extras, platform);
+            if session.core_kind() == Core::Bsnes && session.speed() == crate::game_fixes::Speed::SuperFx {
+                set_message("Restart the game to apply.".into());
+            }
+        }
     }
 
     pub(super) fn sun_top(&self) -> u8 {

@@ -78,6 +78,9 @@ pub struct EmulationProfile {
     /// A Nintendo 64 game's Touch Control: the D-pad for the few that use it.
     #[serde(default)]
     pub n64_touch_override: Option<u8>,
+    /// A game's Overclock in percent, changed in game (else its list's).
+    #[serde(default)]
+    pub overclock_override: Option<u8>,
 }
 
 pub const MOTION_MIN: u8 = 1;
@@ -176,7 +179,8 @@ impl EmulationProfile {
             pokemini_palette_override: None, pokemini_filter_override: None,
             pokemini_lcd_mode_override: None, pokemini_shake_override: None,
             vignette_override: None, curvature_override: None,
-            crop_bars_override: None, n64_widescreen_override: None, n64_touch_override: None }
+            crop_bars_override: None, n64_widescreen_override: None, n64_touch_override: None,
+            overclock_override: None }
     }
     /// Materialise the *current* game's per-ROM settings without mutating
     /// Settings.json or any other game's configured defaults.
@@ -232,6 +236,10 @@ impl EmulationProfile {
             match platform {
                 Platform::Sms => settings.no_sprite_limit_sms=value,
                 Platform::Gg => settings.no_sprite_limit_gg=value,
+                Platform::Nes => settings.no_sprite_limit_nes=value,
+                Platform::Snes => settings.no_sprite_limit_snes=value,
+                Platform::Md => settings.no_sprite_limit_md=value,
+                Platform::Pce => settings.no_sprite_limit_pce=value,
                 _ => {}
             }
         }
@@ -250,6 +258,7 @@ impl EmulationProfile {
         if let Some(value)=self.crop_bars_override { settings.crop_bars=value; }
         if let Some(value)=self.n64_widescreen_override { settings.n64_keep_4_3=!value; }
         if let Some(value)=self.n64_touch_override { settings.n64_touch=value; }
+        if self.overclock_override.is_some() { settings.overclock=self.overclock_override; }
         if platform==Platform::Pokemini {
             if let Some(value)=self.pokemini_palette_override { settings.pokemini_palette=value; }
             if let Some(value)=self.pokemini_filter_override { settings.pokemini_lcd_filter=value; }
@@ -343,6 +352,14 @@ impl EmulationProfile {
                 if matches!(platform,Platform::Sms|Platform::Gg) =>
                 self.sprite_limit_override=Some(if platform==Platform::Gg
                     {view.no_sprite_limit_gg} else {view.no_sprite_limit_sms}),
+            settings::SPRITE_LIMIT_NES_KEY if platform==Platform::Nes =>
+                self.sprite_limit_override=Some(view.no_sprite_limit_nes),
+            settings::SPRITE_LIMIT_SNES_KEY if platform==Platform::Snes =>
+                self.sprite_limit_override=Some(view.no_sprite_limit_snes),
+            settings::SPRITE_LIMIT_MD_KEY if platform==Platform::Md =>
+                self.sprite_limit_override=Some(view.no_sprite_limit_md),
+            settings::SPRITE_LIMIT_PCE_KEY if platform==Platform::Pce =>
+                self.sprite_limit_override=Some(view.no_sprite_limit_pce),
             settings::CROP_BARS_KEY if crate::video_mode::home_console(platform) =>
                 self.crop_bars_override=Some(view.crop_bars),
             settings::N64_WIDESCREEN_KEY if platform==Platform::N64 =>

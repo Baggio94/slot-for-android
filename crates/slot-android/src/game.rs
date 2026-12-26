@@ -564,6 +564,8 @@ pub struct GameSession {
     transfer_pak: Option<PathBuf>,
     /// Opened for N64 Multiplayer (GameSession::open_n64).
     n64_netplay: bool,
+    /// The game's Overclock list (game_fixes::Speed), None off them.
+    speed: crate::game_fixes::Speed,
     last_sram: Instant,
     // F7: owns at most one immutable periodic SRAM/RTC write per solo session.
     battery_writer: Option<BatteryWriter>,
@@ -874,6 +876,8 @@ impl GameSession {
     pub fn takes_port2(&self) -> bool { self.second_player && !self.in_multiplayer() }
     /// The core runs with N64 Multiplayer's options (GameSession::open_n64).
     pub fn opened_for_n64_netplay(&self) -> bool { self.n64_netplay }
+    /// The game's Overclock list (game_fixes::Speed), None off them.
+    pub fn speed(&self) -> crate::game_fixes::Speed { self.speed }
     /// An N64 game played here: players 3 and 4 (runtime/more_players.rs).
     /// The N64 players whose controller has a stick: their D-pad is the
     /// N64's own, as for those whose Controls say so (players 3 and 4 have

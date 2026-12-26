@@ -419,6 +419,7 @@ impl Engine {
             let (platform, core) = (self.current_cart_platform(), game.core_kind());
             let mut own = crate::settings::CoreExtras::of(&self.game_settings());
             own.n64_netplay = game.opened_for_n64_netplay();
+            own.speed = game.speed();
             let (shared, own) = (own.for_netplay().options(platform, core), own.options(platform, core));
             self.game.as_mut().ok_or("No game active")?
                 .begin_home_netplay(role, Box::new(wire), shared, own)?;
