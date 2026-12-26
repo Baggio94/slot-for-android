@@ -250,6 +250,14 @@ impl GameSession {
         Ok(())
     }
 
+    /// A Pokémon game its player has never saved in: it can't be linked
+    /// (ensure_pokemon_flash), and saving once in the game is all it needs.
+    pub fn needs_a_first_save_to_link(&self) -> bool {
+        self.core_kind == Core::Mgba && self.mgba_flash_runahead_guard
+            && self.core.save_ram_verified().is_ok_and(|ram|
+                pokemon_flash_never_saved(ram.as_deref().unwrap_or_default()))
+    }
+
     pub fn prepare_solo_rejoin(&mut self) -> Result<SoloRejoin, String> {
         let role = self.linked_boot.ok_or("Not a private multiplayer game")?;
         if !self.link_touched { return Err("Link was never started".into()); }

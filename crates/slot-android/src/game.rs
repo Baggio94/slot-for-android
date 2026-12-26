@@ -2,7 +2,7 @@
 //! Android's SAF bridge materializes a **bounded private cache** copy of each selected ROM.
 #[cfg(test)]
 mod runahead_tests;
-use crate::pokemon_flash::pokemon_flash_complete_bank_count;
+use crate::pokemon_flash::{pokemon_flash_complete_bank_count, pokemon_flash_never_saved};
 use slot_retro::{ButtonMask, LibretroCore, RetroCore, LinkChannel};
 use crate::link::kind::LinkKind;
 use crate::link::play::{Frame as LinkFrame, LinkError, LinkPlay};

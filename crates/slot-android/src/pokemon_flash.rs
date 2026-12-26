@@ -36,8 +36,25 @@ pub(crate) fn pokemon_flash_complete_bank_count(bytes: &[u8]) -> usize {
     }).count()
 }
 
+/// Nothing was ever saved from the game's own menu: no sector carries the
+/// games' signature. A damaged or half-written save still has some.
+pub(crate) fn pokemon_flash_never_saved(bytes: &[u8]) -> bool {
+    !bytes.chunks_exact(4096).any(|sector| sector[0xFF8..0xFFC] == 0x0801_2025u32.to_le_bytes())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_flash_without_any_save_was_never_saved() {
+        assert!(super::pokemon_flash_never_saved(&[]));
+        let mut flash = vec![0xFF; 128 * 1024];
+        assert!(super::pokemon_flash_never_saved(&flash));
+        // One sector alone: no complete save, but not a new game either.
+        flash[5 * 4096 + 0xFF8..5 * 4096 + 0xFFC].copy_from_slice(&0x0801_2025u32.to_le_bytes());
+        assert_eq!(super::pokemon_flash_complete_bank_count(&flash), 0);
+        assert!(!super::pokemon_flash_never_saved(&flash));
+    }
+
     use super::*;
     const SECTOR: usize = 4096;
     fn one_valid_bank() -> Vec<u8> {

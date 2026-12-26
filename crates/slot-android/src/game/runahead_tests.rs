@@ -644,6 +644,17 @@ fn a_game_boy_game_never_sees_port_2() {
 }
 
 #[test]
+fn a_pokemon_game_never_saved_in_asks_for_a_save_before_a_link() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut game, _) = session(root.path(), Failure::None);
+    game.core_kind = Core::Mgba;
+    assert!(!game.needs_a_first_save_to_link(), "other games link without a save");
+    game.mgba_flash_runahead_guard = true;
+    assert!(game.needs_a_first_save_to_link());
+    assert!(game.preserve_solo_for_link().is_err(), "the link itself still refuses it");
+}
+
+#[test]
 fn empty_pokemon_flash_never_blocks_save_and_eject() {
     // Issue #103: a save state from before the first in-game save holds an
     // empty Flash. Save & Eject must still eject, keeping the save on disk.

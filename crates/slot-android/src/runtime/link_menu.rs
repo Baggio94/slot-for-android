@@ -173,6 +173,12 @@ impl Engine {
             set_message("Multiplayer needs Genesis Plus GX.".into());
             return;
         }
+        // Said here, before any search: the other console would only see
+        // this one leave.
+        if game.needs_a_first_save_to_link() {
+            set_message("Save once in your game first.".into());
+            return;
+        }
         if game.core_kind() != Core::Gpsp {
             // Slot original lockstep uses Cable only. mGBA is reopened in
             // dual-GBA (or dual-Game Boy) mode after the network connection
