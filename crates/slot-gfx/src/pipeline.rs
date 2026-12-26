@@ -267,6 +267,10 @@ pub struct GamePass {
     light: [f32; 2],
     /// LCD Effect caches, drawn ahead of the game pass.
     caches: RefCell<LcdCaches>,
+    /// What a core's own framebuffer is copied through, and the texture it
+    /// is set to.
+    copy_fbo: gl::types::GLuint,
+    copy_tex: gl::types::GLuint,
     /// Counts game frames uploaded, so the shadow cache follows the game.
     serial: u64,
     /// Dot Matrix: background, dots, then the lightest and darkest shade
@@ -374,6 +378,8 @@ impl GamePass {
         let dot_bg = crate::gl::texture(1, 1, gl::NEAREST, gl::REPEAT, gl::RGBA, Some(&[128, 128, 128, 255]));
         Ok(GamePass {
             context_lost: false,
+            copy_fbo: 0,
+            copy_tex: 0,
             programs,
             game,
             #[cfg(target_os = "android")]
@@ -773,6 +779,8 @@ impl GamePass {
         let format = gl::BGRA;
         let tex = crate::gl::texture(w, h, gl::NEAREST, gl::CLAMP_TO_EDGE, format, None);
         unsafe { gl::DeleteTextures(1, &self.game) };
+        // Its name may come back for the new one: attached again.
+        self.copy_tex = 0;
         self.game = tex;
         self.size = (w, h);
         #[cfg(target_os = "android")]
@@ -834,6 +842,60 @@ impl GamePass {
                 pixels as *const std::ffi::c_void,
             );
         }
+    }
+
+    /// The game's picture copied on the GPU from the framebuffer the core
+    /// drew it in: `frame` in its corner, less `cut` (left, top, right,
+    /// bottom). Nothing waits for the GPU, no pixel goes through the CPU.
+    pub fn take_from(&mut self, fbo: u32, frame: (u32, u32), cut: [u32; 4], bottom_up: bool) {
+        let ((fw, fh), [l, t, r, b]) = (frame, cut);
+        if fbo == 0 || fw <= l + r || fh <= t + b { return; }
+        let (w, h) = (fw - l - r, fh - t - b);
+        self.resize(w, h);
+        // Not compared with the last one: drawn again whatever it is.
+        self.last_frame.clear();
+        self.stale.set(true);
+        self.serial = self.serial.wrapping_add(1);
+        let (top, bottom) = if bottom_up { (fh - t, b) } else { (t, fh - b) };
+        unsafe {
+            if self.copy_fbo == 0 { gl::GenFramebuffers(1, &mut self.copy_fbo); }
+            let scissor = gl::IsEnabled(gl::SCISSOR_TEST) == gl::TRUE;
+            if scissor { gl::Disable(gl::SCISSOR_TEST); }
+            gl::BindFramebuffer(gl::READ_FRAMEBUFFER, fbo);
+            gl::ReadBuffer(gl::COLOR_ATTACHMENT0);
+            gl::BindFramebuffer(gl::DRAW_FRAMEBUFFER, self.copy_fbo);
+            if self.copy_tex != self.game {
+                self.copy_tex = self.game;
+                gl::FramebufferTexture2D(gl::DRAW_FRAMEBUFFER, gl::COLOR_ATTACHMENT0,
+                    gl::TEXTURE_2D, self.game, 0);
+                // The alpha a core leaves in its picture means nothing.
+                gl::BindTexture(gl::TEXTURE_2D, self.game);
+                gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_SWIZZLE_A, gl::ONE as i32);
+            }
+            gl::BlitFramebuffer(l as i32, top as i32, (fw - r) as i32, bottom as i32,
+                0, 0, w as i32, h as i32, gl::COLOR_BUFFER_BIT, gl::NEAREST);
+            gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
+            if scissor { gl::Enable(gl::SCISSOR_TEST); }
+        }
+    }
+
+    /// The game texture as it is, for the tests: its width, and its pixels
+    /// (R, G, B, A) from the top line.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn game_pixels(&self) -> (u32, Vec<u8>) {
+        let (w, h) = self.size;
+        let mut pixels = vec![0; (w * h * 4) as usize];
+        unsafe {
+            let mut fbo = 0;
+            gl::GenFramebuffers(1, &mut fbo);
+            gl::BindFramebuffer(gl::FRAMEBUFFER, fbo);
+            gl::FramebufferTexture2D(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, self.game, 0);
+            gl::PixelStorei(gl::PACK_ALIGNMENT, 1);
+            gl::ReadPixels(0, 0, w as i32, h as i32, gl::RGBA, gl::UNSIGNED_BYTE, pixels.as_mut_ptr().cast());
+            gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
+            gl::DeleteFramebuffers(1, &fbo);
+        }
+        (w, pixels)
     }
 
     /// Where a fitted frame's picture is on the canvas (x, y, w, h in
@@ -1082,6 +1144,7 @@ impl Drop for GamePass {
         if let Some(user) = self.user.get_mut() { user.release(); }
         unsafe {
             gl::DeleteTextures(1, &self.game);
+            if self.copy_fbo != 0 { gl::DeleteFramebuffers(1, &self.copy_fbo); }
             gl::DeleteTextures(1, &self.paper);
             gl::DeleteTextures(1, &self.dot_bg);
             for program in self.programs.iter().flatten() {

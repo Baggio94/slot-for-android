@@ -76,6 +76,78 @@ fn a_frame_drawn_in_the_framebuffer_comes_back_the_same_frame_and_upright() {
     assert_eq!(unsafe { current_framebuffer() }, 0);
 }
 
+/// A 4x4 picture, its lines (from the top) in these colours, at half alpha.
+fn lines(colours: [[f32; 3]; 4]) {
+    unsafe {
+        gl::BindFramebuffer(gl::FRAMEBUFFER, current_framebuffer() as GLuint);
+        gl::Enable(gl::SCISSOR_TEST);
+        for (line, [r, g, b]) in colours.into_iter().enumerate() {
+            gl::Scissor(0, 3 - line as i32, 4, 1);
+            gl::ClearColor(r, g, b, 0.5);
+            gl::Clear(gl::COLOR_BUFFER_BIT);
+        }
+        gl::Disable(gl::SCISSOR_TEST);
+        gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
+    }
+}
+
+const RED: [f32; 3] = [1.0, 0.0, 0.0];
+const GREEN: [f32; 3] = [0.0, 1.0, 0.0];
+const BLUE: [f32; 3] = [0.0, 0.0, 1.0];
+const BLACK: [f32; 3] = [0.0; 3];
+
+#[test]
+fn a_picture_left_on_the_gpu_is_shown_upright_without_its_bands_and_opaque() {
+    let _one = ONE_CORE.lock().unwrap_or_else(PoisonError::into_inner);
+    let egl = slot_gfx::TestEgl::new_es();
+    gl::load_with(|name| egl.proc_address(name));
+    let mut hw = HwRender::new(HwRenderCallback { context_reset: None, context_destroy: None, ..callback() });
+    assert!(hw.start(4, 4));
+    let mut gpu = slot_gfx::Compositor::new(&egl).unwrap();
+    // Twice, the second time at another size: its texture is a new one.
+    for (cut, shown) in [([0, 1, 0, 1], vec![RED, GREEN]), ([1, 0, 1, 1], vec![BLACK, RED, GREEN])] {
+        hw.before_run();
+        lines([BLACK, RED, GREEN, BLACK]);
+        restore_frontend_state();
+        let picture = hw.drawn(4, 4, cut).unwrap();
+        gpu.take_game_from(picture.fbo, picture.frame, picture.cut, picture.bottom_up);
+        let (width, pixels) = gpu.game_pixels();
+        assert_eq!(width, 4 - cut[0] - cut[2]);
+        let seen: Vec<Vec<u8>> = pixels.chunks_exact(width as usize * 4).map(|row| row[0..3].to_vec()).collect();
+        let want: Vec<Vec<u8>> = shown.iter().map(|c| c.iter().map(|v| (v * 255.0) as u8).collect()).collect();
+        assert_eq!(seen, want, "top line first, bands {cut:?} gone");
+    }
+    drop(gpu);
+    hw.stop();
+}
+
+#[test]
+fn a_glance_at_the_picture_waits_for_nothing_and_a_pause_reads_the_last_one() {
+    let _one = ONE_CORE.lock().unwrap_or_else(PoisonError::into_inner);
+    let egl = slot_gfx::TestEgl::new_es();
+    gl::load_with(|name| egl.proc_address(name));
+    let mut hw = HwRender::new(HwRenderCallback { context_reset: None, context_destroy: None, ..callback() });
+    assert!(hw.start(4, 4));
+    let mut out = Vec::new();
+    assert_eq!(hw.glanced(&mut out), None, "nothing asked");
+    lines([RED, GREEN, GREEN, GREEN]);
+    hw.glance((4, 4));
+    unsafe { gl::Finish() };
+    lines([BLUE; 4]);
+    assert_eq!(hw.glanced(&mut out), Some((4, 4)));
+    assert_eq!(&out[0..3], &[0, 0, 255], "the picture it was asked of, its top line first");
+    assert_eq!(hw.glanced(&mut out), None, "told once");
+    assert_eq!(hw.read_now((4, 4), &mut out), Some((4, 4)));
+    assert_eq!(&out[0..3], &[255, 0, 0], "the last one");
+    // Its pixels asked every frame again (Frame Blending turned on).
+    hw.glance((4, 4));
+    hw.before_run();
+    lines([GREEN; 4]);
+    assert_eq!(hw.read_frame(4, 4, &mut out), Some((4, 4)));
+    assert_eq!(&out[0..3], &[0, 255, 0]);
+    hw.stop();
+}
+
 #[test]
 fn a_core_that_keeps_its_vertices_in_memory_still_draws_after_slots_menu() {
     let _one = ONE_CORE.lock().unwrap_or_else(PoisonError::into_inner);

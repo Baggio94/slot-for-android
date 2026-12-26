@@ -189,6 +189,12 @@ impl AutoCrop {
         if w == 0 || h == 0 || video.len() < (w * h * 4) as usize {
             return size;
         }
+        if self.due(size) { self.measure(video, size); }
+        if self.cut() == [0; 4] { size } else { self.keep(video) }
+    }
+
+    /// One more frame of this size: whether its edges are to be measured.
+    pub fn due(&mut self, size: (u32, u32)) -> bool {
         if size != self.size {
             self.samples.clear();
             self.cut = [0; 4];
@@ -196,17 +202,35 @@ impl AutoCrop {
             self.size = size;
             self.frame = 0;
         }
-        if self.frame % EVERY == 0 {
-            if let Some(found) = borders(video, w, h).filter(|found| self.is_a_band(*found)) {
-                if self.samples.len() == LONGEST {
-                    self.samples.pop_front();
-                }
-                self.samples.push_back(found);
-                for side in 0..2 { self.follow(side, found); }
-            }
-        }
+        let due = self.frame % EVERY == 0;
         self.frame = self.frame.wrapping_add(1);
-        if self.cut() == [0; 4] { size } else { self.keep(video) }
+        due
+    }
+
+    /// Measures a whole frame's edges; one of another size than the last
+    /// (it came back from the GPU late) tells nothing.
+    pub fn measure(&mut self, video: &[u8], size: (u32, u32)) {
+        let (w, h) = size;
+        if size != self.size || w == 0 || h == 0 || video.len() < (w * h * 4) as usize { return; }
+        let Some(found) = borders(video, w, h).filter(|found| self.is_a_band(*found)) else { return };
+        if self.samples.len() == LONGEST {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(found);
+        for side in 0..2 { self.follow(side, found); }
+    }
+
+    /// The last whole frame, read back from the GPU into `video`, cut as it
+    /// is shown: returns the size left.
+    pub fn trim(&mut self, video: &mut Vec<u8>) -> (u32, u32) {
+        self.whole.clear();
+        if self.cut() == [0; 4] { self.size } else { self.keep(video) }
+    }
+
+    /// The size a frame is shown at, its bands cut.
+    pub fn left(&self) -> (u32, u32) {
+        let ([l, t, r, b], (w, h)) = (self.cut(), self.size);
+        (w - l - r, h - t - b)
     }
 
     /// The bands across from each other on this side follow the measures,
@@ -310,6 +334,33 @@ mod tests {
         assert_eq!(borders(&frame(320, 240, [16, 12, 16, 12], 200), 320, 240), Some([16, 12, 16, 12]));
         assert_eq!(borders(&frame(320, 240, [0, 0, 0, 0], 200), 320, 240), Some([0; 4]));
         assert_eq!(borders(&frame(320, 240, [0, 0, 0, 0], 10), 320, 240), None);
+    }
+
+    #[test]
+    fn a_picture_left_on_the_gpu_is_cut_as_one_read_back() {
+        let bands = [8, 24, 8, 24];
+        let whole = frame(320, 240, bands, 200);
+        let (mut read, mut left) = (AutoCrop::new(true), AutoCrop::new(true));
+        // Its edges come back three frames late.
+        let mut asked = None;
+        for at in 0..EVERY as usize * (WINDOW + 1) {
+            read.apply(&mut whole.clone(), (320, 240));
+            let due = left.due((320, 240));
+            if asked == Some(at) { left.measure(&whole, (320, 240)); }
+            if due { asked = Some(at + 3); }
+        }
+        assert_eq!((left.cut(), left.left()), (bands, (304, 192)));
+        assert_eq!(read.cut(), left.cut());
+        // Paused: the pixels read then are cut the same, and whole again.
+        let (mut a, mut b) = (whole.clone(), whole.clone());
+        assert_eq!(read.apply(&mut a, (320, 240)), left.trim(&mut b));
+        assert_eq!(a, b);
+        assert_eq!(left.set_on(false, &mut b), Some((320, 240)));
+        assert_eq!(b, whole);
+        // A late one from before the picture changed size tells nothing.
+        left.due((640, 480));
+        left.measure(&whole, (320, 240));
+        assert_eq!(left.cut(), [0; 4]);
     }
 
     #[test]

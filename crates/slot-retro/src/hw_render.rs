@@ -106,6 +106,19 @@ pub unsafe extern "C" fn proc_address(name: *const c_char) -> *const c_void {
     std::ptr::null()
 }
 
+/// The core's last picture, still on the GPU: slot. copies it to its own
+/// texture there, as RetroArch draws it, and nobody waits for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuPicture {
+    pub fbo: GLuint,
+    /// The whole picture, from the framebuffer's corner.
+    pub frame: (u32, u32),
+    /// What Crop Black Bars takes off it: left, top, right, bottom.
+    pub cut: [u32; 4],
+    /// GL's rows go up from the picture's bottom.
+    pub bottom_up: bool,
+}
+
 /// A core's GL picture: its framebuffer and the copies back.
 pub struct HwRender {
     pub cb: HwRenderCallback,
@@ -126,6 +139,10 @@ pub struct HwRender {
     /// too long while waiting on the GPU (falls by one on a frame in time).
     run_started: Option<Instant>,
     too_long: u32,
+    /// A copy asked now and then to look at the picture's edges (the first
+    /// pixel buffer), read once the GPU says it is there: its GLsync, kept
+    /// as a number (the core's host moves between threads), and its size.
+    glance: Option<(usize, (u32, u32))>,
 }
 
 /// A frame's run and copy past this leaves too little of a 60 Hz frame for
@@ -163,6 +180,7 @@ impl HwRender {
             same_frame: true,
             run_started: None,
             too_long: 0,
+            glance: None,
         }
     }
 
@@ -282,6 +300,7 @@ impl HwRender {
     }
 
     fn release(&mut self) {
+        self.forget_glance();
         unsafe {
             if self.pbo[0] != 0 {
                 gl::DeleteBuffers(2, self.pbo.as_ptr());
@@ -320,6 +339,77 @@ impl HwRender {
         self.same_frame
     }
 
+    /// The picture the core just drew, left on the GPU.
+    pub fn drawn(&self, width: u32, height: u32, cut: [u32; 4]) -> Option<GpuPicture> {
+        let frame = (width.min(self.size.0), height.min(self.size.1));
+        (self.fbo != 0 && frame.0 > 0 && frame.1 > 0).then_some(GpuPicture {
+            fbo: self.fbo, frame, cut, bottom_up: self.cb.bottom_left_origin,
+        })
+    }
+
+    /// Asks for the whole picture without waiting for it (`glanced`).
+    pub fn glance(&mut self, (w, h): (u32, u32)) {
+        if self.glance.is_some() || self.fbo == 0 { return; }
+        unsafe {
+            self.ask(0, w, h);
+            gl::BindBuffer(gl::PIXEL_PACK_BUFFER, 0);
+            let done = gl::FenceSync(gl::SYNC_GPU_COMMANDS_COMPLETE, 0);
+            if !done.is_null() { self.glance = Some((done as usize, (w, h))); }
+        }
+    }
+
+    /// The picture last asked with `glance`, into `out`, once it is there.
+    pub fn glanced(&mut self, out: &mut Vec<u8>) -> Option<(u32, u32)> {
+        let (done, (w, h)) = self.glance?;
+        unsafe {
+            let state = gl::ClientWaitSync(done as gl::types::GLsync, 0, 0);
+            if state == gl::TIMEOUT_EXPIRED { return None; }
+            self.forget_glance();
+            if state == gl::WAIT_FAILED { return None; }
+            let got = self.copy_out(0, w, h, out);
+            gl::BindBuffer(gl::PIXEL_PACK_BUFFER, 0);
+            got
+        }
+    }
+
+    /// The picture still in the core's framebuffer, waited for: a paused
+    /// game's, a state's.
+    pub fn read_now(&mut self, (w, h): (u32, u32), out: &mut Vec<u8>) -> Option<(u32, u32)> {
+        if self.fbo == 0 || w == 0 || h == 0 { return None; }
+        self.forget_glance();
+        unsafe {
+            self.ask(0, w, h);
+            let got = self.copy_out(0, w, h, out);
+            gl::BindBuffer(gl::PIXEL_PACK_BUFFER, 0);
+            got
+        }
+    }
+
+    fn forget_glance(&mut self) {
+        if let Some((done, _)) = self.glance.take() { unsafe { gl::DeleteSync(done as gl::types::GLsync) }; }
+        self.asked = [(0, 0); 2];
+    }
+
+    /// The picture's corner of the framebuffer into a pixel buffer, which
+    /// stays bound.
+    unsafe fn ask(&self, which: usize, w: u32, h: u32) {
+        gl::BindFramebuffer(gl::READ_FRAMEBUFFER, self.fbo);
+        gl::ReadBuffer(gl::COLOR_ATTACHMENT0);
+        gl::PixelStorei(gl::PACK_ALIGNMENT, 4);
+        gl::PixelStorei(gl::PACK_ROW_LENGTH, 0);
+        gl::BindBuffer(gl::PIXEL_PACK_BUFFER, self.pbo[which]);
+        gl::ReadPixels(
+            0,
+            0,
+            w as GLsizei,
+            h as GLsizei,
+            gl::RGBA,
+            gl::UNSIGNED_BYTE,
+            std::ptr::null_mut(),
+        );
+        gl::BindFramebuffer(gl::READ_FRAMEBUFFER, 0);
+    }
+
     /// A frame the core drew (width x height, from the framebuffer's
     /// corner): asked into this frame's pixel buffer, and read into `out`
     /// as XRGB8888 (B, G, R, X bytes) from the top row, this frame's, or
@@ -335,24 +425,9 @@ impl HwRender {
         }
         let now = self.next;
         let before = 1 - now;
-        unsafe {
-            gl::BindFramebuffer(gl::READ_FRAMEBUFFER, self.fbo);
-            gl::ReadBuffer(gl::COLOR_ATTACHMENT0);
-            gl::PixelStorei(gl::PACK_ALIGNMENT, 4);
-            gl::PixelStorei(gl::PACK_ROW_LENGTH, 0);
-            gl::BindBuffer(gl::PIXEL_PACK_BUFFER, self.pbo[now]);
-            gl::ReadPixels(
-                0,
-                0,
-                w as GLsizei,
-                h as GLsizei,
-                gl::RGBA,
-                gl::UNSIGNED_BYTE,
-                std::ptr::null_mut(),
-            );
-            self.asked[now] = (w, h);
-            gl::BindFramebuffer(gl::READ_FRAMEBUFFER, 0);
-        }
+        if self.glance.is_some() { self.forget_glance(); }
+        unsafe { self.ask(now, w, h) };
+        self.asked[now] = (w, h);
         if self.same_frame {
             let waited = Instant::now();
             let got = unsafe { self.copy_out(now, w, h, out) };

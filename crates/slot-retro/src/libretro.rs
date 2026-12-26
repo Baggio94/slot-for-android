@@ -116,6 +116,10 @@ struct Host {
     hw: Option<Box<HwRender>>,
     /// A Run-Ahead copy never draws on the GPU: it answers SET_HW_RENDER no.
     hw_refused: bool,
+    /// The core's pictures stay on the GPU, and the last one that did:
+    /// `video` then holds an older whole frame, for its edges alone.
+    keep_on_gpu: bool,
+    on_gpu: Option<hw_render::GpuPicture>,
 }
 
 /// What PokeDaisy and slot. say to each other (cores/pokedaisy).
@@ -687,6 +691,20 @@ unsafe extern "C" fn video_refresh(
     with_host(|h| {
         if data as usize == hw_render::FRAME_BUFFER_VALID {
             let Some(hw) = h.hw.as_mut() else { return };
+            if h.keep_on_gpu {
+                h.on_gpu = hw.drawn(width, height, [0; 4]);
+                let Some(picture) = h.on_gpu.as_mut() else { return };
+                h.frame = picture.frame;
+                let Some(crop) = h.auto_crop.as_mut() else { return };
+                crop.set_aspect(h.aspect);
+                let due = crop.due(picture.frame);
+                if let Some(size) = hw.glanced(&mut h.video) { crop.measure(&h.video, size); }
+                if due { hw.glance(picture.frame); }
+                picture.cut = crop.cut();
+                h.frame = crop.left();
+                return;
+            }
+            h.on_gpu = None;
             if let Some(size) = hw.read_frame(width, height, &mut h.video) {
                 h.frame = match h.auto_crop.as_mut() {
                     Some(crop) => {
@@ -1157,6 +1175,8 @@ impl LibretroCore {
             shut_down: false,
             hw: None,
             hw_refused: false,
+            keep_on_gpu: false,
+            on_gpu: None,
             memory: Vec::new(),
             system_dir: cdir(system_dir)?,
             save_dir: cdir(save_dir)?,
@@ -1226,6 +1246,7 @@ impl LibretroCore {
             let _a = Active::bind(&mut self.host);
             unsafe { (self.api.unload_game)() };
         }
+        self.host.on_gpu = None;
         // The core's GL objects go once it stopped drawing.
         if let Some(mut hw) = self.host.hw.take() {
             let _a = Active::bind(&mut self.host);
@@ -1746,6 +1767,7 @@ impl RetroCore for LibretroCore {
     }
 
     fn set_auto_crop(&mut self, on: bool) {
+        self.settle_video();
         let host = &mut self.host;
         match host.auto_crop.as_mut() {
             Some(crop) => if let Some(size) = crop.set_on(on, &mut host.video) { host.frame = size; },
@@ -1767,6 +1789,21 @@ impl RetroCore for LibretroCore {
 
     fn whole_video_size(&self) -> (u32, u32) {
         self.host.auto_crop.as_ref().and_then(|crop| crop.whole_size()).unwrap_or(self.host.frame)
+    }
+
+    fn set_gpu_video(&mut self, on: bool) {
+        if !on { self.settle_video(); }
+        self.host.keep_on_gpu = on && self.host.hw.is_some();
+    }
+
+    fn gpu_video(&self) -> Option<hw_render::GpuPicture> { self.host.on_gpu }
+
+    fn settle_video(&mut self) {
+        let host = &mut self.host;
+        let Some(picture) = host.on_gpu.take() else { return };
+        let Some(hw) = host.hw.as_mut() else { return };
+        if hw.read_now(picture.frame, &mut host.video).is_none() { return; }
+        host.frame = host.auto_crop.as_mut().map_or(picture.frame, |crop| crop.trim(&mut host.video));
     }
 
     fn shut_down(&self) -> bool { self.host.shut_down }
@@ -2173,6 +2210,8 @@ mod tests {
             shut_down: false,
             hw: None,
             hw_refused: false,
+            keep_on_gpu: false,
+            on_gpu: None,
             memory: Vec::new(),
             system_dir: CString::new(".").unwrap(),
             save_dir: CString::new(".").unwrap(),

@@ -40,7 +40,8 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSurfaceCreated(
             }
             // The game's last frame at its own size (a home console's, or
             // PokeDaisy's canvas): not read as the 240x160 GBA canvas.
-            if let Some(session) = engine.game.as_ref() {
+            // One left on the GPU went with the lost context.
+            if let Some(session) = engine.game.as_ref().filter(|game| game.gpu_frame().is_none()) {
                 let size = session.frame_size();
                 if size == (slot_retro::GBA_W, slot_retro::GBA_H) && session.display_aspect() <= 0.0 {
                     engine.gpu.upload_game(session.frame());

@@ -225,6 +225,8 @@ impl GameSession {
             return Ok(battery);
         }
         let capture_at = Instant::now();
+        // Its picture, before the core runs on to save.
+        self.core.settle_video();
         let data = match self.core.serialize() {
             // A core with nothing to keep (a game that failed to load sits
             // on its error page) leaves the older state as it was, and the
@@ -347,6 +349,7 @@ impl GameSession {
     pub fn save_manual(&mut self) -> Result<String, String> {
         if self.runahead_rollback_failed { return Err("Unsafe Run-Ahead state; manual save blocked".into()); }
         if self.in_multiplayer() { return Err("Save States unavailable for Multiplayer sessions".into()); }
+        self.core.settle_video();
         let state = self.core.serialize().map_err(|e|e.to_string())?;
         let preview = thumb::png_fit(self.core.video_xrgb8888(), self.core.video_size(),
             self.thumbnail_aspect()).unwrap_or_default();
