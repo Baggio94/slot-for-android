@@ -1,5 +1,5 @@
 diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.c b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.c
-index a9d2010..a20558e 100644
+index a9d2010..3d4c286 100644
 --- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.c
 +++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.c
 @@ -1215,6 +1215,7 @@ typedef struct uber_variant
@@ -144,7 +144,17 @@ index a9d2010..a20558e 100644
  	const u32 hwlVariants = config.generalEmulation.enableHWLighting != 0 ? 2U : 1U;
  	u32 rect, cycle, textured, bilerp, lod, hwl;
  	size_t i;
-@@ -2253,6 +2357,12 @@ static void build_ubers(gli_glsl_builder *_b)
+@@ -2241,7 +2345,8 @@ static void build_ubers(gli_glsl_builder *_b)
+ 		for (cycle = 0; cycle < 2; ++cycle)
+ 			for (textured = 0; textured < 2; ++textured)
+ 				for (bilerp = 0; bilerp < (textured != 0 ? 4U : 1U); ++bilerp)
+-					for (lod = 0; lod < (textured != 0 ? 2U : 1U); ++lod)
++					/* a rect has no level of detail to blend: no such program links */
++					for (lod = 0; lod < (textured != 0 && rect == 0 ? 2U : 1U); ++lod)
+ 						for (hwl = 0; hwl < (rect == 0 ? hwlVariants : 1U); ++hwl) {
+ 							gDPCombine combine;
+ 							combine.mux = 0;
+@@ -2253,6 +2358,12 @@ static void build_ubers(gli_glsl_builder *_b)
  	for (i = 0; i < UBER_COUNT; ++i)
  		if (UBER_ALL(_b)[i].handle != 0)
  			finish_uber(_b, &UBER_ALL(_b)[i]);
