@@ -2582,6 +2582,25 @@ fn pick_wallpaper_android(root: &Path) -> Option<PathBuf> {
 pub(crate) static SCREENSHOT: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 
 /// The screen as shown, encoded off the GL thread; Android saves it.
+/// TRIAL ONLY: `setprop debug.slot.direct 0` draws on the canvas as before.
+fn trial_direct() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        use std::sync::atomic::AtomicU8;
+        static LAST: AtomicU8 = AtomicU8::new(2);
+        extern "C" {
+            fn __system_property_get(name: *const std::ffi::c_char, value: *mut std::ffi::c_char) -> std::ffi::c_int;
+        }
+        let mut value = [0 as std::ffi::c_char; 92];
+        let len = unsafe { __system_property_get(c"debug.slot.direct".as_ptr(), value.as_mut_ptr()) };
+        let on = !(len == 1 && value[0] as u8 == b'0');
+        if LAST.swap(on as u8, Ordering::Relaxed) != on as u8 { crate::game::log_launch_timing(&format!("TRIAL direct={on}")); }
+        on
+    }
+    #[cfg(not(target_os = "android"))]
+    true
+}
+
 fn capture_screenshot(gpu: &Compositor, size: (u32, u32)) {
     let (w, h) = size;
     if w == 0 || h == 0 { return; }
@@ -3733,7 +3752,7 @@ impl Engine {
             // GPU execution and excludes Android's later eglSwapBuffers.
             let submit_started = Instant::now();
             self.gpu.fit(self.size);
-            self.gpu.begin_screen(self.size);
+            if trial_direct() { self.gpu.begin_screen(self.size); } else { self.gpu.begin_frame(); }
             frame_phases.submit_setup_us = submit_started.elapsed().as_micros() as u64;
             let build_started = Instant::now();
             let mut commands = Vec::new();
