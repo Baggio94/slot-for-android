@@ -1,0 +1,219 @@
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index 22eee66..7885153 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -1539,6 +1539,16 @@ static bool emu_step_initialize(void)
+ extern void gliden64RomOpen();
+ extern void gliden64RomClosed();
+ static bool EmuThreadInit(void);
++
++#include <time.h>
++static double start_ms(void)
++{
++	struct timespec t;
++	clock_gettime(CLOCK_MONOTONIC, &t);
++	return t.tv_sec * 1000.0 + t.tv_nsec / 1000000.0;
++}
++#define START_LOG(...) do { if (log_cb) { char l_[300]; snprintf(l_, sizeof(l_), __VA_ARGS__); log_cb(2, l_); } } while (0)
++
+ void reinit_gfx_plugin(void)
+ {
+     /* the plugins just opened by the machine's set up */
+@@ -1635,11 +1645,13 @@ static bool EmuThreadInit(void)
+     if (!initializing)
+         return false;
+ 
++    { double t0 = start_ms(), t1;
+     ran = emu_step_initialize();
+-
++    t1 = start_ms();
+     initializing = false;
+ 
+     main_pre_run();
++    START_LOG("START machine: %.0f ms, before run %.0f ms\n", t1 - t0, start_ms() - t1); }
+     return ran;
+ }
+ 
+diff --git a/mupen64plus-video-gliden64/src/DisplayWindowGpu.c b/mupen64plus-video-gliden64/src/DisplayWindowGpu.c
+index 3dd6e17..1f01b48 100644
+--- a/mupen64plus-video-gliden64/src/DisplayWindowGpu.c
++++ b/mupen64plus-video-gliden64/src/DisplayWindowGpu.c
+@@ -7,11 +7,26 @@
+ #include "Graphics/OpenGLContext/opengl_Utils.h"
+ #include "Graphics/VulkanContext/vk_device.h"
+ 
++
++#include <stdio.h>
++#include <time.h>
++extern void (*log_cb)(int _level, const char *_fmt, ...);
++static double start_ms(void)
++{
++	struct timespec t;
++	clock_gettime(CLOCK_MONOTONIC, &t);
++	return t.tv_sec * 1000.0 + t.tv_nsec / 1000000.0;
++}
++#define START_LOG(...) do { if (log_cb) { char l_[300]; snprintf(l_, sizeof(l_), __VA_ARGS__); log_cb(2, l_); } } while (0)
++
+ bool gli_window_gpu_start(void)
+ {
++	double t0 = start_ms(), t1;
+ 	if (!gli_context_init())
+ 		return false;
++	t1 = start_ms();
+ 	gli_drawer_init_data();
++	START_LOG("START window: context %.0f ms, drawer %.0f ms\n", t1 - t0, start_ms() - t1);
+ 	return true;
+ }
+ 
+@@ -33,7 +48,7 @@ void gli_window_reinit_gfx_context(void)
+ 		gli_drawer_init_data();
+ }
+ 
+-void gli_gl_reset_error(void)
++/**/void gli_gl_reset_error(void)
+ {
+ 	if (!gliden64_vulkan_enabled())
+ 		gli_gl_has_error();
+diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.c b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.c
+index 3d4c286..ab88caf 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.c
++++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.c
+@@ -1206,6 +1206,18 @@ static void header_version(gli_glsl_header *_h, const gli_gl_info *_info, const
+ 	header_put(_h, b);
+ }
+ 
++
++#include <time.h>
++extern void (*log_cb)(int _level, const char *_fmt, ...);
++static double start_ms(void)
++{
++	struct timespec t;
++	clock_gettime(CLOCK_MONOTONIC, &t);
++	return t.tv_sec * 1000.0 + t.tv_nsec / 1000000.0;
++}
++#define START_LOG(...) do { if (log_cb) { char l_[300]; snprintf(l_, sizeof(l_), __VA_ARGS__); log_cb(2, l_); } } while (0)
++static double s_loadMs, s_linkMs, s_sourceMs, s_startMs;
++static int s_hits, s_misses, s_refused;
+ typedef struct uber_variant
+ {
+ 	GLuint handle;
+@@ -1947,6 +1959,7 @@ static GLuint stored_uber(gli_glsl_builder *_b, u64 _hash)
+ 			while (glGetError() != GL_NO_ERROR) {}
+ 			if (linked != GL_FALSE)
+ 				return program;
++			++s_refused;
+ 			glDeleteProgram(program);
+ 			return 0;
+ 		}
+@@ -2261,15 +2274,25 @@ static void start_uber(gli_glsl_builder *_b, uber_variant *_variant, u64 _key, b
+ 	_variant->inputs = inputs;
+ 	_variant->key = _key;
+ 	uber_combiner(_b, _textured, _lod);
++	{ double t0 = start_ms(), t1;
+ 	fragment_source(_b, inputs, _lod, _textured, _hwl, s_uberDeclarations);
++	t1 = start_ms(); s_sourceMs += t1 - t0;
+ 	_variant->hash = uber_hash(_b, gli_combiner_key_is_rect(_key), _textured);
+ 	_variant->handle = stored_uber(_b, _variant->hash);
+-	if (_variant->handle != 0)
++	s_loadMs += start_ms() - t1;
++	if (_variant->handle != 0) {
++		++s_hits;
+ 		return;
++	}
++	++s_misses;
+ 	_b->uberNew = true;
++	t1 = start_ms();
+ 	_variant->handle = start_program(_b, gli_combiner_key_is_rect(_key), _textured);
++	s_startMs += start_ms() - t1; }
+ }
+ 
++#define UBER_COUNT (sizeof(((gli_glsl_builder *)0)->uber) / sizeof(uber_variant))
++#define UBER_ALL(_b) (&(_b)->uber[0][0][0][0][0][0])
+ /* Waits for the driver: only at load, where a compile may be waited for. */
+ static void finish_uber(gli_glsl_builder *_b, uber_variant *_variant)
+ {
+@@ -2278,6 +2301,9 @@ static void finish_uber(gli_glsl_builder *_b, uber_variant *_variant)
+ 	int i;
+ 	glGetProgramiv(_variant->handle, GL_LINK_STATUS, &linked);
+ 	if (linked == GL_FALSE) {
++		{ char why[200] = ""; GLsizei got = 0;
++		glGetProgramInfoLog(_variant->handle, sizeof(why) - 1, &got, why);
++		START_LOG("START ubers: variant %d does not link: %s\n", (int)(_variant - UBER_ALL(_b)), why); }
+ 		gli_glsl_link_ok(_variant->handle, 1);
+ 		if (getenv("GLIDEN64_GL_STRICT") != NULL)
+ 			abort();
+@@ -2293,8 +2319,6 @@ static void finish_uber(gli_glsl_builder *_b, uber_variant *_variant)
+ 		_variant->handle = 0; /* deleted with it */
+ }
+ 
+-#define UBER_COUNT (sizeof(((gli_glsl_builder *)0)->uber) / sizeof(uber_variant))
+-#define UBER_ALL(_b) (&(_b)->uber[0][0][0][0][0][0])
+ 
+ /* every variant linked now, for the next load */
+ static void store_ubers(gli_glsl_builder *_b)
+@@ -2328,6 +2352,7 @@ static void store_ubers(gli_glsl_builder *_b)
+ 		memcpy(out + at, &r, sizeof(r));
+ 		at += sizeof(r) + (size_t)length;
+ 	}
++	START_LOG("START ubers: %d bytes to keep of %d\n", (int)at, (int)room);
+ 	if (at != 0)
+ 		gli_glsl_write_ubers(_b->info, out, at);
+ 	free(out);
+@@ -2341,6 +2366,9 @@ static void build_ubers(gli_glsl_builder *_b)
+ 	const u32 hwlVariants = config.generalEmulation.enableHWLighting != 0 ? 2U : 1U;
+ 	u32 rect, cycle, textured, bilerp, lod, hwl;
+ 	size_t i;
++	double t0 = start_ms(), t1;
++	START_LOG("START ubers: storage %d, functions %d, file %d bytes\n", (int)_b->info->shaderStorage, stored ? 1 : 0, (int)_b->uberFileSize);
++	s_loadMs = s_linkMs = s_sourceMs = s_startMs = 0; s_hits = s_misses = s_refused = 0;
+ 	for (rect = 0; rect < 2; ++rect)
+ 		for (cycle = 0; cycle < 2; ++cycle)
+ 			for (textured = 0; textured < 2; ++textured)
+@@ -2355,9 +2383,11 @@ static void build_ubers(gli_glsl_builder *_b)
+ 								combine.mux, textured != 0, lod != 0, hwl != 0);
+ 						}
+ 
++	t1 = start_ms();
+ 	for (i = 0; i < UBER_COUNT; ++i)
+ 		if (UBER_ALL(_b)[i].handle != 0)
+ 			finish_uber(_b, &UBER_ALL(_b)[i]);
++	START_LOG("START ubers: %d kept, %d built, %d refused; text %.0f ms, kept %.0f ms, build %.0f ms, finish %.0f ms, all %.0f ms\n", s_hits, s_misses, s_refused, s_sourceMs, s_loadMs, s_startMs, start_ms() - t1, start_ms() - t0);
+ 
+ 	if (stored && _b->uberNew)
+ 		store_ubers(_b);
+diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.c b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.c
+index b1e4bae..2e789ea 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.c
++++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.c
+@@ -710,6 +710,18 @@ bool gli_glsl_load_storage(const gli_gl_info *_info, struct gli_gl_cache1 *_useP
+ 	return !gli_gl_has_error();
+ }
+ 
++
++#include <stdio.h>
++#include <time.h>
++extern void (*log_cb)(int _level, const char *_fmt, ...);
++static double start_ms(void)
++{
++	struct timespec t;
++	clock_gettime(CLOCK_MONOTONIC, &t);
++	return t.tv_sec * 1000.0 + t.tv_nsec / 1000000.0;
++}
++#define START_LOG(...) do { if (log_cb) { char l_[300]; snprintf(l_, sizeof(l_), __VA_ARGS__); log_cb(2, l_); } } while (0)
++
+ char *gli_glsl_read_ubers(const gli_gl_info *_info, const char **_data, size_t *_size)
+ {
+ 	char path[PLUGIN_PATH_SIZE], header[sizeof(s_store.header)];
+@@ -743,8 +755,10 @@ void gli_glsl_write_ubers(const gli_gl_info *_info, const char *_data, size_t _s
+ 	storage_path(_info, "ubers", path, sizeof(path));
+ 	storage_path(_info, "ubers.part", part, sizeof(part));
+ 	/* whole or not at all, should the player stop meanwhile */
+-	if (filestream_write_file(part, out, (int64_t)(len + _size)))
+-		filestream_rename(part, path);
++	{ int w = filestream_write_file(part, out, (int64_t)(len + _size)), r = -9;
++	if (w)
++		r = filestream_rename(part, path);
++	START_LOG("START ubers: written %d, renamed %d, %s\n", w, r, path); }
+ 	free(out);
+ }
+ 
