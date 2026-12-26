@@ -2009,7 +2009,7 @@ impl CoreExtras {
         };
         // The game's Overclock: its own, else its list's (nothing for a
         // game off the lists left as it is: the core's own speed).
-        if !crate::game_fixes::steps(platform).is_empty()
+        if !crate::game_fixes::steps(platform).is_empty() && !self.n64_netplay
             && (self.overclock.is_some() || self.speed != crate::game_fixes::Speed::None) {
             options.extend(crate::game_fixes::options(core, self.speed,
                 self.overclock.unwrap_or(self.speed.percent())));

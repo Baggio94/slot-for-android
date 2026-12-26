@@ -695,7 +695,7 @@ impl Engine {
         let (mut rows, mut keys) = pause_emulation_page(game.map(GameSession::core_kind), self.current_cart_platform(),
             game.is_some_and(GameSession::solar), game.is_some_and(GameSession::motion));
         // Overclock, for every game of a system that has it.
-        if game.is_some() && !crate::game_fixes::steps(self.current_cart_platform()).is_empty() {
+        if game.is_some_and(|game| crate::game_fixes::offered(self.current_cart_platform(), game.core_kind())) {
             rows.push(218);
             keys.push(crate::settings::OVERCLOCK_KEY);
         }
@@ -911,7 +911,10 @@ impl Engine {
             } else { crate::pokedaisy_view::View::Original }));
         }
         if key == crate::settings::OVERCLOCK_KEY {
-            return Some(overclock_value(self.game_overclock()));
+            // An N64 game that may run smoother faster, still OFF.
+            let suggested = self.game_emulation.and_then(|profile| profile.overclock_override).is_none()
+                && self.game.as_ref().is_some_and(|game| game.speed() == crate::game_fixes::Speed::N64Cpu);
+            return Some(if suggested { OVERCLOCK_VALUES + 2 } else { overclock_value(self.game_overclock()) });
         }
         let profile = if matches!(self.overlay, ShelfOverlay::PauseEmulationSettings { .. }) {
             self.current_emulation()

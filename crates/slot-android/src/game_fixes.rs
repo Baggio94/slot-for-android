@@ -26,6 +26,10 @@ pub enum Speed {
     /// A Neo Geo's 68000 at 24 MHz: the Metal Slug games (MiSTer's tests,
     /// FinalBurn Neo's "fix native slowdowns").
     NeoGeoCpu,
+    /// An N64 game whose frame rate rises with a faster CPU: OFF until the
+    /// player turns it on (the handheld must have the power), its row
+    /// says it may help.
+    N64Cpu,
 }
 
 impl Speed {
@@ -43,6 +47,8 @@ impl Speed {
                 _ => Self::None,
             },
             Platform::NeoGeo if neo_game(rom, stem).is_some_and(|game| game.metal_slug) => Self::NeoGeoCpu,
+            Platform::N64 if n64_code(rom).is_some_and(|code| lists::N64_CPU.binary_search(&code.as_str()).is_ok()) =>
+                Self::N64Cpu,
             _ => Self::None,
         }
     }
@@ -51,7 +57,7 @@ impl Speed {
     /// speed, the console's own (100) off the lists.
     pub fn percent(self) -> u8 {
         match self {
-            Self::None => 100,
+            Self::None | Self::N64Cpu => 100,
             Self::MdCpuLight => 125,
             Self::SnesCpu | Self::MdCpu => 150,
             Self::SuperFx | Self::NeoGeoCpu => 200,
@@ -65,7 +71,8 @@ impl Speed {
 pub fn steps(platform: Platform) -> &'static [u8] {
     match platform {
         Platform::Snes | Platform::Md => &[100, 125, 150, 200],
-        Platform::NeoGeo => &[100, 200],
+        // FCEUmm, the PC Engine's two and the N64's recompiler double.
+        Platform::NeoGeo | Platform::Nes | Platform::Pce | Platform::N64 => &[100, 200],
         _ => &[],
     }
 }
@@ -102,8 +109,45 @@ pub fn options(core: Core, speed: Speed, percent: u8) -> Vec<(&'static str, &'st
         // The 68000 alone (the Z80's sound runs at its own clock).
         Core::FbNeo => vec![("fbneo-cpu-speed-adjust", if percent > 100 { "200%" } else { "100%" })],
         Core::Geolith => vec![("geolith_oc", if percent > 100 { "on" } else { "off" })],
+        // Extra scanlines after the picture: the game's own timing kept.
+        Core::Fceumm => vec![("fceumm_overclocking", if percent > 100 { "2x-Postrender" } else { "disabled" })],
+        Core::BeetlePceFast => vec![("pce_fast_ocmultiplier", if percent > 100 { "2" } else { "1" })],
+        Core::BeetlePce => vec![("pce_ocmultiplier", if percent > 100 { "2" } else { "1" })],
+        // Half the count per instruction: twice the instructions a frame,
+        // read when the game starts (60 FPS sets its own count).
+        Core::Mupen64PlusNext | Core::Joey64 =>
+            vec![("mupen64plus-CountPerOpDenomPot", if percent > 100 { "1" } else { "0" })],
         _ => Vec::new(),
     }
+}
+
+/// Whether a game of this system on this core has an Overclock row
+/// (Nestopia and ParaLLEl N64 have no faster CPU).
+pub fn offered(platform: Platform, core: Core) -> bool {
+    !steps(platform).is_empty() && !options(core, Speed::None, 100).is_empty()
+}
+
+/// Says at an N64 game's first launches that Overclock may run it smoother.
+pub const OVERCLOCK_TELLS: usize = 3;
+
+/// Whether to say it at this launch (counted in the app's storage).
+pub fn tell_overclock(storage: &Path, game: &str) -> bool {
+    let list = storage.join("n64-overclock-told.txt");
+    let mut told = std::fs::read_to_string(&list).unwrap_or_default();
+    if told.lines().filter(|line| *line == game).count() >= OVERCLOCK_TELLS { return false; }
+    told.push_str(game);
+    told.push('\n');
+    let _ = slot_store::atomic_write(&list, told.as_bytes());
+    true
+}
+
+/// An N64 cart header's media and game code ("NGE"), in any byte order.
+fn n64_code(rom: &Path) -> Option<String> {
+    let mut head = [0u8; 0x40];
+    std::fs::File::open(rom).ok()?.read_exact(&mut head).ok()?;
+    let head = if slot_store::n64::is_z64(&head) { head.to_vec() } else { slot_store::n64::to_z64(&head)? };
+    let code = head.get(0x3B..0x3E)?;
+    code.iter().all(|b| b.is_ascii_alphanumeric()).then(|| String::from_utf8_lossy(code).into_owned())
 }
 
 /// The core options a game always needs, whatever Game Fixes says: Ganryu's
@@ -182,6 +226,7 @@ mod tests {
         for list in [lists::SNES_CPU, lists::SNES_SUPERFX, lists::SNES_BSNES, lists::MD_CPU, lists::MD_CPU_LIGHT] {
             assert!(list.windows(2).all(|pair| pair[0] < pair[1]));
         }
+        assert!(lists::N64_CPU.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
     #[test]
@@ -206,13 +251,37 @@ mod tests {
     }
 
     #[test]
+    fn goldeneye_is_known_by_its_header_in_every_byte_order_and_starts_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rom = vec![0u8; 0x1000];
+        rom[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+        rom[0x3B..0x3F].copy_from_slice(b"NGEE");
+        let z64 = dir.path().join("ge.z64");
+        std::fs::write(&z64, &rom).unwrap();
+        let v64 = dir.path().join("ge.v64");
+        let swapped: Vec<u8> = rom.chunks(2).flat_map(|w| [w[1], w[0]]).collect();
+        std::fs::write(&v64, &swapped).unwrap();
+        for file in [&z64, &v64] {
+            let speed = Speed::of(Platform::N64, file, "ge");
+            assert_eq!(speed, Speed::N64Cpu);
+            assert_eq!(speed.percent(), 100, "OFF until the player turns it on");
+        }
+        rom[0x3B..0x3F].copy_from_slice(b"NSME");
+        std::fs::write(&z64, &rom).unwrap();
+        assert_eq!(Speed::of(Platform::N64, &z64, "sm64"), Speed::None);
+        assert!(tell_overclock(dir.path(), "ge") && tell_overclock(dir.path(), "ge") && tell_overclock(dir.path(), "ge"));
+        assert!(!tell_overclock(dir.path(), "ge"), "three launches only");
+    }
+
+    #[test]
     fn overclock_steps_round_through_each_system_s_values() {
         assert_eq!(step(Platform::Snes, 100, true), 125);
         assert_eq!(step(Platform::Md, 200, true), 100);
         assert_eq!(step(Platform::Md, 100, false), 200);
         assert_eq!(step(Platform::NeoGeo, 100, true), 200);
         assert_eq!(step(Platform::NeoGeo, 200, true), 100);
-        assert!(steps(Platform::Nes).is_empty());
+        assert_eq!(steps(Platform::Nes), [100, 200]);
+        assert!(steps(Platform::Gba).is_empty());
     }
 
     #[test]
@@ -251,6 +320,12 @@ mod tests {
         assert_eq!(options(Core::Bsnes, Speed::SuperFx, 100), vec![("bsnes_cpu_sfx_overclock", "100")]);
         assert_eq!(options(Core::Picodrive, Speed::MdCpuLight, 125), vec![("picodrive_overclk68k", "+25%")]);
         assert_eq!(options(Core::GenesisPlusGx, Speed::None, 100), vec![("genesis_plus_gx_overclock", "100")]);
-        assert!(options(Core::Fceumm, Speed::None, 200).is_empty());
+        assert_eq!(options(Core::Fceumm, Speed::None, 200), vec![("fceumm_overclocking", "2x-Postrender")]);
+        assert_eq!(options(Core::BeetlePceFast, Speed::None, 200), vec![("pce_fast_ocmultiplier", "2")]);
+        assert_eq!(options(Core::Joey64, Speed::N64Cpu, 200), vec![("mupen64plus-CountPerOpDenomPot", "1")]);
+        assert!(!offered(Platform::Nes, Core::Nestopia), "Nestopia has no overclock");
+        assert!(!offered(Platform::N64, Core::ParallelN64));
+        assert!(offered(Platform::N64, Core::Mupen64PlusNext));
+        assert!(!offered(Platform::Gba, Core::Mgba));
     }
 }

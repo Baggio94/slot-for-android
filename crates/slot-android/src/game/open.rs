@@ -616,7 +616,11 @@ impl GameSession {
         let sixty_fps = (linked_boot.is_none() && !n64_netplay
             && crate::settings::CoreExtras::current().n64_sixty_fps)
             .then_some(n64.sixty_fps).flatten();
-        if sixty_fps.is_some() { core.set_option("mupen64plus-CountPerOp", "1"); }
+        // 60 FPS sets its own CPU speed: Overclock leaves it the say.
+        if sixty_fps.is_some() {
+            core.set_option("mupen64plus-CountPerOp", "1");
+            core.set_option("mupen64plus-CountPerOpDenomPot", "0");
+        }
         let wide_code = match wide {
             slot_store::n64::Widescreen::Code(code) if linked_boot.is_none() =>
                 Some(slot_store::n64::code_at(code, crate::video_mode::wide_shape(panel, true))),

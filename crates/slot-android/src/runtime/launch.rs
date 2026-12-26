@@ -76,6 +76,12 @@ impl Engine {
                         .filter(|_| crate::game::tell_own_widescreen(&storage, rom_stem))
                     {
                         set_message(format!("16:9: turn it on in the game ({place})"));
+                    } else if session.speed() == crate::game_fixes::Speed::N64Cpu
+                        && effective_settings.overclock.is_none()
+                        && crate::game_fixes::offered(platform, core)
+                        && crate::game_fixes::tell_overclock(&storage, rom_stem) {
+                        // Never with the 16:9 one; gone once Overclock is set.
+                        set_message("Overclock may run it smoother (Emulation)".into());
                     }
                     self.link_identity = if platform == Platform::Gba {
                         crate::link::rom::identify(Path::new(local)).ok()

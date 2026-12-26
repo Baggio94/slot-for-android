@@ -1130,7 +1130,9 @@ impl Engine {
         let extras = crate::settings::CoreExtras::of(&self.game_settings());
         if let Some(session) = self.game.as_mut() {
             session.apply_core_extras(extras, platform);
-            if session.core_kind() == Core::Bsnes && session.speed() == crate::game_fixes::Speed::SuperFx {
+            // bsnes's Super FX and the N64's count are read as the game starts.
+            if session.core_kind().n64()
+                || session.core_kind() == Core::Bsnes && session.speed() == crate::game_fixes::Speed::SuperFx {
                 set_message("Restart the game to apply.".into());
             }
         }
