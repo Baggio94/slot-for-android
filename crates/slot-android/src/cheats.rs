@@ -494,6 +494,28 @@ mod tests {
         }
     }
 
+    /// Siham 2026-12-26: names in English, and no line that does nothing.
+    #[test]
+    fn nintendo_64_cheats_all_do_something_and_have_english_names() {
+        let banjo = lookup(Platform::N64, &[], "Banjo-Kazooie (USA)");
+        let cheat = |code: &str| banjo.iter().flat_map(|s| &s.cheats)
+            .find(|c| c.code == code).map(|c| c.desc.as_str());
+        assert_eq!(cheat("8038696B 0009"), Some("Infinite Lives"));
+        assert_eq!(cheat("8038696E 0064"), Some("Infinite Air"));
+        for stem in ["Banjo-Kazooie (USA)", "GoldenEye 007 (USA)", "Mario Kart 64 (USA)", "Doom 64 (Europe)"] {
+            let sources = lookup(Platform::N64, &[], stem);
+            let cheats: Vec<&Cheat> = sources.iter().flat_map(|s| &s.cheats).collect();
+            assert!(!cheats.is_empty(), "{stem}");
+            for c in cheats {
+                assert!(!c.code.contains('X'), "a value to choose: {c:?}");
+                assert!(c.code.split(['+', ';']).any(|line| !["D0", "D1", "D2", "D3"].iter().any(|k| line.starts_with(k))),
+                    "only waits for a button: {c:?}");
+                assert!(!c.desc.contains("<u>") && !c.desc.contains("&amp;"), "a web page's marks: {c:?}");
+                assert!(!c.desc.starts_with("Unendlich") && !c.desc.starts_with("Habe "), "{c:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_players_file_may_hold_retroarchs_memory_cheats() {
         let text = "cheats = 5\n\

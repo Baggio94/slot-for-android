@@ -221,16 +221,16 @@ pub fn quick_value_width(label: &str) -> u32 {
 }
 
 /// The width quick_value_face really gives `text` (its faces go up to
-/// QUICK_FACE_MAX_W, wider than quick_value_width measures on a narrow
+/// face_max_w, wider than quick_value_width measures on a narrow
 /// screen: names under carts wrapped wrong on the Rotate).
 pub fn quick_face_width(label: &str) -> u32 {
-    quick_value_width_within(label, out_w().max(QUICK_FACE_MAX_W))
+    quick_value_width_within(label, face_max_w())
 }
 
 /// quick_value_width for a face up to `max_w` pixels wide.
 pub fn quick_value_width_within(label: &str, max_w: u32) -> u32 {
     let Some(font) = text::label_font() else { return 0 };
-    let layout = text::fit(font, label, max_w as f32, 1, MENU_PX, MENU_PX);
+    let layout = one_quick_line(font, label, max_w);
     let set = layout.lines.iter()
         .map(|l| text::line_width(font, l, layout.px, layout.tracking))
         .fold(0.0, f32::max);
@@ -250,11 +250,33 @@ pub fn quick_value_face_within(text: &str, lit: bool, max_w: u32) -> UndoFace {
 fn quick_text_face(label: &str, colour: [u8; 3]) -> UndoFace {
     // Wider than the screen: a long name scrolls through its row whole
     // rather than ending mid-word (a cheat's, Siham 2026-11-15).
-    quick_text_face_within(label, colour, out_w().max(QUICK_FACE_MAX_W))
+    quick_text_face_within(label, colour, face_max_w())
 }
 
-/// The widest quick face, in pixels: a long cheat name whole.
-const QUICK_FACE_MAX_W: u32 = 1400;
+/// The widest quick face, in pixels: a long cheat name whole (all but a
+/// handful, up to 200 letters), within the 8192 texels every GPU takes.
+fn face_max_w() -> u32 {
+    let texels = (8000.0 / density::scale()) as u32;
+    out_w().max(QUICK_FACE_MAX_W.min(texels))
+}
+const QUICK_FACE_MAX_W: u32 = 3600;
+
+/// `label` on one line of at most `max_w` pixels, cut with "…" past them.
+fn one_quick_line(font: &fontdue::Font, label: &str, max_w: u32) -> text::Layout {
+    let whole = text::one_line(label, MENU_PX);
+    let wide = |line: &str| text::line_width(font, line, whole.px, whole.tracking);
+    if wide(&whole.lines[0]) <= max_w as f32 {
+        return whole;
+    }
+    let letters: Vec<char> = whole.lines[0].chars().collect();
+    let cut = |n: usize| format!("{}…", letters[..n].iter().collect::<String>().trim_end());
+    let (mut fits, mut over) = (0, letters.len());
+    while over - fits > 1 {
+        let n = (fits + over) / 2;
+        if wide(&cut(n)) <= max_w as f32 { fits = n } else { over = n }
+    }
+    text::Layout { lines: vec![cut(fits)], ..whole }
+}
 
 fn quick_text_face_within(label: &str, colour: [u8; 3], max_w: u32) -> UndoFace {
     let Some(font) = text::label_font() else {
@@ -264,7 +286,7 @@ fn quick_text_face_within(label: &str, colour: [u8; 3], max_w: u32) -> UndoFace 
             h: 0,
         };
     };
-    let layout = text::fit(font, label, max_w as f32, 1, MENU_PX, MENU_PX);
+    let layout = one_quick_line(font, label, max_w);
     let set = layout
         .lines
         .iter()

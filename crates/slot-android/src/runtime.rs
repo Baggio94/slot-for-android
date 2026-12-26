@@ -2816,7 +2816,8 @@ fn marquee_shift(cell: &std::cell::Cell<Option<((usize, usize, u32), Instant, In
         cell.set(Some((key, since, now)));
         const HOLD: f32 = 1.2;
         const PACE: f32 = 40.0;
-        let run = travel / PACE;
+        // A name several rows long (a cheat's) goes by in 20 seconds.
+        let run = (travel / PACE).min(20.0);
         let t = now.duration_since(since).as_secs_f32() % (HOLD + run + HOLD);
         ((t - HOLD) / run).clamp(0.0, 1.0) * travel
     }

@@ -42,6 +42,18 @@ fn the_type_sits_exactly_menu_pad_in_from_both_sides_of_its_face() {
     }
 }
 
+/// Siham 2026-12-26: a cheat's name scrolls through its row to its end.
+#[test]
+fn a_cheats_name_is_drawn_whole_and_a_never_ending_one_ends_in_dots() {
+    let short = quick_value_face("See Mario's Hat", true);
+    let name = "See Mario's Hat/Mario's Head Is Constantly Turning To The Left/Buttons Don't Work";
+    let whole = quick_value_face(name, true);
+    assert!(whole.w > short.w * 4, "{} against {}", whole.w, short.w);
+    assert_eq!(whole.w, slot_ui::quick_value_width_within(name, 100_000));
+    let endless = quick_value_face(&name.repeat(5), true);
+    assert!((3400..=3600 + 2 * MENU_PAD).contains(&endless.w), "{}", endless.w);
+}
+
 #[test]
 fn a_long_label_is_set_as_large_as_a_short_one() {
     let tall = |f: &UndoFace| {

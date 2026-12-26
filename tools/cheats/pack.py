@@ -17,10 +17,12 @@ itself, "mem:<address>=<value>" (crates/slot-retro/src/memory_cheats.rs), and
 so do the Neo Geo Pocket's: its cores apply none, and their addresses count
 from the start of its RAM. Files ending in "(Rumbles)", memory cheats that
 only test a value and codes with a value to choose ("??") on the Neo Geo
-Pocket are left out.
+Pocket are left out, and on the Nintendo 64 those with a value to choose
+("XXXX") and those that only wait for a button ("Activator 1 P1"): alone
+they do nothing. Its few German names get English ones (n64-english.tsv).
 The cheats are libretro-database's, CC BY-SA 4.0.
 """
-import os, re, sys, zlib
+import html, os, re, sys, zlib
 
 COMMIT = "c4e17d41ec1bb744fb064f7cefeb61b878fc5d64"
 SYSTEMS = {
@@ -104,7 +106,7 @@ def read_cht(path, ram=False):
     for index in sorted(entries):
         e = entries[index]
         code = clean(e.get("code", ""))
-        desc = clean(e.get("desc", "")) or f"Cheat {index + 1}"
+        desc = name(e.get("desc", "")) or f"Cheat {index + 1}"
         if e.get("handler", "0") == "1":
             code = memory_code(e)
         elif ram:
@@ -113,6 +115,27 @@ def read_cht(path, ram=False):
             continue
         cheats.append((desc, code))
     return cheats
+
+
+def n64_cheats(cheats):
+    """The N64 cheats that do something, their names in English."""
+    names = os.path.join(os.path.dirname(os.path.abspath(__file__)), "n64-english.tsv")
+    with open(names, encoding="utf-8") as f:
+        english = dict(line.rstrip("\n").split("\t") for line in f)
+    kept = []
+    for desc, code in cheats:
+        lines = [line.strip().upper() for line in re.split("[+;]", code) if line.strip()]
+        # D0 to D3 only compare: the next line of the same cheat is what runs.
+        if "X" in code.upper() or all(re.match("D[0-3]", line) for line in lines):
+            continue
+        kept.append((english.get(desc, desc), code))
+    return kept
+
+
+def name(text):
+    """A cheat's name without the marks of the web page it was copied from
+    ("&amp;", "<u>Must</u>")."""
+    return clean(re.sub(r"</?[a-zA-Z][^<>]*>", "", html.unescape(text)))
 
 
 def clean(text):
@@ -175,6 +198,8 @@ def pack(db, out, system, folders):
                 cheats = [(desc, "1f1a82:01+1f1a81:02"
                            if desc == "Invincibility" and code == "1f1a82:00+1f1a81:01"
                            else code) for desc, code in cheats]
+            if system == "n64":
+                cheats = n64_cheats(cheats)
             if cheats:
                 files.append((entry[:-4], cheats))
     by_game, by_title = {}, {}

@@ -972,17 +972,17 @@ impl Engine {
                 Some((heading, lines, row, hints))
             }
             ShelfOverlay::Cheats { row } => {
-                use super::cheats_ui::{short_name, CheatRow};
+                use super::cheats_ui::CheatRow;
                 let rows = self.cheat_rows();
                 let source = self.cheat_sources.get(self.cheat_source);
                 let lines: Vec<ControlsLine> = rows.iter().map(|item| match *item {
                     CheatRow::Cheat(index) if !menu_look::row_near(index, self.menu_scroll_y, row) =>
                         line("", String::new(), false),
                     CheatRow::Cheat(index) => {
-                        let name = source.and_then(|s| s.cheats.get(index))
-                            .map_or_else(String::new, |c| short_name(&c.desc));
+                        // The whole name: too long for its row, it scrolls.
+                        let name = source.and_then(|s| s.cheats.get(index)).map_or("", |c| &c.desc);
                         let on = self.cheat_is_on(index);
-                        dim(line(&name, if on { "ON" } else { "OFF" }.into(), false), on)
+                        dim(line(name, if on { "ON" } else { "OFF" }.into(), false), on)
                     }
                     CheatRow::Empty => dim(line("No cheats for this game", String::new(), false), false),
                 }).collect();
