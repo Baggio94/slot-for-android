@@ -309,7 +309,6 @@ impl Engine {
         Self::lcd_after_shader(platform, &mut rows, &mut keys);
         Self::crt_after_shader(platform, &mut rows, &mut keys);
         Self::blending_before_shake(&mut rows, &mut keys);
-        Self::n64_picture_first(&mut rows, &mut keys);
         // An Android game reads the pad itself: no Controls page.
         if !platform.external() {
             rows.push(125);
@@ -419,23 +418,6 @@ impl Engine {
             .filter(|&(_, key)| key != SCREEN_SIZE_KEY).collect();
         if ratio { pairs.push((120, SCREEN_SIZE_KEY)); }
         pairs.sort_by_key(|&(row, _)| Self::screen_rank(row));
-        (*rows, *keys) = pairs.into_iter().unzip();
-        Self::n64_picture_first(rows, keys);
-    }
-
-    /// The Nintendo 64's Screen rows, in Settings and in game: the picture's
-    /// shape, then how sharp and smooth it is, then the effects (Siham
-    /// 2026-12-26). Another system's page (no Resolution) stays as it is.
-    fn n64_picture_first(rows: &mut Vec<usize>, keys: &mut Vec<usize>) {
-        if !rows.contains(&205) { return; }
-        // Widescreen, Crop Black Bars, Resolution, 60 FPS, Frame Blending.
-        const PICTURE: [usize; 5] = [207, 208, 205, 209, 126];
-        let place = |row: usize| match row {
-            118 | 120 => 0, // Default Core, Screen Ratio
-            _ => PICTURE.iter().position(|&r| r == row).map_or(PICTURE.len() + 1, |at| at + 1),
-        };
-        let mut pairs: Vec<_> = rows.iter().copied().zip(keys.iter().copied()).collect();
-        pairs.sort_by_key(|&(row, _)| place(row));
         (*rows, *keys) = pairs.into_iter().unzip();
     }
 
