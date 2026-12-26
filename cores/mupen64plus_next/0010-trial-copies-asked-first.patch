@@ -1,11 +1,22 @@
 diff --git a/GLideN64/src/BufferCopy/ColorBufferToRDRAM.cpp b/GLideN64/src/BufferCopy/ColorBufferToRDRAM.cpp
-index 66c8f62..910b76f 100644
+index 66c8f62..f56750d 100644
 --- a/GLideN64/src/BufferCopy/ColorBufferToRDRAM.cpp
 +++ b/GLideN64/src/BufferCopy/ColorBufferToRDRAM.cpp
-@@ -246,6 +246,20 @@ void ColorBufferToRDRAM::copyToRDRAM(u32 _address, bool _sync)
+@@ -246,6 +246,31 @@ void ColorBufferToRDRAM::copyToRDRAM(u32 _address, bool _sync)
  	_copy(m_pCurFrameBuffer->m_startAddress, m_pCurFrameBuffer->m_startAddress + numBytes, _sync);
  }
  
++void ColorBufferToRDRAM::writePixels(void * _pixels, u32 _address, u32 _width, u32 _rows, u32 _size)
++{
++	const u32 pixels = _width * _rows;
++	if (_size == G_IM_SIZ_32b)
++		writeToRdram<u32, u32>((u32*)_pixels, (u32*)(RDRAM + _address), &ColorBufferToRDRAM::_RGBAtoRGBA32, valueTester<u32, 0>, 0, _width, _rows, pixels, _address, _address, _size);
++	else if (_size == G_IM_SIZ_16b)
++		writeToRdram<u32, u16>((u32*)_pixels, (u16*)(RDRAM + _address), &ColorBufferToRDRAM::_RGBAtoRGBA16, dummyTester<u32>, 1, _width, _rows, pixels, _address, _address, _size);
++	else
++		writeToRdram<u8, u8>((u8*)_pixels, RDRAM + _address, &ColorBufferToRDRAM::_RGBAtoR8, dummyTester<u8>, 3, _width, _rows, pixels, _address, _address, _size);
++}
++
 +void ColorBufferToRDRAM::requestCopy(u32 _address)
 +{
 +	if (!isMemoryWritable(RDRAM + _address, gDP.colorImage.width << gDP.colorImage.size >> 1))
@@ -24,23 +35,63 @@ index 66c8f62..910b76f 100644
  {
  	const u32 endAddress = (_startAddress & ~0xfff) + 0x1000;
 diff --git a/GLideN64/src/BufferCopy/ColorBufferToRDRAM.h b/GLideN64/src/BufferCopy/ColorBufferToRDRAM.h
-index dd48096..6170f61 100644
+index dd48096..0b4b9e2 100644
 --- a/GLideN64/src/BufferCopy/ColorBufferToRDRAM.h
 +++ b/GLideN64/src/BufferCopy/ColorBufferToRDRAM.h
-@@ -20,6 +20,8 @@ public:
+@@ -20,7 +20,10 @@ public:
  	void destroy();
  
  	void copyToRDRAM(u32 _address, bool _sync);
 +	/* The first half of a synchronous copyToRDRAM to come: the GPU is asked, nothing waits. */
 +	void requestCopy(u32 _address);
  	void copyChunkToRDRAM(u32 _startAddress);
++	static void writePixels(void * _pixels, u32 _address, u32 _width, u32 _rows, u32 _size);
  
  	static ColorBufferToRDRAM & get();
+ 
+diff --git a/GLideN64/src/BufferCopy/RDRAMtoColorBuffer.cpp b/GLideN64/src/BufferCopy/RDRAMtoColorBuffer.cpp
+index bb4fe0e..baa0014 100644
+--- a/GLideN64/src/BufferCopy/RDRAMtoColorBuffer.cpp
++++ b/GLideN64/src/BufferCopy/RDRAMtoColorBuffer.cpp
+@@ -13,6 +13,7 @@
+ #include <DisplayWindow.h>
+ #include <algorithm>
+ 
++int trialMode();
+ using namespace graphics;
+ 
+ RDRAMtoColorBuffer::RDRAMtoColorBuffer()
+@@ -242,6 +243,19 @@ void RDRAMtoColorBuffer::_copyFromRDRAM(u32 _height, bool _fullAlpha)
+ 	if (!bCopy)
+ 		return;
+ 
++	if ((trialMode() & 32) != 0 && m_vecAddress.empty() && _fullAlpha && m_pCurBuffer->isAuxiliary() && m_pCurBuffer->m_scale == 1.0f && config.video.multisampling == 0) {
++		Context::UpdateTextureDataParams direct;
++		direct.handle = m_pCurBuffer->m_pTexture->name;
++		direct.textureUnitIndex = textureIndices::Tex[0];
++		direct.width = width;
++		direct.height = std::min<u32>(height, m_pCurBuffer->m_pTexture->height);
++		direct.format = fbTexFormats.colorFormat;
++		direct.dataType = fbTexFormats.colorType;
++		direct.data = m_pbuf;
++		gfxContext.update2DTexture(direct);
++		return;
++	}
++
+ 	const u32 cycleType = gDP.otherMode.cycleType;
+ 	gDP.otherMode.cycleType = G_CYC_COPY;
+ 	CombinerInfo::get().setPolygonMode(DrawingState::TexRect);
 diff --git a/GLideN64/src/FrameBuffer.cpp b/GLideN64/src/FrameBuffer.cpp
-index 151be1c..19c1ea5 100644
+index 151be1c..0a4f255 100644
 --- a/GLideN64/src/FrameBuffer.cpp
 +++ b/GLideN64/src/FrameBuffer.cpp
-@@ -31,6 +31,23 @@
+@@ -26,11 +26,32 @@
+ #include <Graphics/Context.h>
+ #include <Graphics/Parameters.h>
+ #include <Graphics/ColorBufferReader.h>
++#include <Graphics/OpenGLContext/GLFunctions.h>
+ #include "DisplayWindow.h"
+ 
  using namespace std;
  using namespace graphics;
  
@@ -50,13 +101,16 @@ index 151be1c..19c1ea5 100644
 +#ifdef __ANDROID__
 +#include <android/log.h>
 +#include <sys/system_properties.h>
-+static int trialMode() { char v[PROP_VALUE_MAX] = {0}; __system_property_get("debug.slot.aux", v); return atoi(v); }
++int trialMode() { char v[PROP_VALUE_MAX] = {0}; __system_property_get("debug.slot.aux", v); return atoi(v); }
 +#else
 +#define ANDROID_LOG_ERROR 0
 +#define __android_log_print(a, b, ...) (fprintf(stderr, __VA_ARGS__), fprintf(stderr, "\n"))
-+static int trialMode() { const char* v = getenv("SLOT_AUX"); return v ? atoi(v) : 0; }
++int trialMode() { const char* v = getenv("SLOT_AUX"); return v ? atoi(v) : 0; }
 +#endif
 +static double trialNow() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
++struct TrialTimes { double dlist, vi, init, from, attach, remove, main, wait; int reused; } trialT = {};
++double trialClock() { return trialNow(); }
++struct Took { double& to; double t0; Took(double& _to) : to(_to), t0(trialNow()) {} ~Took() { to += trialNow() - t0; } };
 +static int trialNew = 0;
 +static double trialNewTime = 0.;
 +const char* trialReader = "?";
@@ -64,7 +118,38 @@ index 151be1c..19c1ea5 100644
  FrameBuffer::FrameBuffer()
  	: m_copyFBO(ObjectHandle::defaultFramebuffer)
  	, m_ColorBufferFBO(0)
-@@ -545,6 +562,11 @@ graphics::ObjectHandle FrameBuffer::getColorFbFbo()
+@@ -186,6 +207,30 @@ void FrameBuffer::init(u32 _address, u16 _format, u16 _size, u16 _width, bool _c
+ //	gfxContext.clearColorBuffer(0.0f, 0.0f, 0.0f, 0.0f);
+ }
+ 
++void FrameBuffer::reuse(u32 _address, u16 _format, bool _cfb)
++{
++	m_startAddress = _address;
++	m_endAddress = 0;
++	m_height = _cfb ? VI.height : 1;
++	m_originX = m_originY = 0;
++	updateEndAddress();
++	m_copiedToRdram = m_fingerprint = m_cleared = m_changed = false;
++	m_cfb = _cfb;
++	m_isDepthBuffer = m_depthClearOnly = m_isPauseScreen = m_isOBScreen = m_isMainBuffer = false;
++	m_readable = m_copied = m_resolved = false;
++	m_loadTileOrigin.uls = m_loadTileOrigin.ult = 0;
++	m_loadType = LOADTYPE_BLOCK;
++	m_pDepthBuffer = nullptr;
++	m_RdramCopy.clear();
++	m_validityChecked = 0;
++	m_swapCount = dwnd().getBuffersSwapCount();
++	m_pTexture->address = _address;
++	m_pTexture->format = _format;
++	m_pTexture->offsetS = m_pTexture->offsetT = 0.f;
++	gfxContext.bindFramebuffer(bufferTarget::FRAMEBUFFER, m_FBO);
++	gfxContext.clearColorBuffer(0.0f, 0.0f, 0.0f, 0.0f);
++}
++
+ void FrameBuffer::updateEndAddress()
+ {
+ 	const u32 height = max(1U, m_height);
+@@ -545,6 +590,11 @@ graphics::ObjectHandle FrameBuffer::getColorFbFbo()
  	return m_ColorBufferFBO;
  }
  
@@ -76,27 +161,119 @@ index 151be1c..19c1ea5 100644
  const u8 * FrameBuffer::readPixels(s32 _x0, s32 _y0, u32 _width, u32 _height, u32 _size, bool _sync)
  {
  	return m_bufferReader->readPixels(_x0, _y0, _width, _height, _size, _sync);
-@@ -885,7 +907,9 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+@@ -649,6 +699,7 @@ void FrameBufferList::init()
+ 
+ void FrameBufferList::destroy() {
+ 	gfxContext.bindFramebuffer(bufferTarget::FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
++	dropAux();
+ 	m_list.clear();
+ 	m_pCurrent = nullptr;
+ 	m_pCopy = nullptr;
+@@ -883,11 +934,25 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+ 	const bool bNew = m_pCurrent == nullptr;
+ 	if  (bNew) {
  		// Wasn't found or removed, create a new one
- 		m_list.emplace_front();
- 		FrameBuffer & buffer = m_list.front();
+-		m_list.emplace_front();
 +		const double tNew = trialNow();
- 		buffer.init(_address, _format, _size, _width, _cfb);
++		const bool aux = _width != VI.width || _size < G_IM_SIZ_16b;
++		auto spare = m_spare.end();
++		if (aux && config.frameBufferEmulation.copyAuxToRDRAM != 0)
++			spare = std::find_if(m_spare.begin(), m_spare.end(), [&](const FrameBuffer& b) {
++				return b.m_width == _width && b.m_size == _size && b.m_pTexture->height == VI_GetMaxBufferHeight(_width); });
++		if (spare != m_spare.end()) {
++			m_list.splice(m_list.begin(), m_spare, spare);
++			m_list.front().reuse(_address, _format, _cfb);
++			++trialT.reused;
++		} else {
++			m_list.emplace_front();
++			m_list.front().init(_address, _format, _size, _width, _cfb);
++		}
+ 		FrameBuffer & buffer = m_list.front();
+-		buffer.init(_address, _format, _size, _width, _cfb);
 +		trialNewTime += trialNow() - tNew; ++trialNew;
  		m_pCurrent = &buffer;
- 		RDRAMtoColorBuffer::get().copyFromRDRAM(m_pCurrent);
+-		RDRAMtoColorBuffer::get().copyFromRDRAM(m_pCurrent);
++		{ Took t(trialT.from);
++		if (!aux || (trialMode() & 16) == 0) RDRAMtoColorBuffer::get().copyFromRDRAM(m_pCurrent); }
  		if (_cfb)
-@@ -927,9 +951,32 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+ 			m_pCurrent->copyRdram();
+ 		if (sizeChanged) {
+@@ -899,10 +964,12 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+ 		}
+ 	}
  
++	{ Took t(trialT.attach);
+ 	if (_address == gDP.depthImageAddress)
+ 		depthBufferList().saveBuffer(_address);
+ 	else
+ 		attachDepthBuffer();
++	}
+ 
+ 	DebugMsg( DEBUG_NORMAL, "FrameBuffer_SaveBuffer( 0x%08X )\n", _address);
+ 
+@@ -925,27 +992,119 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+ 	m_pCurrent->m_swapCount = wnd.getBuffersSwapCount();
+ }
+ 
++bool FrameBufferList::_requestAux(FrameBuffer & _buffer)
++{
++	if (config.video.multisampling != 0 || _buffer.m_isOBScreen || _buffer.m_scale != 1.0f || (_buffer.m_size < G_IM_SIZ_16b && (_buffer.m_width & 3) != 0))
++		return false;
++	const u32 stride = _buffer.m_width << _buffer.m_size >> 1;
++	const u32 rows = std::min<u32>(VI_GetMaxBufferHeight(_buffer.m_width), _cutHeight(_buffer.m_startAddress, _buffer.m_height, stride));
++	const FramebufferTextureFormats & formats = gfxContext.getFramebufferTextureFormats();
++	const bool color = _buffer.m_size > G_IM_SIZ_8b;
++	if (rows == 0 || stride == 0 || (color && formats.colorFormatBytes != 4))
++		return false;
++	const u32 bytes = _buffer.m_width * rows * (color ? 4 : formats.monochromeFormatBytes);
++	const size_t place = m_asks.size();
++	if (place >= m_reads.size())
++		m_reads.resize(place + 1);
++	AuxRead & read = m_reads[place];
++	if (read.bytes < bytes) {
++		read.bytes = std::max(bytes, 4096u);
++		read.buffer.reset(gfxContext.createPixelReadBuffer(read.bytes));
++	}
++	if (!read.buffer) {
++		read.bytes = 0;
++		return false;
++	}
++	gfxContext.bindFramebuffer(bufferTarget::READ_FRAMEBUFFER, _buffer.m_FBO);
++	read.buffer->bind();
++	read.buffer->readPixels(0, 0, _buffer.m_width, rows, color ? formats.colorFormat : formats.monochromeFormat, color ? formats.colorType : formats.monochromeType);
++	read.buffer->unbind();
++	m_asks.push_back({ _buffer.m_startAddress, _buffer.m_width, rows, _buffer.m_height, _buffer.m_size, bytes });
++	return true;
++}
++
++void FrameBufferList::finishAux()
++{
++	if (m_asks.empty())
++		return;
++	Took t(trialT.wait);
++	for (size_t i = 0; i < m_asks.size(); ++i) {
++		const AuxAsk & ask = m_asks[i];
++		PixelReadBuffer & read = *m_reads[i].buffer;
++		read.bind();
++		if (void * pixels = read.getDataRange(0, ask.bytes)) {
++			ColorBufferToRDRAM::writePixels(pixels, ask.address, ask.width, ask.rows, ask.size);
++			read.closeReadBuffer();
++		}
++		read.unbind();
++	}
++	m_asks.clear();
++}
++
  void FrameBufferList::copyAux()
  {
++	finishAux();
 +	const int mode = trialMode();
 +	const double t0 = trialNow();
 +	static double tCopy = 0., tRemove = 0., tStart = 0.;
 +	static int syncs = 0, withAux = 0, buffers = 0, pixels = 0;
 +	++syncs;
 +	int here = 0;
-+	if (mode & 1) {
++	if (mode & 8) {
 +		for (auto iter = m_list.begin(); iter != m_list.end(); ++iter) {
 +			if (iter->isAuxiliary() && !(config.frameBufferEmulation.copyDepthToRDRAM == Config::cdSoftwareRender && iter->m_depthClearOnly))
 +				ColorBufferToRDRAM::get().requestCopy(iter->m_startAddress);
@@ -105,8 +282,10 @@ index 151be1c..19c1ea5 100644
 +	struct Tail { ~Tail() { f(); } std::function<void()> f; } tail{[&] {
 +		tCopy += trialNow() - t0; buffers += here; if (here) ++withAux;
 +		if (t0 - tStart > 2.) {
-+			__android_log_print(ANDROID_LOG_ERROR, "SlotCore", "AUX mode %d reader %s: %d syncs, %d with aux, %d buffers, %d kpixels, copy %.1f ms, new buffers %d in %.1f ms, in %.2f s",
-+				mode, trialReader, syncs, withAux, buffers, pixels / 1000, tCopy * 1000., trialNew, trialNewTime * 1000., t0 - tStart);
++			__android_log_print(ANDROID_LOG_ERROR, "SlotCore", "AUX mode %d reader %s: %d syncs, %d with aux, %d buffers, %d kpixels, copy %.1f ms, new buffers %d (%d reused) in %.1f ms, in %.2f s; lists %.0f, screens %.0f, from memory %.1f, depth %.1f, removed %.1f, main copy %.1f, wait %.1f ms",
++				mode, trialReader, syncs, withAux, buffers, pixels / 1000, tCopy * 1000., trialNew, trialT.reused, trialNewTime * 1000., t0 - tStart,
++				trialT.dlist * 1000., trialT.vi * 1000., trialT.from * 1000., trialT.attach * 1000., trialT.remove * 1000., trialT.main * 1000., trialT.wait * 1000.);
++			trialT = {};
 +			tStart = t0; syncs = withAux = buffers = pixels = 0; tCopy = 0.; trialNew = 0; trialNewTime = 0.;
 +		}
 +	}};
@@ -119,11 +298,61 @@ index 151be1c..19c1ea5 100644
  		// Don't overwrite software-rendered depth in RDRAM with a buffer that only cleared it.
  		if (config.frameBufferEmulation.copyDepthToRDRAM == Config::cdSoftwareRender && iter->m_depthClearOnly)
  			continue;
++		if ((mode & 1) != 0 && _requestAux(*iter))
++			continue;
+ 		FrameBuffer_CopyToRDRAM(iter->m_startAddress, true);
+ 	}
++	if ((mode & 1) != 0) {
++		setCurrentDrawBuffer();
++		gDP.changed |= CHANGED_SCISSOR;
++		if ((mode & 4) != 0)
++			glFlush();
++		else
++			finishAux();
++	}
+ }
+ 
+ void FrameBufferList::removeAux()
+ {
++	Took t(trialT.remove);
++	const bool keep = (trialMode() & 2) != 0 && config.video.multisampling == 0;
+ 	for (auto iter = m_list.begin(); iter != m_list.end(); ++iter) {
+ 		while (iter->isAuxiliary()) {
+ 			if (&(*iter) == m_pCurrent) {
+ 				m_pCurrent = nullptr;
+ 				gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
+ 			}
+-			iter = m_list.erase(iter);
++			if (keep && iter->m_scale == 1.0f && m_spare.size() < 24) {
++				auto next = std::next(iter);
++				m_spare.splice(m_spare.end(), m_list, iter);
++				iter = next;
++			} else
++				iter = m_list.erase(iter);
+ 			if (iter == m_list.end())
+ 				return;
+ 		}
 diff --git a/GLideN64/src/FrameBuffer.h b/GLideN64/src/FrameBuffer.h
-index 893f867..a8d13eb 100644
+index 893f867..96f6db5 100644
 --- a/GLideN64/src/FrameBuffer.h
 +++ b/GLideN64/src/FrameBuffer.h
-@@ -35,6 +35,7 @@ struct FrameBuffer
+@@ -8,6 +8,7 @@
+ #include "gDP.h"
+ #include "Textures.h"
+ #include "Graphics/ObjectHandle.h"
++#include "Graphics/PixelBuffer.h"
+ 
+ struct gDPTile;
+ struct DepthBuffer;
+@@ -23,6 +24,7 @@ struct FrameBuffer
+ 	FrameBuffer();
+ 	~FrameBuffer();
+ 	void init(u32 _address, u16 _format, u16 _size, u16 _width, bool _cfb);
++	void reuse(u32 _address, u16 _format, bool _cfb);
+ 	void updateEndAddress();
+ 	void resolveMultisampledTexture(bool _bForce = false);
+ 	void copyDepthTexture();
+@@ -35,6 +37,7 @@ struct FrameBuffer
  	bool isAuxiliary() const;
  	CachedTexture * getColorFbTexture();
  	graphics::ObjectHandle getColorFbFbo();
@@ -131,6 +360,28 @@ index 893f867..a8d13eb 100644
  	const u8 * readPixels(s32 _x0, s32 _y0, u32 _width, u32 _height, u32 _size, bool _sync);
  	void cleanUp();
  
+@@ -123,6 +126,8 @@ public:
+ 	void saveBuffer(u32 _address, u16 _format, u16 _size, u16 _width, bool _cfb);
+ 	void removeAux();
+ 	void copyAux();
++	void finishAux();
++	void dropAux() { m_asks.clear(); m_spare.clear(); m_reads.clear(); }
+ 	void removeBuffer(u32 _address);
+ 	void removeBuffers(u32 _width);
+ 	void attachDepthBuffer();
+@@ -190,6 +195,12 @@ private:
+ 
+ 	typedef std::list<FrameBuffer> FrameBuffers;
+ 	FrameBuffers m_list;
++	FrameBuffers m_spare;
++	struct AuxRead { std::unique_ptr<graphics::PixelReadBuffer> buffer; u32 bytes = 0; };
++	std::vector<AuxRead> m_reads;
++	struct AuxAsk { u32 address, width, rows, height, size, bytes; };
++	std::vector<AuxAsk> m_asks;
++	bool _requestAux(FrameBuffer & _buffer);
+ 	FrameBuffer * m_pCurrent;
+ 	FrameBuffer * m_pCopy;
+ 	u32 m_prevColorImageHeight;
 diff --git a/GLideN64/src/Graphics/ColorBufferReader.cpp b/GLideN64/src/Graphics/ColorBufferReader.cpp
 index 372b242..ee036e7 100644
 --- a/GLideN64/src/Graphics/ColorBufferReader.cpp
@@ -244,3 +495,65 @@ index 0d80351..b161718 100644
  #if defined(EGL) && defined(OS_ANDROID)
  	if (m_glInfo.eglImage)
  		return new ColorBufferReaderWithEGLImage(_pTexture, m_cachedFunctions->getCachedBindTexture());
+diff --git a/GLideN64/src/RSP.cpp b/GLideN64/src/RSP.cpp
+index 8a4d951..c9c58e6 100644
+--- a/GLideN64/src/RSP.cpp
++++ b/GLideN64/src/RSP.cpp
+@@ -141,8 +141,14 @@ void _wideShapeTask(u32 _ucodeData, u32 _list)
+ 	}
+ }
+ 
++struct TrialTimes { double dlist, vi, init, from, attach, remove, main, wait; int reused; };
++extern TrialTimes trialT;
++double trialClock();
++struct Took { double& to; double t0; Took(double& _to) : to(_to), t0(trialClock()) {} ~Took() { to += trialClock() - t0; } };
+ void RSP_ProcessDList()
+ {
++	Took took(trialT.dlist);
++	frameBufferList().finishAux();
+ 	RSP.LLE = false;
+ 
+ 	if (ConfigOpen || dwnd().isResizeWindow()) {
+diff --git a/GLideN64/src/VI.cpp b/GLideN64/src/VI.cpp
+index b783b1b..7fad8a0 100644
+--- a/GLideN64/src/VI.cpp
++++ b/GLideN64/src/VI.cpp
+@@ -242,8 +242,14 @@ static void checkHotkeys()
+ 	*/
+ }
+ 
++struct TrialTimes { double dlist, vi, init, from, attach, remove, main, wait; int reused; };
++extern TrialTimes trialT;
++double trialClock();
++struct Took { double& to; double t0; Took(double& _to) : to(_to), t0(trialClock()) {} ~Took() { to += trialClock() - t0; } };
+ void VI_UpdateScreen()
+ {
++	Took took(trialT.vi);
++	frameBufferList().finishAux();
+ 	if (VI.lastOrigin == -1) // Workaround for Mupen64Plus issue with initialization
+ 		gfxContext.isError();
+ 
+diff --git a/GLideN64/src/gDP.cpp b/GLideN64/src/gDP.cpp
+index 86090e8..67fab42 100644
+--- a/GLideN64/src/gDP.cpp
++++ b/GLideN64/src/gDP.cpp
+@@ -963,6 +963,10 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
+ 	gSP.tri_num += 2;
+ }
+ 
++struct TrialTimes { double dlist, vi, init, from, attach, remove, main, wait; int reused; };
++extern TrialTimes trialT;
++double trialClock();
++struct Took { double& to; double t0; Took(double& _to) : to(_to), t0(trialClock()) {} ~Took() { to += trialClock() - t0; } };
+ void gDPFullSync()
+ {
+ 	enum
+@@ -998,7 +1002,7 @@ void gDPFullSync()
+ 		pCurrentBuffer != nullptr &&
+ 		!pCurrentBuffer->isAuxiliary()
+ 	)
+-		FrameBuffer_CopyToRDRAM(gDP.colorImage.address, config.frameBufferEmulation.copyToRDRAM == Config::ctSync);
++		{ const double t0 = trialClock(); FrameBuffer_CopyToRDRAM(gDP.colorImage.address, config.frameBufferEmulation.copyToRDRAM == Config::ctSync); trialT.main += trialClock() - t0; }
+ 
+ 	if (RSP.LLE) {
+ 		if (config.frameBufferEmulation.copyDepthToRDRAM != Config::cdDisable && !FBInfo::fbInfo.isSupported())
