@@ -29,6 +29,8 @@ pub struct Compositor {
     fbo: gl::types::GLuint,
     tex: gl::types::GLuint,
     size: (u32, u32),
+    /// This frame goes straight to the screen, without the canvas.
+    direct: bool,
     blit: gl::types::GLuint,
     u_gain: gl::types::GLint,
     u_blit_uv: gl::types::GLint,
@@ -86,6 +88,7 @@ impl Compositor {
                 fbo,
                 tex,
                 size: (out_w(), OUT_H),
+                direct: false,
                 blit,
                 u_gain,
                 u_blit_uv,
@@ -381,7 +384,7 @@ impl Compositor {
         let stride = w as usize * 4;
         let mut buf = vec![0u8; stride * h as usize];
         unsafe {
-            gl::BindFramebuffer(gl::FRAMEBUFFER, self.fbo);
+            gl::BindFramebuffer(gl::FRAMEBUFFER, if self.direct { 0 } else { self.fbo });
             gl::PixelStorei(gl::PACK_ALIGNMENT, 1);
             gl::ReadPixels(
                 0,
@@ -420,7 +423,28 @@ impl Compositor {
         top_down
     }
 
+    /// A frame on the canvas, copied to the screen by `end_frame`.
     pub fn begin_frame(&mut self) {
+        self.begin_on(self.fbo);
+        self.direct = false;
+    }
+
+    /// A frame drawn straight on the screen when the canvas has its very size
+    /// and Blue Light leaves the colours alone: the copy would change nothing,
+    /// and costs a whole pass on a tile-based GPU. On the canvas otherwise.
+    pub fn begin_screen(&mut self, window: (u32, u32)) {
+        self.direct = self.gain == [1.0; 3]
+            && self.size == window
+            && blit_rect(window, 0.0) == (0, 0, window.0 as i32, window.1 as i32);
+        self.begin_on(if self.direct { 0 } else { self.fbo });
+    }
+
+    /// Whether the last frame skipped the canvas.
+    pub fn drew_on_screen(&self) -> bool {
+        self.direct
+    }
+
+    fn begin_on(&mut self, target: gl::types::GLuint) {
         self.game.set_fbo_scale(
             self.size.0 as f32 / out_w() as f32,
             self.size.1 as f32 / OUT_H as f32,
@@ -428,7 +452,7 @@ impl Compositor {
         // LCD Effect caches first, before the canvas is bound.
         self.game.prepare(&self.quad);
         unsafe {
-            gl::BindFramebuffer(gl::FRAMEBUFFER, self.fbo);
+            gl::BindFramebuffer(gl::FRAMEBUFFER, target);
             gl::Viewport(0, 0, self.size.0 as i32, self.size.1 as i32);
             gl::ClearColor(BACKDROP[0], BACKDROP[1], BACKDROP[2], BACKDROP[3]);
             gl::Clear(gl::COLOR_BUFFER_BIT);
@@ -448,6 +472,9 @@ impl Compositor {
     }
 
     fn end_frame_inner(&mut self, window: (u32, u32), mut profile: Option<&mut EndFrameCpuPhases>) {
+        if self.direct {
+            return;
+        }
         let setup_started = profile.is_some().then(Instant::now);
         let (x, y, w, h) = blit_rect(window, 0.0);
         if let (Some(started), Some(p)) = (setup_started, profile.as_deref_mut()) {

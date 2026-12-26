@@ -3733,7 +3733,7 @@ impl Engine {
             // GPU execution and excludes Android's later eglSwapBuffers.
             let submit_started = Instant::now();
             self.gpu.fit(self.size);
-            self.gpu.begin_frame();
+            self.gpu.begin_screen(self.size);
             frame_phases.submit_setup_us = submit_started.elapsed().as_micros() as u64;
             let build_started = Instant::now();
             let mut commands = Vec::new();
