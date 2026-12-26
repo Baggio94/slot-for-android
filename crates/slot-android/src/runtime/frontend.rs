@@ -204,7 +204,7 @@ impl Engine {
         self.platform_shown_at = Some(Instant::now());
         self.last_cart_navigation = Instant::now();
         let platform = self.shelves[rack].carts[index].platform;
-        self.frontend.core = frontend_core(&ask.core, &uri, platform).map(|core| (uri.clone(), core));
+        self.frontend.core = frontend_core(asked_core(ask), &uri, platform).map(|core| (uri.clone(), core));
         self.handle(Input::Key(96, true));
         self.handle(Input::Key(96, false));
         if !self.inserted {
@@ -226,6 +226,17 @@ impl Engine {
 fn display_name(ask: &FrontendAsk) -> String {
     let name = if ask.name.is_empty() { file_name(&document_path(&ask.uri)) } else { ask.name.clone() };
     if name.is_empty() { "This game".into() } else { name }
+}
+
+/// The core the ask names; a .neo file handed over alone asks for Geolith,
+/// the only core that reads it (its cart may start on FinalBurn Neo).
+fn asked_core(ask: &FrontendAsk) -> &str {
+    let named = squash(&ask.core);
+    let name = if ask.name.is_empty() { document_path(&ask.uri) } else { ask.name.clone() };
+    if (named.is_empty() || named == "auto") && name.to_ascii_lowercase().ends_with(".neo") {
+        return "geolith";
+    }
+    &ask.core
 }
 
 /// The core a frontend asked for, if this cart can run on it: by its
@@ -288,6 +299,13 @@ fn find_game(entries: &[crate::library::RomEntry], keys: &BTreeMap<String, Strin
     }
     let name = if ask.name.is_empty() { file_name(&path) } else { ask.name.clone() };
     if name.is_empty() { return None; }
+    // A Neo Geo .neo whose game is on the shelf as its .zip set: that cart.
+    if let Some(entry) = entries.iter().find(|entry| {
+        let twin = document_path(&entry.twin_uri);
+        !twin.is_empty() && (twin == path || file_name(&twin).eq_ignore_ascii_case(&name))
+    }) {
+        return Some(entry.uri.clone());
+    }
     let namesakes: Vec<&crate::library::RomEntry> = entries.iter()
         .filter(|entry| entry_name(entry).eq_ignore_ascii_case(&name))
         .collect();
@@ -442,6 +460,23 @@ mod tests {
         by_key.key = "GBA/Game.gba".into();
         assert_eq!(find_game(&entries, &keys, &by_key), Some(entries[0].uri.clone()));
         assert_eq!(find_game(&entries, &keys, &ask("file:///sdcard/ROMs/gba/Missing.gba", "")), None);
+    }
+
+    #[test]
+    fn a_neo_file_starts_the_cart_it_shares_with_its_zip_on_geolith() {
+        let mut cart = entry(&format!("{SLOT_TREE}primary%3AROMs%2Fneogeo%2Fmslug2.zip"), "mslug2.zip", "NEOGEO");
+        cart.twin_uri = format!("{SLOT_TREE}primary%3AROMs%2Fneogeo%2FMetal%20Slug%202%20(mslug2).neo");
+        let entries = vec![cart];
+        let keys = BTreeMap::new();
+        let neo = ask("file:///sdcard/ROMs/neogeo/Metal%20Slug%202%20(mslug2).neo", "");
+        assert_eq!(find_game(&entries, &keys, &neo), Some(entries[0].uri.clone()));
+        let copy = ask("content://x.provider/1", "metal slug 2 (mslug2).neo");
+        assert_eq!(find_game(&entries, &keys, &copy), Some(entries[0].uri.clone()));
+        assert_eq!(asked_core(&neo), "geolith");
+        let zip = ask("file:///sdcard/ROMs/neogeo/mslug2.zip", "");
+        assert_eq!(find_game(&entries, &keys, &zip), Some(entries[0].uri.clone()));
+        assert_eq!(asked_core(&zip), "");
+        assert_eq!(find_game(&entries, &keys, &ask("file:///sdcard/ROMs/neogeo/garou.neo", "")), None);
     }
 
     #[test]
