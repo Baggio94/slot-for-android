@@ -1,0 +1,122 @@
+diff --git a/GLideN64/src/FrameBuffer.cpp b/GLideN64/src/FrameBuffer.cpp
+index 68cf2bf..151be1c 100644
+--- a/GLideN64/src/FrameBuffer.cpp
++++ b/GLideN64/src/FrameBuffer.cpp
+@@ -668,6 +668,7 @@ void FrameBufferList::setBufferChanged(f32 _maxY)
+ 		m_pCurrent->m_cfb = false;
+ 		m_pCurrent->m_changed = true;
+ 		m_pCurrent->m_copiedToRdram = false;
++		m_pCurrent->m_depthClearOnly = false;
+ 	}
+ }
+ 
+@@ -848,6 +849,7 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+ 		return false;
+ 	};
+ 
++	bool sizeChanged = false;
+ 	if (m_pCurrent != nullptr) {
+ 		m_pCurrent->m_originX = m_pCurrent->m_originY = 0;
+ 		if ((m_pCurrent->m_startAddress != _address)) {
+@@ -867,27 +869,15 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+ 				m_pCurrent = nullptr;
+ 			}
+ 		} else if ((m_pCurrent->m_width != _width) ||
+-					(m_pCurrent->m_size < _size) ||
++					(m_pCurrent->m_size != _size) ||
+ 					(m_pCurrent->m_scale != scaleX)) {
++			// An 8-bit buffer needs a single channel texture: don't relabel a 16-bit one in place.
++			sizeChanged = m_pCurrent->m_width == _width && m_pCurrent->m_size != _size;
+ 			removeBuffer(m_pCurrent->m_startAddress);
+ 			m_pCurrent = nullptr;
+ 		} else {
+ 			m_pCurrent->m_resolved = false;
+ 			gfxContext.bindFramebuffer(bufferTarget::FRAMEBUFFER, m_pCurrent->m_FBO);
+-			if (m_pCurrent->m_size != _size) {
+-				f32 fillColor[4];
+-				gDPGetFillColor(fillColor);
+-				wnd.getDrawer().clearColorBuffer(fillColor);
+-				m_pCurrent->m_size = _size;
+-				m_pCurrent->m_pTexture->format = _format;
+-				m_pCurrent->m_pTexture->size = _size;
+-				if (m_pCurrent->m_pResolveTexture != nullptr) {
+-					m_pCurrent->m_pResolveTexture->format = _format;
+-					m_pCurrent->m_pResolveTexture->size = _size;
+-				}
+-				if (m_pCurrent->m_copiedToRdram)
+-					m_pCurrent->copyRdram();
+-			}
+ 		}
+ 	}
+ 	const bool bNew = m_pCurrent == nullptr;
+@@ -900,6 +890,13 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+ 		RDRAMtoColorBuffer::get().copyFromRDRAM(m_pCurrent);
+ 		if (_cfb)
+ 			m_pCurrent->copyRdram();
++		if (sizeChanged) {
++			// Same memory viewed with another pixel size: keep the fill the game cleared it with.
++			f32 fillColor[4];
++			gDPGetFillColor(fillColor);
++			gfxContext.bindFramebuffer(bufferTarget::FRAMEBUFFER, m_pCurrent->m_FBO);
++			wnd.getDrawer().clearColorBuffer(fillColor);
++		}
+ 	}
+ 
+ 	if (_address == gDP.depthImageAddress)
+@@ -931,8 +928,12 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+ void FrameBufferList::copyAux()
+ {
+ 	for (auto iter = m_list.begin(); iter != m_list.end(); ++iter) {
+-		if (iter->isAuxiliary())
+-			FrameBuffer_CopyToRDRAM(iter->m_startAddress, true);
++		if (!iter->isAuxiliary())
++			continue;
++		// Don't overwrite software-rendered depth in RDRAM with a buffer that only cleared it.
++		if (config.frameBufferEmulation.copyDepthToRDRAM == Config::cdSoftwareRender && iter->m_depthClearOnly)
++			continue;
++		FrameBuffer_CopyToRDRAM(iter->m_startAddress, true);
+ 	}
+ }
+ 
+diff --git a/GLideN64/src/FrameBuffer.h b/GLideN64/src/FrameBuffer.h
+index 6e06dae..893f867 100644
+--- a/GLideN64/src/FrameBuffer.h
++++ b/GLideN64/src/FrameBuffer.h
+@@ -53,6 +53,8 @@ struct FrameBuffer
+ 	bool m_changed = false;
+ 	bool m_cfb = false;
+ 	bool m_isDepthBuffer = false;
++	// Only ever filled with the depth clear color: the game clears a depth buffer through it.
++	bool m_depthClearOnly = false;
+ 	bool m_isPauseScreen = false;
+ 	bool m_isOBScreen = false;
+ 	bool m_isMainBuffer = false;
+diff --git a/GLideN64/src/gDP.cpp b/GLideN64/src/gDP.cpp
+index adf9d4a..86090e8 100644
+--- a/GLideN64/src/gDP.cpp
++++ b/GLideN64/src/gDP.cpp
+@@ -410,6 +410,15 @@ bool CheckForFrameBufferTexture(u32 _address, u32 _width, u32 _bytes)
+ 			break;
+ 		}
+ 
++		// A buffer the game only used to clear a depth buffer holds no depth, while software depth
++		// rendering keeps the real N64 depth values in RDRAM: load those instead.
++		// Pokemon Snap copies depth strips this way to check that photographed Pokemon are visible.
++		if (config.frameBufferEmulation.copyDepthToRDRAM == Config::cdSoftwareRender &&
++			pBuffer != fbList.getCurrent() && pBuffer->m_depthClearOnly) {
++			bRes = false;
++			break;
++		}
++
+ 		const u32 texEndAddress = _address + _bytes - 1;
+ 		if (_address > pBuffer->m_startAddress &&
+ 			std::abs(static_cast<s32>(pBuffer->m_width) - static_cast<s32>(_width)) > 1 &&
+@@ -846,6 +855,8 @@ void gDPFillRectangle( s32 ulx, s32 uly, s32 lrx, s32 lry )
+ 		frameBufferList().fillRDRAM(ulx, uly, lrx, lry);
+ 
+ 	frameBufferList().setBufferChanged(f32(lry));
++	if (depthBuffer != dbNone && frameBufferList().getCurrent() != nullptr)
++		frameBufferList().getCurrent()->m_depthClearOnly = true;
+ 
+ 	DebugMsg( DEBUG_NORMAL, "gDPFillRectangle #%i- #%i ( %i, %i, %i, %i );\n", gSP.tri_num, gSP.tri_num +1, ulx, uly, lrx, lry );
+ 	gSP.tri_num += 2;
