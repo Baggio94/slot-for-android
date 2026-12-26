@@ -570,6 +570,18 @@ impl GameSession {
         let transfer_pak = which.n64() && linked_boot.is_none() && !n64_netplay
             && super::transfer_pak::open(rom, which);
         extras.n64_transfer_pak = transfer_pak;
+        // Game Fixes: a game known to slow down gets its faster CPU (in
+        // CoreExtras::options, so two consoles playing together share it);
+        // the fixes no game should go without are set whatever the row says.
+        let speed = crate::game_fixes::Speed::of(platform, rom, rom_stem);
+        extras.speed = speed;
+        if speed != crate::game_fixes::Speed::None {
+            log_launch_timing(&format!("Game Fixes: {speed:?}, {}",
+                if extras.game_fixes { "on" } else { "off" }));
+        }
+        for (key, value) in crate::game_fixes::always_options(platform, which, rom, rom_stem) {
+            core.set_option(key, value);
+        }
         for (key, value) in extras.options(platform, which) {
             core.set_option(key, value);
         }
@@ -1072,6 +1084,7 @@ impl GameSession {
             n64_sixty_fps_known: n64.sixty_fps.is_some(),
             transfer_pak: transfer_pak.then(|| rom.to_path_buf()),
             n64_netplay,
+            speed,
             n64_wide_hint: match wide {
                 slot_store::n64::Widescreen::Own(place) => Some(place),
                 _ => None,

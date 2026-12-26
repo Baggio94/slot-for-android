@@ -1067,6 +1067,10 @@ impl Engine {
             set_message("Not available during Multiplayer.".into());
             return;
         }
+        if key == crate::settings::GAME_FIXES_KEY {
+            self.change_game_fixes(right);
+            return;
+        }
         if key == 12 && self.game.as_ref().is_some_and(|game|
             game.sma4_runahead_blocked()) {
             set_message("Run-Ahead off to protect saves.".into());
@@ -1101,6 +1105,27 @@ impl Engine {
         self.ra_sync_steps.reset();
         self.frame_delay.reset();
         AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// This game's Game Fixes: its faster CPU, which the core takes at its
+    /// next frame (bsnes's Super FX at the game's next start).
+    fn change_game_fixes(&mut self, right: bool) {
+        let Some(uri) = self.selected_rom_uri() else { return; };
+        let core = self.selected_emulation_core();
+        let platform = self.current_cart_platform();
+        let mut profile = self.game_emulation
+            .unwrap_or_else(|| EmulationProfile::from_settings(&self.settings));
+        if !profile.change_visual_and_gameplay(&self.cart_globals(), platform,
+            crate::settings::GAME_FIXES_KEY, right) { return; }
+        if !save_profile_later(profile, &uri, core) { return; }
+        self.game_emulation = Some(profile);
+        let extras = crate::settings::CoreExtras::of(&self.game_settings());
+        if let Some(session) = self.game.as_mut() {
+            session.apply_core_extras(extras, platform);
+            if session.core_kind() == Core::Bsnes && session.speed() == crate::game_fixes::Speed::SuperFx {
+                set_message("Restart the game to apply.".into());
+            }
+        }
     }
 
     pub(super) fn sun_top(&self) -> u8 {

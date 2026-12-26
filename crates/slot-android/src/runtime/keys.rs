@@ -890,9 +890,9 @@ impl Engine {
                 },
                 ShelfOverlay::EmulationSettings { row } => match code {
                     19 | 20 | 102 | 103 => self.overlay = ShelfOverlay::EmulationSettings {
-                        row: move_menu_row(row, code, 3, self.menu_repeat_dispatch),
+                        row: move_menu_row(row, code, EMULATION_ROWS.len(), self.menu_repeat_dispatch),
                     },
-                    21 | 22 => self.change_setting(row + 10, code == 22),
+                    21 | 22 => self.change_setting(EMULATION_KEYS[row], code == 22),
                     97 => self.overlay = ShelfOverlay::Settings { row: 3 },
                     108 => self.overlay = ShelfOverlay::None,
                     _ => {}

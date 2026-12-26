@@ -214,7 +214,7 @@ fn menu_keys() -> Vec<(String, usize, Platform)> {
         for key in GAMEPLAY_KEYS {
             keys.push(("Gameplay".into(), key, platform));
         }
-        for key in INTERFACE_KEYS.into_iter().chain([10, 11, 12]).chain(16..=20)
+        for key in INTERFACE_KEYS.into_iter().chain(EMULATION_KEYS).chain(16..=20)
             // 85 is Android's "Lock the screen" right, not a setting.
             .chain(ROTATE_KEYS.into_iter().filter(|&key| key != 85)) {
             keys.push(("Interface/Emulation/General".into(), key, platform));
@@ -334,6 +334,13 @@ fn the_n64_page_offers_resolution_and_pak_read_at_game_start() {
     let mut steps = |key| (0..8).map(|_| { let now = name(&s, key); s.change(key, true); now }).collect::<Vec<_>>();
     assert_eq!(steps(N64_STICK_ZONE_KEY), ["20%", "25%", "30%", "5%", "10%", "15%", "20%", "25%"]);
     assert_eq!(steps(N64_STICK_RANGE_KEY), ["100%", "110%", "120%", "130%", "140%", "150%", "80%", "90%"]);
+    // Settings > Emulation > Game Fixes: on until turned off.
+    let fixes = crate::settings::GAME_FIXES_KEY;
+    assert_eq!(MENU_TEXT[218], "Game Fixes");
+    assert_eq!(EMULATION_KEYS.iter().position(|&key| key == fixes).map(|at| EMULATION_ROWS[at]), Some(218));
+    assert_eq!(name(&s, fixes), "ON");
+    assert!(s.change(fixes, true));
+    assert_eq!(name(&s, fixes), "OFF");
     // Rotate's values stay last.
     assert_eq!(SETTING_VALUE_NAMES[ROTATE_VALUES], "INSERTED CART");
     assert_eq!(SETTING_VALUE_NAMES[CART_SHADOW_VALUES], "SOFT");

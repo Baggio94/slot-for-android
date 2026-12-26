@@ -293,6 +293,11 @@ pub struct Settings {
     pub n64_stick_zone: u8,
     #[serde(default = "n64_stick_range_default")]
     pub n64_stick_range: u8,
+    /// Settings > Emulation > Game Fixes (3.5.0): the games known to slow
+    /// down run on a faster CPU (game_fixes.rs). On unless turned off, for
+    /// every game or for one (EmulationProfile::game_fixes_override).
+    #[serde(default)]
+    pub no_game_fixes: bool,
     /// Settings > Systems > Android (3.5.0): the apps Android files as
     /// games on its shelf, every app too, and whether a game is closed
     /// when its cart comes out (left in the background by default).
@@ -535,6 +540,7 @@ impl Default for Settings {
             n64_resolution: N64_RESOLUTION_DEFAULT, n64_rumble_pak: false, n64_keep_4_3: false,
             n64_keep_black_bars: false, crop_bars: false, n64_sixty_fps: false, n64_touch: 0,
             n64_stick_zone: N64_STICK_ZONE_DEFAULT, n64_stick_range: N64_STICK_RANGE_DEFAULT,
+            no_game_fixes: false,
             android_auto: true, android_all_apps: false, android_close_on_eject: false,
             frontend_animation: false,
             android_slot_press: PRESS_DEFAULT,
@@ -1490,6 +1496,7 @@ impl Settings {
             N64_TOUCH_KEY => self.n64_touch = step_index(self.n64_touch, N64_TOUCH_CONTROLS.len() as u8, right),
             N64_STICK_ZONE_KEY => self.n64_stick_zone = step_value(&N64_STICK_ZONES, self.n64_stick_zone, right),
             N64_STICK_RANGE_KEY => self.n64_stick_range = step_value(&N64_STICK_RANGES, self.n64_stick_range, right),
+            GAME_FIXES_KEY => self.no_game_fixes = !self.no_game_fixes,
             ANDROID_AUTO_KEY => self.android_auto = !self.android_auto,
             ANDROID_ALL_APPS_KEY => self.android_all_apps = !self.android_all_apps,
             ANDROID_EJECT_KEY => self.android_close_on_eject = !self.android_close_on_eject,
@@ -1688,6 +1695,8 @@ pub const N64_TOUCH_CONTROLS: [TouchControl; 3] = [TouchControl::Stick, TouchCon
 /// The Nintendo 64's Stick Dead Zone and Stick Range (3.5.0), read at each frame.
 pub const N64_STICK_ZONE_KEY: usize = 206;
 pub const N64_STICK_RANGE_KEY: usize = 207;
+/// Settings > Emulation > Game Fixes (3.5.0).
+pub const GAME_FIXES_KEY: usize = 208;
 pub const N64_STICK_ZONES: [u8; 6] = [5, 10, 15, 20, 25, 30];
 pub const N64_STICK_RANGES: [u8; 8] = [80, 90, 100, 110, 120, 130, 140, 150];
 pub const N64_STICK_ZONE_DEFAULT: u8 = 20;
@@ -1788,16 +1797,23 @@ pub struct CoreExtras {
     /// Not a setting: the core opened for Multiplayer, with the options
     /// that run the same on two consoles (GameSession::open_n64).
     pub n64_netplay: bool,
+    /// Settings > Emulation > Game Fixes, or the game's own.
+    pub game_fixes: bool,
+    /// Not a setting: the game's faster CPU, when it is on a list
+    /// (game_fixes::Speed::of), set as the game opens.
+    pub speed: crate::game_fixes::Speed,
 }
 pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(CoreExtras {
     no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
+
     ws_palette: 0, pokemini_filter: 0, pokemini_palette: 0, pokemini_lcd_mode: 0,
     hide_left_bar_sms: false, fm_off_sms: false, ws_language: 0, pokemini_no_shake: false,
     hide_left_bar_nes: false,
     nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false, neogeo_bios: 0,
     neogeo_region: 1, pce_six_buttons: false, n64_resolution: N64_RESOLUTION_DEFAULT,
     n64_rumble_pak: false, n64_widescreen: true, n64_keep_black_bars: false, crop_bars: false,
-    n64_sixty_fps: false, n64_transfer_pak: false, n64_netplay: false });
+    n64_sixty_fps: false, n64_transfer_pak: false, n64_netplay: false, game_fixes: true,
+    speed: crate::game_fixes::Speed::None });
 
 impl CoreExtras {
     pub fn of(s: &Settings) -> Self {
@@ -1815,7 +1831,8 @@ impl CoreExtras {
             n64_widescreen: !s.n64_keep_4_3, n64_keep_black_bars: s.n64_keep_black_bars,
             crop_bars: s.crop_bars,
             n64_sixty_fps: s.n64_sixty_fps, n64_transfer_pak: false,
-            n64_netplay: false }
+            n64_netplay: false, game_fixes: !s.no_game_fixes,
+            speed: crate::game_fixes::Speed::None }
     }
     pub fn store(s: &Settings) {
         POKEMINI_LCD_FILTER.store(s.pokemini_lcd_filter, std::sync::atomic::Ordering::Release);
@@ -1833,7 +1850,7 @@ impl CoreExtras {
     /// (the two would drift apart); the rest stays each player's own.
     pub fn for_netplay(&self) -> Self {
         Self { md_fm_nuked: false, fm_off_sms: false, no_sprite_limit_sms: false,
-            no_sprite_limit_gg: false, ..*self }
+            no_sprite_limit_gg: false, game_fixes: true, ..*self }
     }
     /// Crop Black Bars for a game of this system: the N64's own row, on
     /// unless turned off, or the game's.
@@ -1850,7 +1867,7 @@ impl CoreExtras {
         use slot_store::{Core, Platform};
         let pick = |list: &[&'static str], at: u8| list[(at as usize).min(list.len() - 1)];
         let nes_bar = if self.hide_left_bar_nes { "8" } else { "0" };
-        match (platform, core) {
+        let mut options = match (platform, core) {
             (Platform::Nes, Core::Fceumm) => vec![
                 ("fceumm_overscan_h_left", nes_bar), ("fceumm_overscan_h_right", nes_bar),
                 ("fceumm_sndlowpass", if self.nes_audio_filter { "enabled" } else { "disabled" }),
@@ -1949,7 +1966,11 @@ impl CoreExtras {
                 vec![("pce_default_joypad_type_p1", pad), ("pce_default_joypad_type_p2", pad)]
             }
             _ => Vec::new(),
-        }
+        };
+        // Game Fixes: the faster CPU of a game on a list, or the core's
+        // own speed again when turned off in game.
+        options.extend(self.speed.options(core, self.game_fixes));
+        options
     }
 }
 
@@ -2211,6 +2232,26 @@ mod audio_parity_tests {
         let own = CoreExtras::of(&Settings::default());
         assert_eq!(own.for_netplay().options(Platform::Md, Core::GenesisPlusGx),
             own.options(Platform::Md, Core::GenesisPlusGx));
+    }
+
+    #[test]
+    fn a_game_that_slows_down_runs_faster_unless_game_fixes_is_off() {
+        use crate::game_fixes::Speed;
+        let mut s = Settings::default();
+        let mut own = CoreExtras::of(&s);
+        own.speed = Speed::NeoGeoCpu;
+        assert_eq!(value(&own.options(Platform::NeoGeo, Core::FbNeo), "fbneo-cpu-speed-adjust"), Some("200%".into()));
+        s.change(GAME_FIXES_KEY, true);
+        assert!(s.no_game_fixes);
+        let mut own = CoreExtras::of(&s);
+        own.speed = Speed::NeoGeoCpu;
+        assert_eq!(value(&own.options(Platform::NeoGeo, Core::FbNeo), "fbneo-cpu-speed-adjust"), Some("100%".into()));
+        // Two consoles playing together run the game alike: as the list says.
+        assert_eq!(value(&own.for_netplay().options(Platform::NeoGeo, Core::FbNeo), "fbneo-cpu-speed-adjust"),
+            Some("200%".into()));
+        // A game off the lists: no option at all.
+        let plain = CoreExtras::of(&Settings::default());
+        assert_eq!(value(&plain.options(Platform::NeoGeo, Core::FbNeo), "fbneo-cpu-speed-adjust"), None);
     }
 
     #[test]

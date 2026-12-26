@@ -105,6 +105,7 @@ mod custom_shader;
 mod pokedaisy_view;
 // Master System and Mega Drive games played 256 pixels wide: 8:7 on narrow screens.
 mod square_games;
+mod game_fixes;
 #[cfg(test)]
 mod systems_table_tests;
 mod thumb;

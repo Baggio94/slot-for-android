@@ -730,7 +730,7 @@ enum ShelfOverlay {
     Apps,
 }
 
-const MENU_TEXT: [&str; 218] = [
+const MENU_TEXT: [&str; 219] = [
     "MENU",                             // 0
     "Library",                          // 1
     "Cart Studio",                      // 2
@@ -954,6 +954,7 @@ const MENU_TEXT: [&str; 218] = [
     "Touch Control",                      // 215, Nintendo 64: a finger on the picture is the stick or the D-pad
     "Stick Dead Zone",                    // 216, Nintendo 64: how far a controller's stick moves for nothing
     "Stick Range",                        // 217, Nintendo 64: how far a full push goes
+    "Game Fixes",                         // 218, Emulation: the slowdowns a faster CPU removes
 ];
 
 const EJECT_FAILURE_ROWS: [usize; 3] = [211, 212, 213];
@@ -1506,6 +1507,7 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         crate::settings::N64_WIDESCREEN_KEY => if scoped.n64_keep_4_3 { OFF_VALUE } else { 4 },
         crate::settings::N64_CROP_KEY => if scoped.n64_keep_black_bars { OFF_VALUE } else { 4 },
         crate::settings::CROP_BARS_KEY => if scoped.crop_bars { 4 } else { OFF_VALUE },
+        crate::settings::GAME_FIXES_KEY => if scoped.no_game_fixes { OFF_VALUE } else { 4 },
         crate::settings::N64_SIXTY_FPS_KEY => if scoped.n64_sixty_fps { 4 } else { OFF_VALUE },
         crate::settings::N64_TOUCH_KEY => match scoped.n64_touch_control() {
             crate::settings::TouchControl::Stick => N64_TOUCH_VALUES,
@@ -1889,6 +1891,9 @@ const SAVES_STATES_ROW: usize = 4;
 /// old value is the default until a system or game chooses.
 /// Multiplayer Rollback (193) has no row since 3.3.0: always on (Siham 2026-12-06).
 const GAMEPLAY_ROWS: [usize; 5] = [27, 28, 37, 30, 39];
+/// Settings > Emulation: Show Stats, Frame Pacing, Run-Ahead, Game Fixes.
+const EMULATION_ROWS: [usize; 4] = [51, 52, 55, 218];
+const EMULATION_KEYS: [usize; 4] = [10, 11, 12, crate::settings::GAME_FIXES_KEY];
 const GAMEPLAY_KEYS: [usize; 5] = [4, 5, 6, 8, 9];
 
 /// Settings > Status Bar (Siham 2026-11-09).
@@ -3061,7 +3066,7 @@ impl Engine {
             ShelfOverlay::InterfaceSettings { row } => (10u8, row, interface_rows().0.len()),
             ShelfOverlay::RotateSettings { row } => (18u8, row, ROTATE_ROWS.len()),
             ShelfOverlay::WallpaperSettings { row } => (19u8, row, self.wallpaper_rows().0.len()),
-            ShelfOverlay::EmulationSettings { row } => (8u8, row, 3usize),
+            ShelfOverlay::EmulationSettings { row } => (8u8, row, EMULATION_ROWS.len()),
             ShelfOverlay::PauseEmulationSettings { row } =>
                 (9u8, row, self.pause_emulation_rows().len()),
             ShelfOverlay::ScreenSettings { row } => {

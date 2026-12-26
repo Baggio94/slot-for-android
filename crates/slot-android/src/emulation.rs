@@ -78,6 +78,9 @@ pub struct EmulationProfile {
     /// A Nintendo 64 game's Touch Control: the D-pad for the few that use it.
     #[serde(default)]
     pub n64_touch_override: Option<u8>,
+    /// A game's Game Fixes (its faster CPU), changed in game.
+    #[serde(default)]
+    pub game_fixes_override: Option<bool>,
 }
 
 pub const MOTION_MIN: u8 = 1;
@@ -176,7 +179,8 @@ impl EmulationProfile {
             pokemini_palette_override: None, pokemini_filter_override: None,
             pokemini_lcd_mode_override: None, pokemini_shake_override: None,
             vignette_override: None, curvature_override: None,
-            crop_bars_override: None, n64_widescreen_override: None, n64_touch_override: None }
+            crop_bars_override: None, n64_widescreen_override: None, n64_touch_override: None,
+            game_fixes_override: None }
     }
     /// Materialise the *current* game's per-ROM settings without mutating
     /// Settings.json or any other game's configured defaults.
@@ -250,6 +254,7 @@ impl EmulationProfile {
         if let Some(value)=self.crop_bars_override { settings.crop_bars=value; }
         if let Some(value)=self.n64_widescreen_override { settings.n64_keep_4_3=!value; }
         if let Some(value)=self.n64_touch_override { settings.n64_touch=value; }
+        if let Some(value)=self.game_fixes_override { settings.no_game_fixes=!value; }
         if platform==Platform::Pokemini {
             if let Some(value)=self.pokemini_palette_override { settings.pokemini_palette=value; }
             if let Some(value)=self.pokemini_filter_override { settings.pokemini_lcd_filter=value; }
@@ -349,6 +354,7 @@ impl EmulationProfile {
                 self.n64_widescreen_override=Some(!view.n64_keep_4_3),
             settings::N64_TOUCH_KEY if platform==Platform::N64 =>
                 self.n64_touch_override=Some(view.n64_touch),
+            settings::GAME_FIXES_KEY => self.game_fixes_override=Some(!view.no_game_fixes),
             settings::LEFT_BAR_SMS_KEY if platform==Platform::Sms =>
                 self.left_bar_override=Some(view.hide_left_bar_sms),
             settings::LEFT_BAR_NES_KEY if platform==Platform::Nes =>

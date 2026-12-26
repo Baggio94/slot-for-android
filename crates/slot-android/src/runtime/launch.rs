@@ -34,6 +34,10 @@ impl Engine {
                 crate::game::log_launch_timing("Sensor or Classic NES cartridge: mGBA instead of gpSP");
                 core = Core::Mgba;
             }
+            if core == Core::Snes9x && crate::game_fixes::snes9x_cannot_run(Path::new(local)) {
+                crate::game::log_launch_timing("Game Snes9x plays wrong: bsnes instead");
+                core = Core::Bsnes;
+            }
             let core_file = library.join(format!("lib{}_libretro.so", core.as_str()));
             // The core sees a cached copy, never the cart's name.
             crate::pico8::set_splore(core == Core::Pico8 && core_selection::is_splore(uri));

@@ -795,7 +795,7 @@ impl Engine {
                 self.draw_settings_menu(147, &ROTATE_ROWS, row, &ROTATE_KEYS, out);
             }
             ShelfOverlay::EmulationSettings { row } => {
-                self.draw_settings_menu(50, &[51, 52, 55], row, &[10, 11, 12], out);
+                self.draw_settings_menu(50, &EMULATION_ROWS, row, &EMULATION_KEYS, out);
             }
             ShelfOverlay::PauseEmulationSettings { row } => {
                 // One value per visible row, from the same list as the rows.

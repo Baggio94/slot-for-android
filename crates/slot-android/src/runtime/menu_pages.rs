@@ -689,8 +689,14 @@ impl Engine {
         // Multiplayer: Show Stats alone (its input delay and ping); the
         // pacing and Run-Ahead rows would change the linked game's cadence.
         if game.is_some_and(GameSession::linked) { return (vec![51], vec![10]); }
-        pause_emulation_page(game.map(GameSession::core_kind), self.current_cart_platform(),
-            game.is_some_and(GameSession::solar), game.is_some_and(GameSession::motion))
+        let (mut rows, mut keys) = pause_emulation_page(game.map(GameSession::core_kind), self.current_cart_platform(),
+            game.is_some_and(GameSession::solar), game.is_some_and(GameSession::motion));
+        // Game Fixes, for a game on one of its lists only.
+        if game.is_some_and(|game| game.speed() != crate::game_fixes::Speed::None) {
+            rows.push(218);
+            keys.push(crate::settings::GAME_FIXES_KEY);
+        }
+        (rows, keys)
     }
 
     pub(super) fn pause_emulation_rows(&self) -> Vec<usize> { self.pause_emulation().0 }
@@ -906,7 +912,8 @@ impl Engine {
         } else { EmulationProfile::from_settings(&self.settings) };
         let scoped = if matches!(self.overlay,
             ShelfOverlay::PauseScreenSettings { .. } |
-            ShelfOverlay::PauseGameplaySettings { .. }) {
+            ShelfOverlay::PauseGameplaySettings { .. } |
+            ShelfOverlay::PauseEmulationSettings { .. }) {
             self.game_settings()
         } else { self.settings.clone() };
         let video = match self.overlay {
