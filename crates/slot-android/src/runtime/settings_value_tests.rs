@@ -57,7 +57,9 @@ fn every_game_screen_has_one_order_and_only_distinct_ratios() {
             assert_eq!(rows.len(), keys.len());
             assert_eq!(keys.iter().filter(|&&k| k == SCREEN_SIZE_KEY).count(), usize::from(ratio));
             if ratio { assert_eq!(rows[0], 120); assert_eq!(keys[0], SCREEN_SIZE_KEY); }
-            assert!(rows.windows(2).all(|pair| Engine::screen_rank(pair[0]) <= Engine::screen_rank(pair[1])));
+            // The Nintendo 64's own order: the_n64_page_offers_resolution...
+            assert!(platform == Platform::N64
+                || rows.windows(2).all(|pair| Engine::screen_rank(pair[0]) <= Engine::screen_rank(pair[1])));
             assert_eq!(expected, keys.iter().copied().filter(|&k| k != SCREEN_SIZE_KEY).collect::<std::collections::BTreeSet<_>>());
         }
     }
@@ -275,15 +277,17 @@ fn the_n64_page_offers_resolution_and_pak_read_at_game_start() {
     let (rows, keys) = Engine::system_page(Platform::N64);
     assert!(rows.contains(&205) && keys.contains(&N64_RESOLUTION_KEY), "{rows:?}");
     assert!(rows.contains(&206) && keys.contains(&N64_PAK_KEY), "{rows:?}");
-    // One order in Settings and in game: the picture first, the Pak last;
-    // in game no Pak, and Widescreen and 60 FPS only where a game has them.
-    assert!(rows.windows(2).any(|pair| pair == [205, 208])
-        && rows.windows(2).any(|pair| pair == [209, 206]), "{rows:?}");
+    // One order in Settings and in game: the picture's shape, how sharp and
+    // smooth it is, then the effects; in game no Pak, and Widescreen and
+    // 60 FPS only where a game has them.
+    let place = |row: usize| rows.iter().position(|&r| r == row);
+    assert!(place(118) < place(208) && place(208) < place(205) && place(205) < place(209)
+        && place(209) < place(126) && place(126) < place(124) && place(188) < place(206), "{rows:?}");
     let (mut game, mut game_keys) = Engine::extra_rows(Platform::N64, true);
     assert_eq!(game, [205, 208]);
-    for row in [209, 207, 124, 187, 90] { game.push(row); game_keys.push(0); }
-    Engine::order_game_screen(&mut game, &mut game_keys, false);
-    assert_eq!(game, [124, 187, 90, 205, 208, 207, 209]);
+    for row in [209, 207, 124, 188, 187, 126] { game.push(row); game_keys.push(0); }
+    Engine::order_game_screen(&mut game, &mut game_keys, true);
+    assert_eq!(game, [120, 207, 208, 205, 209, 126, 124, 187, 188]);
     assert_eq!(MENU_TEXT[205], "Resolution");
     assert_eq!(MENU_TEXT[206], "Pak");
     let mut s = Settings::default();
