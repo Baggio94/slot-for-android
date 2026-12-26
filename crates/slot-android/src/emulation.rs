@@ -236,6 +236,10 @@ impl EmulationProfile {
             match platform {
                 Platform::Sms => settings.no_sprite_limit_sms=value,
                 Platform::Gg => settings.no_sprite_limit_gg=value,
+                Platform::Nes => settings.no_sprite_limit_nes=value,
+                Platform::Snes => settings.no_sprite_limit_snes=value,
+                Platform::Md => settings.no_sprite_limit_md=value,
+                Platform::Pce => settings.no_sprite_limit_pce=value,
                 _ => {}
             }
         }
@@ -348,6 +352,14 @@ impl EmulationProfile {
                 if matches!(platform,Platform::Sms|Platform::Gg) =>
                 self.sprite_limit_override=Some(if platform==Platform::Gg
                     {view.no_sprite_limit_gg} else {view.no_sprite_limit_sms}),
+            settings::SPRITE_LIMIT_NES_KEY if platform==Platform::Nes =>
+                self.sprite_limit_override=Some(view.no_sprite_limit_nes),
+            settings::SPRITE_LIMIT_SNES_KEY if platform==Platform::Snes =>
+                self.sprite_limit_override=Some(view.no_sprite_limit_snes),
+            settings::SPRITE_LIMIT_MD_KEY if platform==Platform::Md =>
+                self.sprite_limit_override=Some(view.no_sprite_limit_md),
+            settings::SPRITE_LIMIT_PCE_KEY if platform==Platform::Pce =>
+                self.sprite_limit_override=Some(view.no_sprite_limit_pce),
             settings::CROP_BARS_KEY if crate::video_mode::home_console(platform) =>
                 self.crop_bars_override=Some(view.crop_bars),
             settings::N64_WIDESCREEN_KEY if platform==Platform::N64 =>

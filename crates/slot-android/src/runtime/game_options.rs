@@ -1011,6 +1011,7 @@ impl Engine {
             return;
         }
         if (crate::settings::POKEMINI_FILTER_KEY..=crate::settings::POKEMINI_SHAKE_KEY).contains(&key)
+            || (crate::settings::SPRITE_LIMIT_NES_KEY..=crate::settings::SPRITE_LIMIT_PCE_KEY).contains(&key)
             || key == crate::settings::LEFT_BAR_NES_KEY {
             // The core takes the game's own values at its next frame.
             let extras=crate::settings::CoreExtras::of(&self.game_settings());

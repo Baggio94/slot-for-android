@@ -185,7 +185,10 @@ impl Engine {
         let (mut rows, mut keys): (Vec<usize>, Vec<usize>) = match platform {
             Platform::Sms => (vec![164, 168], vec![SPRITE_LIMIT_SMS_KEY, LEFT_BAR_SMS_KEY]),
             Platform::Gg => (vec![164], vec![SPRITE_LIMIT_GG_KEY]),
-            Platform::Nes => (vec![175], vec![LEFT_BAR_NES_KEY]),
+            Platform::Nes => (vec![164, 175], vec![crate::settings::SPRITE_LIMIT_NES_KEY, LEFT_BAR_NES_KEY]),
+            Platform::Snes => (vec![164], vec![crate::settings::SPRITE_LIMIT_SNES_KEY]),
+            Platform::Md => (vec![164], vec![crate::settings::SPRITE_LIMIT_MD_KEY]),
+            Platform::Pce => (vec![164], vec![crate::settings::SPRITE_LIMIT_PCE_KEY]),
             Platform::Ws => (vec![171], vec![WS_PALETTE_KEY]),
             Platform::Pokemini => (vec![163, 172, 166, 170],
                 vec![POKEMINI_FILTER_KEY, POKEMINI_PALETTE_KEY, POKEMINI_LCD_MODE_KEY, POKEMINI_SHAKE_KEY]),

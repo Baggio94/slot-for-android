@@ -216,6 +216,17 @@ pub struct Settings {
     pub no_sprite_limit_sms: bool,
     #[serde(default)]
     pub no_sprite_limit_gg: bool,
+    /// The home consoles' Sprite Limit (3.5.0): left on, as on the
+    /// console, unless turned off for the system or a game (less flicker;
+    /// a few games use the limit for their effects).
+    #[serde(default)]
+    pub no_sprite_limit_nes: bool,
+    #[serde(default)]
+    pub no_sprite_limit_snes: bool,
+    #[serde(default)]
+    pub no_sprite_limit_md: bool,
+    #[serde(default)]
+    pub no_sprite_limit_pce: bool,
     #[serde(default)]
     pub ngp_language: u8,
     #[serde(default)]
@@ -534,6 +545,8 @@ impl Default for Settings {
             show_recents: false, show_titles: false, volume: 100, shelves_grid: false, shelves_off: false, test_shelf: false, cart_shadow: 1, touchscreen: true, home_bezel_three_two: false,
             pokemini_lcd_filter: 0,
             no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
+            no_sprite_limit_nes: false, no_sprite_limit_snes: false, no_sprite_limit_md: false,
+            no_sprite_limit_pce: false,
             ws_palette: 0, pokemini_palette: 0, pokemini_lcd_mode: 0,
             hide_left_bar_sms: false, hide_left_bar_nes: false, fm_off_sms: false, ws_language: 0,
             pokemini_no_shake: false, neogeo_bios: 0, neogeo_region: 1, pce_six_buttons: false,
@@ -1459,6 +1472,10 @@ impl Settings {
             POKEMINI_FILTER_KEY => self.pokemini_lcd_filter = step_index(self.pokemini_lcd_filter, 3, right),
             SPRITE_LIMIT_SMS_KEY => self.no_sprite_limit_sms = !self.no_sprite_limit_sms,
             SPRITE_LIMIT_GG_KEY => self.no_sprite_limit_gg = !self.no_sprite_limit_gg,
+            SPRITE_LIMIT_NES_KEY => self.no_sprite_limit_nes = !self.no_sprite_limit_nes,
+            SPRITE_LIMIT_SNES_KEY => self.no_sprite_limit_snes = !self.no_sprite_limit_snes,
+            SPRITE_LIMIT_MD_KEY => self.no_sprite_limit_md = !self.no_sprite_limit_md,
+            SPRITE_LIMIT_PCE_KEY => self.no_sprite_limit_pce = !self.no_sprite_limit_pce,
             NGP_LANGUAGE_KEY => self.ngp_language = step_index(self.ngp_language, 2, right),
             WS_PALETTE_KEY => self.ws_palette = step_index(self.ws_palette, WS_PALETTES.len() as u8, right),
             POKEMINI_PALETTE_KEY => self.pokemini_palette =
@@ -1697,6 +1714,11 @@ pub const N64_STICK_ZONE_KEY: usize = 206;
 pub const N64_STICK_RANGE_KEY: usize = 207;
 /// Settings > Emulation > Game Fixes (3.5.0).
 pub const GAME_FIXES_KEY: usize = 208;
+/// Settings > Systems > NES, SNES, Mega Drive and PC Engine > Sprite Limit (3.5.0).
+pub const SPRITE_LIMIT_NES_KEY: usize = 209;
+pub const SPRITE_LIMIT_SNES_KEY: usize = 210;
+pub const SPRITE_LIMIT_MD_KEY: usize = 211;
+pub const SPRITE_LIMIT_PCE_KEY: usize = 212;
 pub const N64_STICK_ZONES: [u8; 6] = [5, 10, 15, 20, 25, 30];
 pub const N64_STICK_RANGES: [u8; 8] = [80, 90, 100, 110, 120, 130, 140, 150];
 pub const N64_STICK_ZONE_DEFAULT: u8 = 20;
@@ -1770,6 +1792,10 @@ pub static POKEMINI_LCD_FILTER: std::sync::atomic::AtomicU8 = std::sync::atomic:
 pub struct CoreExtras {
     pub no_sprite_limit_sms: bool,
     pub no_sprite_limit_gg: bool,
+    pub no_sprite_limit_nes: bool,
+    pub no_sprite_limit_snes: bool,
+    pub no_sprite_limit_md: bool,
+    pub no_sprite_limit_pce: bool,
     pub ngp_language: u8,
     pub ws_palette: u8,
     pub pokemini_filter: u8,
@@ -1805,7 +1831,8 @@ pub struct CoreExtras {
 }
 pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(CoreExtras {
     no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
-
+    no_sprite_limit_nes: false, no_sprite_limit_snes: false, no_sprite_limit_md: false,
+    no_sprite_limit_pce: false,
     ws_palette: 0, pokemini_filter: 0, pokemini_palette: 0, pokemini_lcd_mode: 0,
     hide_left_bar_sms: false, fm_off_sms: false, ws_language: 0, pokemini_no_shake: false,
     hide_left_bar_nes: false,
@@ -1818,6 +1845,8 @@ pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(Cor
 impl CoreExtras {
     pub fn of(s: &Settings) -> Self {
         Self { no_sprite_limit_sms: s.no_sprite_limit_sms, no_sprite_limit_gg: s.no_sprite_limit_gg,
+            no_sprite_limit_nes: s.no_sprite_limit_nes, no_sprite_limit_snes: s.no_sprite_limit_snes,
+            no_sprite_limit_md: s.no_sprite_limit_md, no_sprite_limit_pce: s.no_sprite_limit_pce,
             ngp_language: s.ngp_language, ws_palette: s.ws_palette,
             pokemini_filter: s.pokemini_lcd_filter, pokemini_palette: s.pokemini_palette,
             pokemini_lcd_mode: s.pokemini_lcd_mode, hide_left_bar_sms: s.hide_left_bar_sms,
@@ -1850,7 +1879,8 @@ impl CoreExtras {
     /// (the two would drift apart); the rest stays each player's own.
     pub fn for_netplay(&self) -> Self {
         Self { md_fm_nuked: false, fm_off_sms: false, no_sprite_limit_sms: false,
-            no_sprite_limit_gg: false, game_fixes: true, ..*self }
+            no_sprite_limit_gg: false, no_sprite_limit_nes: false, no_sprite_limit_snes: false,
+            no_sprite_limit_md: false, no_sprite_limit_pce: false, game_fixes: true, ..*self }
     }
     /// Crop Black Bars for a game of this system: the N64's own row, on
     /// unless turned off, or the game's.
@@ -1867,20 +1897,29 @@ impl CoreExtras {
         use slot_store::{Core, Platform};
         let pick = |list: &[&'static str], at: u8| list[(at as usize).min(list.len() - 1)];
         let nes_bar = if self.hide_left_bar_nes { "8" } else { "0" };
+        let on = |no_limit: bool| if no_limit { "enabled" } else { "disabled" };
         let mut options = match (platform, core) {
             (Platform::Nes, Core::Fceumm) => vec![
                 ("fceumm_overscan_h_left", nes_bar), ("fceumm_overscan_h_right", nes_bar),
                 ("fceumm_sndlowpass", if self.nes_audio_filter { "enabled" } else { "disabled" }),
+                ("fceumm_nospritelimit", on(self.no_sprite_limit_nes)),
             ],
             // Nestopia's analogue-output filter is not the RF modulator:
             // map the core's own closest equivalent instead of doing nothing.
             (Platform::Nes, Core::Nestopia) => vec![
                 ("nestopia_overscan_h_left", nes_bar), ("nestopia_overscan_h_right", nes_bar),
                 ("nestopia_audio_filter", if self.nes_audio_filter { "enabled" } else { "disabled" }),
+                ("nestopia_nospritelimit", on(self.no_sprite_limit_nes)),
             ],
+            (Platform::Snes, Core::Snes9x) =>
+                vec![("snes9x_reduce_sprite_flicker", on(self.no_sprite_limit_snes))],
+            (Platform::Snes, Core::Bsnes) =>
+                vec![("bsnes_ppu_no_sprite_limit", if self.no_sprite_limit_snes { "ON" } else { "OFF" })],
+            (Platform::Md, Core::Picodrive) => vec![("picodrive_sprlim", on(self.no_sprite_limit_md))],
             (Platform::Md, Core::GenesisPlusGx) => vec![
                 ("genesis_plus_gx_ym2612",
                     if self.md_fm_nuked { "nuked (ym2612)" } else { "mame (ym2612)" }),
+                ("genesis_plus_gx_no_sprite_limit", on(self.no_sprite_limit_md)),
             ],
             (Platform::Sms, Core::GenesisPlusGx) => vec![
                 ("genesis_plus_gx_no_sprite_limit", if self.no_sprite_limit_sms { "enabled" } else { "disabled" }),
@@ -1959,11 +1998,13 @@ impl CoreExtras {
                 vec![("geolith_region", pick(&["eu", "us", "jp"], self.neogeo_region))],
             (Platform::Pce, Core::BeetlePceFast) => {
                 let pad = if self.pce_six_buttons { "6 Buttons" } else { "2 Buttons" };
-                vec![("pce_fast_default_joypad_type_p1", pad), ("pce_fast_default_joypad_type_p2", pad)]
+                vec![("pce_fast_default_joypad_type_p1", pad), ("pce_fast_default_joypad_type_p2", pad),
+                    ("pce_fast_nospritelimit", on(self.no_sprite_limit_pce))]
             }
             (Platform::Pce, Core::BeetlePce) => {
                 let pad = if self.pce_six_buttons { "6 Buttons" } else { "2 Buttons" };
-                vec![("pce_default_joypad_type_p1", pad), ("pce_default_joypad_type_p2", pad)]
+                vec![("pce_default_joypad_type_p1", pad), ("pce_default_joypad_type_p2", pad),
+                    ("pce_nospritelimit", on(self.no_sprite_limit_pce))]
             }
             _ => Vec::new(),
         };

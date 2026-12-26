@@ -1543,6 +1543,10 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         // The 3.0 systems' own options: the limit is ON as on the console.
         crate::settings::SPRITE_LIMIT_SMS_KEY => if scoped.no_sprite_limit_sms {5}else{4},
         crate::settings::SPRITE_LIMIT_GG_KEY => if scoped.no_sprite_limit_gg {5}else{4},
+        crate::settings::SPRITE_LIMIT_NES_KEY => if scoped.no_sprite_limit_nes {5}else{4},
+        crate::settings::SPRITE_LIMIT_SNES_KEY => if scoped.no_sprite_limit_snes {5}else{4},
+        crate::settings::SPRITE_LIMIT_MD_KEY => if scoped.no_sprite_limit_md {5}else{4},
+        crate::settings::SPRITE_LIMIT_PCE_KEY => if scoped.no_sprite_limit_pce {5}else{4},
         crate::settings::NGP_LANGUAGE_KEY => EXTRA_VALUES + usize::from(scoped.ngp_language.min(1)),
         crate::settings::WS_PALETTE_KEY => match scoped.ws_palette.min(3) {
             0 => 19, n => EXTRA_VALUES + 1 + usize::from(n) },
