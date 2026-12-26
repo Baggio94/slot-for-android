@@ -23,6 +23,25 @@ unsafe extern "C" {
         text: *const std::ffi::c_char) -> i32;
 }
 
+/// TRIAL ONLY: `setprop debug.slot.gpu 0` reads the picture back as before.
+fn trial_gpu() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        static LAST: AtomicU8 = AtomicU8::new(2);
+        extern "C" {
+            fn __system_property_get(name: *const std::ffi::c_char, value: *mut std::ffi::c_char) -> std::ffi::c_int;
+        }
+        let mut value = [0 as std::ffi::c_char; 92];
+        let len = unsafe { __system_property_get(c"debug.slot.gpu".as_ptr(), value.as_mut_ptr()) };
+        let on = !(len == 1 && value[0] as u8 == b'0');
+        if LAST.swap(on as u8, Ordering::Relaxed) != on as u8 { log_launch_timing(&format!("TRIAL gpu picture={on}")); }
+        on
+    }
+    #[cfg(not(target_os = "android"))]
+    true
+}
+
 pub(crate) fn log_launch_timing(message: &str) {
     crate::journal('I', message);
     #[cfg(target_os = "android")]
@@ -985,7 +1004,7 @@ impl GameSession {
 
     /// The game's pictures stay on the GPU from the next one on, for a core
     /// that draws there, or come as pixels again, this one at once.
-    pub fn show_from_gpu(&mut self, on: bool) { self.core.set_gpu_video(on && self.runahead_video.is_empty()); }
+    pub fn show_from_gpu(&mut self, on: bool) { self.core.set_gpu_video(on && trial_gpu() && self.runahead_video.is_empty()); }
 
     /// The last picture, when it stayed on the GPU: [`Self::frame`] isn't it.
     pub fn gpu_frame(&self) -> Option<slot_retro::hw_render::GpuPicture> {
