@@ -1,0 +1,260 @@
+diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.c b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.c
+index a9d2010..a20558e 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.c
++++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.c
+@@ -1215,6 +1215,7 @@ typedef struct uber_variant
+ 	GLint flagsLoc;
+ 	u32 inputs;
+ 	u64 key;
++	u64 hash;
+ } uber_variant;
+ 
+ struct gli_glsl_builder
+@@ -1229,6 +1230,11 @@ struct gli_glsl_builder
+ 	bool uberOff;
+ 	bool uberOnly;
+ 	int uberDelay;
++	/* the variants of the last load, while they are built (start_uber),
++	 * and whether one was not among them */
++	const char *uberFile;
++	size_t uberFileSize;
++	bool uberNew;
+ 	GLuint vertexRect;
+ 	GLuint vertexTriangle;
+ 	GLuint vertexTexturedRect;
+@@ -1895,6 +1901,60 @@ static GLuint start_program(gli_glsl_builder *_b, bool _rect, bool _textures)
+ 	return program;
+ }
+ 
++/* The ubershader's variants are built at every load, over two seconds of
++ * compiling on a handheld: they are kept on disk as the driver links them,
++ * each under a hash of its source, and handed back at the next load. */
++static u64 hash_text(u64 _h, const char *_s)
++{
++	for (; *_s != '\0'; ++_s)
++		_h = (_h ^ (unsigned char)*_s) * 0x100000001b3ULL;
++	return _h;
++}
++
++/* the program the builder's text makes, for this kind of vertices */
++static u64 uber_hash(const gli_glsl_builder *_b, bool _rect, bool _textures)
++{
++	u64 h = 0xcbf29ce484222325ULL ^ ((_rect ? 1 : 0) | (_textures ? 2 : 0));
++	int i;
++	h = hash_text(h, _b->vertexHeader.s);
++	for (i = 0; i < _b->text.n; ++i)
++		h = hash_text(h, _b->text.s[i]);
++	return h;
++}
++
++typedef struct uber_record
++{
++	u64 hash;
++	u32 format, length;
++} uber_record;
++
++/* the stored program of this hash, linked; 0 when there is none, or the
++ * driver won't have it any more */
++static GLuint stored_uber(gli_glsl_builder *_b, u64 _hash)
++{
++	size_t at = 0;
++	uber_record r;
++	while (at + sizeof(r) <= _b->uberFileSize) {
++		memcpy(&r, _b->uberFile + at, sizeof(r));
++		at += sizeof(r);
++		if (r.length > _b->uberFileSize - at)
++			return 0;
++		if (r.hash == _hash) {
++			GLint linked = GL_FALSE;
++			GLuint program = glCreateProgram();
++			glProgramBinary(program, r.format, _b->uberFile + at, (GLsizei)r.length);
++			glGetProgramiv(program, GL_LINK_STATUS, &linked);
++			while (glGetError() != GL_NO_ERROR) {}
++			if (linked != GL_FALSE)
++				return program;
++			glDeleteProgram(program);
++			return 0;
++		}
++		at += r.length;
++	}
++	return 0;
++}
++
+ /* what the key draws with besides its combiner: a rect's draws do not
+  * light */
+ static u32 key_inputs(u64 _key, u32 _inputs, bool *_hwl)
+@@ -2202,6 +2262,11 @@ static void start_uber(gli_glsl_builder *_b, uber_variant *_variant, u64 _key, b
+ 	_variant->key = _key;
+ 	uber_combiner(_b, _textured, _lod);
+ 	fragment_source(_b, inputs, _lod, _textured, _hwl, s_uberDeclarations);
++	_variant->hash = uber_hash(_b, gli_combiner_key_is_rect(_key), _textured);
++	_variant->handle = stored_uber(_b, _variant->hash);
++	if (_variant->handle != 0)
++		return;
++	_b->uberNew = true;
+ 	_variant->handle = start_program(_b, gli_combiner_key_is_rect(_key), _textured);
+ }
+ 
+@@ -2231,9 +2296,48 @@ static void finish_uber(gli_glsl_builder *_b, uber_variant *_variant)
+ #define UBER_COUNT (sizeof(((gli_glsl_builder *)0)->uber) / sizeof(uber_variant))
+ #define UBER_ALL(_b) (&(_b)->uber[0][0][0][0][0][0])
+ 
++/* every variant linked now, for the next load */
++static void store_ubers(gli_glsl_builder *_b)
++{
++	size_t room = 0, at = 0, i;
++	char *out;
++	for (i = 0; i < UBER_COUNT; ++i) {
++		GLint length = 0;
++		if (UBER_ALL(_b)[i].program == NULL)
++			continue;
++		glGetProgramiv(UBER_ALL(_b)[i].handle, GL_PROGRAM_BINARY_LENGTH, &length);
++		if (length > 0)
++			room += sizeof(uber_record) + (size_t)length;
++	}
++	if (room == 0 || (out = (char *)malloc(room)) == NULL)
++		return;
++	for (i = 0; i < UBER_COUNT; ++i) {
++		uber_record r;
++		GLint length = 0;
++		GLenum format = 0;
++		if (UBER_ALL(_b)[i].program == NULL || room - at <= sizeof(r))
++			continue;
++		glGetProgramBinary(UBER_ALL(_b)[i].handle, (GLsizei)(room - at - sizeof(r)), &length, &format,
++			out + at + sizeof(r));
++		if (glGetError() != GL_NO_ERROR || length < 1)
++			continue;
++		memset(&r, 0, sizeof(r));
++		r.hash = UBER_ALL(_b)[i].hash;
++		r.format = format;
++		r.length = (u32)length;
++		memcpy(out + at, &r, sizeof(r));
++		at += sizeof(r) + (size_t)length;
++	}
++	if (at != 0)
++		gli_glsl_write_ubers(_b->info, out, at);
++	free(out);
++}
++
+ /* All of them, before the game needs one. */
+ static void build_ubers(gli_glsl_builder *_b)
+ {
++	const bool stored = _b->info->shaderStorage && glProgramBinary != NULL && glGetProgramBinary != NULL;
++	char *file = stored ? gli_glsl_read_ubers(_b->info, &_b->uberFile, &_b->uberFileSize) : NULL;
+ 	const u32 hwlVariants = config.generalEmulation.enableHWLighting != 0 ? 2U : 1U;
+ 	u32 rect, cycle, textured, bilerp, lod, hwl;
+ 	size_t i;
+@@ -2253,6 +2357,12 @@ static void build_ubers(gli_glsl_builder *_b)
+ 	for (i = 0; i < UBER_COUNT; ++i)
+ 		if (UBER_ALL(_b)[i].handle != 0)
+ 			finish_uber(_b, &UBER_ALL(_b)[i]);
++
++	if (stored && _b->uberNew)
++		store_ubers(_b);
++	free(file);
++	_b->uberFile = NULL;
++	_b->uberFileSize = 0;
+ }
+ 
+ /* The variant of the ubershader _key draws with: built at load. */
+diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_Programs.h b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_Programs.h
+index e2b97ef..8521645 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_Programs.h
++++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_Programs.h
+@@ -70,6 +70,12 @@ const struct gli_cprog *gli_glsl_async_program(struct gli_cprog *_program);
+ bool gli_glsl_load_storage(const gli_gl_info *_info, struct gli_gl_cache1 *_useProgram,
+ 	struct gli_combiner_table *_combiners);
+ struct combiner_journal *gli_glsl_open_journal(void);
++
++/* the ubershader's variants in a file beside it: what it holds for this GL,
++ * NULL where there is none (@_data and @_size, inside what is returned, to
++ * free), and written whole again */
++char *gli_glsl_read_ubers(const gli_gl_info *_info, const char **_data, size_t *_size);
++void gli_glsl_write_ubers(const gli_gl_info *_info, const char *_data, size_t _size);
+ bool gli_glsl_close_storage(const struct gli_combiner_table *_combiners,
+ 	struct combiner_journal *_journal);
+ 
+diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.c b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.c
+index 9673adb..b1e4bae 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.c
++++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.c
+@@ -36,6 +36,8 @@
+ /* a game's file of before, whose header named the options too */
+ #define OLD_FORMAT_VERSION 0x3EU
+ #define KEYS_FORMAT_VERSION 0x05U
++/* the file of the ubershader's variants */
++#define UBERS_FORMAT_VERSION 0x01U
+ #define CACHE_MAGIC "GLNC"
+ /* a program's record: its kind and four bits, then its stored form */
+ #define RECORD_PROGRAM 'B'
+@@ -135,14 +137,14 @@ static const char *api_name(const gli_gl_info *_info)
+ }
+ 
+ /* the file every game shares, into @_path of @_size */
+-static void storage_path(const gli_gl_info *_info, char *_path, size_t _size)
++static void storage_path(const gli_gl_info *_info, const char *_kind, char *_path, size_t _size)
+ {
+ 	static const char prefix[] = "/GLideN64.";
+ 	const char *api = api_name(_info);
+ 	size_t len = storage_folder(_path, _size);
+ 	len = put_str(_path, len, _size, prefix, sizeof(prefix) - 1);
+ 	len = put_str(_path, len, _size, api, strlen(api));
+-	put_str(_path, len, _size, "cache", 5);
++	put_str(_path, len, _size, _kind, strlen(_kind));
+ }
+ 
+ /* the programs by key, lowest first, from a buffer taken here; NULL when
+@@ -657,7 +659,7 @@ bool gli_glsl_load_storage(const gli_gl_info *_info, struct gli_gl_cache1 *_useP
+ 	bool same = false, stale = false;
+ 
+ 	forget();
+-	storage_path(_info, s_store.path, sizeof(s_store.path));
++	storage_path(_info, "cache", s_store.path, sizeof(s_store.path));
+ 	s_store.headerLen = make_header(s_store.header, sizeof(s_store.header), FORMAT_VERSION, false);
+ 	s_store.oldHeaderLen = make_header(s_store.oldHeader, sizeof(s_store.oldHeader), OLD_FORMAT_VERSION, true);
+ 
+@@ -708,6 +710,44 @@ bool gli_glsl_load_storage(const gli_gl_info *_info, struct gli_gl_cache1 *_useP
+ 	return !gli_gl_has_error();
+ }
+ 
++char *gli_glsl_read_ubers(const gli_gl_info *_info, const char **_data, size_t *_size)
++{
++	char path[PLUGIN_PATH_SIZE], header[sizeof(s_store.header)];
++	void *file = NULL;
++	int64_t size = 0;
++	size_t len;
++	*_data = NULL;
++	*_size = 0;
++	storage_path(_info, "ubers", path, sizeof(path));
++	len = make_header(header, sizeof(header), UBERS_FORMAT_VERSION, false);
++	if (len == 0 || !filestream_exists(path) || !filestream_read_file(path, &file, &size))
++		return NULL;
++	if (size < (int64_t)len || memcmp(file, header, len) != 0) {
++		free(file);
++		return NULL;
++	}
++	*_data = (const char *)file + len;
++	*_size = (size_t)size - len;
++	return (char *)file;
++}
++
++void gli_glsl_write_ubers(const gli_gl_info *_info, const char *_data, size_t _size)
++{
++	char path[PLUGIN_PATH_SIZE], part[PLUGIN_PATH_SIZE], header[sizeof(s_store.header)];
++	const size_t len = make_header(header, sizeof(header), UBERS_FORMAT_VERSION, false);
++	char *out;
++	if (len == 0 || (out = (char *)malloc(len + _size)) == NULL)
++		return;
++	memcpy(out, header, len);
++	memcpy(out + len, _data, _size);
++	storage_path(_info, "ubers", path, sizeof(path));
++	storage_path(_info, "ubers.part", part, sizeof(part));
++	/* whole or not at all, should the player stop meanwhile */
++	if (filestream_write_file(part, out, (int64_t)(len + _size)))
++		filestream_rename(part, path);
++	free(out);
++}
++
+ struct combiner_journal *gli_glsl_open_journal(void)
+ {
+ 	return s_store.path[0] != '\0' ? combiner_journal_append(s_store.path) : NULL;
