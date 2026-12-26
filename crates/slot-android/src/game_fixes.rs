@@ -1,8 +1,8 @@
 //! The games slot. plays with a known fix, set up before they start
 //! (Siham 2026-12-26: "transparent", on by default): the arcade and console
 //! slowdowns a faster CPU removes, as players with overclocked consoles
-//! measured, and the games one core plays wrong. Settings > Emulation >
-//! Game Fixes turns the faster CPUs off, for every game or for one.
+//! measured, and the games one core plays wrong. A game's Overclock, in its
+//! Emulation page, starts at its list's speed (OFF off the lists).
 use std::io::Read;
 use std::path::Path;
 
@@ -47,29 +47,62 @@ impl Speed {
         }
     }
 
-    /// The core options for this list: the faster CPU, or the core's own
-    /// speed when Game Fixes is off (the row changes it in game).
-    pub fn options(self, core: Core, on: bool) -> Vec<(&'static str, &'static str)> {
-        let pick = |fast: &'static str, normal: &'static str| if on { fast } else { normal };
-        match (self, core) {
-            // Snes9x's "compatible": a memory access 5 cycles instead of 8,
-            // about bsnes's 150 %.
-            (Self::SnesCpu, Core::Snes9x) => vec![("snes9x_overclock_cycles", pick("compatible", "disabled"))],
-            (Self::SnesCpu, Core::Bsnes) => vec![("bsnes_cpu_overclock", pick("150", "100"))],
-            // 21 MHz to 42: Star Fox's own frame rate, which libretro's
-            // players keep at that (more desyncs its intro's music).
-            (Self::SuperFx, Core::Snes9x) => vec![("snes9x_overclock_superfx", pick("200%", "100%"))],
-            // The key bsnes reads (it declares another, bsnes_sfx_overclock).
-            (Self::SuperFx, Core::Bsnes) => vec![("bsnes_cpu_sfx_overclock", pick("200", "100"))],
-            (Self::MdCpu, Core::GenesisPlusGx) => vec![("genesis_plus_gx_overclock", pick("150", "100"))],
-            (Self::MdCpuLight, Core::GenesisPlusGx) => vec![("genesis_plus_gx_overclock", pick("125", "100"))],
-            (Self::MdCpu, Core::Picodrive) => vec![("picodrive_overclk68k", pick("+50%", "disabled"))],
-            (Self::MdCpuLight, Core::Picodrive) => vec![("picodrive_overclk68k", pick("+25%", "disabled"))],
-            // The 68000 alone (the Z80's sound runs at its own clock).
-            (Self::NeoGeoCpu, Core::FbNeo) => vec![("fbneo-cpu-speed-adjust", pick("200%", "100%"))],
-            (Self::NeoGeoCpu, Core::Geolith) => vec![("geolith_oc", pick("on", "off"))],
-            _ => Vec::new(),
+    /// The game's Overclock until the player changes it: the list's
+    /// speed, the console's own (100) off the lists.
+    pub fn percent(self) -> u8 {
+        match self {
+            Self::None => 100,
+            Self::MdCpuLight => 125,
+            Self::SnesCpu | Self::MdCpu => 150,
+            Self::SuperFx | Self::NeoGeoCpu => 200,
         }
+    }
+}
+
+/// A game's Overclock steps, in percent of the console's CPU; none for a
+/// system without it. Geolith has a single faster clock (24 MHz), and the
+/// Neo Geo's two cores run alike.
+pub fn steps(platform: Platform) -> &'static [u8] {
+    match platform {
+        Platform::Snes | Platform::Md => &[100, 125, 150, 200],
+        Platform::NeoGeo => &[100, 200],
+        _ => &[],
+    }
+}
+
+/// The step after (or before) `percent` in `platform`'s, round.
+pub fn step(platform: Platform, percent: u8, up: bool) -> u8 {
+    let list = steps(platform);
+    let Some(at) = list.iter().position(|&p| p == percent) else { return list.first().copied().unwrap_or(100) };
+    let next = if up { (at + 1) % list.len() } else { (at + list.len() - 1) % list.len() };
+    list[next]
+}
+
+/// The core options of a game's Overclock (100: the console's own speed).
+/// A Super FX game's is its chip's.
+pub fn options(core: Core, speed: Speed, percent: u8) -> Vec<(&'static str, &'static str)> {
+    let at = |list: [&'static str; 4]| match percent {
+        0..=100 => list[0],
+        101..=137 => list[1],
+        138..=175 => list[2],
+        _ => list[3],
+    };
+    let superfx = speed == Speed::SuperFx;
+    match core {
+        // Snes9x's memory access cycles: light 8 -> 6 for slow ones,
+        // compatible 5 instead of 8 (about bsnes's 150 %), max 3.
+        Core::Snes9x if superfx => vec![("snes9x_overclock_superfx", at(["100%", "125%", "150%", "200%"]))],
+        Core::Snes9x => vec![("snes9x_overclock_cycles", at(["disabled", "light", "compatible", "max"]))],
+        // The key bsnes reads (it declares another, bsnes_sfx_overclock),
+        // taken when the game starts.
+        Core::Bsnes if superfx => vec![("bsnes_cpu_sfx_overclock", at(["100", "125", "150", "200"]))],
+        Core::Bsnes => vec![("bsnes_cpu_overclock", at(["100", "125", "150", "200"]))],
+        Core::GenesisPlusGx => vec![("genesis_plus_gx_overclock", at(["100", "125", "150", "200"]))],
+        Core::Picodrive => vec![("picodrive_overclk68k", at(["disabled", "+25%", "+50%", "+100%"]))],
+        // The 68000 alone (the Z80's sound runs at its own clock).
+        Core::FbNeo => vec![("fbneo-cpu-speed-adjust", if percent > 100 { "200%" } else { "100%" })],
+        Core::Geolith => vec![("geolith_oc", if percent > 100 { "on" } else { "off" })],
+        _ => Vec::new(),
     }
 }
 
@@ -158,8 +191,8 @@ mod tests {
         std::fs::write(&zip, b"PK").unwrap();
         let speed = Speed::of(Platform::NeoGeo, &zip, "mslug3");
         assert_eq!(speed, Speed::NeoGeoCpu);
-        assert_eq!(speed.options(Core::FbNeo, true), vec![("fbneo-cpu-speed-adjust", "200%")]);
-        assert_eq!(speed.options(Core::FbNeo, false), vec![("fbneo-cpu-speed-adjust", "100%")]);
+        assert_eq!(options(Core::FbNeo, speed, speed.percent()), vec![("fbneo-cpu-speed-adjust", "200%")]);
+        assert_eq!(options(Core::FbNeo, speed, 100), vec![("fbneo-cpu-speed-adjust", "100%")]);
         // A .neo named anyhow: its header's NGH number (Metal Slug X, 250).
         let mut neo = vec![0u8; 4096];
         neo[..4].copy_from_slice(b"NEO\x01");
@@ -167,8 +200,19 @@ mod tests {
         let file = dir.path().join("Metal Slug X.neo");
         std::fs::write(&file, &neo).unwrap();
         let speed = Speed::of(Platform::NeoGeo, &file, "Metal Slug X");
-        assert_eq!(speed.options(Core::Geolith, true), vec![("geolith_oc", "on")]);
+        assert_eq!(options(Core::Geolith, speed, speed.percent()), vec![("geolith_oc", "on")]);
         assert_eq!(Speed::of(Platform::NeoGeo, &zip, "kof98"), Speed::None);
+        assert_eq!(Speed::None.percent(), 100, "a game off the lists starts OFF");
+    }
+
+    #[test]
+    fn overclock_steps_round_through_each_system_s_values() {
+        assert_eq!(step(Platform::Snes, 100, true), 125);
+        assert_eq!(step(Platform::Md, 200, true), 100);
+        assert_eq!(step(Platform::Md, 100, false), 200);
+        assert_eq!(step(Platform::NeoGeo, 100, true), 200);
+        assert_eq!(step(Platform::NeoGeo, 200, true), 100);
+        assert!(steps(Platform::Nes).is_empty());
     }
 
     #[test]
@@ -201,10 +245,12 @@ mod tests {
     }
 
     #[test]
-    fn a_game_off_the_lists_keeps_every_core_at_its_own_speed() {
-        assert!(Speed::None.options(Core::Snes9x, true).is_empty());
-        assert!(Speed::SnesCpu.options(Core::GenesisPlusGx, true).is_empty());
-        assert_eq!(Speed::MdCpuLight.options(Core::Picodrive, true), vec![("picodrive_overclk68k", "+25%")]);
-        assert_eq!(Speed::SuperFx.options(Core::Bsnes, false), vec![("bsnes_cpu_sfx_overclock", "100")]);
+    fn each_core_takes_the_overclock_its_own_way() {
+        assert_eq!(options(Core::Snes9x, Speed::None, 150), vec![("snes9x_overclock_cycles", "compatible")]);
+        assert_eq!(options(Core::Snes9x, Speed::SuperFx, 200), vec![("snes9x_overclock_superfx", "200%")]);
+        assert_eq!(options(Core::Bsnes, Speed::SuperFx, 100), vec![("bsnes_cpu_sfx_overclock", "100")]);
+        assert_eq!(options(Core::Picodrive, Speed::MdCpuLight, 125), vec![("picodrive_overclk68k", "+25%")]);
+        assert_eq!(options(Core::GenesisPlusGx, Speed::None, 100), vec![("genesis_plus_gx_overclock", "100")]);
+        assert!(options(Core::Fceumm, Speed::None, 200).is_empty());
     }
 }

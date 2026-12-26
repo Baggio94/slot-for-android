@@ -1068,8 +1068,8 @@ impl Engine {
             set_message("Not available during Multiplayer.".into());
             return;
         }
-        if key == crate::settings::GAME_FIXES_KEY {
-            self.change_game_fixes(right);
+        if key == crate::settings::OVERCLOCK_KEY {
+            self.change_game_overclock(right);
             return;
         }
         if key == 12 && self.game.as_ref().is_some_and(|game|
@@ -1108,16 +1108,23 @@ impl Engine {
         AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
-    /// This game's Game Fixes: its faster CPU, which the core takes at its
-    /// next frame (bsnes's Super FX at the game's next start).
-    fn change_game_fixes(&mut self, right: bool) {
+    /// The game's Overclock in percent: its own, else its list's (OFF,
+    /// 100, off the lists).
+    pub(super) fn game_overclock(&self) -> u8 {
+        self.game_emulation.and_then(|profile| profile.overclock_override)
+            .or_else(|| self.game.as_ref().map(|game| game.speed().percent()))
+            .unwrap_or(100)
+    }
+
+    /// The game's Overclock, one step: the core takes it at its next frame
+    /// (bsnes's Super FX at the game's next start).
+    fn change_game_overclock(&mut self, right: bool) {
         let Some(uri) = self.selected_rom_uri() else { return; };
         let core = self.selected_emulation_core();
         let platform = self.current_cart_platform();
         let mut profile = self.game_emulation
             .unwrap_or_else(|| EmulationProfile::from_settings(&self.settings));
-        if !profile.change_visual_and_gameplay(&self.cart_globals(), platform,
-            crate::settings::GAME_FIXES_KEY, right) { return; }
+        profile.overclock_override = Some(crate::game_fixes::step(platform, self.game_overclock(), right));
         if !save_profile_later(profile, &uri, core) { return; }
         self.game_emulation = Some(profile);
         let extras = crate::settings::CoreExtras::of(&self.game_settings());

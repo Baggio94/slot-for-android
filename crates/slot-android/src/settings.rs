@@ -304,11 +304,11 @@ pub struct Settings {
     pub n64_stick_zone: u8,
     #[serde(default = "n64_stick_range_default")]
     pub n64_stick_range: u8,
-    /// Settings > Emulation > Game Fixes (3.5.0): the games known to slow
-    /// down run on a faster CPU (game_fixes.rs). On unless turned off, for
-    /// every game or for one (EmulationProfile::game_fixes_override).
-    #[serde(default)]
-    pub no_game_fixes: bool,
+    /// The game's Overclock (3.5.0), in percent, when changed in its
+    /// Emulation page (EmulationProfile::overclock_override); else its list's
+    /// (game_fixes.rs). Never written here.
+    #[serde(skip)]
+    pub overclock: Option<u8>,
     /// Settings > Systems > Android (3.5.0): the apps Android files as
     /// games on its shelf, every app too, and whether a game is closed
     /// when its cart comes out (left in the background by default).
@@ -553,7 +553,7 @@ impl Default for Settings {
             n64_resolution: N64_RESOLUTION_DEFAULT, n64_rumble_pak: false, n64_keep_4_3: false,
             n64_keep_black_bars: false, crop_bars: false, n64_sixty_fps: false, n64_touch: 0,
             n64_stick_zone: N64_STICK_ZONE_DEFAULT, n64_stick_range: N64_STICK_RANGE_DEFAULT,
-            no_game_fixes: false,
+            overclock: None,
             android_auto: true, android_all_apps: false, android_close_on_eject: false,
             frontend_animation: false,
             android_slot_press: PRESS_DEFAULT,
@@ -1513,7 +1513,6 @@ impl Settings {
             N64_TOUCH_KEY => self.n64_touch = step_index(self.n64_touch, N64_TOUCH_CONTROLS.len() as u8, right),
             N64_STICK_ZONE_KEY => self.n64_stick_zone = step_value(&N64_STICK_ZONES, self.n64_stick_zone, right),
             N64_STICK_RANGE_KEY => self.n64_stick_range = step_value(&N64_STICK_RANGES, self.n64_stick_range, right),
-            GAME_FIXES_KEY => self.no_game_fixes = !self.no_game_fixes,
             ANDROID_AUTO_KEY => self.android_auto = !self.android_auto,
             ANDROID_ALL_APPS_KEY => self.android_all_apps = !self.android_all_apps,
             ANDROID_EJECT_KEY => self.android_close_on_eject = !self.android_close_on_eject,
@@ -1712,8 +1711,8 @@ pub const N64_TOUCH_CONTROLS: [TouchControl; 3] = [TouchControl::Stick, TouchCon
 /// The Nintendo 64's Stick Dead Zone and Stick Range (3.5.0), read at each frame.
 pub const N64_STICK_ZONE_KEY: usize = 206;
 pub const N64_STICK_RANGE_KEY: usize = 207;
-/// Settings > Emulation > Game Fixes (3.5.0).
-pub const GAME_FIXES_KEY: usize = 208;
+/// A game's Emulation > Overclock (3.5.0).
+pub const OVERCLOCK_KEY: usize = 208;
 /// Settings > Systems > NES, SNES, Mega Drive and PC Engine > Sprite Limit (3.5.0).
 pub const SPRITE_LIMIT_NES_KEY: usize = 209;
 pub const SPRITE_LIMIT_SNES_KEY: usize = 210;
@@ -1823,10 +1822,10 @@ pub struct CoreExtras {
     /// Not a setting: the core opened for Multiplayer, with the options
     /// that run the same on two consoles (GameSession::open_n64).
     pub n64_netplay: bool,
-    /// Settings > Emulation > Game Fixes, or the game's own.
-    pub game_fixes: bool,
-    /// Not a setting: the game's faster CPU, when it is on a list
-    /// (game_fixes::Speed::of), set as the game opens.
+    /// The game's own Overclock, None for its list's.
+    pub overclock: Option<u8>,
+    /// Not a setting: the game's list (game_fixes::Speed::of), set as the
+    /// game opens.
     pub speed: crate::game_fixes::Speed,
 }
 pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(CoreExtras {
@@ -1839,7 +1838,7 @@ pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(Cor
     nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false, neogeo_bios: 0,
     neogeo_region: 1, pce_six_buttons: false, n64_resolution: N64_RESOLUTION_DEFAULT,
     n64_rumble_pak: false, n64_widescreen: true, n64_keep_black_bars: false, crop_bars: false,
-    n64_sixty_fps: false, n64_transfer_pak: false, n64_netplay: false, game_fixes: true,
+    n64_sixty_fps: false, n64_transfer_pak: false, n64_netplay: false, overclock: None,
     speed: crate::game_fixes::Speed::None });
 
 impl CoreExtras {
@@ -1860,7 +1859,7 @@ impl CoreExtras {
             n64_widescreen: !s.n64_keep_4_3, n64_keep_black_bars: s.n64_keep_black_bars,
             crop_bars: s.crop_bars,
             n64_sixty_fps: s.n64_sixty_fps, n64_transfer_pak: false,
-            n64_netplay: false, game_fixes: !s.no_game_fixes,
+            n64_netplay: false, overclock: s.overclock,
             speed: crate::game_fixes::Speed::None }
     }
     pub fn store(s: &Settings) {
@@ -1880,7 +1879,7 @@ impl CoreExtras {
     pub fn for_netplay(&self) -> Self {
         Self { md_fm_nuked: false, fm_off_sms: false, no_sprite_limit_sms: false,
             no_sprite_limit_gg: false, no_sprite_limit_nes: false, no_sprite_limit_snes: false,
-            no_sprite_limit_md: false, no_sprite_limit_pce: false, game_fixes: true, ..*self }
+            no_sprite_limit_md: false, no_sprite_limit_pce: false, overclock: None, ..*self }
     }
     /// Crop Black Bars for a game of this system: the N64's own row, on
     /// unless turned off, or the game's.
@@ -2008,9 +2007,13 @@ impl CoreExtras {
             }
             _ => Vec::new(),
         };
-        // Game Fixes: the faster CPU of a game on a list, or the core's
-        // own speed again when turned off in game.
-        options.extend(self.speed.options(core, self.game_fixes));
+        // The game's Overclock: its own, else its list's (nothing for a
+        // game off the lists left as it is: the core's own speed).
+        if !crate::game_fixes::steps(platform).is_empty()
+            && (self.overclock.is_some() || self.speed != crate::game_fixes::Speed::None) {
+            options.extend(crate::game_fixes::options(core, self.speed,
+                self.overclock.unwrap_or(self.speed.percent())));
+        }
         options
     }
 }
@@ -2276,23 +2279,26 @@ mod audio_parity_tests {
     }
 
     #[test]
-    fn a_game_that_slows_down_runs_faster_unless_game_fixes_is_off() {
+    fn a_game_that_slows_down_starts_overclocked_and_two_consoles_share_its_list() {
         use crate::game_fixes::Speed;
         let mut s = Settings::default();
         let mut own = CoreExtras::of(&s);
         own.speed = Speed::NeoGeoCpu;
         assert_eq!(value(&own.options(Platform::NeoGeo, Core::FbNeo), "fbneo-cpu-speed-adjust"), Some("200%".into()));
-        s.change(GAME_FIXES_KEY, true);
-        assert!(s.no_game_fixes);
+        s.overclock = Some(100);
         let mut own = CoreExtras::of(&s);
         own.speed = Speed::NeoGeoCpu;
         assert_eq!(value(&own.options(Platform::NeoGeo, Core::FbNeo), "fbneo-cpu-speed-adjust"), Some("100%".into()));
         // Two consoles playing together run the game alike: as the list says.
         assert_eq!(value(&own.for_netplay().options(Platform::NeoGeo, Core::FbNeo), "fbneo-cpu-speed-adjust"),
             Some("200%".into()));
-        // A game off the lists: no option at all.
-        let plain = CoreExtras::of(&Settings::default());
-        assert_eq!(value(&plain.options(Platform::NeoGeo, Core::FbNeo), "fbneo-cpu-speed-adjust"), None);
+        // A game off the lists: the console's own speed until changed; the
+        // 32X has none.
+        let mut plain = CoreExtras::of(&Settings::default());
+        assert_eq!(value(&plain.options(Platform::Md, Core::GenesisPlusGx), "genesis_plus_gx_overclock"), None);
+        plain.overclock = Some(125);
+        assert_eq!(value(&plain.options(Platform::Md, Core::GenesisPlusGx), "genesis_plus_gx_overclock"), Some("125".into()));
+        assert_eq!(value(&plain.options(Platform::Sega32x, Core::Picodrive), "picodrive_overclk68k"), None);
     }
 
     #[test]

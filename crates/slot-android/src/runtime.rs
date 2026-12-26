@@ -954,7 +954,7 @@ const MENU_TEXT: [&str; 219] = [
     "Touch Control",                      // 215, Nintendo 64: a finger on the picture is the stick or the D-pad
     "Stick Dead Zone",                    // 216, Nintendo 64: how far a controller's stick moves for nothing
     "Stick Range",                        // 217, Nintendo 64: how far a full push goes
-    "Game Fixes",                         // 218, Emulation: the slowdowns a faster CPU removes
+    "Overclock",                          // 218, a game's Emulation: its CPU faster, its slowdowns gone
 ];
 
 const EJECT_FAILURE_ROWS: [usize; 3] = [211, 212, 213];
@@ -1013,7 +1013,7 @@ fn test_carts() -> Vec<slot_store::Cart> {
 /// SETTING_VALUE_NAMES' "OFF".
 const OFF_VALUE: usize = 5;
 /// Every Settings value face, by index: setting_face gives these indices.
-const SETTING_VALUE_NAMES: [&str; 259] = ["2×", "3×", "4×", "6×", "ON", "OFF",
+const SETTING_VALUE_NAMES: [&str; 261] = ["2×", "3×", "4×", "6×", "ON", "OFF",
                               "LCD3x", "Grid", "Dot", "Simpletex",
                               "STANDARD", "RESPONSIVE", "1 FRAME", "2 FRAMES",
                               "DISPLAY SYNC", "TURBO A/B", "A/B",
@@ -1114,6 +1114,9 @@ const SETTING_VALUE_NAMES: [&str; 259] = ["2×", "3×", "4×", "6×", "ON", "OFF
                                "CONTROLLER PAK", "RUMBLE PAK",
                                // N64_TOUCH_VALUES: the Nintendo 64's Touch Control.
                                "STICK", "D-PAD",
+                               // OVERCLOCK_VALUES: a game's Overclock steps that
+                               // N64_STICK_VALUES has not (150 % is there).
+                               "125%", "200%",
                                // RG Rotate (ROTATE_VALUES on): keep these 21 last.
                                "INSERTED CART", "FULL CART", "LAST FRAME",
                                "DRIFTING SHELF", "LAST PLAYED", "RANDOM CART", "BLACK",
@@ -1190,7 +1193,9 @@ const CART_SHADOW_VALUES: usize = N64_PAK_VALUES - 3;
 /// The Nintendo 64's Pak: Controller Pak, Rumble Pak.
 const N64_PAK_VALUES: usize = N64_TOUCH_VALUES - 2;
 /// Its Touch Control: the stick, the D-pad (then OFF).
-const N64_TOUCH_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 2;
+const N64_TOUCH_VALUES: usize = OVERCLOCK_VALUES - 2;
+/// A game's Overclock: 125 % and 200 % (150 % is N64_STICK_VALUES', OFF its own).
+const OVERCLOCK_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 2;
 /// The first RG Rotate value in SETTING_VALUE_NAMES.
 const ROTATE_VALUES: usize = SETTING_VALUE_NAMES.len() - 21;
 /// The themes' names come after SETTING_VALUE_NAMES among the value faces,
@@ -1507,7 +1512,6 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         crate::settings::N64_WIDESCREEN_KEY => if scoped.n64_keep_4_3 { OFF_VALUE } else { 4 },
         crate::settings::N64_CROP_KEY => if scoped.n64_keep_black_bars { OFF_VALUE } else { 4 },
         crate::settings::CROP_BARS_KEY => if scoped.crop_bars { 4 } else { OFF_VALUE },
-        crate::settings::GAME_FIXES_KEY => if scoped.no_game_fixes { OFF_VALUE } else { 4 },
         crate::settings::N64_SIXTY_FPS_KEY => if scoped.n64_sixty_fps { 4 } else { OFF_VALUE },
         crate::settings::N64_TOUCH_KEY => match scoped.n64_touch_control() {
             crate::settings::TouchControl::Stick => N64_TOUCH_VALUES,
@@ -1859,6 +1863,15 @@ const DARKEN_KEY: usize = 106;
 /// "10%" among the setting values; 20 % to 100 % follow.
 const PERCENT_VALUES: usize = 125;
 /// A look's value face: OFF at 0 %, then 10 % to 100 %.
+/// A game's Overclock (game_fixes::STEPS): OFF, 125 %, 150 %, 200 %.
+fn overclock_value(percent: u8) -> usize {
+    match percent {
+        0..=100 => OFF_VALUE,
+        101..=137 => OVERCLOCK_VALUES,
+        138..=175 => N64_STICK_VALUES + 7,
+        _ => OVERCLOCK_VALUES + 1,
+    }
+}
 fn percent_value(percent: u8) -> usize {
     match percent.min(100) / 10 { 0 => 5, tens => PERCENT_VALUES + usize::from(tens) - 1 }
 }
@@ -1895,9 +1908,9 @@ const SAVES_STATES_ROW: usize = 4;
 /// old value is the default until a system or game chooses.
 /// Multiplayer Rollback (193) has no row since 3.3.0: always on (Siham 2026-12-06).
 const GAMEPLAY_ROWS: [usize; 5] = [27, 28, 37, 30, 39];
-/// Settings > Emulation: Show Stats, Frame Pacing, Run-Ahead, Game Fixes.
-const EMULATION_ROWS: [usize; 4] = [51, 52, 55, 218];
-const EMULATION_KEYS: [usize; 4] = [10, 11, 12, crate::settings::GAME_FIXES_KEY];
+/// Settings > Emulation: Show Stats, Frame Pacing, Run-Ahead.
+const EMULATION_ROWS: [usize; 3] = [51, 52, 55];
+const EMULATION_KEYS: [usize; 3] = [10, 11, 12];
 const GAMEPLAY_KEYS: [usize; 5] = [4, 5, 6, 8, 9];
 
 /// Settings > Status Bar (Siham 2026-11-09).

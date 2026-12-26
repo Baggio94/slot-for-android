@@ -694,10 +694,10 @@ impl Engine {
         if game.is_some_and(GameSession::linked) { return (vec![51], vec![10]); }
         let (mut rows, mut keys) = pause_emulation_page(game.map(GameSession::core_kind), self.current_cart_platform(),
             game.is_some_and(GameSession::solar), game.is_some_and(GameSession::motion));
-        // Game Fixes, for a game on one of its lists only.
-        if game.is_some_and(|game| game.speed() != crate::game_fixes::Speed::None) {
+        // Overclock, for every game of a system that has it.
+        if game.is_some() && !crate::game_fixes::steps(self.current_cart_platform()).is_empty() {
             rows.push(218);
-            keys.push(crate::settings::GAME_FIXES_KEY);
+            keys.push(crate::settings::OVERCLOCK_KEY);
         }
         (rows, keys)
     }
@@ -909,6 +909,9 @@ impl Engine {
             return Some(pokedaisy_view_value(if self.pokedaisy_intro {
                 crate::pokedaisy_view::View::Expand
             } else { crate::pokedaisy_view::View::Original }));
+        }
+        if key == crate::settings::OVERCLOCK_KEY {
+            return Some(overclock_value(self.game_overclock()));
         }
         let profile = if matches!(self.overlay, ShelfOverlay::PauseEmulationSettings { .. }) {
             self.current_emulation()

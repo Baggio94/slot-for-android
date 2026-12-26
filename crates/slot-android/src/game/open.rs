@@ -570,14 +570,14 @@ impl GameSession {
         let transfer_pak = which.n64() && linked_boot.is_none() && !n64_netplay
             && super::transfer_pak::open(rom, which);
         extras.n64_transfer_pak = transfer_pak;
-        // Game Fixes: a game known to slow down gets its faster CPU (in
-        // CoreExtras::options, so two consoles playing together share it);
-        // the fixes no game should go without are set whatever the row says.
+        // Overclock: a game known to slow down starts with its faster CPU
+        // (in CoreExtras::options, so two consoles playing together share
+        // it); the fixes no game should go without are set always.
         let speed = crate::game_fixes::Speed::of(platform, rom, rom_stem);
         extras.speed = speed;
         if speed != crate::game_fixes::Speed::None {
-            log_launch_timing(&format!("Game Fixes: {speed:?}, {}",
-                if extras.game_fixes { "on" } else { "off" }));
+            log_launch_timing(&format!("Overclock list: {speed:?}, {}%",
+                extras.overclock.unwrap_or(speed.percent())));
         }
         for (key, value) in crate::game_fixes::always_options(platform, which, rom, rom_stem) {
             core.set_option(key, value);
