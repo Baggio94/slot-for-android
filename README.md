@@ -37,7 +37,7 @@ The port has since grown to other Android handhelds and more systems. The goal s
 
 For PICO-8, place the Raspberry Pi build (`pico-8_*_raspi.zip`) in the BIOS folder and refresh the library to unlock the Splore cartridge. Games added to favorites in Splore automatically appear on the PICO-8 shelf.
 
-The [Tour](https://github.com/Baggio94/slot-for-android/wiki/Tour) explains slot. in five minutes.
+The [Tour](https://github.com/Baggio94/slot-for-android/wiki/Tour) explains slot. in five ideas.
 
 ## Controls
 
