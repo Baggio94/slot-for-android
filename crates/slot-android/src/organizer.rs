@@ -237,11 +237,11 @@ impl Collection {
 }
 
 /// slot.'s own order of the systems (Siham 2026-12-10), the shelves' and
-/// Settings > Systems': each maker's newest first, Nintendo's Game Boys and
-/// home consoles, Sega's, SNK's, NEC's, then Atari, Bandai, the Pokemon
+/// Settings > Systems': each maker's newest first, Nintendo's DS, Game Boys
+/// and home consoles, Sega's, SNK's, NEC's, then Atari, Bandai, the Pokemon
 /// mini, PICO-8, Android.
 pub const DEFAULT_SYSTEMS: [Platform; Platform::ALL.len()] = [
-    Platform::Gba, Platform::Gbc, Platform::Gb, Platform::Snes, Platform::Nes,
+    Platform::Nds, Platform::Gba, Platform::Gbc, Platform::Gb, Platform::Snes, Platform::Nes,
     Platform::Md, Platform::Sms, Platform::Gg, Platform::Ngp, Platform::NeoGeo,
     Platform::Pce, Platform::Lynx, Platform::Ws, Platform::Pokemini, Platform::Pico8,
     Platform::Android,

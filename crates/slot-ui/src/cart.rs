@@ -88,7 +88,7 @@ pub fn gb_shell_of(cart: &Cart) -> Option<GbShell> {
     match cart.platform {
         Platform::Gba | Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms | Platform::Gg
         | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-        | Platform::NeoGeo | Platform::Pce | Platform::Android => None,
+        | Platform::NeoGeo | Platform::Pce | Platform::Nds | Platform::Android => None,
         Platform::Gb | Platform::Gbc => Some(match cart.shell.map(|c| c.outline) {
             Some(Outline::Notched) => GbShell::Notched,
             Some(Outline::Rounded) => GbShell::Rounded,
@@ -117,7 +117,7 @@ pub fn platform_body(platform: Platform) -> Body {
         Platform::Gb | Platform::Gbc => Body::Gb(GbShell::Notched),
         Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms | Platform::Gg
         | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-        | Platform::NeoGeo | Platform::Pce | Platform::Android => {
+        | Platform::NeoGeo | Platform::Pce | Platform::Nds | Platform::Android => {
             Body::Home(HomeMould::default_for(platform).unwrap_or(HomeMould::Nes))
         }
     }
@@ -1346,6 +1346,15 @@ mod real_label_tests {
         assert!(!label_fits(HomeMould::MasterSystem, 400, 600));
         // The other moulds keep fitting any picture, as before.
         assert!(label_fits(HomeMould::MegaDriveSk, 400, 600));
+    }
+
+    #[test]
+    fn a_ds_label_scan_fills_its_well_unstretched() {
+        // ScreenScraper's DS scans are all 541x600; the well is their shape.
+        let (_, _, lw, lh) = HomeMould::Nds.art().label;
+        let ratio = (541.0 / 600.0) / (lw as f32 / lh as f32);
+        assert!((ratio - 1.0).abs() < 0.01, "{ratio}");
+        assert!(label_fits(HomeMould::Nds, 541, 600));
     }
 
     #[test]

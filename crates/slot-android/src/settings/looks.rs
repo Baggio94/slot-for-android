@@ -392,6 +392,8 @@ impl Bezel {
             Platform::Pico8 => &Self::PICO8,
             Platform::NeoGeo => &Self::NEOGEO,
             Platform::Pce => &Self::PCE,
+            // The DS fills the screen with its two: no overlay.
+            Platform::Nds => &[Bezel::None],
             // An Android game draws itself: no overlay.
             Platform::Android => &[Bezel::None],
         }
@@ -592,6 +594,8 @@ impl Shader {
             Pokemini => &Self::POKEMINI,
             // PICO-8 takes the handhelds' LCD shaders, Off first (Siham 2026-11-27).
             Pico8 => &Self::LCD,
+            // The DS's two screens are LCDs too.
+            Nds => &Self::LCD,
             _ => &Self::HOME,
         }
     }

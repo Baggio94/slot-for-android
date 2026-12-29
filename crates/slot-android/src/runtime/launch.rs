@@ -97,7 +97,11 @@ impl Engine {
                         recents_started.elapsed().as_millis()));
                 }
                 Err(error) => {
-                    set_error_message(&format!("Couldn't start {}.", core.text()), &error);
+                    if core == Core::MelonDsDs {
+                        set_error_message(&crate::nds::launch_error(&storage.join("BIOS")), &error);
+                    } else {
+                        set_error_message(&format!("Couldn't start {}.", core.text()), &error);
+                    }
                     self.inserted = false;
                     self.requested_uri = None;
                 }

@@ -19,11 +19,12 @@ class BiosFromRommTest {
         assertEquals(listOf("bios.min"), BiosLibrary.namesFor(Systems.POKEMINI))
         assertTrue(BiosLibrary.namesFor(Systems.NGP).isEmpty())
         assertTrue(BiosLibrary.namesFor(Systems.WS).isEmpty())
+        assertEquals(listOf("bios7.bin", "bios9.bin", "firmware.bin"), BiosLibrary.namesFor(Systems.NDS))
     }
 
     @Test fun allRecognizedSystemsAreEligibleForAutomaticRommBios() {
         val supported = setOf(Systems.GB, Systems.GBC, Systems.GBA, Systems.LYNX,
-            Systems.GG, Systems.SMS, Systems.MD, Systems.POKEMINI, Systems.NEOGEO)
+            Systems.GG, Systems.SMS, Systems.MD, Systems.POKEMINI, Systems.NEOGEO, Systems.NDS)
         assertEquals(supported, BiosLibrary.ROMM_AUTO_PLATFORMS)
         for (system in supported) {
             assertEquals(BiosLibrary.namesFor(system), BiosLibrary.automaticNamesFor(system))
@@ -56,6 +57,18 @@ class BiosFromRommTest {
         assertFalse(BiosLibrary.valid("bios_MD.bin", ByteArray(2_048)))
         assertEquals("Lynx", BiosLibrary.systemOf("lynxboot.img"))
         assertEquals("Master System", BiosLibrary.systemOf("bios_j.sms"))
+    }
+
+    @Test fun theDsBiosAndFirmwareAreCheckedBySize() {
+        assertTrue(BiosLibrary.valid("bios7.bin", ByteArray(16_384)))
+        assertFalse(BiosLibrary.valid("bios7.bin", ByteArray(4_096)))
+        assertTrue(BiosLibrary.valid("BIOS9.BIN", ByteArray(4_096)))
+        assertFalse(BiosLibrary.valid("bios9.bin", ByteArray(16_384)))
+        for (size in listOf(131_072, 262_144, 524_288)) {
+            assertTrue(BiosLibrary.valid("firmware.bin", ByteArray(size)))
+        }
+        assertFalse(BiosLibrary.valid("firmware.bin", ByteArray(65_536)))
+        assertEquals("DS", BiosLibrary.systemOf("firmware.bin"))
     }
 
     @Test fun onlyWholeKnownBiosAreKept() {

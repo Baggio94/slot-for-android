@@ -56,7 +56,10 @@ fn every_game_screen_has_one_order_and_only_distinct_ratios() {
             Engine::order_game_screen(&mut rows, &mut keys, ratio);
             assert_eq!(rows.len(), keys.len());
             assert_eq!(keys.iter().filter(|&&k| k == SCREEN_SIZE_KEY).count(), usize::from(ratio));
-            if ratio { assert_eq!(rows[0], 120); assert_eq!(keys[0], SCREEN_SIZE_KEY); }
+            // Screen Ratio first, but for the DS, whose Screens lead.
+            let first = usize::from(platform == Platform::Nds);
+            if platform == Platform::Nds { assert_eq!(keys[0], crate::settings::NDS_LAYOUT_KEY); }
+            if ratio { assert_eq!(rows[first], 120); assert_eq!(keys[first], SCREEN_SIZE_KEY); }
             assert!(rows.windows(2).all(|pair| Engine::screen_rank(pair[0]) <= Engine::screen_rank(pair[1])));
             assert_eq!(expected, keys.iter().copied().filter(|&k| k != SCREEN_SIZE_KEY).collect::<std::collections::BTreeSet<_>>());
         }
@@ -381,4 +384,14 @@ fn androids_page_holds_its_own_settings_only() {
     for key in [ANDROID_MODE_KEY, ANDROID_HOME_KEY] {
         assert!(!s.clone().change(key, true));
     }
+}
+
+#[test]
+fn screens_lead_the_paused_ds_game_s_screen_page() {
+    assert_eq!(MENU_TEXT[204], "Screens");
+    assert_eq!(MENU_TEXT[203], "Nintendo DS");
+    for row in [120, 124, 126, 181] {
+        assert!(Engine::screen_rank(204) < Engine::screen_rank(row), "{row}");
+    }
+    assert_eq!(Engine::extra_rows(Platform::Nds, true).0, [204]);
 }

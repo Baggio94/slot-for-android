@@ -94,11 +94,13 @@ PLATFORMS = {
     # Sega 32X, and the Nintendo 64 by the CRC32 of its big-endian .z64 form.
     '32X': 'Sega - 32X',
     'N64': 'Nintendo - Nintendo 64',
+    # Nintendo DS game cards (the Download Play and DSi dats hold no cards slot. plays).
+    'NDS': 'Nintendo - Nintendo DS',
 }
 SS_SYSTEM = {'GB': 9, 'GBC': 10, 'GBA': 12, 'NES': 3, 'SNES': 4, 'MD': 1,
              'NGP': 25, 'NGPC': 82, 'WS': 45, 'WSC': 46, 'GG': 21, 'SMS': 2, 'LYNX': 28,
              'POKEMINI': 211, 'PICO8': 234, 'PCE': 31, 'NEOGEO': 142,
-             '32X': 19, 'N64': 14}
+             '32X': 19, 'N64': 14, 'NDS': 15}
 # More No-Intro dats a platform's index takes in, each with its own ScreenScraper system and
 # file extension: the SuperGrafx's few cards share the PC Engine's shelf.
 EXTRA_DATS = {'PCE': (('NEC - PC Engine SuperGrafx', 105, '.sgx'),)}
@@ -126,15 +128,16 @@ SS_EXPECT = {
     'NEOGEO': ('neo-geo', 'neo geo', 'neogeo'),
     '32X': ('32x',),
     'N64': ('nintendo 64', 'n64'),
+    'NDS': ('nintendo ds', 'nds'),
 }
 EXTENSION = {'GB': '.gb', 'GBC': '.gbc', 'GBA': '.gba', 'NES': '.nes', 'SNES': '.sfc', 'MD': '.md',
              'NGP': '.ngp', 'NGPC': '.ngc', 'WS': '.ws', 'WSC': '.wsc', 'GG': '.gg', 'SMS': '.sms',
              'LYNX': '.lnx', 'POKEMINI': '.min', 'PCE': '.pce', 'NEOGEO': '.zip',
-             '32X': '.32x', 'N64': '.z64'}
+             '32X': '.32x', 'N64': '.z64', 'NDS': '.nds'}
 # Platforms whose label is kept for every region family a shell can ask for, not only the
 # dump's own region: the home consoles, and the 3.0 systems, whose shells are still being drawn.
 HOME = {'NES', 'SNES', 'MD', 'NGP', 'NGPC', 'WS', 'WSC', 'GG', 'SMS', 'LYNX', 'POKEMINI',
-        'PCE', 'NEOGEO', '32X', 'N64'}
+        'PCE', 'NEOGEO', '32X', 'N64', 'NDS'}
 # What --platform accepts besides one platform.
 GROUPS = {
     'all': sorted(PLATFORMS),

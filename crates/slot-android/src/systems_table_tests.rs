@@ -127,7 +127,8 @@ fn every_system_has_a_complete_row() {
         assert!(!system.folders.is_empty() && !system.romm.is_empty(), "{p:?}");
         // PICO-8 has no RetroAchievements set (0).
         assert!((system.retroachievements > 0 || p == Platform::Pico8) && system.screenscraper > 0, "{p:?}");
-        // The WonderSwan's board has one core: Beetle Cygne in both sockets.
+        // The WonderSwan's board has one core: Beetle Cygne in both sockets
+        // (the Pokemon mini's PokeMini).
         assert!(system.cores[0] != system.cores[1] || matches!(p, Platform::Ws | Platform::Pokemini), "{p:?}: two sockets, one core");
         for core in system.cores {
             assert!(core.runs(p), "{p:?} {core:?}");

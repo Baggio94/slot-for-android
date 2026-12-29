@@ -1,0 +1,47 @@
+diff --git a/src/core/gpu/gl/gl_lean_stub.cpp b/src/core/gpu/gl/gl_lean_stub.cpp
+index d763559..3012ddb 100644
+--- a/src/core/gpu/gl/gl_lean_stub.cpp
++++ b/src/core/gpu/gl/gl_lean_stub.cpp
+@@ -11,7 +11,6 @@ vk::GpuPoly* Lean::poly_buffer() { return nullptr; }
+ vk::GpuVert* Lean::vert_buffer() { return nullptr; }
+ u32* Lean::texel_buffer(u32* cap) { if (cap) *cap = 0; return nullptr; }
+ vk::GpuPost* Lean::post_buffer() { return nullptr; }
+-u32* Lean::span_buffer() { return nullptr; }
+ bool Lean::submit(u32, u32, u32, const vk::GpuFrame&) { return false; }
+ void Lean::wait() {}
+ void Lean::wait_all() {}
+diff --git a/src/core/gpu/kernels_neon.cpp b/src/core/gpu/kernels_neon.cpp
+index 74fdc73..8cd87fa 100644
+--- a/src/core/gpu/kernels_neon.cpp
++++ b/src/core/gpu/kernels_neon.cpp
+@@ -844,7 +844,7 @@ void scale_row_straddle(const u32* src, const u32* seam, const u8* w, const u16*
+     const u32 cs = seam[s];
+     switch (n) {
+     case 1: dst[x] = cs; break;
+-    case 2: vst1_u32(dst + x, uint32x2_t{c, cs}); break;
++    case 2: vst1_u32(dst + x, (uint32x2_t{c, cs})); break;
+     case 3: vst1_u32(dst + x, vdup_n_u32(c)); dst[x + 2] = cs; break;
+     default: {
+       const u32 last = end - 1;
+@@ -975,7 +975,7 @@ void scale_row_grid(const u32* src, const u16* xrun, u32 f, u32 min_run, u32 pit
+       continue;
+     }
+     switch (n) {
+-    case 2: vst1_u32(dst + x, uint32x2_t{cd, c}); break;
++    case 2: vst1_u32(dst + x, (uint32x2_t{cd, c})); break;
+     case 3: dst[x] = cd; vst1_u32(dst + x + 1, vdup_n_u32(c)); break;
+     default: {
+       dst[x++] = cd;
+diff --git a/src/core/gpu/render3d.cpp b/src/core/gpu/render3d.cpp
+index 9a46982..1cb569c 100644
+--- a/src/core/gpu/render3d.cpp
++++ b/src/core/gpu/render3d.cpp
+@@ -1400,7 +1400,7 @@ void Renderer3D::span_texels(const Shade& sh, SpanBuf& sb, s32 ca, s32 cb) const
+   u32* col = sb.tcol + off; u32* alp = sb.talp + off;
+   // Only the live groups of the pass plane (see live_runs): a dead group's
+   // texels are never read, by the shader (which skips it too) or the resolve.
+-  if (const GatherNFn g = reinterpret_cast<GatherNFn>(sh.gather4)) {
++  if (const GatherNFn g = reinterpret_cast<GatherNFn>(const_cast<void*>(sh.gather4))) {
+     const prof::Counter c = sh.texels ? prof::C_TEX_FAST : (sh.fmt == 5 ? prof::C_TEX_SLOW_FMT5 : prof::C_TEX_FAST);
+     live_runs(sb.pass + off, n, [&](u32 k, u32 len) {
+       const u32 len4 = (len + 3) & ~3u;
