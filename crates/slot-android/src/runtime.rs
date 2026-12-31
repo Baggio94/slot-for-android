@@ -221,7 +221,7 @@ use crate::settings::{CORE_SMS_KEY, CORE_GG_KEY, CORE_NGP_KEY, CORE_LYNX_KEY, CO
     BEZEL_SMS_KEY, BEZEL_GG_KEY, BEZEL_NGP_KEY, BEZEL_WS_KEY,
     BEZEL_LYNX_KEY, BEZEL_POKEMINI_KEY, POKEMINI_FILTER_KEY, SHADER_PICO8_KEY,
     CORE_PCE_KEY, SHADER_NEOGEO_KEY, SHADER_PCE_KEY, BEZEL_NEOGEO_KEY, BEZEL_PCE_KEY,
-    BEZEL_PICO8_KEY};
+    BEZEL_PICO8_KEY, GROUP_LANGUAGE_VARIANTS_KEY};
 /// "INTEGER", "ORIGINAL RATIO", "STRETCH" in the setting value faces.
 const SCREEN_SIZE_VALUE: usize = 67;
 
@@ -370,6 +370,11 @@ fn queue_ra_notice(queue: &mut VecDeque<String>, payload: String) {
 }
 
 static PATHS: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
+/// The root of slot.'s folder once nativeConfigure has set it (the library
+/// keeps language-variant choices there, issue #168).
+pub(crate) fn library_root() -> Option<PathBuf> {
+    PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(root, _)| root.clone())
+}
 // F9: loss diagnostics only; never used to pace or drop native PCM.
 // Cumulative atomics, sampled as deltas by the Android audio worker
 // every ~5 seconds.
@@ -699,7 +704,7 @@ enum ShelfOverlay {
     Apps,
 }
 
-const MENU_TEXT: [&str; 203] = [
+const MENU_TEXT: [&str; 204] = [
     "MENU",                             // 0
     "Library",                          // 1
     "Cart Studio",                      // 2
@@ -908,6 +913,7 @@ const MENU_TEXT: [&str; 203] = [
     "In Recent Apps",                     // 200, Android: games in Android's recent apps
     "Slot Cap Press",                     // 201, Android: the slot cap pressed over a game
     "Slot Cap Hold",                      // 202, Android: the slot cap held, and SELECT+START
+    "Group Language Variants",            // 203, Interface: one cart per game's language versions (#168)
 ];
 
 /// Settings > Systems, top to bottom: the shelves' own order.
@@ -1386,6 +1392,7 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
             .position(|theme| theme.id == settings.appearance.id()).unwrap_or(0),
         19 => if settings.show_recents {4}else{5},
         20 => if settings.show_titles {4}else{5},
+        GROUP_LANGUAGE_VARIANTS_KEY => if settings.group_language_variants {4}else{5},
         CART_SHADOW_KEY if settings.cart_shadow == 0 => OFF_VALUE,
         CART_SHADOW_KEY => CART_SHADOW_VALUES + usize::from(settings.cart_shadow) - 1,
         SHELVES_LAYOUT_KEY if settings.shelves_off => OFF_VALUE,
@@ -1736,8 +1743,9 @@ fn settings_rows() -> &'static [usize] {
 /// Shelves (Scroll, Grid or Off), Status Bar (its page).
 /// 3.0 Test Shelf (156) left it in 3.0.0-lynxmini1: no test cart is left.
 /// Cart Shadow (189) left it in 3.3.0: always SOFT (Siham 2026-12-06).
-const INTERFACE_PAGE_ROWS: [usize; 6] = [85, 83, 86, 87, 177, 58];
-const INTERFACE_PAGE_KEYS: [usize; 6] = [18, usize::MAX, 19, 20, SHELVES_LAYOUT_KEY, usize::MAX];
+const INTERFACE_PAGE_ROWS: [usize; 7] = [85, 83, 86, 87, 177, 203, 58];
+const INTERFACE_PAGE_KEYS: [usize; 7] = [18, usize::MAX, 19, 20, SHELVES_LAYOUT_KEY,
+    GROUP_LANGUAGE_VARIANTS_KEY, usize::MAX];
 /// Interface > Cart Shadow's value.
 const CART_SHADOW_KEY: usize = 177;
 /// Interface > Shelves' value.
@@ -2340,6 +2348,16 @@ struct Engine {
     picker: Option<CorePicker>,
     /// A finger chose a core: A once the chip has hopped there (ms, born).
     picker_auto_seat: Option<u64>,
+    /// The language variants of the cart the core picker is open for (#168):
+    /// the choices, the pending one, and the faces drawn for them.
+    picker_variants: Vec<crate::library::VariantOption>,
+    picker_variant: usize,
+    picker_variant_face: Option<(String, slot_gfx::TexId, u32, u32)>,
+    picker_variant_label: Option<(slot_gfx::TexId, u32, u32)>,
+    picker_variant_ungroup: Option<(slot_gfx::TexId, u32, u32)>,
+    /// Grouped carts swap cores with Up/Down (L/R pick the language): the
+    /// middle legend says so instead of the original L/R arrows.
+    picker_variant_swap: Option<(slot_gfx::TexId, u32, u32)>,
     socket_textures: [slot_gfx::TexId; Core::ALL.len()],
     chip_textures: [slot_gfx::TexId; Core::ALL.len()],
     chip_blank: slot_gfx::TexId,
@@ -2761,6 +2779,7 @@ impl Engine {
         ROTATE_DELAYS.store(u32::from(dim) << 16 | u32::from(sleep)
             | u32::from(self.settings.rotate_shelf_cover == 3) << 30
             | 1 << 31, Ordering::Release);
+        crate::library::set_language_variants_flag(self.settings.group_language_variants);
         self.refresh_system_status();
         self.refresh_slot_copy_face();
         let missing_mix = self.advance_missing();
@@ -2836,6 +2855,8 @@ impl Engine {
         if self.picker.is_some_and(|p| p.finished(self.born.elapsed().as_millis() as u64)) {
             self.picker = None;
             self.overlay = ShelfOverlay::None;
+            self.picker_variants.clear();
+            self.picker_variant = 0;
         }
         self.settle_studio_flight();
         self.touch_tick();

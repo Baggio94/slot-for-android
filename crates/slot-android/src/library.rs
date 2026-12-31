@@ -1,14 +1,34 @@
-//! SAF ROM library metadata. SAF content URIs are *not* POSIX file paths.
+﻿//! SAF ROM library metadata. SAF content URIs are *not* POSIX file paths.
 //! This module only converts metadata and never attempts filesystem I/O on URIs.
 use serde::Deserialize;
 use slot_store::{sort_key, Cart, Outline, Platform, ShellChoice, ShellFinish};
 use slot_store::gb::{Class, Header};
-use std::path::PathBuf;
-use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// RomLibrary.MAX_ROMS: the most carts a shelf holds (issue #122).
 const MAX_ROMS: usize = 10_000;
+
+/// Language variants grouped into one cartridge (issue #168): the player's
+/// choice (`Config/language_variants.ini`), its selected member per cart,
+/// and the carts they asked to ungroup. Off by default.
+pub const LANGUAGE_VARIANTS_FILE: &str = "Config/language_variants.ini";
+static LANGUAGE_VARIANTS: AtomicBool = AtomicBool::new(false);
+
+pub fn language_variants_enabled() -> bool {
+    LANGUAGE_VARIANTS.load(Ordering::Acquire)
+}
+
+/// The root of slot.'s folder, when the runtime configured it. library.rs
+/// also builds without the runtime module (host tests).
+fn configured_root() -> Option<PathBuf> {
+    #[cfg(any(target_os = "android", all(test, feature = "runtime-tests")))]
+    { crate::runtime::library_root() }
+    #[cfg(not(any(target_os = "android", all(test, feature = "runtime-tests"))))]
+    { None }
+}
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct RomEntry {
@@ -58,6 +78,25 @@ pub struct RomEntry {
     /// "Stakes Winner 2 (stakwin2).neo" too (NeoGeoSets.setOf).
     #[serde(default)]
     pub neo_set: String,
+    /// A language variant hidden behind its group's primary cart: the
+    /// primary cart's URI. Empty on visible carts.
+    #[serde(default)]
+    pub variant_of: String,
+    /// The visible cart's language group, primary first (its own URI). Empty
+    /// when the cart has no grouped variants, and on hidden variants.
+    #[serde(default)]
+    pub variants: Vec<String>,
+    /// The cart's own language label from its file name tags: "EN", "EN/FR/DE",
+    /// or "ORIG" when it has no explicit language tag.
+    #[serde(default)]
+    pub language: String,
+}
+
+/// One choice of a grouped cartridge's language picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariantOption {
+    pub uri: String,
+    pub label: String,
 }
 
 /// A Neo Geo game both as a .zip set and as a .neo is one cart, its .zip's
@@ -108,12 +147,442 @@ pub fn twin_of(uri: &str) -> Option<String> {
         .map(|entry| entry.twin_uri.clone())
 }
 
+// ---------------------------------------------------------------------------
+// Language variants (issue #168): conservative grouping by file name tags.
+
+fn parse_region(token: &str) -> Option<&'static str> {
+    Some(match token {
+        "usa" | "us" | "u" => "usa",
+        "europe" | "eur" | "e" => "europe",
+        "world" | "w" => "world",
+        "japan" | "jp" | "j" => "japan",
+        "korea" => "korea",
+        "china" | "hongkong" => "china",
+        "asia" => "asia",
+        "taiwan" => "taiwan",
+        "australia" => "australia",
+        _ => return None,
+    })
+}
+
+fn parse_language(token: &str) -> Option<&'static str> {
+    Some(match token {
+        "en" | "eng" | "english" => "EN",
+        "es" | "esp" | "spa" | "spanish" | "spain" => "ES",
+        "fr" | "fra" | "fre" | "french" | "france" => "FR",
+        "de" | "deu" | "ger" | "german" | "germany" | "deutsch" => "DE",
+        "it" | "ita" | "italian" | "italy" => "IT",
+        "pt" | "por" | "portuguese" | "portugal" | "brazil" | "brazilian" => "PT",
+        "nl" | "nld" | "dut" | "dutch" | "netherlands" => "NL",
+        "sv" | "swe" | "swedish" | "sweden" => "SV",
+        "no" | "nor" | "norwegian" | "norway" => "NO",
+        "da" | "dan" | "danish" | "denmark" => "DA",
+        "fi" | "fin" | "finnish" | "finland" => "FI",
+        "pl" | "pol" | "polish" | "poland" => "PL",
+        "ru" | "rus" | "russian" | "russia" => "RU",
+        "ko" | "kor" | "korean" => "KO",
+        "zh" | "chi" | "zho" | "chinese" => "ZH",
+        "ja" | "jpn" | "japanese" => "JA",
+        "cs" | "cze" | "ces" | "czech" => "CS",
+        "hu" | "hun" | "hungarian" => "HU",
+        "el" | "gre" | "ell" | "greek" => "EL",
+        "tr" | "tur" | "turkish" => "TR",
+        "ar" | "ara" | "arabic" => "AR",
+        "he" | "heb" | "hebrew" => "HE",
+        "ro" | "rum" | "ron" | "romanian" => "RO",
+        "uk" | "ukr" | "ukrainian" => "UK",
+        "sk" | "slk" | "slovak" => "SK",
+        "hr" | "hrv" | "croatian" => "HR",
+        "sr" | "srp" | "serbian" => "SR",
+        "bg" | "bul" | "bulgarian" => "BG",
+        "ca" | "cat" | "catalan" => "CA",
+        "eu" | "eus" | "basque" => "EU",
+        "gl" | "glg" | "galician" => "GL",
+        _ => return None,
+    })
+}
+
+fn is_number_like(token: &str) -> bool {
+    !token.is_empty() && token.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
+
+fn is_version_token(token: &str) -> bool {
+    let t = token.trim_matches('.');
+    t.strip_prefix('v')
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()) && is_number_like(rest))
+}
+
+fn is_metadata_token(token: &str) -> bool {
+    let t = token.trim_matches('.');
+    if t.is_empty() { return false; }
+    if matches!(t, "rev" | "revision" | "disc" | "disk" | "ver" | "version" | "beta" | "proto"
+        | "prototype" | "unl" | "unlicensed" | "demo" | "sample" | "alt" | "aftermarket"
+        | "pirate" | "hack" | "v" | "!") {
+        return true;
+    }
+    if is_number_like(t) { return true; }
+    if is_version_token(t) { return true; }
+    ["rev", "revision", "disc", "disk", "ver", "version"].iter().any(|prefix| {
+        t.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty() && is_number_like(rest))
+    })
+}
+
+fn tag_tokens(content: &str) -> Vec<String> {
+    content.split(|c: char| c.is_whitespace()
+        || matches!(c, ',' | '/' | '+' | '&' | '|' | '-' | ';' | ':'))
+        .filter(|token| !token.is_empty())
+        .map(|token| token.to_lowercase())
+        .collect()
+}
+
+fn file_stem(filename: &str) -> &str {
+    match filename.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => stem,
+        _ => filename,
+    }
+}
+
+fn effective_extension(filename: &str, rom_ext: &str) -> String {
+    let inner = rom_ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    if !inner.is_empty() { return inner; }
+    filename.rsplit_once('.')
+        .map(|(_, ext)| ext.trim().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+/// The name without its removable tags, plus the languages, region rank and
+/// tag signature those tags carried. A parenthesised group is only removed
+/// when every token in it is a known region, language or metadata tag, so
+/// "(Special Edition)" stays part of the title.
+fn parse_stem_tags(stem: &str) -> (String, Vec<String>, u8, Vec<String>) {
+    let chars: Vec<char> = stem.chars().collect();
+    let mut base = String::new();
+    let mut languages: Vec<String> = Vec::new();
+    let mut regions: Vec<String> = Vec::new();
+    let mut signature: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '(' || c == '[' {
+            let close = if c == '(' { ')' } else { ']' };
+            if let Some(at) = chars[i + 1..].iter().position(|&x| x == close) {
+                let end = i + 1 + at;
+                let content: String = chars[i + 1..end].iter().collect();
+                let tokens = tag_tokens(&content);
+                if !tokens.is_empty() && tokens.iter().all(|t| {
+                    parse_region(t).is_some() || parse_language(t).is_some() || is_metadata_token(t)
+                }) {
+                    for token in &tokens {
+                        if let Some(code) = parse_language(token) {
+                            if !languages.iter().any(|known| known == code) {
+                                languages.push(code.to_owned());
+                            }
+                        }
+                        if let Some(region) = parse_region(token) {
+                            regions.push(region.to_owned());
+                        }
+                        signature.push(token.clone());
+                    }
+                    i = end + 1;
+                    continue;
+                }
+                for &ch in &chars[i..=end] { base.push(ch); }
+                i = end + 1;
+                continue;
+            }
+        }
+        base.push(c);
+        i += 1;
+    }
+    // Trailing tags outside brackets ("Game Rev 1", "Game v1.1").
+    loop {
+        let trimmed = base.trim_end_matches(char::is_whitespace);
+        let Some((before_last, last_raw)) = trimmed.rsplit_once(char::is_whitespace) else { break };
+        let last = last_raw.to_lowercase();
+        let mut stripped = false;
+        let mut added: Vec<String> = Vec::new();
+        if is_version_token(&last) {
+            added.push(last.clone());
+            base = before_last.to_owned();
+            stripped = true;
+        } else if is_number_like(last.trim_matches('.')) {
+            let before = before_last.trim_end_matches(char::is_whitespace);
+            if let Some((head, prev_raw)) = before.rsplit_once(char::is_whitespace) {
+                let prev = prev_raw.to_lowercase();
+                if matches!(prev.as_str(), "rev" | "revision" | "disc" | "disk" | "ver" | "version" | "v") {
+                    added.push(prev);
+                    added.push(last.clone());
+                    base = head.to_owned();
+                    stripped = true;
+                }
+            }
+        }
+        if !stripped { break; }
+        signature.extend(added);
+        base = base.trim_end_matches(|c: char| c.is_whitespace() || c == '-' || c == '_' || c == ':').to_owned();
+    }
+    base = base.replace('_', " ");
+    let base = base.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let base = base.trim_matches(|c: char| c == '-' || c == '_' || c == ':' || c == ' ').to_owned();
+    let region_rank = if regions.iter().any(|r| r == "usa") { 0 }
+        else if regions.iter().any(|r| r == "europe") { 1 }
+        else if regions.iter().any(|r| r == "world") { 2 }
+        else { 3 };
+    signature.sort();
+    signature.dedup();
+    (base, languages, region_rank, signature)
+}
+
+struct VariantMember {
+    index: usize,
+    key: String,
+    languages: Vec<String>,
+    region_rank: u8,
+    language_rank: u8,
+    signature: Vec<String>,
+}
+
+/// Group language variants of the same game into their primary cart
+/// (issue #168). Conservative: same platform, same base name once known
+/// tags are removed, same effective extension, at least two members, at
+/// least one explicit language tag, at least two distinct tag signatures
+/// and two distinct language sets. Region-only differences never group.
+pub fn group_language_variants_with(raw: &[RomEntry], root: Option<&Path>, enabled: bool) -> Vec<RomEntry> {
+    if !enabled { return raw.to_vec(); }
+    let keys = game_keys(raw);
+    let stored = root
+        .map(|root| slot_store::ini::read(root, LANGUAGE_VARIANTS_FILE))
+        .unwrap_or_default();
+    let mut groups: BTreeMap<(usize, String, String), Vec<VariantMember>> = BTreeMap::new();
+    for (index, entry) in raw.iter().enumerate() {
+        let Some(platform) = Platform::parse(&entry.platform) else { continue };
+        if platform == Platform::Android { continue; }
+        if !entry.twin_uri.is_empty() || !entry.variant_of.is_empty() { continue; }
+        let filename = if entry.filename.trim().is_empty() { file_name_of(&entry.uri) }
+            else { entry.filename.trim().to_owned() };
+        if filename.is_empty() { continue; }
+        let ext = effective_extension(&filename, &entry.rom_ext);
+        if ext.is_empty() { continue; }
+        let (base, languages, region_rank, signature) = parse_stem_tags(file_stem(&filename));
+        if base.is_empty() { continue; }
+        let key = keys.get(&entry.uri).cloned().unwrap_or_else(|| entry.uri.clone());
+        let language_rank = if languages.is_empty() { 0 }
+            else if languages.iter().any(|code| code == "EN") { 1 } else { 2 };
+        groups.entry((platform as usize, base, ext)).or_default().push(VariantMember {
+            index, key, languages, region_rank, language_rank, signature,
+        });
+    }
+    let mut out = raw.to_vec();
+    for members in groups.into_values() {
+        if members.len() < 2 { continue; }
+        if !members.iter().any(|member| !member.languages.is_empty()) { continue; }
+        let signatures: HashSet<&Vec<String>> = members.iter().map(|member| &member.signature).collect();
+        if signatures.len() < 2 { continue; }
+        let language_sets: HashSet<&Vec<String>> = members.iter().map(|member| &member.languages).collect();
+        if language_sets.len() < 2 { continue; }
+        let primary = members.iter()
+            .min_by_key(|member| (member.region_rank, member.language_rank,
+                member.key.to_lowercase(), raw[member.index].uri.clone()))
+            .expect("group has members").index;
+        let primary_uri = raw[primary].uri.clone();
+        let primary_key = keys.get(&primary_uri).cloned().unwrap_or_else(|| primary_uri.clone());
+        let ungrouped = format!("off:{}", crate::core_selection::key_of_name(&primary_key));
+        if stored.contains_key(&ungrouped) { continue; }
+        let label_of = |member: &VariantMember| {
+            if member.languages.is_empty() { "ORIG".to_owned() } else { member.languages.join("/") }
+        };
+        let mut ordered: Vec<&VariantMember> = members.iter().collect();
+        ordered.sort_by_key(|member| (label_of(member), member.key.to_lowercase(), raw[member.index].uri.clone()));
+        ordered.retain(|member| member.index != primary);
+        let primary_member = members.iter().find(|member| member.index == primary).expect("primary is in the group");
+        let primary_label = label_of(primary_member);
+        ordered.insert(0, primary_member);
+        let variants: Vec<String> = ordered.iter().map(|member| raw[member.index].uri.clone()).collect();
+        for (at, member) in ordered.iter().enumerate() {
+            let index = member.index;
+            if at == 0 {
+                out[index].variants = variants.clone();
+                out[index].language = primary_label.clone();
+                out[index].variant_of.clear();
+            } else {
+                out[index].variant_of = primary_uri.clone();
+                out[index].variants.clear();
+                out[index].language = label_of(member);
+            }
+        }
+    }
+    out
+}
+
+/// Turn the language variants setting on or off and rebuild the shelves from
+/// the ungrouped scan. Persisted selection is kept for when it is turned on
+/// again.
+pub fn set_language_variants_enabled(enabled: bool, root: Option<&Path>) {
+    LANGUAGE_VARIANTS.store(enabled, Ordering::Release);
+    regroup_library(root);
+}
+
+/// Only the flag (Engine::new and nativeConfigure sync it with Settings).
+pub fn set_language_variants_flag(enabled: bool) {
+    LANGUAGE_VARIANTS.store(enabled, Ordering::Release);
+}
+
+fn regroup_library(root: Option<&Path>) {
+    let mut state = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(raw) = state.raw.clone() else { return };
+    let entries = group_language_variants_with(&raw, root, language_variants_enabled());
+    state.keys = game_keys(&entries);
+    state.entries = Some(Arc::new(entries));
+    state.version = state.version.wrapping_add(1);
+}
+
+fn variant_selection_key(primary_key: &str) -> String {
+    format!("sel:{}", crate::core_selection::key_of_name(primary_key))
+}
+
+fn variant_ungrouped_key(primary_key: &str) -> String {
+    format!("off:{}", crate::core_selection::key_of_name(primary_key))
+}
+
+/// The language choices of a grouped cart, primary first. Empty when the
+/// cart has no grouped variants.
+pub fn variant_options(primary_uri: &str) -> Vec<VariantOption> {
+    let state = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(entries) = state.entries.as_ref() else { return Vec::new() };
+    let Some(primary) = entries.iter().find(|entry| entry.uri == primary_uri
+        && entry.variant_of.is_empty() && entry.variants.len() >= 2) else { return Vec::new() };
+    primary.variants.iter().filter_map(|uri| {
+        entries.iter().find(|entry| &entry.uri == uri).map(|entry| VariantOption {
+            uri: uri.clone(),
+            label: if entry.language.is_empty() { "ORIG".to_owned() } else { entry.language.clone() },
+        })
+    }).collect()
+}
+
+/// The variant the player chose for this cart, when it isn't the primary.
+pub fn selected_variant_uri(primary_uri: &str, root: Option<&Path>) -> Option<String> {
+    let root = root?;
+    let (primary_key, variants, keys) = {
+        let state = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+        let entries = state.entries.as_ref()?;
+        let primary = entries.iter().find(|entry| entry.uri == primary_uri
+            && entry.variant_of.is_empty() && entry.variants.len() >= 2)?;
+        (state.keys.get(primary_uri).cloned().unwrap_or_else(|| primary_uri.to_owned()),
+            primary.variants.clone(), state.keys.clone())
+    };
+    let chosen = slot_store::ini::value(root, LANGUAGE_VARIANTS_FILE, &variant_selection_key(&primary_key))?;
+    if chosen.is_empty() { return None; }
+    variants.into_iter().find(|uri| uri != primary_uri
+        && (chosen == *uri || keys.get(uri).is_some_and(|key| *key == chosen)))
+}
+
+/// Save (or clear, with the primary) the chosen language variant for a cart.
+pub fn choose_variant(primary_uri: &str, variant_uri: &str, root: Option<&Path>) -> std::io::Result<bool> {
+    let (primary_key, variant_key) = {
+        let state = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(entries) = state.entries.as_ref() else { return Ok(false) };
+        let Some(primary) = entries.iter().find(|entry| entry.uri == primary_uri
+            && entry.variant_of.is_empty() && entry.variants.len() >= 2) else { return Ok(false) };
+        if !primary.variants.iter().any(|uri| uri == variant_uri) { return Ok(false); }
+        let key_of = |uri: &str| state.keys.get(uri).cloned().unwrap_or_else(|| uri.to_owned());
+        (key_of(primary_uri), key_of(variant_uri))
+    };
+    let Some(root) = root else { return Ok(true) };
+    let key = variant_selection_key(&primary_key);
+    if variant_uri == primary_uri {
+        slot_store::ini::write_entry(root, LANGUAGE_VARIANTS_FILE, &key, None)?;
+    } else {
+        slot_store::ini::write_entry(root, LANGUAGE_VARIANTS_FILE, &key, Some(&variant_key))?;
+    }
+    Ok(true)
+}
+
+/// Ungroup one cart for good: its variants come back as their own carts and
+/// the group stays apart on future scans.
+pub fn ungroup_variants(primary_uri: &str, root: Option<&Path>) -> std::io::Result<bool> {
+    let primary_key = {
+        let state = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(entries) = state.entries.as_ref() else { return Ok(false) };
+        let Some(primary) = entries.iter().find(|entry| entry.uri == primary_uri
+            && entry.variant_of.is_empty() && entry.variants.len() >= 2) else { return Ok(false) };
+        state.keys.get(primary_uri).cloned().unwrap_or_else(|| primary.uri.clone())
+    };
+    let Some(root) = root else { return Ok(false) };
+    slot_store::ini::write_entry(root, LANGUAGE_VARIANTS_FILE, &variant_selection_key(&primary_key), None)?;
+    slot_store::ini::write_entry(root, LANGUAGE_VARIANTS_FILE, &variant_ungrouped_key(&primary_key), Some("1"))?;
+    regroup_library(Some(root));
+    Ok(true)
+}
+
+/// Remove a cart from the in-memory library (and its raw list) after Android
+/// deleted it. A primary cart takes its hidden variants with it.
+pub fn forget_entry(uri: &str) {
+    let mut state = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+    let group: HashSet<String> = state.entries.as_ref().and_then(|entries| {
+        let entry = entries.iter().find(|entry| entry.uri == uri)?;
+        Some(if entry.variant_of.is_empty() && !entry.variants.is_empty() {
+            entry.variants.iter().cloned().collect()
+        } else {
+            std::iter::once(entry.uri.clone()).collect()
+        })
+    }).unwrap_or_else(|| std::iter::once(uri.to_owned()).collect());
+    if let Some(entries) = state.entries.as_mut() {
+        Arc::make_mut(entries).retain(|entry| !group.contains(&entry.uri));
+    }
+    if let Some(raw) = state.raw.as_mut() {
+        Arc::make_mut(raw).retain(|entry| !group.contains(&entry.uri));
+    }
+    if let Some(entries) = state.entries.clone() {
+        state.keys = game_keys(&entries);
+    }
+}
+
+/// Every visible cart's hidden language variants, keyed by the primary cart's
+/// URI: (hidden URI, hidden portable name) pairs. Favourites, collections
+/// and hidden-games lists saved before the group was made resolve through it.
+pub fn hidden_variants_map() -> HashMap<String, Vec<(String, String)>> {
+    let state = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(entries) = state.entries.as_ref() else { return HashMap::new() };
+    let mut out: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    for entry in entries.iter() {
+        if entry.variant_of.is_empty() { continue; }
+        let key = state.keys.get(&entry.uri).cloned().unwrap_or_else(|| entry.uri.clone());
+        out.entry(entry.variant_of.clone()).or_default().push((entry.uri.clone(), key));
+    }
+    out
+}
+
+/// The hidden language variants behind `uri` (its own group's primary URI):
+/// (hidden URI, hidden portable name) pairs. Empty when it has none.
+pub fn hidden_variants_of(uri: &str) -> Vec<(String, String)> {
+    hidden_variants_map().remove(uri).unwrap_or_default()
+}
+
+/// Maps each hidden variant's URI and portable name to its group's primary
+/// cart URI. Empty when no cart is grouped.
+pub fn variant_aliases() -> HashMap<String, String> {
+    let state = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(entries) = state.entries.as_ref() else { return HashMap::new() };
+    let mut map = HashMap::new();
+    for entry in entries.iter() {
+        if entry.variant_of.is_empty() || entry.variant_of == entry.uri { continue; }
+        map.insert(entry.uri.clone(), entry.variant_of.clone());
+        if let Some(key) = state.keys.get(&entry.uri) {
+            map.insert(key.clone(), entry.variant_of.clone());
+        }
+    }
+    map
+}
+
 pub struct LibraryState {
     pub version: u64,
     /// None: no folder selected yet, show empty shelf and onboarding.
     /// Some([]): scanned folder has no supported games; show empty shelf.
     /// Shared: the frame takes a snapshot without copying every entry.
     pub entries: Option<std::sync::Arc<Vec<RomEntry>>>,
+    /// The entries before language variants are grouped: re-derived when
+    /// the setting changes or a cart is ungrouped.
+    pub raw: Option<std::sync::Arc<Vec<RomEntry>>>,
     /// Each cart's portable name (see `game_key`), by its Android address.
     pub keys: BTreeMap<String, String>,
     /// The Android games (MainAndroidGames), told apart from the ROM
@@ -124,6 +593,7 @@ pub struct LibraryState {
 pub static LIBRARY: Mutex<LibraryState> = Mutex::new(LibraryState {
     version: 0,
     entries: None,
+    raw: None,
     keys: BTreeMap::new(),
     android: Vec::new(),
 });
@@ -281,6 +751,7 @@ pub fn remote_shell(platform: Platform, title: &str, gb: Option<RemoteGbHeader>)
         color_only: gb.cgb_flag == Some(0xc0), shell_override: None, gb_title: gb.title,
         gb_code: gb.code, gb_japan: gb.japan, gb_cgb_flag: gb.cgb_flag,
         home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
+        variant_of: String::new(), variants: Vec::new(), language: String::new(),
     };
     auto_shell(&entry, platform)
 }
@@ -381,6 +852,9 @@ pub fn android_package(uri: &str) -> Option<&str> {
 pub fn carts_by_platform(entries: &[RomEntry]) -> [Vec<Cart>; Platform::ALL.len()] {
     let mut groups: [Vec<Cart>; Platform::ALL.len()] = std::array::from_fn(|_| Vec::new());
     for entry in entries.iter().take(MAX_ROMS) {
+        // A language variant hidden behind its group's primary cart stays in
+        // the library (saves, favourites, collections) but takes no cart.
+        if !entry.variant_of.is_empty() { continue; }
         let Some(platform) = Platform::parse(&entry.platform) else { continue };
         // A ROM is a document; an Android game is its app, and only that.
         let addressed = if platform.external() { android_package(&entry.uri).is_some() }
@@ -436,10 +910,13 @@ pub fn set_android_games(mut android: Vec<RomEntry>) -> usize {
         return android.len();
     }
     state.android = android;
-    if let Some(entries) = state.entries.clone() {
-        let merged = with_android((*entries).clone(), &state.android);
-        state.keys = game_keys(&merged);
-        state.entries = Some(std::sync::Arc::new(merged));
+    if let Some(raw) = state.raw.clone() {
+        let merged = with_android((*raw).clone(), &state.android);
+        let root = configured_root();
+        let grouped = group_language_variants_with(&merged, root.as_deref(), language_variants_enabled());
+        state.keys = game_keys(&grouped);
+        state.raw = Some(std::sync::Arc::new(merged));
+        state.entries = Some(std::sync::Arc::new(grouped));
         state.version = state.version.wrapping_add(1);
     }
     state.android.len()
@@ -468,16 +945,23 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetLibrary(
     let Ok(input) = env.get_string(&json) else { return -1 };
     let Ok(entries) = serde_json::from_str::<Vec<RomEntry>>(&input.to_string_lossy()) else { return -1 };
     if entries.len() > MAX_ROMS { return -1; }
+    let root = configured_root();
+    // The setting may be on from the last session: the engine isn't up yet.
+    if let Some(root) = root.as_deref() {
+        set_language_variants_flag(crate::settings::group_language_variants_saved(root));
+    }
     let android = LIBRARY.lock().unwrap_or_else(|err| err.into_inner()).android.clone();
     let mut entries = with_android(entries, &android);
     entries.truncate(MAX_ROMS);
     keep_saved_shells(&mut entries);
     pair_neo_geo_twins(&mut entries);
-    let count = entries.len() as i32;
-    let keys = game_keys(&entries);
+    let grouped = group_language_variants_with(&entries, root.as_deref(), language_variants_enabled());
+    let count = grouped.iter().filter(|entry| entry.variant_of.is_empty()).count() as i32;
+    let keys = game_keys(&grouped);
     let mut state = LIBRARY.lock().unwrap_or_else(|err| err.into_inner());
     state.keys = keys;
-    state.entries = Some(std::sync::Arc::new(entries));
+    state.raw = Some(std::sync::Arc::new(entries));
+    state.entries = Some(std::sync::Arc::new(grouped));
     state.version = state.version.wrapping_add(1);
     crate::game::log_launch_timing(&format!(
         "ROM shelf JSON import: {count} carts in {}ms", started.elapsed().as_millis()));
@@ -514,6 +998,7 @@ mod tests {
             gb_title: String::new(), gb_code: String::new(), gb_japan: false, gb_cgb_flag: None,
             home_region: String::new(), home_battery: false,
             home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: filename.into(),
+            variant_of: String::new(), variants: Vec::new(), language: String::new(),
         }
     }
 
@@ -657,7 +1142,7 @@ mod tests {
             gb_title: String::new(), gb_code: String::new(),
             gb_japan: false, gb_cgb_flag: None,
             home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
-        };
+            variant_of: String::new(), variants: Vec::new(), language: String::new(),        };
         let mut entries = vec![entry("content://roms/studio-test"), entry("content://roms/other")];
         keep_saved_shells(&mut entries);
         assert_eq!(entries[0].shell_override.as_deref(), Some("chosen"));
@@ -672,7 +1157,7 @@ mod tests {
             gb_title: String::new(), gb_code: String::new(),
             gb_japan: false, gb_cgb_flag: None,
             home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
-        };
+            variant_of: String::new(), variants: Vec::new(), language: String::new(),        };
         let grouped = carts_by_platform(&[
             example("GBA", "Zelda", "content://roms/z"),
             example("GBA", "Advance Wars", "content://roms/a"),
@@ -694,7 +1179,7 @@ mod tests {
             gb_title: String::new(), gb_code: String::new(),
             gb_japan: false, gb_cgb_flag: None,
             home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
-        };
+            variant_of: String::new(), variants: Vec::new(), language: String::new(),        };
         let grouped = carts_by_platform(&[
             entry("GBA", "gba"), entry("GB", "gb"), entry("GBC", "gbc"),
             entry("NES", "nes"), entry("SNES", "snes"), entry("MD", "md"),
@@ -730,7 +1215,7 @@ mod tests {
                 gb_title: title.into(), gb_code: code.into(),
                 gb_japan: false, gb_cgb_flag: Some(flag),
                 home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
-            }
+            variant_of: String::new(), variants: Vec::new(), language: String::new(),            }
         };
         let mut manual = entry("GB", "Manual", "POKEMON RED", "", 0);
         manual.shell_override = Some("rounded 123abc clear".into());
@@ -749,6 +1234,131 @@ mod tests {
         assert_eq!(pick(1, "Manual").colour, [0x12, 0x3a, 0xbc]);
         assert_eq!(pick(1, "Manual").finish, ShellFinish::Clear);
         assert_eq!(pick(1, "Manual").outline, Outline::Rounded);
+    }
+
+    #[test]
+    fn language_variants_group_into_one_cart_with_a_deterministic_primary() {
+        assert_eq!(
+            parse_stem_tags("Chrono Trigger (USA) (En,Fr,De) (Rev 1)"),
+            ("chrono trigger".to_owned(), vec!["EN".to_owned(), "FR".to_owned(), "DE".to_owned()],
+                0, vec!["1".to_owned(), "de".to_owned(), "en".to_owned(), "fr".to_owned(),
+                    "rev".to_owned(), "usa".to_owned()])
+        );
+        let entries = vec![
+            named("SNES", "Chrono Trigger (Spain).sfc", "content://roms/ct-es.sfc"),
+            named("SNES", "Chrono Trigger (USA).sfc", "content://roms/ct-us.sfc"),
+        ];
+        // Off: nothing is grouped.
+        let off = group_language_variants_with(&entries, None, false);
+        assert!(off.iter().all(|e| e.variant_of.is_empty() && e.variants.is_empty()));
+        let grouped = group_language_variants_with(&entries, None, true);
+        let us = grouped.iter().find(|e| e.uri.ends_with("ct-us.sfc")).unwrap();
+        let es = grouped.iter().find(|e| e.uri.ends_with("ct-es.sfc")).unwrap();
+        // The untagged USA cart at the head; the Spanish file hidden behind it.
+        assert!(us.variant_of.is_empty());
+        assert_eq!(us.language, "ORIG");
+        assert_eq!(us.variants, ["content://roms/ct-us.sfc", "content://roms/ct-es.sfc"]);
+        assert_eq!(es.variant_of, "content://roms/ct-us.sfc");
+        assert!(es.variants.is_empty());
+        assert_eq!(es.language, "ES");
+        // Only one cart on the shelf, the primary.
+        let carts = carts_by_platform(&grouped);
+        let snes = &carts[Platform::Snes as usize];
+        assert_eq!(snes.len(), 1);
+        assert_eq!(snes[0].rom.to_string_lossy(), "content://roms/ct-us.sfc");
+    }
+
+    #[test]
+    fn region_only_differences_and_equal_languages_never_group() {
+        let regions = vec![
+            named("SNES", "Final Fantasy II (USA).sfc", "content://roms/ff2-us.sfc"),
+            named("SNES", "Final Fantasy II (Japan).sfc", "content://roms/ff2-jp.sfc"),
+        ];
+        assert!(group_language_variants_with(&regions, None, true)
+            .iter().all(|e| e.variants.is_empty() && e.variant_of.is_empty()));
+        let same_language = vec![
+            named("SNES", "Secret of Mana (USA) (En).sfc", "content://roms/som-us.sfc"),
+            named("SNES", "Secret of Mana (Europe) (En).sfc", "content://roms/som-eu.sfc"),
+        ];
+        assert!(group_language_variants_with(&same_language, None, true)
+            .iter().all(|e| e.variants.is_empty() && e.variant_of.is_empty()));
+        let languages = vec![
+            named("SNES", "Secret of Mana (USA) (Es).sfc", "content://roms/som-es.sfc"),
+            named("SNES", "Secret of Mana (USA) (En).sfc", "content://roms/som-en.sfc"),
+        ];
+        let grouped = group_language_variants_with(&languages, None, true);
+        let en = grouped.iter().find(|e| e.uri.ends_with("som-en.sfc")).unwrap();
+        let es = grouped.iter().find(|e| e.uri.ends_with("som-es.sfc")).unwrap();
+        // English wins over Spanish on the same region.
+        assert!(en.variant_of.is_empty());
+        assert_eq!(en.language, "EN");
+        assert_eq!(en.variants, ["content://roms/som-en.sfc", "content://roms/som-es.sfc"]);
+        assert_eq!(es.variant_of, "content://roms/som-en.sfc");
+        assert_eq!(es.language, "ES");
+    }
+
+    #[test]
+    fn a_spanish_translation_tag_groups_with_its_english_cart() {
+        // Translation sets name their language "(ESP)" (issue #168).
+        let entries = vec![
+            named("NES", "Bomberman (U).nes", "content://roms/bomberman-us.nes"),
+            named("NES", "Bomberman (ESP).nes", "content://roms/bomberman-es.nes"),
+        ];
+        let grouped = group_language_variants_with(&entries, None, true);
+        let us = grouped.iter().find(|e| e.uri.ends_with("bomberman-us.nes")).unwrap();
+        let es = grouped.iter().find(|e| e.uri.ends_with("bomberman-es.nes")).unwrap();
+        assert!(us.variant_of.is_empty());
+        assert_eq!(us.language, "ORIG");
+        assert_eq!(us.variants, ["content://roms/bomberman-us.nes",
+            "content://roms/bomberman-es.nes"]);
+        assert_eq!(es.variant_of, "content://roms/bomberman-us.nes");
+        assert_eq!(es.language, "ES");
+    }
+
+    #[test]
+    fn unknown_brackets_stay_in_the_title_and_other_systems_or_extensions_do_not_mix() {
+        let mut entries = vec![
+            named("SNES", "Game (Special Edition) (USA) (Es).sfc", "content://roms/se-es.sfc"),
+            named("SNES", "Game (Special Edition) (USA) (En).sfc", "content://roms/se-en.sfc"),
+            named("SNES", "Game (USA) (En).sfc", "content://roms/plain-en.sfc"),
+            named("GBA", "Game (Special Edition) (USA) (En).gba", "content://roms/se-en.gba"),
+            named("SNES", "Game (Special Edition) (USA) (En).zip", "content://roms/se-zip"),
+        ];
+        // A ZIP whose inner cartridge is a SNES ROM groups by that extension.
+        entries[4].rom_ext = "sfc".into();
+        let grouped = group_language_variants_with(&entries, None, true);
+        let se_es = grouped.iter().find(|e| e.uri.ends_with("se-es.sfc")).unwrap();
+        let se_en = grouped.iter().find(|e| e.uri.ends_with("se-en.sfc")).unwrap();
+        let se_zip = grouped.iter().find(|e| e.uri.ends_with("se-zip")).unwrap();
+        let plain = grouped.iter().find(|e| e.uri.ends_with("plain-en.sfc")).unwrap();
+        // "(Special Edition)" is part of the title: the plain game is another cart.
+        assert!(plain.variants.is_empty() && plain.variant_of.is_empty());
+        assert!(se_en.variant_of.is_empty());
+        assert_eq!(se_en.variants.len(), 3);
+        assert_eq!(se_es.variant_of, se_en.uri);
+        assert_eq!(se_zip.variant_of, se_en.uri);
+        let gba = grouped.iter().find(|e| e.uri.ends_with("se-en.gba")).unwrap();
+        assert!(gba.variant_of.is_empty() && gba.variants.is_empty());
+    }
+
+    #[test]
+    fn an_ungrouped_cart_stays_apart_after_a_rescan() {
+        let root = std::env::temp_dir().join(format!("slot-lang-ungroup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let entries = vec![
+            named("GBA", "Pokemon Emerald (USA) (En).gba", "content://roms/pe-en.gba"),
+            named("GBA", "Pokemon Emerald (Spain).gba", "content://roms/pe-es.gba"),
+        ];
+        let grouped = group_language_variants_with(&entries, Some(&root), true);
+        let primary = grouped.iter().find(|e| e.variants.len() == 2).unwrap();
+        assert_eq!(primary.uri, "content://roms/pe-en.gba");
+        let key = game_keys(&entries).get(&primary.uri).unwrap().clone();
+        slot_store::ini::write_entry(&root, LANGUAGE_VARIANTS_FILE,
+            &format!("off:{}", crate::core_selection::key_of_name(&key)), Some("1")).unwrap();
+        let again = group_language_variants_with(&entries, Some(&root), true);
+        assert!(again.iter().all(|e| e.variant_of.is_empty() && e.variants.is_empty()));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
 }

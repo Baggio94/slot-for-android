@@ -148,6 +148,22 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeTwinUri(
     env.new_string(twin).map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
+/// A grouped cart's chosen language variant URI (issue #168), else "":
+/// the ROM read from the variant, saves and core still the cart's.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeVariantUri(
+    mut env: JNIEnv<'_>, _this: JObject<'_>, uri: JString<'_>,
+) -> jni::sys::jstring {
+    let variant = env.get_string(&uri).ok()
+        .and_then(|uri| {
+            let uri = uri.to_string_lossy().into_owned();
+            let root = Engine::recents_root();
+            crate::library::selected_variant_uri(&uri, root.as_deref())
+        })
+        .unwrap_or_default();
+    env.new_string(variant).map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeOrganizerTarget(
     env: JNIEnv<'_>, _this: JObject<'_>,

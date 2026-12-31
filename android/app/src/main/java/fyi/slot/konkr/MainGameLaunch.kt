@@ -64,8 +64,18 @@ internal fun MainActivity.loadGameFromSaf(rawUri: String) {
                 nativeTwinUri(rawUri).takeIf { it.isNotEmpty() }?.let { text ->
                     try { Uri.parse(text) } catch (_: Exception) { null }
                 } else null
-            val source = twin ?: uri
+            // A language variant (#168): its file is the ROM, the primary
+            // cart stays the game's identity (saves, states, core, UI).
+            val variantText = if (rawUri == Systems.SPLORE_URI) "" else nativeVariantUri(rawUri)
+            val variant = variantText.takeIf { it.isNotEmpty() }?.let { text ->
+                try { Uri.parse(text) } catch (_: Exception) { null }
+            }
+            val source = variant ?: twin ?: uri
             val name = source.lastPathSegment.orEmpty().substringAfterLast('/')
+            if (variant != null) SlotLog.i(TAG, "Language variant: $name")
+            // The ROM cache is per variant so switching language doesn't
+            // overwrite the other language's copy; saves keep the cart's.
+            val cacheKey = if (variant != null) GameKeys.digest(variantText) else GameKeys.digest(rawUri)
             // SAF ZIPs contain an actual cartridge, not a libretro ZIP
             // input. Inspect the embedded extension before selecting a
             // core, a save target or a private cache extension.
@@ -80,11 +90,11 @@ internal fun MainActivity.loadGameFromSaf(rawUri: String) {
             // opened again to learn its type (3.2 perf): its type was
             // noted beside the cache the first time.
             val romDir = File(cacheDir, "rom-cache")
-            val zipNote = File(romDir, GameKeys.digest(rawUri) + ".type")
+            val zipNote = File(romDir, cacheKey + ".type")
             val noted = if (!splore && !neoGeoSet && RomSource.isContainer(name)) try {
                 zipNote.takeIf { it.isFile }?.readText()?.trim()?.takeIf {
                     it in Systems.ROM_EXTENSIONS &&
-                        File(romDir, GameKeys.digest(rawUri) + ".$it").let { cached ->
+                        File(romDir, cacheKey + ".$it").let { cached ->
                             cached.isFile && cached.length() >= Systems.minRomBytes(it)
                         }
                 }
@@ -113,15 +123,15 @@ internal fun MainActivity.loadGameFromSaf(rawUri: String) {
             }
             val copyAt = SystemClock.elapsedRealtime()
             val dir = File(cacheDir, "rom-cache").apply { mkdirs() }
-            val target = File(dir, "$digest.$ext")
+            val target = File(dir, "$cacheKey.$ext")
             // Always open via Android SAF; no assumptions about physical filesystem paths.
             // A warm copy of this ROM under way is waited for, not made twice.
             // Splore is no file: PICO-8 opens it with -splore, and the
             // cart it is given only names it.
             if (splore && !target.isFile) target.writeText(Systems.SPLORE_CART)
-            if (twin == null && (!target.isFile || target.length() < Systems.minRomBytes(ext))) RomWarmCache.awaitCopy(rawUri, target)
+            if (variant == null && twin == null && (!target.isFile || target.length() < Systems.minRomBytes(ext))) RomWarmCache.awaitCopy(rawUri, target)
             if (!target.isFile || target.length() < Systems.minRomBytes(ext)) {
-                val temp = File(dir, "$digest.tmp")
+                val temp = File(dir, "$cacheKey.tmp")
                 try {
                     if (ext == Systems.NEOGEO_SET) contentResolver.openInputStream(source)?.use { input ->
                         RomSource.copyNeoGeoSet(input, temp)
@@ -166,6 +176,7 @@ internal fun MainActivity.loadGameFromSaf(rawUri: String) {
             val states = storage.statesRoot?.let(Uri::parse)
             val shared = RetroArchStorage.target(this, rawUri, core, saves, states,
                 scannedFileName = if (splore) "Splore.p8" else if (ext == Systems.NEOGEO_SET || twin != null) name
+                    else if (variant != null) null
                     else if (RomSource.isContainer(name)) RomSource.archiveSaveFilename(name, ext) else null,
                 shareGbaSaves = storage.shareGbaSaves)
             // A save folder that can't be read no longer stops the game

@@ -913,7 +913,17 @@ impl Engine {
                     let now = self.born.elapsed().as_millis() as u64;
                     // A pak board's PokeDaisy chip sits over mGBA's.
                     let column = self.picker_three.is_some_and(|t| t.socket.is_none());
-                    if let Some(picker) = self.picker.as_mut() {
+                    let has_variants = !self.picker_variants.is_empty();
+                    if has_variants && matches!(code, 19 | 20) {
+                        // Up/Down move the pending language choice (#168);
+                        // Left/Right keep moving the core chip, as always.
+                        self.step_picker_variant(code == 20);
+                    } else if code == 96 {
+                        self.seat_core_picker();
+                    } else if code == 99 && has_variants {
+                        // X: ungroup this cart's language variants.
+                        self.ungroup_picker_variants();
+                    } else if let Some(picker) = self.picker.as_mut() {
                         match code {
                             21 | 22 => {
                                 let press = if code == 21 { Press::Left } else { Press::Right };
@@ -928,7 +938,6 @@ impl Engine {
                             }
                             19 if column => { picker.press(Press::To(0), now); }
                             20 if column => { picker.press(Press::To(1), now); }
-                            96 => self.seat_core_picker(),
                             97 | 109 => { picker.press(Press::Back, now); }
                             _ => {}
                         }

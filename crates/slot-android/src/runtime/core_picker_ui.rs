@@ -1,20 +1,31 @@
 //! The core picker: the board with its chips that opens when a cart is held.
 use super::*;
 
+/// The LANGUAGE row of a grouped cart's picker (#168), above the legends.
+const VARIANT_ROW_Y: f32 = 332.0;
+
 impl Engine {
     /// Select's core picker for the selected cart (also a finger pushing
     /// the middle cart up, touch.rs).
     pub(super) fn open_core_picker(&mut self) {
         let Some(selected) = self.shelves[self.active].carts.get(self.shelves[self.active].index) else { return };
-        if !slot_ui::cart_opens(selected) {
+        let uri = selected.rom.to_string_lossy().into_owned();
+        // Language variants of this game (#168), when they are grouped.
+        let variants = crate::library::variant_options(&uri);
+        let single_core = !slot_ui::cart_opens(selected);
+        if single_core && variants.is_empty() {
             // One core only: the cart shakes, as on an empty shelf
             // (Siham 2026-11-22).
             self.refusal = Some(slot_ui::Refusal::started(self.born.elapsed().as_millis() as u64));
             return;
         }
+        let variant_at = if variants.len() >= 2 {
+            let root = Self::recents_root();
+            crate::library::selected_variant_uri(&uri, root.as_deref())
+                .and_then(|chosen| variants.iter().position(|o| o.uri == chosen)).unwrap_or(0)
+        } else { 0 };
         // PokeDaisy's chip on the board of a Pokemon game it plays, when
         // this slot. carries its core.
-        let uri = selected.rom.to_string_lossy().into_owned();
         let carried = PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
             .is_some_and(|(_, library)| library.join(format!("lib{}_libretro.so", Core::PokeDaisy.as_str())).is_file());
         let three = (carried && core_selection::pokedaisy_plays(&uri, selected.platform))
@@ -82,6 +93,9 @@ impl Engine {
         if let Some(core) = core_selection::imposed(&uri, selected.platform) {
             picker = picker.only(core);
         }
+        // A cart with one core but language variants opens the picker just
+        // for its language: the single core is fixed on the board.
+        if single_core { picker = picker.only(current_core); }
         self.picker_three = three;
         // The chips drawn to this mould's footprints, not stretched from
         // the system's standard mould's (Siham 2026-11-28).
@@ -112,7 +126,102 @@ impl Engine {
         if self.picker_lid_ready() { picker.start(now); }
         self.picker = Some(picker);
         self.picker_auto_seat = None;
+        self.picker_variants = variants;
+        self.picker_variant = variant_at;
+        if !self.picker_variants.is_empty() { self.refresh_picker_variant_faces(); }
         self.overlay = ShelfOverlay::Core;
+    }
+
+    /// Builds (or updates) the LANGUAGE row's faces for the open picker:
+    /// the label, the choices with the pending one bracketed, and Ungroup.
+    pub(super) fn refresh_picker_variant_faces(&mut self) {
+        if self.picker_variants.is_empty() { return; }
+        if self.picker_variant_label.is_none() {
+            let face = slot_ui::quick_value_face("LANGUAGE", true);
+            let tex = self.gpu.create_face(&face);
+            self.picker_variant_label = Some((tex, face.w, face.h));
+        }
+        if self.picker_variant_ungroup.is_none() {
+            let face = slot_ui::quick_value_face("UNGROUP", true);
+            let tex = self.gpu.create_face(&face);
+            self.picker_variant_ungroup = Some((tex, face.w, face.h));
+        }
+        if self.picker_variant_swap.is_none() {
+            let face = slot_ui::hint_face("U/D", "Swap");
+            let tex = self.gpu.create_face(&face);
+            self.picker_variant_swap = Some((tex, face.w, face.h));
+        }
+        let text = self.picker_variants.iter().enumerate()
+            .map(|(at, option)| if at == self.picker_variant {
+                format!("[{}]", option.label)
+            } else { option.label.clone() })
+            .collect::<Vec<_>>().join(" \u{00b7} ");
+        let lw = self.picker_variant_label.map_or(0.0, |(_, w, _)| w as f32);
+        let uw = self.picker_variant_ungroup.map_or(0.0, |(_, w, _)| w as f32);
+        let room = (out_w() as f32 - 16.0 - lw - 10.0
+            - if uw > 0.0 { 18.0 + uw } else { 0.0 }).max(120.0);
+        if self.picker_variant_face.as_ref().is_some_and(|(shown, _, _, _)| *shown == text) { return; }
+        let face = slot_ui::quick_value_face_within(&text, true, room as u32);
+        let (tex, w, h) = match self.picker_variant_face {
+            Some((_, tex, _, _)) => {
+                self.gpu.update_face(tex, &face);
+                (tex, face.w, face.h)
+            }
+            None => (self.gpu.create_face(&face), face.w, face.h),
+        };
+        self.picker_variant_face = Some((text, tex, w, h));
+    }
+
+    /// Up/Down on a grouped cart's picker moves the pending language choice.
+    pub(super) fn step_picker_variant(&mut self, right: bool) -> bool {
+        if self.picker_variants.len() < 2 { return false; }
+        let n = self.picker_variants.len();
+        self.picker_variant = if right { (self.picker_variant + 1) % n }
+            else { (self.picker_variant + n - 1) % n };
+        self.refresh_picker_variant_faces();
+        true
+    }
+
+    /// Ungroup this cart's language variants for good (#168).
+    pub(super) fn ungroup_picker_variants(&mut self) {
+        if self.picker_variants.is_empty() { return; }
+        let Some(cart) = self.shelves[self.active].carts.get(self.shelves[self.active].index) else { return };
+        let uri = cart.rom.to_string_lossy().into_owned();
+        let root = Self::recents_root();
+        match crate::library::ungroup_variants(&uri, root.as_deref()) {
+            Ok(true) => {
+                self.picker_variants.clear();
+                self.picker_variant = 0;
+                set_message("Language variants ungrouped.".into());
+                if let Some(picker) = self.picker.as_mut() {
+                    let now = self.born.elapsed().as_millis() as u64;
+                    picker.press(Press::Back, now);
+                }
+            }
+            Ok(false) => {}
+            Err(err) => set_error_message("Couldn't ungroup the language variants.", &err),
+        }
+    }
+
+    /// The variant that A will save: the pending one, or the primary.
+    pub(super) fn pending_variant_uri(&self) -> Option<String> {
+        self.picker_variants.get(self.picker_variant).map(|option| option.uri.clone())
+    }
+
+    /// Where the LANGUAGE label, its value and Ungroup sit (x, y, w, h),
+    /// shared by the drawing and the touch handling.
+    pub(super) fn picker_variant_rects(&self) -> Option<((f32, f32, f32, f32), (f32, f32, f32, f32), Option<(f32, f32, f32, f32)>)> {
+        let (lw, lh) = self.picker_variant_label.map(|(_, w, h)| (w as f32, h as f32))?;
+        let (vw, vh) = self.picker_variant_face.as_ref().map(|(_, _, w, h)| (*w as f32, *h as f32))?;
+        let (uw, uh) = self.picker_variant_ungroup.map(|(_, w, h)| (w as f32, h as f32)).unwrap_or((0.0, 0.0));
+        let (gap, ugap) = (10.0, 18.0);
+        let total = lw + gap + vw + if uw > 0.0 { ugap + uw } else { 0.0 };
+        let start = ((out_w() as f32 - total) / 2.0).max(8.0);
+        let y = VARIANT_ROW_Y;
+        let label = (start, y + (vh - lh) / 2.0, lw, lh);
+        let value = (start + lw + gap, y, vw, vh);
+        let ungroup = (uw > 0.0).then(|| (value.0 + vw + ugap, y + (vh - uh) / 2.0, uw, uh));
+        Some((label, value, ungroup))
     }
 
     /// A on the core picker: the chip's core becomes the cart's.
@@ -140,6 +249,12 @@ impl Engine {
                         // cached profile immediately, even when Y was opened
                         // before selecting this chip.
                         self.game_emulation = EmulationProfile::load(&storage, &uri, core);
+                        // A confirms the pending language variant with the core (#168).
+                        if let Some(chosen) = self.pending_variant_uri() {
+                            if let Err(err) = crate::library::choose_variant(&uri, &chosen, Some(&storage)) {
+                                set_error_message("Couldn't save the selected language.", &err);
+                            }
+                        }
                         if let Some(picker) = self.picker.as_mut() { picker.press(Press::Keep, now); }
                     }
                     Err(err) => set_error_message("Couldn't save the selected core.", &err),
@@ -346,10 +461,16 @@ impl Engine {
             slot_ui::shelf_feedback_mix(at.elapsed().as_millis() as u64,
                 if *long { 3500 } else { 2000 }).0
         });
+        let grouped = !self.picker_variants.is_empty();
         for (at, ((tex, w), (x, scale))) in legends.into_iter().zip(positions).enumerate() {
             // A chip that can't move keeps Swap in its place, greyed: the
             // three keys never shift and it says the chip stays.
-            let dim = if fixed && at == 1 { 0.35 } else { 1.0 };
+            // Grouped carts show U/D Swap in the middle legend: Up/Down
+            // moves the language choice (#168), with one core or many.
+            let dim = if fixed && at == 1 && !grouped { 0.35 } else { 1.0 };
+            let (tex, w) = if at == 1 && grouped {
+                self.picker_variant_swap.map_or((tex, w), |(tex, w, _)| (tex, w))
+            } else { (tex, w) };
             let height = HINT_H as f32 * scale;
             out.push(Draw::Tex {
                 x: x.round(),
@@ -359,6 +480,35 @@ impl Engine {
                 tex,
                 alpha: lift * hint_alpha * dim,
             });
+        }
+        // The LANGUAGE row of a grouped cart (#168): label, the choices
+        // with the pending one bracketed, and Ungroup.
+        if !self.picker_variants.is_empty() {
+            if let Some((label, value, ungroup)) = self.picker_variant_rects() {
+                let alpha = lift * hint_alpha;
+                let left = label.0.min(value.0);
+                let right = ungroup.map_or(value.0 + value.2, |u| (u.0 + u.2).max(value.0 + value.2));
+                let top = label.1.min(value.1).min(ungroup.map_or(f32::MAX, |u| u.1));
+                let bottom = (label.1 + label.3).max(value.1 + value.3)
+                    .max(ungroup.map_or(0.0, |u| u.1 + u.3));
+                out.push(Draw::Rect {
+                    x: (left - 10.0).round(), y: (top - 5.0).round(),
+                    w: ((right - left) + 20.0).round(), h: ((bottom - top) + 10.0).round(),
+                    colour: [0.0, 0.0, 0.0, 0.55 * alpha],
+                });
+                if let Some((tex, _, _)) = self.picker_variant_label {
+                    out.push(Draw::Tex { x: label.0.round(), y: label.1.round(),
+                        w: label.2, h: label.3, tex, alpha });
+                }
+                if let Some((_, tex, _, _)) = self.picker_variant_face.as_ref() {
+                    out.push(Draw::Tex { x: value.0.round(), y: value.1.round(),
+                        w: value.2, h: value.3, tex: *tex, alpha });
+                }
+                if let (Some((tex, _, _)), Some(u)) = (self.picker_variant_ungroup, ungroup) {
+                    out.push(Draw::Tex { x: u.0.round(), y: u.1.round(),
+                        w: u.2, h: u.3, tex, alpha: 0.9 * alpha });
+                }
+            }
         }
     }
 }
