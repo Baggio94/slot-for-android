@@ -226,7 +226,7 @@ impl Widescreen {
         match self {
             Widescreen::Own(_) | Widescreen::None if !game.is_empty() && !NOT_AUTOMATIC.contains(&game.as_str()) =>
                 Widescreen::Adjusted,
-            Widescreen::Code(_) if BETTER_ADJUSTED.contains(&game.as_str()) => Widescreen::Adjusted,
+            Widescreen::Code(_) if BETTER_ADJUSTED.contains(&game.as_str()) || hud_at_the_sides(head) => Widescreen::Adjusted,
             other => other,
         }
     }
@@ -240,6 +240,17 @@ const NOT_AUTOMATIC: &[&str] = &["NPD", "NRW", "NNS"];
 /// The games whose 16:9 code leaves a screen in pieces, right when the core
 /// widens them: Wave Race 64's watercraft were beside their frames.
 const BETTER_ADJUSTED: &[&str] = &["NWR"];
+
+/// The American games the cores show lives, laps and clocks of at a wide
+/// picture's sides (their WideHud.c): Super Mario 64, Mario Kart 64, Super
+/// Smash Bros. and Banjo-Kazooie. Only once the core widens them: a code
+/// narrows or stretches what the game shows by itself.
+const HUD_AT_THE_SIDES: &[&str] = &["NSM", "NKT", "NAL", "NBK"];
+
+fn hud_at_the_sides(head: &[u8]) -> bool {
+    game_code(head).is_some_and(|game| HUD_AT_THE_SIDES.contains(&game.as_str()))
+        && header_key(head).is_some_and(|key| key.ends_with("-45"))
+}
 
 /// The games with a 16:9 mode of their own, by the header's game code
 /// without its region letter, and where it is turned on (Joey64's list,
@@ -472,6 +483,10 @@ mod tests {
         let head = cart(b"NFXE");
         assert_eq!(Widescreen::Code("81000000 3FE3").automatic(&head), Widescreen::Code("81000000 3FE3"));
         assert_eq!(Widescreen::None.automatic(b"not an N64 dump"), Widescreen::None);
+        // Lives at the sides: by the core, on a 16:9 screen too, in America's.
+        for (code, wide) in [(b"NSME", Widescreen::Adjusted), (b"NSMP", Widescreen::Code("81000000 3FE3"))] {
+            assert_eq!(Widescreen::Code("81000000 3FE3").automatic(&cart(code)), wide, "{code:?}");
+        }
         for game in NOT_AUTOMATIC {
             let head = cart(format!("{game}E").as_bytes().try_into().unwrap());
             assert_eq!(widescreen(&head).automatic(&head), widescreen(&head), "{game}");

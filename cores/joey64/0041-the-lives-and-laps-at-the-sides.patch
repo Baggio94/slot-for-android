@@ -1,0 +1,348 @@
+diff --git a/GLideN64/src/GraphicsDrawer.cpp b/GLideN64/src/GraphicsDrawer.cpp
+index 02300be..a026bdb 100644
+--- a/GLideN64/src/GraphicsDrawer.cpp
++++ b/GLideN64/src/GraphicsDrawer.cpp
+@@ -966,6 +966,56 @@ f32 GraphicsDrawer::_skyStretch() const
+ 	return wideSkyStretch(left, top, right, bottom, dwnd().isAdjustScreen() ? dwnd().getAdjustScale() : 1.0f);
+ }
+ 
++static wide_hud_box _hudView()
++{
++	const f32 w = fabsf(gSP.viewport.vscale[0]), h = fabsf(gSP.viewport.vscale[1]);
++	return { gSP.viewport.vtrans[0] - w, gSP.viewport.vtrans[1] - h, gSP.viewport.vtrans[0] + w, gSP.viewport.vtrans[1] + h };
++}
++
++/* slot.: the flat quads a game shows at its picture's sides go to those of a
++ * wide one (WideHud.c). The game may draw with the same vertices again: _moved
++ * keeps their places. */
++void GraphicsDrawer::_moveHud(std::vector<std::pair<u32, f32>> & _moved)
++{
++	const f32 scale = dwnd().getAdjustScale();
++	const f32 half = gSP.viewport.vscale[0];
++	if (!dwnd().isAdjustScreen() || scale >= 1.0f || half == 0.0f)
++		return;
++	const wide_hud_box view = _hudView();
++	auto move = [&](u32 _first, u32 _num) {
++		wide_hud_box box = { 1.0e6f, 1.0e6f, -1.0e6f, -1.0e6f };
++		u32 seen[8], n = 0;
++		for (u32 i = _first; i < _first + _num; ++i) {
++			const u32 e = triangles.elements[i];
++			if (std::find(seen, seen + n, e) != seen + n)
++				continue;
++			if (n == 8)
++				return false;
++			seen[n++] = e;
++			const SPVertex & v = triangles.vertices[e];
++			const f32 x = gSP.viewport.vtrans[0] + v.x * half;
++			const f32 y = gSP.viewport.vtrans[1] - v.y * gSP.viewport.vscale[1];
++			box.left = std::min(box.left, x);
++			box.right = std::max(box.right, x);
++			box.top = std::min(box.top, y);
++			box.bottom = std::max(box.bottom, y);
++		}
++		const f32 dx = wideHudFlat(&box, static_cast<int>(n), &view, scale);
++		if (dx == 0.0f)
++			return false;
++		for (u32 i = 0; i < n; ++i) {
++			SPVertex & v = triangles.vertices[seen[i]];
++			_moved.emplace_back(seen[i], v.x);
++			v.x += dx / (scale * half);
++		}
++		return true;
++	};
++	if (triangles.num > 6 && move(0, triangles.num))
++		return;
++	for (u32 i = 0; i + 6 <= triangles.num; i += 6)
++		move(i, 6);
++}
++
+ void GraphicsDrawer::drawTriangles()
+ {
+ 	if (triangles.num == 0 || !_canDraw()) {
+@@ -985,6 +1035,9 @@ void GraphicsDrawer::drawTriangles()
+ 	}
+ 
+ 	_setFlatShape(_flatShape());
++	std::vector<std::pair<u32, f32>> hudX;
++	if (m_flatShape == FlatShape::Narrow && wideHudKnown() != 0)
++		_moveHud(hudX);
+ 	_prepareDrawTriangle(DrawingState::Triangle);
+ 	Context::DrawTriangleParameters triParams;
+ 	triParams.mode = drawmode::TRIANGLES;
+@@ -1023,6 +1076,8 @@ void GraphicsDrawer::drawTriangles()
+ 		for (u32 i = 0; i < 6; ++i)
+ 			triangles.vertices[triangles.elements[i]].x = skyX[i];
+ 	}
++	for (auto it = hudX.rbegin(); it != hudX.rend(); ++it)
++		triangles.vertices[it->first].x = it->second;
+ 	triangles.num = 0;
+ 	triangles.maxElement = 0;
+ 	dropRenderState();
+@@ -1645,8 +1700,13 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
+ 	{
+ 		float scale = wnd.getAdjustScale();
+ 		float offsetx = static_cast<f32>(gDP.colorImage.width) * (1.0f - scale) / 2.0f;
+-		if (!_params.forceAjustScale)
++		if (!_params.forceAjustScale) {
+ 			_fillsPanel(_params.ulx, _params.lrx, scale, offsetx);
++			if (wideHudKnown() != 0) {
++				const wide_hud_box box = { _params.ulx, _params.uly, _params.lrx, _params.lry }, view = _hudView();
++				offsetx += wideHudRect(&box, &view, wnd.getAdjustScale());
++			}
++		}
+ 		for (u32 i = 0; i < 4; ++i) {
+ 			m_rect[i].x *= scale;
+ 			m_rect[i].x += offsetx;
+diff --git a/GLideN64/src/GraphicsDrawer.h b/GLideN64/src/GraphicsDrawer.h
+index 7eee016..7968838 100644
+--- a/GLideN64/src/GraphicsDrawer.h
++++ b/GLideN64/src/GraphicsDrawer.h
+@@ -222,6 +222,7 @@ private:
+ 	bool _canDraw() const;
+ 	FlatShape _flatShape();
+ 	f32 _skyStretch() const;
++	void _moveHud(std::vector<std::pair<u32, f32>> & _moved);
+ 	void _setFlatShape(FlatShape _shape);
+ 	FlatShape m_flatShape = FlatShape::None;
+ 	f32 m_panelStretch = 1.0f, m_panelShift = 0.0f;
+diff --git a/GLideN64/src/RSP.cpp b/GLideN64/src/RSP.cpp
+index 25a18c6..4fb8285 100644
+--- a/GLideN64/src/RSP.cpp
++++ b/GLideN64/src/RSP.cpp
+@@ -322,6 +322,12 @@ void RSP_Init()
+ 		romname[i] = HEADER[(32 + i) ^ 3];
+ 	romname[20] = 0;
+ 
++	/* slot.: what it shows at the sides of its picture (WideHud.c) */
++	char code[4];
++	for (int i = 0; i < 4; ++i)
++		code[i] = HEADER[(0x3B + i) ^ 3];
++	wideHudStart(code);
++
+ 	// remove all trailing spaces
+ 	while (romname[strlen(romname) - 1] == ' ')
+ 		romname[strlen(romname) - 1] = 0;
+diff --git a/GLideN64/src/WideShape/WideHud.c b/GLideN64/src/WideShape/WideHud.c
+new file mode 100644
+index 0000000..8b1fe31
+--- /dev/null
++++ b/GLideN64/src/WideShape/WideHud.c
+@@ -0,0 +1,171 @@
++/* slot.: what a game shows at the sides of its picture (lives, a lap, a map)
++ * goes to the sides of a wide one.
++ * The groups, where they lie and how far each goes are Joey64's (wide_hud.h
++ * of joey64-core's mupen64plus-rsp-armlet, GPL-2.0-or-later), by game: a place
++ * in the 4:3 picture is all that tells one. He reads the pieces ahead; here a
++ * group is moved in the picture after the first that had all of it.
++ * SPDX-License-Identifier: GPL-2.0-or-later */
++#include <math.h>
++#include <string.h>
++
++#include "WideShape.h"
++
++enum { NONE, MARIO, KART, SMASH, BANJO };
++static const struct { const char *code; int game; } s_games[] = {
++    { "NSME", MARIO }, { "NKTE", KART }, { "NALE", SMASH }, { "NBKE", BANJO },
++};
++
++/* In pixels of a 320 x 240 picture; dx at 16:9. x below 0: anywhere in the
++ * first piece, even half over its side (the racers on a map). */
++struct piece { int x, y, w, h; };
++static const struct group {
++    int game, dx, required, count;
++    struct piece at[9];
++} s_groups[] = {
++    /* lives, stars, camera: a counter's last digit is not always there */
++    { MARIO, -34, 3, 4, { {22,15,16,16}, {38,15,16,16}, {54,15,16,16}, {66,15,16,16} } },
++    { MARIO,  34, 3, 4, { {242,15,16,16}, {258,15,16,16}, {272,15,16,16}, {284,15,16,16} } },
++    { MARIO,  34, 3, 3, { {266,205,16,16}, {282,205,16,16}, {270,197,8,8} } },
++    { MARIO,  34, 2, 3, { {266,205,16,16}, {282,205,16,16}, {270,221,8,8} } },
++    /* the clock (first: only a race in play has it alone), the lap, the map
++     * and its racers */
++    { KART,  40, 9, 9, { {193,17,32,16}, {228,17,8,16}, {236,17,8,16}, {244,17,8,16}, {252,17,8,16},
++                         {260,17,8,16}, {268,17,8,16}, {276,17,8,16}, {284,17,8,16} } },
++    { KART, -40, 2, 2, { {67,24,32,8}, {95,17,32,16} } },
++    { KART,  16, 9, 9, { {239,122,64,96}, {-1,0,8,8}, {-1,0,8,8}, {-1,0,8,8}, {-1,0,8,8},
++                         {-1,0,8,8}, {-1,0,8,8}, {-1,0,8,8}, {-1,0,8,8} } },
++    /* a match's clock */
++    { SMASH, 39, 5, 5, { {226,21,12,18}, {241,21,12,18}, {267,21,12,18}, {282,21,12,18}, {257,22,6,16} } },
++};
++#define GROUPS ((int)(sizeof(s_groups) / sizeof(s_groups[0])))
++#define CLOCK 4
++#define LAP 5
++#define MAP 6
++
++static int s_game;
++static struct { int n, all, before; struct wide_hud_box first; } s_seen[GROUPS];
++
++void wideHudStart(const char code[4])
++{
++    unsigned i;
++    memset(s_seen, 0, sizeof(s_seen));
++    s_game = NONE;
++    for (i = 0; i < sizeof(s_games) / sizeof(s_games[0]); i++)
++        if (!memcmp(code, s_games[i].code, 4))
++            s_game = s_games[i].game;
++}
++
++void wideHudNextPicture(void)
++{
++    int g;
++    for (g = 0; g < GROUPS; g++) {
++        s_seen[g].before = s_seen[g].all;
++        s_seen[g].n = s_seen[g].all = 0;
++    }
++}
++
++int wideHudKnown(void) { return s_game != NONE; }
++
++static int is(float a, float b, float by) { return fabsf(a - b) <= by; }
++
++/* The camera fills the picture, not one player's part of it */
++static int whole_view(const struct wide_hud_box *v)
++{
++    const float inset = s_game == SMASH ? 10.0f : 0.0f, width = s_game == BANJO ? 292.0f : 320.0f;
++    return is(v->left, inset, 1.0f) && is(v->right, width - inset, 1.0f) && v->bottom - v->top >= 200.0f;
++}
++
++static int piece_is(const struct group *g, int n, const struct wide_hud_box *first, const struct wide_hud_box *b)
++{
++    const struct piece *p = &g->at[n];
++    if (!is(b->right - b->left, (float)p->w, 1.0f) || !is(b->bottom - b->top, (float)p->h, 1.0f))
++        return 0;
++    if (p->x < 0)
++        return b->left >= first->left - 4.0f && b->left <= first->right - 4.0f &&
++            b->top >= first->top - 4.0f && b->top <= first->bottom - 4.0f;
++    return is(b->left, (float)p->x, 0.1f) && is(b->top, (float)p->y, 0.1f);
++}
++
++/* dx, at 16:9, for a picture drawn narrower by scale */
++static float moved(float dx, float scale) { return dx * 4.0f * (1.0f - scale); }
++
++float wideHudRect(const struct wide_hud_box *b, const struct wide_hud_box *view, float scale)
++{
++    int g, dx = 0;
++    if (s_game == NONE)
++        return 0.0f;
++    if (!whole_view(view)) {
++        for (g = 0; g < GROUPS; g++)
++            s_seen[g].n = 0;
++        return 0.0f;
++    }
++    if (s_game == BANJO)
++        return is(b->left, 71.5f, 0.1f) && is(b->top, 18.0f, 0.1f) && is(b->right - b->left, 13.0f, 0.3f) &&
++            is(b->bottom - b->top, 20.0f, 0.3f) ? moved(-36.0f, scale) : 0.0f;
++    for (g = 0; g < GROUPS; g++) {
++        const struct group *it = &s_groups[g];
++        int n = s_seen[g].n;
++        if (it->game != s_game)
++            continue;
++        if (n >= it->count || !piece_is(it, n, &s_seen[g].first, b))
++            n = 0;
++        if (n == 0) {
++            s_seen[g].n = 0;
++            if (!piece_is(it, 0, b, b))
++                continue;
++            s_seen[g].first = *b;
++        }
++        s_seen[g].n = ++n;
++        if (n >= it->required)
++            s_seen[g].all = 1;
++        /* the results repeat the lap and the map, without the clock */
++        if (s_seen[g].before && (s_game != KART || g == CLOCK || s_seen[CLOCK].all))
++            dx = it->dx;
++    }
++    return dx ? moved((float)dx, scale) : 0.0f;
++}
++
++float wideHudFlat(const struct wide_hud_box *b, int vertices, const struct wide_hud_box *view, float scale)
++{
++    const float w = b->right - b->left, h = b->bottom - b->top;
++    if (s_game == NONE || !whole_view(view))
++        return 0.0f;
++    if (s_game == BANJO) {
++        /* the face beside the life, whole or in parts, then each piece of the
++         * life; its picture is 292 x 216 */
++        const float x = 320.0f / 292.0f, y = 240.0f / 216.0f;
++        const float l = b->left * x, r = b->right * x, t = b->top * y, u = b->bottom * y;
++        const int side = is(l, 8.0f, 1.3f) + is(r, 78.0f, 1.3f), end = is(t, 6.0f, 1.3f) + is(u, 48.0f, 1.3f);
++        if (l >= 6.7f && r <= 79.3f && t >= 4.7f && u <= 49.3f && side && end && (side + end == 4 || vertices == 4))
++            return moved(-36.0f, scale);
++        if (vertices == 4 && l >= 83.5f && r <= 270.0f && t >= 7.0f && u <= 52.0f &&
++            is(r - l, 24.0f, 1.3f) && is(u - t, 20.0f, 1.3f))
++            return moved(-36.0f, scale);
++        return 0.0f;
++    }
++    if (s_game != KART || vertices != 4 || !s_seen[CLOCK].all)
++        return 0.0f;
++    if (s_seen[LAP].before && s_seen[LAP].all) {
++        /* the first four, their places and the player's: one column with the
++         * lap. Each row slides in from the left. */
++        static const struct { float x, y, size, tall; int rows; } column[] = {
++            { 24, 19, 31, 31, 4 }, { 23, 34, 15, 15, 4 }, { 20, 184, 63, 31, 1 }
++        };
++        int i, row;
++        for (i = 0; i < 3; i++) {
++            if (b->left < -column[i].size || b->left > column[i].x + 0.8f || !is(w, column[i].size, 1.0f) || !is(h, column[i].tall, 1.0f))
++                continue;
++            for (row = 0; row < column[i].rows; row++)
++                if (is(b->top, column[i].y + row * 32.0f, 0.8f))
++                    return moved(-40.0f, scale);
++        }
++    }
++    if (s_seen[MAP].before && s_seen[MAP].n) {
++        /* the player on the map: a turned one */
++        const struct wide_hud_box *m = &s_seen[MAP].first;
++        const float x = (b->left + b->right) / 2, y = (b->top + b->bottom) / 2;
++        if (w >= 6 && w <= 11 && h >= 6 && h <= 11 && x >= m->left && x <= m->right && y >= m->top && y <= m->bottom)
++            return moved(16.0f, scale);
++    }
++    return 0.0f;
++}
+diff --git a/GLideN64/src/WideShape/WideShape.c b/GLideN64/src/WideShape/WideShape.c
+index 2b67796..0107bda 100644
+--- a/GLideN64/src/WideShape/WideShape.c
++++ b/GLideN64/src/WideShape/WideShape.c
+@@ -102,6 +102,7 @@ void wideShapeTask(uint8_t *rdram, uint32_t ucodeData, uint32_t list, int readab
+     if (s_next) {
+         s_next = 0;
+         wide2dNextPicture();
++        wideHudNextPicture();
+     }
+     kind = readable ? ws_kind_at(rdramWord, rdram, ucodeData & 0x7fffff) : WS_NONE;
+     if (kind != WS_NONE) {
+diff --git a/GLideN64/src/WideShape/WideShape.h b/GLideN64/src/WideShape/WideShape.h
+index 058e2fd..3277b54 100644
+--- a/GLideN64/src/WideShape/WideShape.h
++++ b/GLideN64/src/WideShape/WideShape.h
+@@ -76,6 +76,18 @@ int wide2dPanel(float left, float top, float right, float bottom, float width, f
+  * widen the panel by for it to reach both sides, 1 for anything else. */
+ float wideSkyStretch(float left, float top, float right, float bottom, float scale);
+ void wide2dStart(void);
++
++/* What a game shows at its picture's sides, at a wide one's (WideHud.c). In
++ * pixels of the game's picture, where it drew them; view: the camera's. What
++ * to move a rectangle or a flat quad by in the wide picture, whose 2D is
++ * narrowed by scale: 0 for anything unknown, which stays. */
++struct wide_hud_box { float left, top, right, bottom; };
++/* a game starts: its cartridge's code with the region, as "NSME" */
++void wideHudStart(const char code[4]);
++void wideHudNextPicture(void);
++int wideHudKnown(void);
++float wideHudRect(const struct wide_hud_box *b, const struct wide_hud_box *view, float scale);
++float wideHudFlat(const struct wide_hud_box *b, int vertices, const struct wide_hud_box *view, float scale);
+ void wide2dNextPicture(void);
+ 
+ #ifdef __cplusplus
+diff --git a/Makefile.common b/Makefile.common
+index 2cacdeb..93427ee 100644
+--- a/Makefile.common
++++ b/Makefile.common
+@@ -188,6 +188,7 @@ else
+ endif
+ SOURCES_C += $(VIDEODIR_GLIDEN64)/src/WideShape/WideShape.c
+ SOURCES_C += $(VIDEODIR_GLIDEN64)/src/WideShape/Wide2D.c
++SOURCES_C += $(VIDEODIR_GLIDEN64)/src/WideShape/WideHud.c
+ 
+ ### DYNAREC ###
+ ifdef WITH_DYNAREC
