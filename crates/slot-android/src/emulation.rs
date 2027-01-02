@@ -92,6 +92,9 @@ pub struct EmulationProfile {
     /// A Nintendo 64 game's Touch Control: the D-pad for the few that use it.
     #[serde(default)]
     pub n64_touch_override: Option<u8>,
+    /// A Nintendo 64 game's Pak (settings::PAK_*): AUTO's until changed in the game.
+    #[serde(default)]
+    pub n64_pak_override: Option<u8>,
     /// A game's Overclock in percent, changed in game (else its list's).
     #[serde(default)]
     pub overclock_override: Option<u8>,
@@ -200,7 +203,7 @@ impl EmulationProfile {
             pokemini_lcd_mode_override: None, pokemini_shake_override: None,
             vignette_override: None, curvature_override: None,
             crop_bars_override: None, n64_widescreen_override: None, n64_textures_override: None,
-            n64_touch_override: None,
+            n64_touch_override: None, n64_pak_override: None,
             overclock_override: None }
     }
     /// Settings > Emulation as the game runs with it: its own choice, else
@@ -291,6 +294,7 @@ impl EmulationProfile {
         if let Some(value)=self.n64_widescreen_override { settings.n64_keep_4_3=!value; }
         if let Some(value)=self.n64_textures_override { settings.n64_no_textures=!value; }
         if let Some(value)=self.n64_touch_override { settings.n64_touch=value; }
+        if platform==Platform::N64 { settings.n64_game_pak=self.n64_pak_override; }
         if self.overclock_override.is_some() { settings.overclock=self.overclock_override; }
         if platform==Platform::Pokemini {
             if let Some(value)=self.pokemini_palette_override { settings.pokemini_palette=value; }

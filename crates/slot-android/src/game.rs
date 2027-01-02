@@ -661,6 +661,7 @@ pub struct GameSession {
     n64_netplay: bool,
     /// The Pak row's AUTO gives the game the Rumble Pak.
     n64_rumbles: bool,
+    n64_paks: Option<slot_store::n64::Paks>,
     /// The game's Overclock list (game_fixes::Speed), None off them.
     speed: crate::game_fixes::Speed,
     last_sram: Instant,

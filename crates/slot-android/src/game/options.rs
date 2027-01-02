@@ -276,9 +276,7 @@ impl GameSession {
     pub fn apply_core_extras(&mut self, mut extras: crate::settings::CoreExtras, platform: Platform) {
         // An N64 opened for Multiplayer keeps the options both consoles share.
         extras.n64_netplay = self.n64_netplay;
-        // The paks stay in as the game opened.
-        extras.n64_rumbles = self.n64_rumbles;
-        extras.n64_transfer_pak = self.transfer_pak.is_some();
+        self.know_paks(&mut extras);
         extras.speed = self.speed;
         // Two consoles playing: what both must share stays shared, the
         // player's choice comes when the session ends.
@@ -301,6 +299,21 @@ impl GameSession {
         if self.n64_sixty_on {
             for (key, value) in super::n64::SIXTY_FPS_SPEED { self.set_core_option(key, value); }
         }
+    }
+
+    /// The paks as the game opened: AUTO's, and a Game Boy cart's.
+    fn know_paks(&self, extras: &mut crate::settings::CoreExtras) {
+        extras.n64_rumbles = self.n64_rumbles;
+        extras.n64_transfer_pak = self.transfer_pak.is_some();
+    }
+
+    /// The pak in player 1's controller now (settings::PAK_*) and the ones
+    /// this N64 game can have instead: None where there is no choice, nor in
+    /// Multiplayer (both consoles have the same).
+    pub fn n64_pak_choice(&self, mut extras: crate::settings::CoreExtras) -> Option<(u8, Vec<u8>)> {
+        if !self.core_kind.n64() || self.n64_netplay || self.in_multiplayer() { return None; }
+        self.know_paks(&mut extras);
+        Some((extras.pak_in(), super::n64::paks_offered(self.n64_paks, self.transfer_pak.is_some())?))
     }
 
     /// How the N64 game is shown wider than 4:3 now.

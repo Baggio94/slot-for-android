@@ -84,15 +84,28 @@ pub fn sixty_fps_code(head: &[u8]) -> Option<&'static str> {
     code_in(SIXTY_FPS, &header_key(head)?)
 }
 
-/// Whether the game plays with the Rumble Pak and keeps its saves in the cart:
-/// the Pak row's AUTO. Smash Remix, a new version every few months, is known
-/// by its name.
-pub fn rumbles(head: &[u8]) -> bool {
-    let Some(key) = header_key(head) else { return false };
+/// The paks a game uses, and the one the Pak row's AUTO puts in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Paks {
+    pub controller: bool,
+    pub rumble: bool,
+    /// AUTO: the Rumble Pak, the game's saves being in its cart.
+    pub rumble_first: bool,
+}
+
+/// What the game's line says of its paks, None for one that has none. Smash
+/// Remix, a new version every few months, is known by its name.
+pub fn paks(head: &[u8]) -> Option<Paks> {
+    let key = header_key(head)?;
     let head = to_z64(&head[..0x40]).unwrap_or_else(|| head[..0x40].to_vec());
     let named = |name: &[u8]| head[0x20..0x34].starts_with(name) && head[0x3B..].starts_with(b"NAL");
-    named(b"SMASH REMIX") || named(b"REMIX EXTRA")
-        || RUMBLE.lines().any(|line| line.split('\t').next() == Some(&key[..17]))
+    let uses = if named(b"SMASH REMIX") || named(b"REMIX EXTRA") { "R" } else {
+        PAKS.lines().find_map(|line| {
+            let mut parts = line.split('\t');
+            (parts.next() == Some(&key[..17])).then(|| parts.next()).flatten()
+        })?
+    };
+    Some(Paks { controller: uses.contains('C'), rumble: uses.contains('R'), rumble_first: uses.starts_with('R') })
 }
 
 /// Whether a save file holds a game on player 1's Controller Pak: one of its
@@ -104,7 +117,7 @@ pub fn pak_in_use(save: &[u8]) -> bool {
     }))
 }
 
-const RUMBLE: &str = include_str!("../data/n64_rumble.tsv");
+const PAKS: &str = include_str!("../data/n64_paks.tsv");
 const SCENERY: &str = include_str!("../data/n64_scenery.tsv");
 const BORDERS: &str = include_str!("../data/n64_borders.tsv");
 const EDGES: &str = include_str!("../data/n64_edges.tsv");
@@ -386,7 +399,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_gives_the_rumble_pak_to_games_that_save_in_their_cart() {
+    fn a_game_s_paks_and_the_one_it_starts_with() {
         let of = |words: [u32; 2], name: &[u8], code: &[u8; 4]| {
             let mut z64 = vec![0u8; 0x40];
             z64[..4].copy_from_slice(&Z64);
@@ -394,20 +407,26 @@ mod tests {
             z64[0x14..0x18].copy_from_slice(&words[1].to_be_bytes());
             z64[0x20..0x20 + name.len()].copy_from_slice(name);
             z64[0x3B..0x3F].copy_from_slice(code);
-            rumbles(&z64)
+            paks(&z64).map(|paks| (paks.controller, paks.rumble, paks.rumble_first))
         };
-        // GoldenEye, Star Fox 64 1.1; Turok 2 saves on the Controller Pak,
-        // Mario Kart 64's ghosts too; Super Mario 64 before Shindou doesn't rumble.
-        assert!(of([0xDCBC50D1, 0x09FD1AA3], b"", b"NGEE"));
-        assert!(of([0xBA780BA0, 0x0F21DB34], b"", b"NFXE"));
-        assert!(!of([0x49088A11, 0x6494957E], b"", b"NT2E"));
-        assert!(!of([0x3E5055B6, 0x2E92DA52], b"", b"NKTE"));
-        assert!(!of([0x635A2BFF, 0x8B022326], b"", b"NSME"));
-        assert!(of([1, 2], b"SMASH REMIX", b"NALE"));
-        assert!(!of([1, 2], b"SMASH BROTHERS", b"NALE"));
-        assert!(!rumbles(b"short"));
-        for line in RUMBLE.lines().filter(|l| !l.starts_with('#')) {
-            assert!(line.as_bytes()[8] == b'-' && line.as_bytes()[17] == b'\t', "{line}");
+        // GoldenEye and Star Fox 64 1.1 save in the cart and rumble; Turok 2
+        // saves on the Controller Pak; Perfect Dark has both, its game in the
+        // cart; Mario Kart 64 keeps its ghosts on the Controller Pak; Super
+        // Mario 64 before Shindou and Pokémon Stadium have neither.
+        assert_eq!(of([0xDCBC50D1, 0x09FD1AA3], b"", b"NGEE"), Some((false, true, true)));
+        assert_eq!(of([0xBA780BA0, 0x0F21DB34], b"", b"NFXE"), Some((false, true, true)));
+        assert_eq!(of([0x49088A11, 0x6494957E], b"", b"NT2E"), Some((true, true, false)));
+        assert_eq!(of([0x41F2B98F, 0xB458B466], b"", b"NPDE"), Some((true, true, true)));
+        assert_eq!(of([0x3E5055B6, 0x2E92DA52], b"", b"NKTE"), Some((true, false, false)));
+        assert_eq!(of([0x635A2BFF, 0x8B022326], b"", b"NSME"), Some((false, false, false)));
+        assert_eq!(of([0x90F5D9B3, 0x9D0EDCF0], b"", b"NPOE"), Some((false, false, false)));
+        assert_eq!(of([1, 2], b"SMASH REMIX", b"NALE"), Some((false, true, true)));
+        assert_eq!(of([1, 2], b"SMASH BROTHERS", b"NALE"), None);
+        assert_eq!(paks(b"short"), None);
+        for line in PAKS.lines().filter(|l| !l.starts_with('#')) {
+            let parts: Vec<&str> = line.split('\t').collect();
+            assert!(parts.len() == 3 && parts[0].len() == 17 && parts[0].as_bytes()[8] == b'-'
+                && ["C", "R", "CR", "RC", "-"].contains(&parts[1]), "{line}");
         }
     }
 

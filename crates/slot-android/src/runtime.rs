@@ -1213,7 +1213,7 @@ const SETTING_VALUE_NAMES: [&str; 277] = ["2×", "3×", "4×", "6×", "ON", "OFF
                                // CART_SHADOW_VALUES: Interface > Cart Shadow's levels after OFF.
                                "SOFT", "MEDIUM", "STRONG",
                                // N64_PAK_VALUES: the Nintendo 64's Pak.
-                               "CONTROLLER PAK", "RUMBLE PAK",
+                               "CONTROLLER PAK", "RUMBLE PAK", "TRANSFER PAK",
                                // N64_TOUCH_VALUES: the Nintendo 64's Touch Control.
                                "STICK", "D-PAD",
                                // OVERCLOCK_VALUES: a game's Overclock steps that
@@ -1308,8 +1308,8 @@ const FF_SOUND_VALUES: usize = CART_SHADOW_VALUES - 2;
 /// Interface > Cart Shadow's SOFT, MEDIUM and STRONG in SETTING_VALUE_NAMES, just
 /// before the RG Rotate values.
 const CART_SHADOW_VALUES: usize = N64_PAK_VALUES - 3;
-/// The Nintendo 64's Pak: Controller Pak, Rumble Pak (AUTO is AUTO_VALUE).
-const N64_PAK_VALUES: usize = N64_TOUCH_VALUES - 2;
+/// The Nintendo 64's Pak: Controller Pak, Rumble Pak, Transfer Pak (AUTO is AUTO_VALUE).
+const N64_PAK_VALUES: usize = N64_TOUCH_VALUES - 3;
 /// Its Touch Control: the stick, the D-pad (then OFF).
 const N64_TOUCH_VALUES: usize = OVERCLOCK_VALUES - 2;
 /// A game's Overclock: 125 % and 200 % (150 % is N64_STICK_VALUES', OFF its
@@ -1655,6 +1655,9 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
             0 => AUTO_VALUE,
             pak => N64_PAK_VALUES + usize::from(pak) - 1,
         },
+        // The pak in the paused game's controller (game_settings).
+        crate::settings::N64_GAME_PAK_KEY =>
+            N64_PAK_VALUES + usize::from(scoped.n64_game_pak.unwrap_or(crate::settings::PAK_CONTROLLER)) - 1,
         crate::settings::N64_WIDESCREEN_KEY => if scoped.n64_keep_4_3 { OFF_VALUE } else { 4 },
         crate::settings::N64_CROP_KEY => if scoped.n64_keep_black_bars { OFF_VALUE } else { 4 },
         crate::settings::CROP_BARS_KEY => if scoped.crop_bars { 4 } else { OFF_VALUE },

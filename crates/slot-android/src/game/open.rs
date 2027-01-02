@@ -580,7 +580,7 @@ impl GameSession {
         extras.n64_transfer_pak = transfer_pak;
         // Pak on AUTO (3.6.0): the Rumble Pak, but where the player already
         // has something on this game's Controller Pak.
-        let n64_rumbles = n64.rumbles
+        let n64_rumbles = n64.paks.is_some_and(|paks| paks.rumble_first)
             && !std::fs::read(&save).is_ok_and(|ram| slot_store::n64::pak_in_use(&ram));
         extras.n64_rumbles = n64_rumbles;
         // Overclock: a game known to slow down starts with its faster CPU
@@ -1140,6 +1140,7 @@ impl GameSession {
             transfer_pak: transfer_pak.then(|| rom.to_path_buf()),
             n64_netplay,
             n64_rumbles,
+            n64_paks: n64.paks,
             speed,
             n64_wide: wide != slot_store::n64::Widescreen::None,
             n64_wide_hint: super::n64::own_mode(wide),

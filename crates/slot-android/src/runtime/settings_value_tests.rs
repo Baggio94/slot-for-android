@@ -382,6 +382,23 @@ fn the_n64_page_offers_resolution_and_pak_read_at_game_start() {
     assert!(s.change(N64_PAK_KEY, true));
     assert_eq!(name(&s, N64_PAK_KEY), "RUMBLE PAK");
     assert_eq!((pak(&s, false), pak(&s, true)), ("rumble", "rumble"));
+    // The game's own choice comes first, and isn't the system's.
+    let own = crate::emulation::EmulationProfile { n64_pak_override: Some(crate::settings::PAK_CONTROLLER), ..Default::default() };
+    let mut view = s.clone();
+    own.apply_visual_and_gameplay(&mut view, Platform::N64);
+    assert_eq!(pak(&view, true), "memory");
+    assert_eq!(name(&view, crate::settings::N64_GAME_PAK_KEY), "CONTROLLER PAK");
+    let mut extras = crate::settings::CoreExtras::of(&s);
+    extras.n64_transfer_pak = true;
+    assert_eq!(extras.pak_in(), crate::settings::PAK_TRANSFER);
+    for (chosen, now) in [(1, 1), (2, 2), (3, 3)] {
+        extras.n64_game_pak = Some(chosen);
+        assert_eq!(extras.pak_in(), now);
+    }
+    extras.n64_transfer_pak = false;
+    assert_eq!(extras.pak_in(), crate::settings::PAK_RUMBLE, "its Game Boy cart is gone: the system's");
+    view.n64_game_pak = Some(3);
+    assert_eq!(name(&view, crate::settings::N64_GAME_PAK_KEY), "TRANSFER PAK");
     let extras = crate::settings::CoreExtras::of(&s);
     for core in [slot_store::Core::Mupen64PlusNext, slot_store::Core::Joey64] {
         let options = extras.options(Platform::N64, core);
@@ -565,7 +582,7 @@ fn the_new_rows_fit_a_square_screen() {
     let w = |text: &str| slot_ui::quick_face_width(text) as f32 * 0.79;
     let short = |value: &'static str| SHORT_VALUES.iter().find(|(whole, _)| *whole == value).map_or(value, |v| v.1);
     let rows = [
-        (205, vec!["NATIVE", "2×", "3×", "4×"]), (206, vec!["AUTO", "CONTROLLER PAK", "RUMBLE PAK"]),
+        (205, vec!["NATIVE", "2×", "3×", "4×"]), (206, vec!["AUTO", "CONTROLLER PAK", "RUMBLE PAK", "TRANSFER PAK"]),
         (207, vec!["ON", "OFF"]), (208, vec!["ON", "OFF"]), (209, vec!["ON", "OFF"]),
         (214, vec!["ON", "OFF"]), (215, vec!["STICK", "D-PAD", "OFF"]), (216, vec!["20%"]), (217, vec!["100%"]), (219, vec!["ON", "OFF"]),
     ];

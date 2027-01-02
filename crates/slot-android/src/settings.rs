@@ -319,6 +319,10 @@ pub struct Settings {
     /// The Controller Pak (saves of the games that keep them on it) in every game.
     #[serde(default)]
     pub n64_controller_pak: bool,
+    /// The pak the played game has (PAK_*), chosen in its own menu
+    /// (EmulationProfile::n64_pak_override): never written here.
+    #[serde(skip)]
+    pub n64_game_pak: Option<u8>,
     /// Settings > Systems > Nintendo 64 > Widescreen (3.5.0): the 3D games
     /// it suits (slot_store::n64) fill a screen wider than 4:3. On unless
     /// turned off (Siham 2026-12-25); read when the game starts.
@@ -613,7 +617,7 @@ impl Default for Settings {
             ws_palette: 0, pokemini_palette: 0, pokemini_lcd_mode: 0,
             hide_left_bar_sms: false, hide_left_bar_nes: false, fm_off_sms: false, ws_language: 0,
             pokemini_no_shake: false, neogeo_bios: 0, neogeo_region: 1, pce_six_buttons: false,
-            n64_resolution: None, n64_rumble_pak: false, n64_controller_pak: false, n64_keep_4_3: false,
+            n64_resolution: None, n64_rumble_pak: false, n64_controller_pak: false, n64_game_pak: None, n64_keep_4_3: false,
             n64_keep_black_bars: false, crop_bars: false, n64_no_textures: false, n64_sixty_fps: false, n64_touch: 0,
             n64_stick_zone: N64_STICK_ZONE_DEFAULT, n64_stick_range: N64_STICK_RANGE_DEFAULT,
             overclock: None,
@@ -985,7 +989,7 @@ impl Settings {
     }
     /// Settings > Nintendo 64 > Resolution: the player's, else this handheld's.
     pub fn n64_resolution(&self) -> u8 { n64_resolution_or_own(self.n64_resolution) }
-    /// The Pak row: 0 AUTO, 1 the Controller Pak, 2 the Rumble Pak.
+    /// The Pak row: 0 AUTO, then PAK_CONTROLLER or PAK_RUMBLE.
     pub fn n64_pak(&self) -> u8 {
         if self.n64_rumble_pak { 2 } else { u8::from(self.n64_controller_pak) }
     }
@@ -1856,6 +1860,11 @@ pub const VIGNETTE_ARCADE_KEY: usize = 217;
 pub const CURVATURE_ARCADE_KEY: usize = 218;
 /// Settings > Systems > Nintendo 64 > Default Core (3.5.1).
 pub const CORE_N64_KEY: usize = 219;
+/// The paused N64 game's own Pak row (3.6.0), and its values.
+pub const N64_GAME_PAK_KEY: usize = 220;
+pub const PAK_CONTROLLER: u8 = 1;
+pub const PAK_RUMBLE: u8 = 2;
+pub const PAK_TRANSFER: u8 = 3;
 pub const N64_STICK_ZONES: [u8; 6] = [5, 10, 15, 20, 25, 30];
 pub const N64_STICK_RANGES: [u8; 8] = [80, 90, 100, 110, 120, 130, 140, 150];
 pub const N64_STICK_ZONE_DEFAULT: u8 = 20;
@@ -1971,6 +1980,8 @@ pub struct CoreExtras {
     pub n64_resolution: Option<u8>,
     pub n64_rumble_pak: bool,
     pub n64_controller_pak: bool,
+    /// The game's own choice (PAK_*), before the Pak row's.
+    pub n64_game_pak: Option<u8>,
     /// Not a setting: AUTO gives this game the Rumble Pak (GameSession::open_n64).
     pub n64_rumbles: bool,
     pub n64_widescreen: bool,
@@ -2000,7 +2011,7 @@ pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(Cor
     hide_left_bar_nes: false,
     nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false, neogeo_bios: 0,
     neogeo_region: 1, pce_six_buttons: false, n64_resolution: None,
-    n64_rumble_pak: false, n64_controller_pak: false, n64_rumbles: false, n64_widescreen: true, n64_keep_black_bars: false, crop_bars: false,
+    n64_rumble_pak: false, n64_controller_pak: false, n64_game_pak: None, n64_rumbles: false, n64_widescreen: true, n64_keep_black_bars: false, crop_bars: false,
     n64_textures: true, n64_sixty_fps: false, n64_transfer_pak: false, n64_netplay: false, shared: false, overclock: None,
     speed: crate::game_fixes::Speed::None });
 
@@ -2019,7 +2030,7 @@ impl CoreExtras {
             ws_audio_filter: s.ws_audio_filter, neogeo_bios: s.neogeo_bios,
             neogeo_region: s.neogeo_region, pce_six_buttons: s.pce_six_buttons,
             n64_resolution: s.n64_resolution, n64_rumble_pak: s.n64_rumble_pak,
-            n64_controller_pak: s.n64_controller_pak, n64_rumbles: false,
+            n64_controller_pak: s.n64_controller_pak, n64_game_pak: s.n64_game_pak, n64_rumbles: false,
             n64_widescreen: !s.n64_keep_4_3, n64_keep_black_bars: s.n64_keep_black_bars,
             crop_bars: s.crop_bars, n64_textures: !s.n64_no_textures,
             n64_sixty_fps: s.n64_sixty_fps, n64_transfer_pak: false,
@@ -2034,9 +2045,17 @@ impl CoreExtras {
     /// Player 1's pak: the Transfer Pak when a Game Boy cart is in it, else
     /// the Pak row's (Controller Pak or Rumble Pak, AUTO the game's own).
     fn n64_pak(&self) -> &'static str {
-        if self.n64_transfer_pak { "transfer" }
-        else if self.n64_rumble_pak || (self.n64_rumbles && !self.n64_controller_pak) { "rumble" }
-        else { "memory" }
+        match self.pak_in() { PAK_TRANSFER => "transfer", PAK_RUMBLE => "rumble", _ => "memory" }
+    }
+    /// The same as PAK_*. The game's own choice first; a Transfer Pak chosen
+    /// whose cart is no longer there is no choice.
+    pub fn pak_in(&self) -> u8 {
+        match self.n64_game_pak {
+            Some(pak @ (PAK_CONTROLLER | PAK_RUMBLE)) => pak,
+            _ if self.n64_transfer_pak => PAK_TRANSFER,
+            _ if self.n64_rumble_pak || (self.n64_rumbles && !self.n64_controller_pak) => PAK_RUMBLE,
+            _ => PAK_CONTROLLER,
+        }
     }
     /// The same choices for a game played by two consoles at once: what
     /// changes how the console runs is the same on both (Siham 2026-12-10),

@@ -369,8 +369,8 @@ pub(super) struct Extras {
     pub border: Option<[f32; 4]>,
     /// The share of the lines its picture is squashed in (European games).
     pub squashed: Option<f32>,
-    /// It plays with the Rumble Pak and saves in its cart (Pak on AUTO).
-    pub rumbles: bool,
+    /// The paks it uses, None where no list says.
+    pub paks: Option<slot_store::n64::Paks>,
 }
 
 impl Extras {
@@ -381,7 +381,7 @@ impl Extras {
             && std::fs::File::open(rom).and_then(|mut file| file.read_exact(&mut head)).is_ok();
         if !read {
             return Extras {
-                widescreen: slot_store::n64::Widescreen::None, wide_while: None, scenery: None, sixty_fps: None, border: None, squashed: None, rumbles: false,
+                widescreen: slot_store::n64::Widescreen::None, wide_while: None, scenery: None, sixty_fps: None, border: None, squashed: None, paks: None,
             };
         }
         let sixty = matches!(core, slot_store::Core::Mupen64PlusNext | slot_store::Core::Joey64);
@@ -397,9 +397,22 @@ impl Extras {
             sixty_fps: sixty.then(|| slot_store::n64::sixty_fps_code(&head)).flatten(),
             border: slot_store::n64::border(&head),
             squashed: slot_store::n64::squashed(&head),
-            rumbles: slot_store::n64::rumbles(&head),
+            paks: slot_store::n64::paks(&head),
         }
     }
+}
+
+/// The paks the paused game's Pak row offers (settings::PAK_*), the Game Boy
+/// cart's only where one is in. None: fewer than two, nothing to choose. A
+/// game no list knows (a hack) may use either.
+pub(super) fn paks_offered(known: Option<slot_store::n64::Paks>, transfer: bool) -> Option<Vec<u8>> {
+    use crate::settings::{PAK_CONTROLLER, PAK_RUMBLE, PAK_TRANSFER};
+    let paks: Vec<u8> = [
+        (known.is_none_or(|paks| paks.controller), PAK_CONTROLLER),
+        (known.is_none_or(|paks| paks.rumble), PAK_RUMBLE),
+        (transfer, PAK_TRANSFER),
+    ].into_iter().filter_map(|(uses, pak)| uses.then_some(pak)).collect();
+    (paks.len() > 1).then_some(paks)
 }
 
 /// What an N64 core needs before a game comes back from its state. All three
@@ -449,6 +462,18 @@ pub(super) fn own_codes(wide: Option<&str>, wide_while: Option<&str>, scenery: O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pak_row_only_where_there_is_a_choice() {
+        let uses = |controller, rumble| Some(slot_store::n64::Paks { controller, rumble, rumble_first: false });
+        assert_eq!(paks_offered(uses(true, true), false), Some(vec![1, 2]), "Turok 2");
+        assert_eq!(paks_offered(uses(true, true), true), Some(vec![1, 2, 3]), "Perfect Dark with its Game Boy cart");
+        assert_eq!(paks_offered(uses(false, true), true), Some(vec![2, 3]), "Mario Tennis with its own");
+        assert_eq!(paks_offered(uses(false, true), false), None, "Ocarina of Time");
+        assert_eq!(paks_offered(uses(true, false), false), None, "Mario Kart 64");
+        assert_eq!(paks_offered(uses(false, false), true), None, "Pokémon Stadium");
+        assert_eq!(paks_offered(None, false), Some(vec![1, 2]), "a hack no list knows");
+    }
 
     #[test]
     fn the_touch_dpad_plays_beside_a_dpad_that_is_the_stick() {

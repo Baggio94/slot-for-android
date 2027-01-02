@@ -284,7 +284,33 @@ impl Engine {
         crate::custom_overlay::fix_hidden(&mut effective, self.current_cart_platform());
         // A game whose music can't be Steady plays it sped up, and says so.
         if self.game.as_ref().is_some_and(|game| !game.steady_offered()) { effective.ff_steady = false; }
+        // The N64 game's Pak row shows the one that is in, AUTO's included.
+        if let Some((pak, _)) = self.game.as_ref()
+            .and_then(|game| game.n64_pak_choice(crate::settings::CoreExtras::of(&effective))) {
+            effective.n64_game_pak = Some(pak);
+        }
         effective
+    }
+
+    /// The pak in the N64 game's controller and those it can have instead.
+    pub(super) fn game_pak(&self) -> Option<(u8, Vec<u8>)> {
+        self.game.as_ref()?.n64_pak_choice(crate::settings::CoreExtras::of(&self.game_settings()))
+    }
+
+    /// The game's Pak, one step, as if swapped in the controller: the core
+    /// takes the other one out, then puts this one in.
+    fn change_game_pak(&mut self, right: bool) {
+        let Some((pak, paks)) = self.game_pak() else { return };
+        let Some(uri) = self.selected_rom_uri() else { return };
+        let at = paks.iter().position(|&p| p == pak);
+        let next = paks[at.map_or(0, |at| if right { at + 1 } else { at + paks.len() - 1 } % paks.len())];
+        let mut profile = self.game_emulation
+            .unwrap_or_else(|| EmulationProfile::from_settings(&self.settings));
+        profile.n64_pak_override = Some(next);
+        if !save_profile_later(profile, &uri, self.selected_emulation_core()) { return; }
+        self.game_emulation = Some(profile);
+        let extras = crate::settings::CoreExtras::of(&self.game_settings());
+        if let Some(session) = self.game.as_mut() { session.apply_core_extras(extras, Platform::N64); }
     }
 
     /// Frame Blending, LCD Effect and Dither Blending of the game played:
@@ -1039,6 +1065,7 @@ impl Engine {
             self.step_screen_size(right);
             return;
         }
+        if key == crate::settings::N64_GAME_PAK_KEY { return self.change_game_pak(right); }
         let Some(uri)=self.selected_rom_uri() else { return };
         let core=self.selected_emulation_core();
         let platform=self.current_cart_platform();

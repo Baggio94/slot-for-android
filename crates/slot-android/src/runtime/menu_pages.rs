@@ -770,7 +770,15 @@ impl Engine {
 
     /// The paused game's Gameplay page, rows and keys (pause_gameplay_page).
     pub(super) fn pause_gameplay(&self) -> (Vec<usize>, Vec<usize>) {
-        pause_gameplay_page(self.game.as_ref().map(GameSession::core_kind), self.current_cart_platform())
+        let (mut rows, mut keys) =
+            pause_gameplay_page(self.game.as_ref().map(GameSession::core_kind), self.current_cart_platform());
+        // An N64 game that can have several paks: which, under Rumble (Siham 2027-01-02).
+        if self.game_pak().is_some() {
+            let at = rows.iter().position(|&row| row == 30).map_or(rows.len(), |at| at + 1);
+            rows.insert(at, 206);
+            keys.insert(at, crate::settings::N64_GAME_PAK_KEY);
+        }
+        (rows, keys)
     }
 
     pub(super) fn pause_settings_rows(&self) -> &'static [usize] {
