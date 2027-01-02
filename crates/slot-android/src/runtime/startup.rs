@@ -31,6 +31,9 @@ impl Engine {
         settings.bezels_3_2_by_room(size);
         settings.bezels_3_2_2_by_room(size);
         crate::settings::CoreExtras::store(&settings);
+        // MainActivity reads this before the first frame to pick the display
+        // orientation from the persisted Interface > Flip Screen setting.
+        SCREEN_FLIPPED.store(settings.flip_screen, Ordering::Release);
         ANDROID_OPTIONS.store(crate::settings::android_options(&settings, slot_cap_device(), slot_cap_centre()), Ordering::Release);
         // General's wallpaper too (a blur takes a moment): Default's mosaic
         // follows the shelf on screen, not known yet, and is made once the
