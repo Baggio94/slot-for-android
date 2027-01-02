@@ -10,6 +10,10 @@ from PIL import Image
 
 MANIFEST = Path(__file__).parent / 'manual-labels' / 'manifest.json'
 PLATFORMS = ('GB', 'GBC')
+# A label of the usual cart, and the strip of a Rumble cart (Pokemon Pinball). The strip is kept
+# beside the square label: the app takes the one its cart's shape wants, and versions before
+# 3.5.0 read the square one only.
+LABEL, STRIP = 'support-texture', 'support-strip'
 
 
 def read_map(path, required=False):
@@ -35,13 +39,15 @@ def merge(out, manifest=MANIFEST, dry_run=False, allow_empty=False):
     validated = []
     for row in rows:
         platform, crc, name = row['platform'], row['crc32'], row['name']
-        region = row['region']
+        region, kind = row['region'], row.get('type', LABEL)
         if (platform not in PLATFORMS or not re.fullmatch(r'[0-9A-F]{8}', crc)
-                or crc in seen or not name.strip() or region not in ('us', 'wor', 'eu', 'jp')):
+                or (crc, kind) in seen or kind not in (LABEL, STRIP) or not name.strip() or region not in ('us', 'wor', 'eu', 'jp')):
             raise ValueError(f'Invalid or duplicate manifest entry: {row}')
-        seen.add(crc)
+        seen.add((crc, kind))
         path = manifest.parent / row['image']
-        if row['image'] != f'{platform}/{crc}.png':
+        # A strip may serve a game's other regions: named after any of its dumps.
+        if (not re.fullmatch(f'{platform}/strips/[0-9A-F]{{8}}\\.png', row['image']) if kind == STRIP
+                else row['image'] != f'{platform}/{crc}.png'):
             raise ValueError(f'Invalid path: {path}')
         body = path.read_bytes()
         sha = hashlib.sha1(body).hexdigest()
@@ -63,6 +69,7 @@ def merge(out, manifest=MANIFEST, dry_run=False, allow_empty=False):
     writes = {}
     for row, body, rel in validated:
         p, crc, name = row['platform'], row['crc32'], row['name']
+        kind = row.get('type', LABEL)
         (_, index), (_, names), (_, derived), (_, asked) = maps[p]
         other = 'GB' if p == 'GBC' else 'GBC'
         other_index, other_names = maps[other][0][1], maps[other][1][1]
@@ -73,24 +80,27 @@ def merge(out, manifest=MANIFEST, dry_run=False, allow_empty=False):
         entries = index.get(crc, [])
         if not isinstance(entries, list) or any(not isinstance(e, list) or len(e) < 3 for e in entries):
             raise ValueError(f'Malformed index entry {p} {crc}')
-        scans = [e for e in entries if e[0] == 'support-texture']
-        own = ['support-texture', row['region'], rel]
+        scans = [e for e in entries if e[0] == kind]
+        own = [kind, row['region'], rel]
         already = any(e[2] == rel for e in scans)
-        if scans and not already and crc not in derived:
+        borrowed = kind == LABEL and crc in derived
+        if scans and not already and not borrowed:
             print(f'CONFLICT {p} {crc}: existing independent scan preserved')
             result['conflicts'] += 1
             continue
-        if crc in derived:
-            entries = []
+        if borrowed:
+            # Its strip is its own.
+            entries = [e for e in entries if e[0] == STRIP]
             already = False
         if not already:
-            index[crc] = [own] + [e for e in entries if e[0] != 'support-texture']
+            index[crc] = [own] + entries if kind == LABEL else entries + [own]
             result['added'] += 1
         else:
             result['unchanged'] += 1
         names.setdefault(crc, name)
-        derived.pop(crc, None)
-        asked.pop(crc, None)
+        if kind == LABEL:
+            derived.pop(crc, None)
+            asked.pop(crc, None)
         writes[rel] = body
         print(f'{"KEEP" if already else "ADD"} {p} {crc} {name} -> {rel}')
     if not dry_run and not result['conflicts']:

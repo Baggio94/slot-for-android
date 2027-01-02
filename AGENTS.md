@@ -1,6 +1,6 @@
 # Notes for anyone changing this repository
 
-These rules apply to people and to coding tools alike. Start with `docs/ARCHITECTURE.md` (where things are) and `docs/DEVELOPING.md` (how to build, test and release).
+These rules apply to everyone. Start with `docs/ARCHITECTURE.md` (where things are) and `docs/DEVELOPING.md` (how to build, test and release).
 
 ## Never change
 

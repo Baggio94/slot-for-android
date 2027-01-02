@@ -246,13 +246,17 @@ impl Canvas {
         self.disc(width / 2.0, cy, 3.0, [255.0, 110.0, 100.0], 1.0);
     }
 
-    /// Cut the window over the picture, Watomsk's inner shadow along it.
-    fn window(&mut self, [x, y, w, h]: [f32; 4], base: f32) {
+    /// Cut the window over the picture, Watomsk's inner shadow along it (over
+    /// a band, only where there is some frame beside it).
+    fn window(&mut self, [x, y, w, h]: [f32; 4], base: f32, place: Place) {
         for oy in y.max(0.0) as i32..(y + h).min(self.h as f32).ceil() as i32 {
             for ox in x.max(0.0) as i32..(x + w).min(self.w as f32).ceil() as i32 {
                 let (px, py) = (ox as f32 + 0.5, oy as f32 + 0.5);
                 if px < x || py < y || px >= x + w || py >= y + h { continue; }
-                let d = (px - x).min(x + w - px).min(py - y).min(y + h - py) - 0.5;
+                let d = match place {
+                    Place::Side => (px - x).min(x + w - px).min(py - y).min(y + h - py) - 0.5,
+                    Place::Band => crate::fit_overlay::from_the_frame(px, py, [x, y, w, h], (self.w, self.h)),
+                };
                 let i = ((oy as u32 * self.w + ox as u32) * 4) as usize;
                 self.rgba[i..i + 4].copy_from_slice(
                     &[0, 0, 0, crate::fit_overlay::shadow(d / base).round() as u8]);
@@ -312,7 +316,7 @@ pub fn draw(design: Design, place: Place, out: (u32, u32), pic: [f32; 4]) -> Opt
             canvas.image(&logo, [x, y, w, h], false);
         }
     }
-    canvas.window(pic, ph / 1080.0);
+    canvas.window(pic, ph / 1080.0, place);
     Some(canvas.rgba)
 }
 
@@ -509,7 +513,7 @@ fn pico8_draw(design: Design, place: Place, out: (u32, u32), pic: [f32; 4]) -> O
                 c.cells(&logo, x, y, cell, false, Some(P8_CREAM));
             }
         }
-        c.window(pic, base);
+        c.window(pic, base, place);
         return Some(c.rgba);
     }
     let left = pic[0].max(0.0);
@@ -527,7 +531,7 @@ fn pico8_draw(design: Design, place: Place, out: (u32, u32), pic: [f32; 4]) -> O
             c.cells(&sparkle, cx - n * sc / 2.0, sy - n * sc / 2.0, sc, false, None);
             let tc = p8_cell((left * 0.60).min(ph * 0.13), 19);
             c.p8_power(cx - 19.0 * tc / 2.0, sy + n * sc / 2.0 + tc * 3.0, tc, P8_GREY);
-            c.window(pic, base);
+            c.window(pic, base, place);
         }
         Design::Pico8Colour => {
             let logo = Cells::whole();
@@ -547,7 +551,7 @@ fn pico8_draw(design: Design, place: Place, out: (u32, u32), pic: [f32; 4]) -> O
             let th = (left * 0.17).max(12.0).min(ph / 45.0) * 0.78;
             let tw = th * power.w as f32 / power.h as f32;
             c.image(&power, [cx - tw / 2.0, cy + n * sc / 2.0 + sc * 1.6, tw, th], false);
-            c.window(pic, base);
+            c.window(pic, base, place);
         }
         _ => {
             let cell = p8_cell((ph * 0.075 * g).min(right * 0.45) * 0.8, letters.h);
@@ -566,7 +570,7 @@ fn pico8_draw(design: Design, place: Place, out: (u32, u32), pic: [f32; 4]) -> O
             }
             let tc = p8_cell((left * 0.50).min(ph * 0.11), 19);
             c.p8_power(left / 2.0 - 19.0 * tc / 2.0, y0 + col_h + sq * 1.2, tc, P8_CREAM);
-            c.window(pic, base);
+            c.window(pic, base, place);
         }
     }
     Some(c.rgba)

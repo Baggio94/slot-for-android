@@ -20,7 +20,8 @@ import java.util.TimeZone
  * kept in a [Base], so each side's changes are known:
  *  - changed on one side only: copied to the other;
  *  - changed on both: the newer one wins, the other is kept in the
- *    folder's Conflicts/ (nothing is lost, rule 4);
+ *    folder's Conflicts/ (nothing is lost, rule 4; but the list of the
+ *    last games played has no copy);
  *  - removed from slot. (a polaroid deleted): removed from the folder too,
  *    but only if the folder's copy is the one slot. last wrote, and noted
  *    in the folder (a [Tomb]) so other handhelds remove theirs too;
@@ -42,30 +43,77 @@ internal object FolderSync {
     class TwoSaves(val path: String, val other: ByteArray, val handheldSetAside: Boolean,
                    val handheldModified: Long, val folderModified: Long)
 
-    /** One side: the private files or the folder. Paths are relative,
-     *  with '/' (`Saves/mGBA/Pokemon.srm`). */
-    enum class Scope {
-        ALL, ARTWORK, SAVES, LAUNCH, REST,
-        /** The player's overlays and shaders (Refresh Library). */
-        LOOKS;
-        fun includes(path: String): Boolean = travels(path) && when (this) {
-            ALL -> true
-            ARTWORK -> path.startsWith("Labels/") || path.startsWith("ArtNames/") || PortableArtwork.travels(path)
-            SAVES -> path.startsWith("Saves/") || path.startsWith("States/")
-            LAUNCH -> forLaunch(path)
-            REST -> !forLaunch(path)
-            LOOKS -> path.substringBefore('/') in LOOK_DIRS
-        }
-        fun descends(path: String): Boolean = when (this) {
-            ALL -> path.substringBefore('/') in WALKED_DIRS
-            ARTWORK -> path.substringBefore('/') in ARTWORK_DIRS
-            SAVES -> path.substringBefore('/') in SAVE_DIRS
-            LAUNCH -> path.substringBefore('/') in LAUNCH_DIRS
-            REST -> path.substringBefore('/') in WALKED_DIRS && path.substringBefore('/') !in LAUNCH_DIRS
-            LOOKS -> path.substringBefore('/') in LOOK_DIRS
+    /** What a copy looks at, on both sides. */
+    class Scope private constructor(val name: String, private val holds: (String) -> Boolean,
+                                    private val goesDown: (String) -> Boolean,
+                                    /** Files read when a game starts ([forLaunch]). */
+                                    val launch: Boolean = false) {
+        fun includes(path: String): Boolean = travels(path) && holds(path)
+        fun descends(path: String): Boolean = goesDown(path)
+
+        companion object {
+            private fun top(path: String) = path.substringBefore('/')
+            val ALL = Scope("ALL", { true }, { top(it) in WALKED_DIRS })
+            val ARTWORK = Scope("ARTWORK",
+                { it.startsWith("Labels/") || it.startsWith("ArtNames/") || PortableArtwork.travels(it) },
+                { top(it) in ARTWORK_DIRS })
+            val SAVES = Scope("SAVES", { it.startsWith("Saves/") || it.startsWith("States/") }, { top(it) in SAVE_DIRS })
+            val LAUNCH = Scope("LAUNCH", ::forLaunch, { top(it) in LAUNCH_DIRS }, launch = true)
+            // Also down to the folders that must go ([Side.dropStale]), and
+            // no further: they are among the saves, that this pass leaves.
+            val REST = Scope("REST", { !forLaunch(it) }, { path -> top(path) in WALKED_DIRS && top(path) !in LAUNCH_DIRS ||
+                UNWALKED_DIRS.any { it.startsWith("$path/") } })
+            /** The player's overlays and shaders (Refresh Library). */
+            val LOOKS = Scope("LOOKS", { top(it) in LOOK_DIRS }, { top(it) in LOOK_DIRS })
+            /** [LAUNCH] in two passes, no file in both nor in neither: where
+             *  [game]'s files may be, which its launch waits for, then the
+             *  other systems' and games' folders. */
+            fun launchOf(game: GameFiles) = Scope("LAUNCH, its game", { forLaunch(it) && game.mayBeIn(it) },
+                { LAUNCH.descends(it) && game.mayBeIn(it) }, launch = true)
+            fun launchBut(game: GameFiles) = Scope("LAUNCH, the others", { forLaunch(it) && !game.mayBeIn(it) },
+                LAUNCH.goesDown, launch = true)
         }
     }
 
+    /** Where a game about to start may have files in Saves, States and the
+     *  cheats: everywhere but in the folders of a system or a core it has
+     *  nothing to do with, and of another game's states. A folder slot.
+     *  doesn't know may hold some. [digests]: GameKeys' of the game. */
+    class GameFiles private constructor(private val names: Set<String>, private val digests: Set<String>) {
+        fun mayBeIn(path: String): Boolean {
+            val parts = path.split('/')
+            val folder = parts.getOrNull(1)?.lowercase(Locale.ROOT)
+            if (folder in SYSTEM_FOLDERS && folder !in names) return false
+            return parts.none { DIGEST.matches(it) && it !in digests }
+        }
+        /** Whether [asked]'s own files are among these. */
+        fun has(asked: Priority): Boolean = digests.any(asked::isAbout)
+
+        companion object {
+            private val DIGEST = Regex("[0-9a-f]{64}")
+            private val SYSTEM_FOLDERS = Systems.saveFolders(Systems.PLATFORMS)
+
+            /** The game of library key [name] (`gba/pokemon emerald.gba`);
+             *  null when it names no system slot. knows. */
+            fun of(name: String, digests: Set<String>): GameFiles? {
+                val system = name.substringBefore('/', "")
+                val platform = Systems.PLATFORMS.firstOrNull { it.equals(system, ignoreCase = true) } ?: return null
+                if (digests.isEmpty()) return null
+                val gameBoys = listOf(Systems.GB, Systems.GBC, Systems.GBA)
+                val systems = when (platform) {
+                    // The three share their cores and mGBA's saves.
+                    in gameBoys -> gameBoys
+                    // The Transfer Pak reads a Game Boy game's save.
+                    Systems.N64 -> gameBoys + platform
+                    else -> listOf(platform)
+                }
+                return GameFiles(Systems.saveFolders(systems), digests)
+            }
+        }
+    }
+
+    /** One side: the private files or the folder. Paths are relative,
+     *  with '/' (`Saves/mGBA/Pokemon.srm`). */
     interface Side {
         fun list(): Map<String, Meta>
         fun list(scope: Scope): Map<String, Meta> = list().filterKeys(scope::includes)
@@ -76,6 +124,11 @@ internal object FolderSync {
         /** Writes through a temporary file; returns the file's new meta. */
         fun write(path: String, bytes: ByteArray): Meta
         fun delete(path: String)
+        /** The folders [paths] go in, made before [writeNew]. */
+        fun makeFolders(paths: Collection<String>) {}
+        /** [write], for a file the folder doesn't have: several at once.
+         *  The date it returns may not be the one the folder then lists. */
+        fun writeNew(path: String, bytes: ByteArray): Meta = write(path, bytes)
         /** Removes what the folder should no longer hold (beta39: the
          *  RetroAchievements cache and slot.'s old RetroArch copies); how
          *  many it removed. Never anything that travels. */
@@ -129,6 +182,8 @@ internal object FolderSync {
             left.remove(path)?.let { try { inner.delete(it) } catch (_: Exception) {} }
             return meta
         }
+        override fun makeFolders(paths: Collection<String>) = inner.makeFolders(paths.map(::inFolder))
+        override fun writeNew(path: String, bytes: ByteArray): Meta = inner.writeNew(inFolder(path), bytes)
         override fun delete(path: String) { inner.delete(left.remove(path) ?: inFolder(path)) }
         override fun dropStale(): Int = inner.dropStale()
         override fun alias(path: String, listed: String) = inner.alias(inFolder(path), inFolder(listed))
@@ -199,6 +254,11 @@ internal object FolderSync {
         return tombs
     }
 
+    /** New files of the first copy written together, four at a time; a
+     *  bigger one goes alone, so memory never holds four of them. */
+    private const val WRITE_AHEAD = 32
+    private const val WRITE_AHEAD_MAX = 8L * 1024 * 1024
+
     private val LAUNCH_ONLY = listOf("Saves/", "States/", "Cheats/", "CustomCheats/", "GameEmulation/")
     /** Files the shelves take in place, without a rebuild (beta19). */
     private val LABEL_DIRS = listOf("Labels/", "ArtNames/", "ArtworkHistory/", "home-real-labels/")
@@ -258,6 +318,7 @@ internal object FolderSync {
     class Priority(tokens: Set<String>) {
         private val tokens = tokens.filter { it.isNotBlank() }.toSet()
         val served = java.util.concurrent.CountDownLatch(1)
+        fun isAbout(name: String): Boolean = name in tokens
         fun wants(path: String): Boolean = path.split('/').any { part ->
             tokens.any { part == it || part.startsWith("$it.") }
         }
@@ -279,14 +340,20 @@ internal object FolderSync {
              changed: () -> Unit = {}, shouldYield: () -> Boolean = { false },
              priority: () -> Priority? = { null },
              copyProgress: ((Int, Int) -> Unit)? = null,
-             parallelArtwork: Boolean = false): Report {
+             parallel: Boolean = false): Report {
         val report = Report()
         // What no longer travels is forgotten, never taken for a deletion
         // (beta39: the RetroAchievements cache left the folder).
         base.entries.keys.removeAll { !travels(it) }
         if (tombs.keys.removeAll { !travels(it) }) report.tombsChanged = true
-        val mine = private.list(scope).filterKeys(scope::includes)
-        val theirs = sameInAnyCase(mine.keys, folder.list(scope).filterKeys(scope::includes), folder)
+        // Both sides are read at once, and compared once both are known: a
+        // game's launch waits for this, and read this handheld's files, then
+        // the folder's (Retroid Pocket Nova 2026-12-31).
+        val own = java.util.concurrent.FutureTask { private.list(scope).filterKeys(scope::includes) }
+        Thread(own, "slot-folder-own").start()
+        val there = folder.list(scope).filterKeys(scope::includes)
+        val mine = try { own.get() } catch (error: java.util.concurrent.ExecutionException) { throw error.cause ?: error }
+        val theirs = sameInAnyCase(mine.keys, there, folder)
         // What a game reads at its launch first (beta39): a launch waits for
         // those only, never for the labels behind them.
         val paths = (mine.keys + theirs.keys).sortedWith(compareBy({ !forLaunch(it) }, { it }))
@@ -307,7 +374,7 @@ internal object FolderSync {
         // Compare small artwork files in bounded batches through SAF.
         // No writes run until all reads finish. Compare actual bytes, not
         // just metadata; changed or unreadable files use the original path.
-        val comparisons = if (parallelArtwork && start != Start.SYNC && copyProgress != null)
+        val comparisons = if (parallel && start != Start.SYNC && copyProgress != null)
             java.util.concurrent.Executors.newFixedThreadPool(4) else null
         val verified = HashMap<String, String>()
         var comparedThrough = 0
@@ -341,13 +408,52 @@ internal object FolderSync {
             report.copyNanosByDirectory[dir] =
                 (report.copyNanosByDirectory[dir] ?: 0L) + (System.nanoTime() - started)
         }
+        // The files the folder doesn't have, several at once (3.5.0): each
+        // is a few calls to Android one after the other, and 2,759 files
+        // took 3 min 57 on the KONKR. One the folder has is never written
+        // here, nor one whose write failed: they take the usual path, alone.
+        val written = HashMap<String, Entry>()
+        val sentAhead = ArrayList<String>()
+        val early = HashSet<String>()
+        var writtenThrough = 0
+        fun writeAhead(at: Int) {
+            val pool = comparisons ?: return
+            if (at < writtenThrough) return
+            val dir = paths[at].substringBefore('/')
+            val group = paths.subList(at, (at + WRITE_AHEAD).coerceAtMost(paths.size)).takeWhile { it.substringBefore('/') == dir }
+            writtenThrough = at + group.size
+            val fresh = group.filter { path ->
+                path !in theirs && path !in early && path !in tombs && !path.startsWith("Conflicts/") &&
+                    mine[path]?.let { it.size <= WRITE_AHEAD_MAX } == true
+            }
+            if (fresh.size < 2) return
+            val started = System.nanoTime()
+            try { folder.makeFolders(fresh) } catch (_: Exception) { return }
+            val jobs = fresh.map { path -> java.util.concurrent.Callable {
+                try {
+                    val meta = mine.getValue(path)
+                    val bytes = private.readListed(path)
+                    val there = folder.writeNew(path, bytes)
+                    check(there.size == bytes.size.toLong()) { "copy to the folder came out short" }
+                    Entry(meta.size, meta.modified, there.size, there.modified, sha1(bytes))
+                } catch (_: Exception) { null }
+            } }
+            for ((index, result) in pool.invokeAll(jobs).withIndex()) result.get()?.let { written[fresh[index]] = it }
+            report.copyNanosByDirectory[dir] =
+                (report.copyNanosByDirectory[dir] ?: 0L) + (System.nanoTime() - started)
+        }
         fun copy(path: String) {
             val started = if (copyProgress != null) System.nanoTime() else 0L
             try {
                 if (path.startsWith("Conflicts/")) return
                 val before = report.toFolder + report.toPrivate + report.removed + report.deletedHere.size
                 val equal = verified.remove(path)
-                if (equal != null) {
+                val sent = written.remove(path)
+                if (sent != null) {
+                    base.entries[path] = sent
+                    sentAhead.add(path)
+                    report.toFolder++
+                } else if (equal != null) {
                     val p = mine.getValue(path)
                     val f = theirs.getValue(path)
                     base.entries[path] = Entry(p.size, p.modified, f.size, f.modified, equal)
@@ -377,7 +483,6 @@ internal object FolderSync {
         }
         // A launch's own files go first, by the same steps (conflicts,
         // deletions, the one writer): the rest follows in its order.
-        val early = HashSet<String>()
         var asked: Priority? = null
         try {
             for ((done, path) in paths.withIndex()) {
@@ -395,12 +500,23 @@ internal object FolderSync {
                 }
                 if (path in early) continue
                 compareAhead(done)
+                writeAhead(done)
                 copy(path)
             }
         } finally {
             comparisons?.shutdownNow()
         }
         if (!launchDone) launchFilesDone()
+        // One listing gives the dates of all those written together. Without
+        // them the next copy took each for changed, and read it again.
+        if (sentAhead.isNotEmpty()) try {
+            val there = sameInAnyCase(mine.keys, folder.list(scope).filterKeys(scope::includes), folder)
+            for (path in sentAhead) {
+                val sent = base.entries[path] ?: continue
+                there[path]?.takeIf { it.size == sent.folderSize }
+                    ?.let { base.entries[path] = sent.copy(folderModified = it.modified) }
+            }
+        } catch (_: Exception) {}
         // Old leftovers go last (beta40): removing thousands of badges from
         // a card takes minutes, and held up a launch when it came first.
         if (pull && (scope == Scope.ALL || scope == Scope.REST)) report.stale = folder.dropStale()
@@ -513,20 +629,24 @@ internal object FolderSync {
                         return
                     }
                     // "Use the folder's": the handheld's copy is in its backup.
-                    if (start != Start.FOLDER_WINS) report.conflicts++
+                    // The last games played: the newest list wins, and the
+                    // other is no loss. A slot. closed by a frontend right
+                    // after a game left a copy of it at each launch.
+                    val keep = start != Start.FOLDER_WINS && path != RECENTS
+                    if (keep) report.conflicts++
                     if (start != Start.FOLDER_WINS && Systems.isSaveName(path) && SaveDeletes.kindOf(path) != null) {
                         report.twoSaves.add(TwoSaves(path, if (folderWins) mineBytes else theirBytes,
                             folderWins, p.modified, f.modified))
                     }
                     val stamp = stamp(now)
                     if (folderWins) {
-                        if (start != Start.FOLDER_WINS) folder.write("Conflicts/$path.$stamp", mineBytes)
+                        if (keep) folder.write("Conflicts/$path.$stamp", mineBytes)
                         val written = private.write(path, theirBytes)
                         base.entries[path] = Entry(written.size, written.modified, f.size, f.modified, ts)
                         report.toPrivate++
                         report.pulled.add(path)
                     } else {
-                        folder.write("Conflicts/$path.$stamp", theirBytes)
+                        if (keep) folder.write("Conflicts/$path.$stamp", theirBytes)
                         val written = folder.write(path, mineBytes)
                         base.entries[path] = Entry(p.size, p.modified, written.size, written.modified, ms)
                         report.toFolder++
@@ -552,6 +672,8 @@ internal object FolderSync {
         report.toPrivate++
         report.pulled.add(path)
     }
+
+    private const val RECENTS = "konkr-recents.json"
 
     private fun stamp(now: Long): String = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT)
         .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date(now))
@@ -585,6 +707,11 @@ internal object FolderSync {
     // Not Config/video_mode.ini: Screen Size depends on each screen's shape,
     // so every handheld keeps its own (Siham 2026-11-16).
 
+    /** The saves held back after a pass: those it met, and those met before
+     *  where it didn't look. */
+    fun goneAfter(before: Collection<String>, met: Collection<String>, scope: Scope): Set<String> =
+        before.filterNotTo(LinkedHashSet(), scope::includes) + met
+
     /** Read when a game starts: its save, state, cheats and settings. */
     fun forLaunch(path: String): Boolean = LAUNCH_ONLY.any { path.startsWith(it) }
 
@@ -594,7 +721,10 @@ internal object FolderSync {
     val UNWALKED_DIRS = setOf("Saves/RetroAchievements",
         // The player's own PICO-8's home: Splore's downloads, its config and
         // logs. Its game saves travel as fake-08's (pico8::SaveBridge).
-        "Saves/PICO-8/pico-8")
+        "Saves/PICO-8/pico-8",
+        // PokeDaisy's own recordings of the songs for Fast Forward: up to
+        // 8 MB each, 42 MB for one game, recorded again when missing (3.5.0).
+        "Saves/PokeDaisy/pokedaisy/ffmusic")
 
     /** A folder path the folder should no longer hold (dropped once, beta39). */
     /**

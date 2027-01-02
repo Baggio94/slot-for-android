@@ -62,4 +62,31 @@ class HackLabelsTest {
         assertFalse(HackLabels.fits("GBA", "GBC"))
         assertFalse(HackLabels.fits("GB", "GBA"))
     }
+
+    private fun head(at: Int, text: String) = ByteArray(0x150).also {
+        text.toByteArray(Charsets.US_ASCII).copyInto(it, at)
+    }
+
+    @Test fun aPokemonHeaderStandsForTheWordInTheFileName() {
+        val fireRed = head(0xAC, "BPRE")
+        assertTrue(HackLabels.pokemonHeader("GBA", fireRed))
+        assertEquals("radical red", HackLabels.keyOf("Radical Red v4.1.gba", titles,
+            HackLabels.pokemonHeader("GBA", fireRed)))
+        assertEquals(null, HackLabels.keyOf("Radical Red v4.1.gba", titles))
+        // Another game's header keeps the rule: a Peach that isn't Pokémon.
+        val other = head(0xAC, "AMKE")
+        assertFalse(HackLabels.pokemonHeader("GBA", other))
+        assertEquals(null, HackLabels.keyOf("Peach Adventure.gba", titles,
+            HackLabels.pokemonHeader("GBA", other)))
+        // The base game itself names no hack.
+        assertEquals(null, HackLabels.keyOf("FireRed (USA).gba", titles, true))
+    }
+
+    @Test fun gameBoyPokemonHeaders() {
+        for (title in listOf("POKEMON RED", "POKEMON_GLD", "PM_CRYSTAL", "POKEMON-CG2", "POKECARD"))
+            assertTrue(title, HackLabels.pokemonHeader("GBC", head(0x134, title)))
+        assertFalse(HackLabels.pokemonHeader("GB", head(0x134, "TETRIS")))
+        assertFalse(HackLabels.pokemonHeader("GB", ByteArray(0x100)))
+        assertFalse(HackLabels.pokemonHeader("NES", head(0x134, "POKEMON RED")))
+    }
 }

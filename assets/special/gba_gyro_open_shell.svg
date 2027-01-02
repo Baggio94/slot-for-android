@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 356" width="360" height="356">
+  <defs><linearGradient id="wallShade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity=".6"/><stop offset=".14" stop-color="#000" stop-opacity="0"/></linearGradient></defs>
+  <path d="M0 188 Q2 136 9 103 Q13 76 37 52 C43 46 40 31 68 19 Q112 0 180 0 Q248 0 292 19 C320 31 317 46 323 52 Q347 76 351 103 Q358 136 360 188 Q360 194 355 194 L348 192 V350 Q348 356 342 356 H18 Q12 356 12 350 V192 L5 194 Q0 194 0 188 Z" fill="#ff00ff"/>
+  <path transform="translate(180 178) scale(0.955 0.955) translate(-180 -178)" d="M0 188 Q2 136 9 103 Q13 76 37 52 C43 46 40 31 68 19 Q112 0 180 0 Q248 0 292 19 C320 31 317 46 323 52 Q347 76 351 103 Q358 136 360 188 Q360 194 355 194 L348 192 V350 Q348 356 342 356 H18 Q12 356 12 350 V192 L5 194 Q0 194 0 188 Z" fill="#800080"/>
+  <path transform="translate(180 178) scale(0.955 0.955) translate(-180 -178)" d="M0 188 Q2 136 9 103 Q13 76 37 52 C43 46 40 31 68 19 Q112 0 180 0 Q248 0 292 19 C320 31 317 46 323 52 Q347 76 351 103 Q358 136 360 188 Q360 194 355 194 L348 192 V350 Q348 356 342 356 H18 Q12 356 12 350 V192 L5 194 Q0 194 0 188 Z" fill="url(#wallShade)"/>
+  <circle cx="34" cy="148" r="14" fill="#400040"/>
+  <circle cx="34" cy="146" r="11.2" fill="#ff00ff" stroke="#400040" stroke-width="1.2"/>
+  <circle cx="34" cy="146" r="4.5" fill="#400040"/>
+  <circle cx="326" cy="148" r="14" fill="#400040"/>
+  <circle cx="326" cy="146" r="11.2" fill="#ff00ff" stroke="#400040" stroke-width="1.2"/>
+  <circle cx="326" cy="146" r="4.5" fill="#400040"/>
+</svg>

@@ -1,23 +1,22 @@
-//! Collections & Visibility as slot.'s own pages (beta15), drawn like the
-//! Controls pages. Every change still goes through the organizer worker
-//! (`native_edit`); only the name entry (Android's keyboard) and the long,
-//! searchable game lists stay Android pages.
+//! A collection's page, slot. Folder, RetroAchievements and HD Textures as
+//! slot.'s own pages (beta15), drawn like the Controls pages. Every change still goes through the organizer worker
+//! (`native_edit`); only the name entry (Android's keyboard) and a
+//! collection's long, searchable game list stay Android's.
 use super::*;
 use serde_json::{json, Value};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum OrgPage {
-    Home,
-    Collections,
+    /// Shelves' X on a collection (beta17).
     Collection(String),
-    HiddenSystems,
-    HiddenCollections,
     /// Library > slot. Folder (beta16): where it is, and which lists it
     /// keeps for every handheld (once Collections' Library Preferences).
     Folder,
     /// Menu > RetroAchievements (beta15): the account, its notices and a
     /// way to its full dashboard.
     Ra,
+    /// Nintendo 64 > HD Textures (textures_page.rs).
+    Textures,
     /// A change that asks first (delete, storage switch).
     Confirm { title: String, text: String, button: &'static str, command: Value, notice: String },
     /// A list switched to Shared or Local while both have their own: which
@@ -28,12 +27,12 @@ pub(super) enum OrgPage {
 #[derive(Clone, Debug)]
 enum Act {
     Open(OrgPage),
-    /// One of Android's pages: the long game lists, searchable.
+    /// Android's page: a collection's long game list, searchable.
     Android(Value),
     /// The worker applies it; `notice` says it is done.
     Command(Value, String),
-    /// Android's keyboard for a name: a new collection (None) or a rename.
-    Name(Option<(String, String)>),
+    /// Android's keyboard for a collection's new name: its id and its name.
+    Name(String, String),
     /// One of Android's RetroAchievements windows (sign in, dashboard).
     RaWindow,
     /// Android's slot. folder choice (internal storage, SD card, none).
@@ -46,18 +45,19 @@ enum Act {
     ScopeTo(&'static str, &'static str, bool, &'static str),
     /// A RetroAchievements notice turned on or off: its Android action and key.
     RaToggle(i32, &'static str),
+    /// An N64 game's HD textures, by its pack's name: Android's window.
+    Texture(String),
     Back,
     Nothing,
 }
 
-pub(super) struct OrgRow { pub label: String, pub value: String, pub lit: bool, act: Act }
+pub(super) struct OrgRow { pub label: String, pub value: String, pub lit: bool, act: Act, opens: bool }
 
 fn row(label: impl Into<String>, value: impl Into<String>, act: Act) -> OrgRow {
-    OrgRow { label: label.into(), value: value.into(), lit: true, act }
+    OrgRow { label: label.into(), value: value.into(), lit: true, act, opens: false }
 }
 
 fn count(n: usize) -> String { n.to_string() }
-fn games(n: usize) -> String { if n == 1 { "1 game".into() } else { format!("{n} games") } }
 
 /// What Android last said about RetroAchievements (every 2 s, and at once
 /// after a change): the account, its state and the notices' switches.
@@ -96,8 +96,7 @@ impl Engine {
         PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(root, _)| root.clone())
     }
 
-    /// Open Collections & Visibility at `page`; B on its first page goes
-    /// back to `from`.
+    /// Open `page`; B on it goes back to `from`.
     pub(super) fn open_organizer_page(&mut self, page: OrgPage, from: ShelfOverlay) {
         self.org_stack.clear();
         self.org_return = from;
@@ -141,13 +140,10 @@ impl Engine {
 
     pub(super) fn org_heading(&self) -> String {
         match &self.org_page {
-            OrgPage::Home => "COLLECTIONS & VISIBILITY".into(),
-            OrgPage::Collections => "COLLECTIONS".into(),
             OrgPage::Collection(id) => self.org_collection(id).map_or("COLLECTION".into(), |c| c.name.to_uppercase()),
-            OrgPage::HiddenSystems => "HIDDEN SYSTEMS".into(),
-            OrgPage::HiddenCollections => "HIDDEN COLLECTIONS".into(),
             OrgPage::Folder => "SLOT. FOLDER".into(),
             OrgPage::Ra => "RETROACHIEVEMENTS".into(),
+            OrgPage::Textures => "HD TEXTURES".into(),
             OrgPage::Confirm { title, .. } => title.clone(),
             OrgPage::ScopeChoice { name, .. } => name.to_uppercase(),
         }
@@ -156,6 +152,9 @@ impl Engine {
     /// The path over the heading.
     pub(super) fn org_path(&self) -> &'static str {
         if matches!(self.org_return, ShelfOverlay::WallpaperSettings { .. }) { return "Interface \u{203a} Wallpapers" }
+        // A collection's page, and what it asks before deleting it.
+        if matches!(self.org_return, ShelfOverlay::Shelves { .. }) { return "Shelves" }
+        if self.org_page == OrgPage::Textures { return "Systems \u{203a} Nintendo 64" }
         if self.org_page == OrgPage::Ra && self.org_stack.is_empty() { "Menu" } else { "Menu \u{203a} Library" }
     }
 
@@ -205,32 +204,12 @@ impl Engine {
         let o = &self.organization;
         let mut out = Vec::new();
         match &self.org_page {
-            OrgPage::Home => {
-                out.push(row("Collections", count(o.collections.len()), Act::Open(OrgPage::Collections)));
-                out.push(row("Hide Games", "", Act::Android(json!({"page":"all_games"}))));
-                out.push(row("Hidden Games", count(o.hidden_games.len()), Act::Android(json!({"page":"hidden_games"}))));
-                out.push(row("Hidden Systems", count(o.hidden_systems.len()), Act::Open(OrgPage::HiddenSystems)));
-                out.push(row("Hidden Collections", count(o.hidden_collections.len()), Act::Open(OrgPage::HiddenCollections)));
-            }
-            OrgPage::Collections => {
-                if o.collections.len() < crate::organizer::MAX_COLLECTIONS {
-                    out.push(row("New Collection", "+", Act::Name(None)));
-                } else {
-                    let mut full = row(super::collection_picker::limit_text(), "", Act::Nothing);
-                    full.lit = false;
-                    out.push(full);
-                }
-                for c in &o.collections {
-                    let value = if o.hidden_collections.contains(&c.id) { "Hidden".into() } else { games(c.games.len()) };
-                    out.push(row(c.name.clone(), value, Act::Open(OrgPage::Collection(c.id.clone()))));
-                }
-            }
             OrgPage::Collection(id) => if let Some(c) = self.org_collection(id) {
                 // Shelves' X on a collection (beta17): what it holds and its
                 // name, order, visibility; moving it is done on Shelves itself.
                 let hidden = o.hidden_collections.contains(id);
                 out.push(row("Games", count(c.games.len()), Act::Android(json!({"page":"add_games","id":id}))));
-                out.push(row("Rename", "", Act::Name(Some((id.clone(), c.name.clone())))));
+                out.push(row("Rename", "", Act::Name(id.clone(), c.name.clone())));
                 out.push(row("Sort", if c.game_order.is_some() { "Custom Order" } else { "Alphabetical" },
                     if c.game_order.is_some() {
                         Act::Command(json!({"action":"alphabetical","id":id}), "Sorted alphabetically".into())
@@ -246,18 +225,6 @@ impl Engine {
                     command: json!({"action":"delete","id":id}),
                     notice: format!("{} deleted", c.name),
                 })));
-            },
-            OrgPage::HiddenSystems => for p in Platform::ALL {
-                let key = p.dir_name().to_ascii_lowercase();
-                let hidden = o.hidden_systems.contains(&key);
-                out.push(row(p.name(), if hidden { "Hidden" } else { "Visible" },
-                    Act::Command(json!({"action":"hide_system","key":key,"enabled":!hidden}),
-                        if hidden { format!("{} shown", p.name()) } else { format!("{} hidden", p.name()) })));
-            },
-            OrgPage::HiddenCollections => for id in &o.hidden_collections {
-                let name = self.org_collection(id).map_or("Unavailable collection".to_owned(), |c| c.name.clone());
-                out.push(row(name.clone(), "Show",
-                    Act::Command(json!({"action":"hide_collection","id":id,"enabled":false}), format!("{name} shown"))));
             },
             OrgPage::Folder => {
                 // Its place, or its first copy as Library's row showed it.
@@ -289,8 +256,19 @@ impl Engine {
                     out.push(row("Game Start Notice", on_off(ra.launch), Act::RaToggle(93, "launch")));
                     out.push(row("Progress", on_off(ra.progress), Act::RaToggle(94, "progress")));
                     out.push(row("Challenges", on_off(ra.challenges), Act::RaToggle(95, "challenges")));
-                    out.push(row("Achievements & Account", "", Act::RaWindow));
+                    let mut account = row("Achievements & Account", "", Act::RaWindow);
+                    account.opens = true;
+                    out.push(account);
                 }
+            },
+            OrgPage::Textures => match super::textures_page::TEXTURES_LIST.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                None => {
+                    let mut wait = row("Loading…", "", Act::Nothing);
+                    wait.lit = false;
+                    out.push(wait);
+                }
+                Some(rows) => out.extend(rows.iter().map(|r|
+                    row(r.title.clone(), r.value.clone(), Act::Texture(r.id.clone())))),
             },
             OrgPage::ScopeChoice { category, name, to_shared } => {
                 let lower = name.to_lowercase();
@@ -331,7 +309,7 @@ impl Engine {
     /// The page's rows as (label, value, lit, cycles): a row with two
     /// values (Shared / Local, a notice ON / OFF) shows ◀▶ around its value
     /// and changes with them too (Siham 2026-12-10).
-    pub(super) fn organizer_lines(&self, row: usize) -> (String, Vec<(String, String, bool, bool)>, usize, Vec<(&'static str, &'static str)>) {
+    pub(super) fn organizer_lines(&self, row: usize) -> (String, Vec<(String, String, bool, bool, bool)>, usize, Vec<(&'static str, &'static str)>) {
         let rows = self.org_rows();
         let row = row.min(rows.len().saturating_sub(1));
         let actionable = rows.get(row).is_some_and(|r| !matches!(r.act, Act::Nothing));
@@ -340,7 +318,10 @@ impl Engine {
         if rows.get(row).is_some_and(|r| cycles(&r.act)) { hints.push(("SWAP", "Change")); }
         else if actionable { hints.push(("A", "Select")); }
         hints.push(("B", "Back"));
-        (self.org_heading(), rows.into_iter().map(|r| { let c = cycles(&r.act); (r.label, r.value, r.lit, c) }).collect(), row, hints)
+        (self.org_heading(), rows.into_iter().map(|r| {
+            let cycles = cycles(&r.act);
+            (r.label, r.value, r.lit, cycles, r.opens)
+        }).collect(), row, hints)
     }
 
     pub(super) fn organizer_key(&mut self, code: i32) {
@@ -364,8 +345,7 @@ impl Engine {
                         if confirming { self.org_back(); }
                         if deleted { self.org_back(); }
                     }
-                    Act::Name(None) => self.open_organizer(json!({"page":"native_new","keys":[]})),
-                    Act::Name(Some((id, name))) => self.open_organizer(json!({"page":"native_rename","id":id,"name":name})),
+                    Act::Name(id, name) => self.open_organizer(json!({"page":"native_rename","id":id,"name":name})),
                     Act::Scope(category, name, shared) => self.switch_scope(category, name, shared),
                     Act::ScopeTo(category, name, to_shared, carry) => {
                         // Back on slot. Folder first: its value then turns.
@@ -392,6 +372,7 @@ impl Engine {
                         }
                         UI_ACTION.lock().unwrap_or_else(|e| e.into_inner()).push_back(action);
                     }
+                    Act::Texture(id) => self.open_texture_window(&id),
                     Act::Back => self.org_back(),
                     Act::Nothing => {}
                 }
@@ -434,11 +415,5 @@ mod tests {
             let window = (width - 34.0 - (37.0 + w(label) - pad + 18.0)).max(60.0);
             assert!(w(value) * 0.9 <= window, "{label} / {value}: {} > {window}", w(value) * 0.9);
         }
-    }
-
-    #[test]
-    fn games_read_as_in_the_menu() {
-        assert_eq!(games(1), "1 game");
-        assert_eq!(games(3), "3 games");
     }
 }

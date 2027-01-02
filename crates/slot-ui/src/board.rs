@@ -101,11 +101,14 @@ fn marking_face(title: &[String], w: u32, h: u32, pad: u32, px: f32, min_px: f32
 }
 
 pub fn board_face(cart: &Cart) -> CartFace {
+    if let Body::Special(m) = body_of(cart) {
+        return special_open_face(cart, m, false);
+    }
     if let Body::Home(_) = body_of(cart) {
         // An opened NES / Super Nintendo / Mega Drive cart: its back shell
         // in the game's colour with the board seated in it.
         let alpha = if is_clear(cart) { CLEAR_BACK } else { 255 };
-        let mut face = home_shell_face(cart, alpha);
+        let mut face = body_shell_face(cart, alpha);
         over(&mut face, &home_board_face(cart), 0, 0);
         return face;
     }
@@ -123,6 +126,109 @@ pub fn board_face(cart: &Cart) -> CartFace {
     let mut face = svg_face(&shaded(board, shell_for(cart).colour), BOARD_W, BOARD_H);
     over(&mut face, &rom_marking_face(&cart.stem), ROM_X, ROM_Y);
     face
+}
+
+/// A bigger cart opened: its own back shell and its own board, with its
+/// motor, its sensor or its lens.
+fn special_open_face(cart: &Cart, m: crate::Special, three: bool) -> CartFace {
+    let mut face = body_shell_face(cart, if is_clear(cart) { CLEAR_BACK } else { 255 });
+    over(&mut face, &special_board_face(cart, m, three), 0, 0);
+    face
+}
+
+/// Its board, with the cores' empty footprints and the game's title on its
+/// chip, which gives way to PokeDaisy's when there are three.
+fn special_board_face(cart: &Cart, m: crate::Special, three: bool) -> CartFace {
+    let (w, h) = m.size();
+    let svg = shaded(m.art().board_svg, shell_for(cart).colour);
+    let svg: String = svg.lines().filter(|line| !three || !line.contains(SPECIAL_TWO)).collect::<Vec<_>>().join("\n");
+    let mut board = svg_face(&svg, w, h);
+    let seats = m.seats();
+    let cores = if three {
+        vec![Core::PokeDaisy, Core::primary_for(cart.platform), Core::alternate_for(cart.platform)]
+    } else {
+        home::board_cores(cart).to_vec()
+    };
+    let (cw, ch) = seats.chip;
+    for (core, &(x, y)) in cores.into_iter().zip(seats.at(three)) {
+        // Its outline is drawn 3 out of the chip all round.
+        over(&mut board, &svg_face(&special_footprint_svg(cw, ch), cw + 6, ch + 6), x - 3, y - 3);
+        let mut name = Canvas::new(cw, ch).into_cart();
+        if let Some(layout) = name_layout(core, special_name_room(cw, ch, 30)) {
+            ink_band(&mut name, (ch - 34) / 2, 34, &layout, SOCKET_INK, 0.5);
+        }
+        over(&mut board, &name, x, y);
+    }
+    let (x, y, tw, th) = if three { seats.title_three } else { seats.title };
+    let (line_px, chars) = if th < 30 { (5.5, 10) } else if tw > 60 { (9.5, 10) } else { (7.5, 7) };
+    over(&mut board, &marking_face(&marking(&cart.stem, chars), tw, th, 2, line_px, 4.0), x, y);
+    board
+}
+
+/// What a clear one shows through its plastic on the shelf: its board with
+/// a chip seated in the first footprint.
+pub(crate) fn special_shelf_board(cart: &Cart, m: crate::Special) -> CartFace {
+    let mut face = special_board_face(cart, m, false);
+    let ((w, h), (x, y)) = (m.seats().chip, m.seats().two[0]);
+    over(&mut face, &svg_face(&special_chip_svg(w, h), w, h), x, y);
+    face
+}
+
+/// The title's chip on the board's drawing, where PokeDaisy's goes.
+const SPECIAL_TWO: &str = r#"<g id="two">"#;
+
+/// Pins above and below a chip wider than tall, as the GBA board's; on the
+/// sides of a taller one, as the pak board's.
+fn special_pins(w: u32, h: u32, fill: &str) -> String {
+    if w <= h {
+        return pad_rows(0.0, 0.0, h as f32, fill);
+    }
+    let count = (w - 4) / 5;
+    let first = (w - (count - 1) * 5) as f32 / 2.0 - 1.3;
+    (0..count).flat_map(|i| [0.0, h as f32 - 4.0].map(|y| (first + 5.0 * i as f32, y)))
+        .map(|(x, y)| format!(r#"<rect x="{x:.1}" y="{y}" width="2.6" height="4" fill="{fill}"/>"#)).collect()
+}
+
+fn special_footprint_svg(w: u32, h: u32) -> String {
+    let (fw, fh) = (w + 6, h + 6);
+    let outline = if w > h {
+        // Around the pads, with the notch that tells the chip's top.
+        let (r, b, c) = (fw as f32 - 1.0, fh as f32 - 3.5, fw as f32 / 2.0);
+        format!(r#"M1 3.5 H{} A7 7 0 0 0 {} 3.5 H{r} V{b} H1 Z"#, c - 7.0, c + 7.0)
+    } else {
+        let (r, b) = (fw as f32 - 4.0, fh as f32 - 0.6);
+        format!("M7.5 .6 H{} a3.5 3.5 0 0 1 3.5 3.5 V{} a3.5 3.5 0 0 1 -3.5 3.5 H7.5 a3.5 3.5 0 0 1 -3.5 -3.5 V4.1 a3.5 3.5 0 0 1 3.5 -3.5 Z", r - 3.5, b - 3.5)
+    };
+    let (pads, at) = if w > h { (special_pins(w, h + 6, "#d4a93c"), "3 0") } else { (special_pins(w, h, "#d4a93c"), "3 3") };
+    format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {fw} {fh}" width="{fw}" height="{fh}"><g transform="translate({at})">{pads}</g><path d="{outline}" fill="none" stroke="#eef5e6" stroke-width="1.08"/></svg>"##)
+}
+
+fn special_chip_svg(w: u32, h: u32) -> String {
+    if w <= h {
+        return pak_chip_svg(w as f32, h as f32);
+    }
+    format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">{}<rect x="0" y="3.6" width="{w}" height="{}" rx="1.5" fill="#1a1a1a"/><circle cx="5.5" cy="{}" r="1.8" fill="#333333"/></svg>"##,
+        special_pins(w, h, "#b3b3b8"), h as f32 - 7.2, h as f32 - 9.0)
+}
+
+fn special_name_room(w: u32, h: u32, sides: u32) -> f32 {
+    (if w > h { w - 12 } else { w - sides }) as f32
+}
+
+/// A core's chip on an opened cart that has its own (a home console's, a
+/// bigger Game Boy or Game Boy Advance one).
+pub fn body_chip_face(body: Body, core: Option<Core>) -> CartFace {
+    let m = match body {
+        Body::Home(m) => return home_mould_chip_face(m, core),
+        Body::Special(m) => m,
+        _ => return chip_face(core),
+    };
+    let (w, h) = m.seats().chip;
+    let mut face = svg_face(&special_chip_svg(w, h), w, h);
+    if let Some(layout) = core.and_then(|c| name_layout(c, special_name_room(w, h, 26))) {
+        ink_band(&mut face, (h - 34) / 2, 34, &layout, CHIP_INK, 1.0);
+    }
+    padded(&face, TURN_PAD)
 }
 
 /// A clear cart's back plastic: as see-through as cart.rs's interior.
@@ -152,12 +258,16 @@ pub(crate) fn pak_shell_face(cart: &Cart, alpha: u8) -> CartFace {
     face
 }
 
-/// A home cart's back shell in the game's colour, cut to its outline.
-pub(crate) fn home_shell_face(cart: &Cart, alpha: u8) -> CartFace {
+/// A home cart's or a bigger one's back shell in the game's colour, cut to
+/// its outline.
+pub(crate) fn body_shell_face(cart: &Cart, alpha: u8) -> CartFace {
     let body = body_of(cart);
-    let Body::Home(m) = body else { return pak_shell_face(cart, alpha) };
-    let (w, h) = m.size();
-    let mut face = svg_face(&shaded(m.art().shell_svg, shell_for(cart).colour), w, h);
+    let (svg, (w, h)) = match body {
+        Body::Home(m) => (m.art().shell_svg, m.size()),
+        Body::Special(m) => (m.art().shell_svg, m.size()),
+        _ => return pak_shell_face(cart, alpha),
+    };
+    let mut face = svg_face(&shaded(svg, shell_for(cart).colour), w, h);
     cut_to_body(&mut face, body);
     if alpha < 255 {
         for px in face.rgba.chunks_exact_mut(4) {
@@ -176,7 +286,8 @@ fn home_board_face(cart: &Cart) -> CartFace {
     let mut face = CartFace { rgba: home::board_rgba(m, cart.battery), w, h };
     let art = m.art();
     if !art.single_core {
-        for (core, (x, y, fw, fh)) in home::board_cores(cart).into_iter().zip(art.footprints) {
+        let cores = home::three_cores(cart).map_or_else(|| home::board_cores(cart).to_vec(), |c| c.to_vec());
+        for (core, &(x, y, fw, fh)) in cores.into_iter().zip(art.footprints) {
             over(&mut face, &home_footprint_face(core, fw as u32, fh as u32), x as u32, y as u32);
         }
     }
@@ -234,6 +345,7 @@ fn preview_mould(core: Core) -> Option<HomeMould> {
         Core::Fake08 | Core::Pico8 => Some(HomeMould::Pico8),
         Core::FbNeo | Core::Geolith => Some(HomeMould::NeoGeo),
         Core::BeetlePceFast | Core::BeetlePce => Some(HomeMould::Pce),
+        Core::Mupen64PlusNext | Core::ParallelN64 | Core::Joey64 => Some(HomeMould::N64),
         _ => None,
     }
 }
@@ -408,6 +520,8 @@ pub const SHADOW_H: u32 = 12;
 
 const NAME_PX: f32 = 17.0;
 const NAME_MIN_PX: f32 = 8.0;
+/// A name that still overflows its chip goes down to this.
+const NAME_LEAST_PX: f32 = 7.0;
 const SOCKET_INK: [u8; 3] = [0xee, 0xf5, 0xe6];
 const CHIP_INK: [u8; 3] = [0xf2, 0xf2, 0xf2];
 
@@ -463,7 +577,10 @@ fn opens_upward(body: Body) -> bool {
     match body {
         Body::Gba => true,
         Body::Home(m) => { let (w, h) = m.size(); w > h }
-        _ => false,
+        // WarioWare Twisted!'s is nearly as tall as wide: under its front its
+        // board would shrink by a quarter (Siham 2026-12-30).
+        Body::Special(m) => { let (w, h) = m.size(); m.base() == Body::Gba && w * 5 > h * 6 }
+        Body::Gb(_) => false,
     }
 }
 
@@ -471,6 +588,19 @@ fn opens_upward(body: Body) -> bool {
 /// the GBA's lid (81), and its board under it from the GBA board's top, so
 /// the front's shadow falls in the same gap as the GBA's (Siham 2026-11-02).
 const UP_LID: (f32, f32) = (160.0, 81.0);
+/// A special Game Boy Advance cart is taller than wide: its front takes a
+/// little more of the room, so its label stays readable.
+const SPECIAL_LID: (f32, f32) = (160.0, 90.0);
+/// Its board, taller than the usual one, under it: down to the same foot.
+const SPECIAL_BOARD: (f32, f32) = (372.0, 238.0);
+const SPECIAL_BOARD_Y: f32 = 124.0;
+/// The tallest front beside its board: the Game Boy Camera's.
+const SPECIAL_PAK_LID_H: f32 = 300.0;
+/// The front, the board and the gap between them of a Game Boy Advance cart
+/// that opens like a book: together they fit the square screen (480 wide).
+const BOOK_LID_W: f32 = 150.0;
+const BOOK_BOARD_W: f32 = 270.0;
+const BOOK_GAP: f32 = 30.0;
 const UP_BOARD: (f32, f32) = (372.0, 220.0);
 const UP_BOARD_Y: f32 = BOARD_Y;
 
@@ -481,16 +611,20 @@ fn fit_in((cw, ch): (u32, u32), (w, h): (f32, f32)) -> (f32, f32) {
 
 pub fn lid_rest_body(body: Body) -> Placed {
     if body == Body::Gba { return lid_rest_gba(); }
+    if let (Body::Special(_), true) = (body, opens_upward(body)) {
+        let (w, h) = fit_in(body_box(body), SPECIAL_LID);
+        return Placed { x: (out_w() as f32 - w) / 2.0, y: 22.0, w, h };
+    }
     if opens_upward(body) {
         let (w, h) = fit_in(body_box(body), UP_LID);
         return Placed { x: (out_w() as f32 - w) / 2.0, y: 30.0, w, h };
     }
     // A pak opens like a book: its front rests beside the board.
     let (cw, ch) = body_box(body);
-    let w = PAK_LID_W;
+    let w = book_lid_w(body);
     let h = w * ch as f32 / cw as f32;
-    let (board_w, _) = pak_rest_size(cw, ch);
-    let x = (out_w() as f32 - w - PAK_GAP - board_w) / 2.0;
+    let (board_w, _) = book_board_size(body);
+    let x = (out_w() as f32 - w - book_gap(body) - board_w) / 2.0;
     Placed { x, y: (480.0 - 120.0 - h) / 2.0 + 40.0, w, h }
 }
 
@@ -574,12 +708,51 @@ const PAK_REST_H: f32 = 300.0;
 const PAK_REST_W: f32 = 360.0;
 const PAK_GAP: f32 = 40.0;
 const PAK_LID_W: f32 = 168.0;
+/// Left at each side of the screen by a cart open like a book.
+const BOOK_SIDE: f32 = 8.0;
 
 /// An opened pak's board size: 300 high, or 360 wide for the squat
 /// Super Nintendo and Mega Drive boards.
 fn pak_rest_size(cw: u32, ch: u32) -> (f32, f32) {
     let k = (PAK_REST_H / ch as f32).min(PAK_REST_W / cw as f32);
     (cw as f32 * k, ch as f32 * k)
+}
+
+fn gba_book(body: Body) -> bool {
+    matches!(body, Body::Special(m) if m.base() == Body::Gba) && !opens_upward(body)
+}
+
+/// How wide the front beside its board is: a little less where a square
+/// screen has no room for the usual one, which leans.
+fn book_lid_w(body: Body) -> f32 {
+    let (cw, ch) = body_box(body);
+    if gba_book(body) { return BOOK_LID_W; }
+    let tallest = if matches!(body, Body::Special(_)) { SPECIAL_PAK_LID_H } else { f32::MAX };
+    let room = out_w() as f32 - book_board_size(body).0 - 2.0 * BOOK_SIDE - BOOK_GAP * 0.5;
+    PAK_LID_W.min(tallest * cw as f32 / ch as f32).min(room / (1.0 + leaning(body)))
+}
+
+/// What leaning adds to the front's width, as a share of it.
+fn leaning(body: Body) -> f32 {
+    let (cw, ch) = body_box(body);
+    ch as f32 / cw as f32 * LID_TURN.sin().abs()
+}
+
+/// The board beside its front, and the gap between the two.
+fn book_board_size(body: Body) -> (f32, f32) {
+    let (cw, ch) = body_box(body);
+    if gba_book(body) {
+        return (BOOK_BOARD_W, BOOK_BOARD_W * ch as f32 / cw as f32);
+    }
+    pak_rest_size(cw, ch)
+}
+
+fn book_gap(body: Body) -> f32 {
+    if gba_book(body) { return BOOK_GAP; }
+    // The front leans: on a square screen its corner left the glass, with
+    // room to spare between the two halves.
+    let front = book_lid_w(body) * (1.0 + leaning(body));
+    PAK_GAP.min(out_w() as f32 - front - book_board_size(body).0 - 2.0 * BOOK_SIDE)
 }
 
 pub fn board_layout(platform: Platform) -> BoardLayout {
@@ -603,12 +776,38 @@ pub fn board_layout_body(body: Body) -> BoardLayout {
         };
     }
     let (cw, ch) = body_box(body);
-    let (w, h) = pak_rest_size(cw, ch);
+    let (w, h) = book_board_size(body);
     let lid = lid_rest_body(body);
-    let x = lid.x + lid.w + PAK_GAP;
+    let x = lid.x + lid.w + book_gap(body);
     let unit = |px: f32| px / UNIT_PX;
+    if let Body::Special(m) = body {
+        let rest = if opens_upward(body) {
+            let (w, h) = fit_in((cw, ch), SPECIAL_BOARD);
+            Placed { x: (out_w() as f32 - w) / 2.0, y: SPECIAL_BOARD_Y, w, h }
+        } else {
+            Placed { x, y: (480.0 - 120.0 - h) / 2.0 + 30.0, w, h }
+        };
+        let (at, (chip_w, chip_h)) = (m.seats().two, m.seats().chip);
+        let (chip_w, chip_h) = (chip_w as f32, chip_h as f32);
+        let u = [unit(at[0].0 as f32), unit(at[1].0 as f32)];
+        let v = unit(at[0].1 as f32);
+        return BoardLayout {
+            rest,
+            native: (cw as f32, ch as f32),
+            sockets: false,
+            socket_u: u,
+            socket_v: v,
+            chip_u: u,
+            chip_v: v,
+            chip: (chip_w, chip_h),
+            hop: unit(22.0),
+            shadow_at: (unit(chip_w / 2.0), unit(chip_h + 4.0)),
+            shadow: (SHADOW_W as f32 * chip_w / CHIP_W as f32, SHADOW_H as f32 * 1.5),
+        };
+    }
     if let Body::Home(m) = body {
-        let [(x0, y0, fw, fh), (x1, _, _, _)] = m.art().footprints;
+        let (x0, y0, fw, fh) = m.art().footprints[0];
+        let (x1, _, _, _) = m.art().footprints[1];
         let rest = if opens_upward(body) {
             let (w, h) = fit_in((cw, ch), UP_BOARD);
             Placed { x: (out_w() as f32 - w) / 2.0, y: UP_BOARD_Y, w, h }
@@ -813,11 +1012,35 @@ const GBA_TITLE_CHIP: [&str; 4] = [
 /// A Pokemon game's three chips on its board: the GBA's and the GB/GBC
 /// pak's, none on a home console's.
 pub fn three_chips(cart: &Cart) -> Option<ThreeChips> {
+    // The N64's board: its three footprints, one chip each.
+    if let (Some(cores), Body::Home(m)) = (home::three_cores(cart), body_of(cart)) {
+        let unit = |px: f32| px / UNIT_PX;
+        let at = m.art().footprints;
+        let (_, _, w, h) = at[0];
+        return Some(ThreeChips {
+            cores,
+            chip: [0, 1, 2].map(|i| (unit(at[i].0), unit(at[i].1))),
+            socket: None,
+            size: (w, h),
+            shadow_at: (unit(w / 2.0), unit(h + 4.0)),
+        });
+    }
     if !Core::pokedaisy_system(cart.platform) {
         return None;
     }
     let cores = [Core::PokeDaisy, Core::primary_for(cart.platform), Core::alternate_for(cart.platform)];
     match body_of(cart) {
+        Body::Special(m) => {
+            let unit = |px: u32| px as f32 / UNIT_PX;
+            let (at, (w, h)) = (m.seats().three, m.seats().chip);
+            Some(ThreeChips {
+                cores,
+                chip: [0, 1, 2].map(|i| (unit(at[i].0), unit(at[i].1))),
+                socket: None,
+                size: (w as f32, h as f32),
+                shadow_at: (unit(w) / 2.0, unit(h + 4)),
+            })
+        }
         Body::Gba => Some(ThreeChips {
             cores,
             chip: [
@@ -846,6 +1069,14 @@ pub fn three_chips(cart: &Cart) -> Option<ThreeChips> {
 /// The opened board of a Pokemon game PokeDaisy plays: its title chip
 /// gives way to PokeDaisy's, the title goes on the small chip.
 pub fn board_face_three(cart: &Cart) -> CartFace {
+    if let Body::Special(m) = body_of(cart) {
+        return special_open_face(cart, m, true);
+    }
+    // The N64's board already has its three footprints, in its back shell
+    // like any opened cart.
+    if home::three_cores(cart).is_some() {
+        return board_face(cart);
+    }
     if gb_shell_of(cart).is_some() {
         let alpha = if is_clear(cart) { CLEAR_BACK } else { 255 };
         let mut face = pak_shell_face(cart, alpha);
@@ -933,15 +1164,37 @@ fn pak_chip_svg(w: f32, h: f32) -> String {
 fn name_layout(core: Core, max_w: f32) -> Option<text::Layout> {
     let font = text::label_font()?;
     let tracking = |px: f32| (px * 0.10).round();
-    let mut px = NAME_PX;
-    while px > NAME_MIN_PX && text::line_width(font, core.chip_text(), px, tracking(px)) > max_w {
-        px -= 1.0;
+    let name = core.chip_text();
+    let fit = |lines: &[&str]| {
+        let mut px = NAME_PX;
+        while px > NAME_MIN_PX
+            && lines.iter().any(|line| text::line_width(font, line, px, tracking(px)) > max_w)
+        {
+            px -= 1.0;
+        }
+        px
+    };
+    let mut lines = vec![name];
+    let mut px = fit(&lines);
+    // A long name that still overflows its footprint (Mupen64Plus-Next on
+    // the N64's narrow ones) breaks after its hyphen, on two lines.
+    if text::line_width(font, name, px, tracking(px)) > max_w {
+        if let Some(cut) = name.find('-') {
+            lines = vec![&name[..=cut], &name[cut + 1..]];
+            px = fit(&lines);
+        }
     }
-    Some(text::Layout {
-        lines: vec![core.chip_text().to_string()],
-        px,
-        tracking: tracking(px),
-    })
+    // Still too wide by a hair (PokeDaisy on a Game Boy pak's chip): closer
+    // letters first, then slightly smaller ones.
+    let mut tracking = tracking(px);
+    let wide = |px: f32, tracking: f32| lines.iter().any(|line| text::line_width(font, line, px, tracking) > max_w);
+    if wide(px, tracking) {
+        tracking *= 0.5;
+        while px > NAME_LEAST_PX && wide(px, tracking) {
+            px -= 0.5;
+        }
+    }
+    Some(text::Layout { lines: lines.iter().map(|line| line.to_string()).collect(), px, tracking })
 }
 
 #[cfg(test)]
@@ -955,6 +1208,17 @@ mod three_chip_tests {
             let (_, _, w, h) = m.art().footprints[0];
             let face = pak_chip_face(Some(core));
             assert_eq!((face.w, face.h), (w as u32 + 2 * TURN_PAD, h as u32 + 2 * TURN_PAD), "{core:?}");
+        }
+    }
+
+    #[test]
+    fn a_core_name_stays_on_its_chip() {
+        let font = text::label_font().unwrap();
+        for core in [Core::PokeDaisy, Core::Mgba, Core::Gambatte] {
+            let room = PAK_CHIP.0 - 26.0;
+            let name = name_layout(core, room).unwrap();
+            let wide = name.lines.iter().map(|l| text::line_width(font, l, name.px, name.tracking)).fold(0.0, f32::max);
+            assert!(wide <= room + 1.0, "{core:?}: {wide} on {room}");
         }
     }
 

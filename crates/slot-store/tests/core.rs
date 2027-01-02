@@ -219,7 +219,7 @@ fn gambatte_runs_only_game_boy_carts() {
 #[test]
 fn a_system_default_applies_to_every_cart_without_a_pick() {
     let d = root_with(None);
-    slot_store::write_default_core(d.path(), Platform::Gb, Core::Gambatte).unwrap();
+    slot_store::write_default_core(d.path(), Platform::Gb, Core::Gambatte, |_| false).unwrap();
     assert_eq!(core_for_platform(d.path(), "Tetris", Platform::Gb), Core::Gambatte);
     assert_eq!(core_for_platform(d.path(), "Tetris DX", Platform::Gbc), Core::Mgba);
     assert_eq!(core_for_platform(d.path(), "Emerald", Platform::Gba), Core::Mgba);
@@ -240,9 +240,9 @@ fn a_pick_other_than_the_default_survives_a_new_default() {
     let text = std::fs::read_to_string(d.path().join("Config/selected_core.ini")).unwrap();
     assert_eq!(text, "Zelda = gambatte\n", "picking the default writes nothing");
 
-    slot_store::write_default_core(d.path(), Platform::Gb, Core::Gambatte).unwrap();
+    slot_store::write_default_core(d.path(), Platform::Gb, Core::Gambatte, |_| false).unwrap();
     slot_store::choose_core(d.path(), "Pokemon", Platform::Gb, Core::Mgba).unwrap();
-    slot_store::write_default_core(d.path(), Platform::Gb, Core::Mgba).unwrap();
+    slot_store::write_default_core(d.path(), Platform::Gb, Core::Mgba, |_| false).unwrap();
     assert_eq!(core_for_platform(d.path(), "Zelda", Platform::Gb), Core::Gambatte);
     assert_eq!(core_for_platform(d.path(), "Pokemon", Platform::Gb), Core::Mgba);
     assert_eq!(core_for_platform(d.path(), "Tetris", Platform::Gb), Core::Mgba);
@@ -251,7 +251,7 @@ fn a_pick_other_than_the_default_survives_a_new_default() {
 #[test]
 fn the_first_default_frees_carts_that_only_recorded_mgba() {
     let d = root_with(Some("Tetris = mgba\nZelda = gambatte\nEmerald = gpsp\n"));
-    slot_store::write_default_core(d.path(), Platform::Gb, Core::Gambatte).unwrap();
+    slot_store::write_default_core(d.path(), Platform::Gb, Core::Gambatte, |_| false).unwrap();
     assert_eq!(core_for_platform(d.path(), "Tetris", Platform::Gb), Core::Gambatte);
     assert_eq!(core_for_platform(d.path(), "Zelda", Platform::Gb), Core::Gambatte);
     assert_eq!(core_for_platform(d.path(), "Emerald", Platform::Gba), Core::Gpsp);
@@ -316,6 +316,24 @@ fn the_neo_geo_file_and_the_supergrafx_impose_their_core() {
     assert_eq!(Core::imposed_by(Platform::Pce, "sgx"), Some(Core::BeetlePce));
     assert_eq!(Core::imposed_by(Platform::Pce, "pce"), None);
     assert_eq!(Core::imposed_by(Platform::Md, "zip"), None);
+    // PicoDrive is the 32X's only core.
+    assert_eq!(Core::default_for(Platform::Sega32x), Core::Picodrive);
+    assert_eq!(Core::alternate_for(Platform::Sega32x), Core::Picodrive);
+    assert!(Core::Picodrive.runs(Platform::Sega32x) && !Core::GenesisPlusGx.runs(Platform::Sega32x));
+    // FinalBurn Neo is the arcade's only core, and plays the Neo Geo too.
+    assert_eq!(Core::default_for(Platform::Arcade), Core::FbNeo);
+    assert_eq!(Core::alternate_for(Platform::Arcade), Core::FbNeo);
+    assert!(!Core::Geolith.runs(Platform::Arcade));
+    // Mupen64Plus-Next plays the N64 (its own name and RetroArch's folder).
+    assert_eq!(Core::default_for(Platform::N64), Core::Mupen64PlusNext);
+    assert_eq!(Core::parse("mupen64plus_next"), Some(Core::Mupen64PlusNext));
+    assert_eq!(Core::Mupen64PlusNext.text(), "Mupen64Plus-Next");
+    // Three chips on the N64 board: ParaLLEl N64 second, Joey64 third.
+    assert_eq!(Core::alternate_for(Platform::N64), Core::ParallelN64);
+    assert_eq!(Core::third_for(Platform::N64), Some(Core::Joey64));
+    assert!(Core::Joey64.runs(Platform::N64) && !Core::Joey64.runs(Platform::Snes));
+    assert_eq!((Core::ParallelN64.socket(), Core::Joey64.socket()), (1, 2));
+    assert!(Core::Joey64.n64() && !Core::Snes9x.n64());
     // RetroArch's save folders.
     assert_eq!(Core::FbNeo.text(), "FinalBurn Neo");
     assert_eq!(Core::Geolith.text(), "Geolith");

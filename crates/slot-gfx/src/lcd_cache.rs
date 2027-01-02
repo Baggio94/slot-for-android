@@ -7,7 +7,7 @@
 
 use crate::lcd3x::{LcdEffect, ScreenEffect};
 use crate::quad::Quad;
-use crate::shaders::{pt_frag, COPY_FRAG, GDV_GLOW_FRAG, GRAIN_FRAG, LIGHT_CACHE_FRAG, PT_CACHE_FRAG, RECT_VERT};
+use crate::shaders::{pt_frag, COPY_FRAG, GDV_GLOW_FRAG, GRAIN_FRAG, LIGHT_CACHE_FRAG, LINES_FRAG, PT_CACHE_FRAG, RECT_VERT};
 
 /// Game pixels kept around the game in the shadow cache: the shadow's
 /// offset (about one game pixel) and blur (under one) never reach further.
@@ -51,6 +51,30 @@ fn units_past_eight() -> bool {
 pub fn reads_linear(effect: ScreenEffect) -> bool {
     matches!(effect, ScreenEffect::SharpBilinear | ScreenEffect::ZfastCrt | ScreenEffect::CrtPi
         | ScreenEffect::Fakelottes | ScreenEffect::CrtGeomDeluxe)
+}
+
+/// How many rows of a `rows`-high picture make one line of its console: a
+/// television shows 224 to 288 lines. More are a Nintendo 64 game's internal
+/// resolution (2x to 4x) or a Super Nintendo's high resolution. One scanline
+/// per row was finer than the screen could show: wide dark bands instead
+/// (N64 at 4x on the Retroid Pocket Nova).
+pub(crate) fn rows_per_line(rows: u32) -> u32 {
+    const MOST_LINES: u32 = 290;
+    rows.div_ceil(MOST_LINES).clamp(1, 8)
+}
+
+/// The lines a `rows`-high picture is brought back to. `drawn`: a game drawn
+/// at any resolution (Nintendo 64), its picture this many screen pixels high:
+/// as many lines as make each the same whole number of pixels, two at least.
+/// Its console's own (237 once its black bars are cut) took 4.05 pixels each
+/// on the Retroid Pocket Nova: every twentieth scanline came out thicker.
+/// Never more than a television's 288, which CRT-Royale takes for interlaced.
+/// Pixels drawn one by one (0) keep their console's lines.
+fn lines_of(rows: u32, drawn: f32) -> u32 {
+    let own = rows as f32 / rows_per_line(rows) as f32;
+    if drawn < 1.0 { return own.round() as u32; }
+    let pixels = (drawn / own).round().max((drawn / 288.0).ceil()).max(2.0);
+    ((drawn / pixels).round() as u32).clamp(1, rows)
 }
 
 /// The light cache's size, as the original's.
@@ -254,6 +278,9 @@ pub struct LcdCaches {
     grain_key: Option<(u32, u32)>,
     readout: CacheReadout,
     /// Game-sized caches for the home console shaders.
+    /// The game's own lines (rows_per_line), for the shaders with scanlines.
+    lines: Option<Target>,
+    lines_key: Option<(SourceKey, u32)>,
     linear: Option<Target>,
     glow: Option<Target>,
     linear_key: Option<SourceKey>,
@@ -269,6 +296,43 @@ type SourceKey = (gl::types::GLuint, (u32, u32), u64);
 impl LcdCaches {
     pub fn abandon_context(&mut self) {
         self.context_lost = true;
+    }
+
+    /// The game `tex` as its console's own lines, `size` its texture: what a
+    /// shader with scanlines draws instead. `drawn`: see lines_of. None when
+    /// it already is.
+    pub fn lines(&mut self, quad: &Quad, tex: gl::types::GLuint, size: (u32, u32), serial: u64, drawn: f32)
+                 -> Option<(gl::types::GLuint, (u32, u32))> {
+        if rows_per_line(size.1) < 2 || self.context_lost { return None; }
+        let lines = (size.0, lines_of(size.1, drawn));
+        let key = ((tex, size, serial), lines.1);
+        if self.lines_key != Some(key) {
+            unsafe {
+                let mut fbo = 0;
+                let mut viewport = [0; 4];
+                gl::GetIntegerv(gl::FRAMEBUFFER_BINDING, &mut fbo);
+                gl::GetIntegerv(gl::VIEWPORT, viewport.as_mut_ptr());
+                let blend = gl::IsEnabled(gl::BLEND) == gl::TRUE;
+                gl::Disable(gl::BLEND);
+                if self.lines.is_none() { self.lines = Target::new(LINES_FRAG, gl::NEAREST); }
+                let ready = self.lines.as_mut().is_some_and(|target| target.resize(lines.0, lines.1));
+                if let Some(target) = self.lines.as_ref().filter(|_| ready) {
+                    gl::ActiveTexture(gl::TEXTURE0);
+                    gl::BindTexture(gl::TEXTURE_2D, tex);
+                    target.fill(quad, |t| {
+                        gl::Uniform1i(t.at("u_game"), 0);
+                        gl::Uniform2f(t.at("u_src"), lines.0 as f32, lines.1 as f32);
+                        gl::Uniform1f(t.at("u_rows"), size.1 as f32);
+                    });
+                }
+                gl::BindFramebuffer(gl::FRAMEBUFFER, fbo as gl::types::GLuint);
+                gl::Viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+                if blend { gl::Enable(gl::BLEND); }
+                if !ready { return None; }
+            }
+            self.lines_key = Some(key);
+        }
+        self.lines.as_ref().map(|target| (target.tex, lines))
     }
 
     /// Bring the caches up to date for `input`, drawing only those whose
@@ -453,7 +517,7 @@ impl Drop for LcdCaches {
         if self.context_lost {
             return;
         }
-        for target in [&mut self.shadow, &mut self.light, &mut self.grain, &mut self.linear, &mut self.glow,
+        for target in [&mut self.shadow, &mut self.light, &mut self.grain, &mut self.lines, &mut self.linear, &mut self.glow,
                        &mut self.xbr.target, &mut self.sabr.target, &mut self.gamma.target]
             .into_iter().flatten()
         {
@@ -465,6 +529,36 @@ impl Drop for LcdCaches {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nintendo_64_games_scanlines_are_all_as_thick_black_bars_cut_or_not() {
+        // 240 lines, and 237 with Mario 64's black bars cut, at 2x to 4x.
+        for lines in [240, 237, 224, 288] {
+            for rows in [lines * 2, lines * 3, lines * 4] {
+                for drawn in [960.0, 930.0, 1080.0, 640.0, 720.0, 540.0, 480.0, 336.0] {
+                    let each = drawn / lines_of(rows, drawn) as f32;
+                    assert!(lines_of(rows, drawn) <= 288, "{rows} rows, {drawn} high: not interlaced");
+                    // The last line is off by less than half a pixel... of all of them.
+                    let off = (each - each.round()).abs() * lines_of(rows, drawn) as f32;
+                    assert!(off <= each / 2.0 + 0.01, "{rows} rows, {drawn} high: {each} a line");
+                }
+            }
+        }
+        assert_eq!(lines_of(960, 960.0), 240, "the whole frame keeps its own");
+        assert_eq!(lines_of(448, 0.0), 224, "a Super Nintendo's high resolution too");
+    }
+
+    #[test]
+    fn a_game_s_rows_are_its_console_s_lines_at_every_resolution() {
+        // The Nintendo 64's 224 (Crop Black Bars), 240 and 288 (PAL) lines.
+        for lines in [224, 240, 288] {
+            for times in 1..=4 { assert_eq!(rows_per_line(lines * times), times, "{lines} x{times}"); }
+        }
+        // A Super Nintendo's, plain and high resolution; the Master System's.
+        for (rows, folds) in [(224, 1), (239, 1), (448, 2), (478, 2), (192, 1)] {
+            assert_eq!(rows_per_line(rows), folds, "{rows}");
+        }
+    }
 
     fn input(out: (f32, f32), size: (u32, u32), src: [f32; 4]) -> CacheInput {
         CacheInput {

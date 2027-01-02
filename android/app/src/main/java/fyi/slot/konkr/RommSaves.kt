@@ -92,6 +92,7 @@ internal object RommSaves {
             .put("companions", json)
             .toString(), Charsets.UTF_8)
         if (!temp.renameTo(file)) temp.delete()
+        RommUnsent.arrived(file)
     }
 
     internal fun sha1(bytes: ByteArray): String = MessageDigest.getInstance("SHA-1").digest(bytes)
@@ -200,7 +201,9 @@ internal object RommSaves {
             if (kept != null && kept.serverStamp == server.updatedAt) return Outcome(null, serverAt = at) // Server unchanged.
             val bytes = Romm.downloadSave(context, server)
             val serverSha = sha1(bytes)
-            if (serverSha == localSha) {
+            // Also when it is what this handheld sent and the server never
+            // confirmed: played on since, it goes up after the game.
+            if (serverSha == localSha || RommUnsent.isOurs(recordFile(context, target), serverSha)) {
                 keep(context, target, Record(romId, server.id, server.updatedAt, serverSha))
                 return Outcome(null, serverAt = at)
             }
@@ -278,8 +281,11 @@ internal object RommSaves {
 
     /** After a save in slot.: sends it when changed, and the files beside
      *  it that changed. Only a completed upload of the save calls
-     *  [onUploaded]; unchanged, deferred and failed saves never confirm. */
+     *  [onUploaded]; unchanged, deferred and failed saves never confirm.
+     *  [again], [onFailed]: see [RommUnsent.send]; [onAsk]: another
+     *  handheld's newer save is there, the next launch asks. */
     fun afterSave(context: Context, target: RetroArchStorage.Target,
+                  again: Boolean = false, onFailed: (Exception) -> Unit = {}, onAsk: () -> Unit = {},
                   onUploaded: () -> Unit = {}): String? {
         if (!enabled(context) || !Romm.signedIn(context)) return null
         val platform = platformOf(target) ?: return null
@@ -291,9 +297,9 @@ internal object RommSaves {
         if (local == null && beside.isEmpty()) return null
         val localSha = local?.let(::sha1)
         return try {
-            val kept = record(context, target)
+            var kept = record(context, target)
             val besideChanged = beside.filter { (name, bytes) -> kept?.companions?.get(name)?.sha1 != sha1(bytes) }
-            val saveChanged = local != null && (kept == null || kept.sha1 != localSha)
+            var saveChanged = local != null && (kept == null || kept.sha1 != localSha)
             if (!saveChanged && besideChanged.isEmpty()) return null
             // A deletion the server hasn't taken yet goes first.
             if (kept?.saveId == DELETE_PENDING) {
@@ -302,7 +308,7 @@ internal object RommSaves {
             }
             val romId = kept?.romId?.takeIf { it > 0 } ?: Romm.romIdFor(context, platform, target.stem) ?: return null
             val unchecked = uncheckedFile(context, target)
-            if (unchecked.isFile) {
+            if (unchecked.isFile || again) {
                 // The launch didn't reach the server: send only over what
                 // slot. last saw there. A save another handheld sent since
                 // stays, and the next launch asks which to keep.
@@ -312,9 +318,22 @@ internal object RommSaves {
                     val there = newestNamed(saves, target, name) ?: return@any false
                     there.updatedAt != kept?.companions?.get(name)?.serverStamp
                 }
-                if ((server != null && (kept == null || server.updatedAt != kept.serverStamp)) || besideMoved) {
+                val changed = server != null && (kept == null || server.updatedAt != kept.serverStamp)
+                var there = ""
+                val over = RommUnsent.over(changed, localSha,
+                    { RommUnsent.isOurs(recordFile(context, target), it) }) {
+                    there = sha1(Romm.downloadSave(context, server!!))
+                    there
+                }
+                if (over != RommUnsent.Over.ASK && changed) {
+                    kept = Record(romId, server.id, server.updatedAt, there, kept?.rtcSha1.orEmpty())
+                        .also { keep(context, target, it) }
+                    saveChanged = saveChanged && over == RommUnsent.Over.SEND
+                }
+                if (over == RommUnsent.Over.ASK || besideMoved) {
                     SlotLog.i(TAG, "RomM: the server's save of ${target.stem} changed while slot. couldn't " +
                         "check it; not sent, the next launch asks")
+                    onAsk()
                     return null
                 }
                 unchecked.delete()
@@ -328,9 +347,11 @@ internal object RommSaves {
                     throw error
                 } catch (error: Exception) {
                     SlotLog.w(TAG, "RomM: ${target.stem}'s $name not sent", error)
+                    notSent(context, target, error, onFailed)
                 }
             }
             if (saveChanged && local != null) {
+                RommUnsent.sending(recordFile(context, target), localSha.orEmpty())
                 val sent = Romm.uploadSave(context, romId, emulator(target), target.saveName, local)
                 keep(context, target, Record(romId, sent.id, sent.updatedAt, localSha.orEmpty(),
                     sendRtc(context, target, romId, kept)), companions)
@@ -340,13 +361,24 @@ internal object RommSaves {
             }
             null
         } catch (error: Romm.SignedOut) {
+            onFailed(error)
             "Signed out of RomM: this save wasn't sent."
         } catch (error: Exception) {
             SlotLog.w(TAG, "RomM save upload skipped", error)
-            TaskPill.problem("SAVE NOT SENT")
+            if (!again) TaskPill.problem("SAVE NOT SENT")
             if (error.message?.contains("can't keep saves") == true) "This RomM account can't keep saves."
-            else null
+            else {
+                notSent(context, target, error, onFailed)
+                null
+            }
         }
+    }
+
+    /** It goes again later, only over what slot. last saw on the server. */
+    private fun notSent(context: Context, target: RetroArchStorage.Target, error: Exception,
+                        onFailed: (Exception) -> Unit) {
+        try { uncheckedFile(context, target).apply { parentFile?.mkdirs() }.writeText("1") } catch (_: Exception) {}
+        onFailed(error)
     }
 
     /**

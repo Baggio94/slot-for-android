@@ -3,20 +3,32 @@ use std::ffi::{c_char, c_int, c_uint, c_void, CString};
 use std::marker::PhantomData;
 use std::path::Path;
 use std::ptr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use libloading::Library;
 
-use crate::core::{AvInfo, ButtonMask, CoreError, PdHud, RetroCore, Throttle, GBA_H, GBA_W};
+use crate::companions::Companions;
+use crate::core::{AvInfo, ButtonMask, CoreError, InputName, PdHud, RetroCore, Throttle, GBA_H, GBA_W};
 use crate::ffi::*;
+use crate::hw_render::{self, HwRender, HwRenderCallback};
 use crate::link::Link;
+use crate::memory_cheats::{self, MemoryCheat, MEMORY_CHEAT};
 use crate::rumble::Rumble;
 use crate::sensors;
 
 const VIDEO_BYTES: usize = (GBA_W * GBA_H * 4) as usize;
 /// Largest frame a core hands over at its own size: SNES hi-res and PAL
-/// Mega Drive interlaced (512), PokeDaisy's widest canvas (640x480).
+/// Mega Drive interlaced (512), PokeDaisy's canvases but WINGS (640x480).
 const NATIVE_MAX: u32 = 640;
+/// PokeDaisy's HUD > LAYOUT > WINGS: up to the screen's own pixels
+/// (PD_WINGS_MAX_W and _H in its 3ds/core/pd_wings.h).
+const WINGS_MAX: (u32, u32) = (1920, 1200);
+
+/// The largest frame taken from the core at its own size.
+fn native_max(pokedaisy: bool) -> (u32, u32) {
+    if pokedaisy { WINGS_MAX } else { (NATIVE_MAX, NATIVE_MAX) }
+}
 
 static LIVE: AtomicBool = AtomicBool::new(false);
 // Run-Ahead "second instance": one private prediction copy of the core,
@@ -33,7 +45,18 @@ enum PixelFormat {
     Rgb565,
 }
 
+/// The N64 cores answer for no option by themselves: one nobody sets stays 0
+/// (Mupen64Plus-Next then has a texture cache of 0 textures and crashes at
+/// the first one, no framebuffer emulation and a stick that never moves). As
+/// in RetroArch, each starts at the default the core declares: the first of
+/// its values. slot.'s own choices come over it.
+fn reads_every_option(key: &str) -> bool {
+    key.starts_with("mupen64plus-") || key.starts_with("parallel-n64-")
+}
+
 struct Host {
+    /// The game's files beside its ROM (companions.rs), Snes9x only.
+    companions: Option<Arc<Companions>>,
     video: Vec<u8>,
     /// false: frames are centred in the 240x160 Game Boy Advance canvas.
     /// true: each frame keeps the size the core gave it (home consoles).
@@ -51,12 +74,21 @@ struct Host {
     timing: Option<(f64, f64)>,
     format: PixelFormat,
     audio: Vec<i16>,
-    inputs: [u16; 2],
+    inputs: [u16; 4],
     /// A second local player's buttons (NES, SNES, Mega Drive) for solo frames.
     port2: u16,
+    /// The third and fourth players' buttons (the N64's), every frame.
+    ports34: [u16; 2],
     /// The finger on the picture, as libretro's pointer reads it: x, y
     /// (-0x7fff to 0x7fff) and whether it is down (PokeDaisy's touch).
     pointer: (i16, i16, bool),
+    /// Each port's sticks for a core that reads them (the N64's): left X,
+    /// left Y, right X, right Y.
+    analog: [[i16; 4]; 4],
+    /// What the core says the first player's controls do.
+    input_names: Vec<InputName>,
+    /// The black bands around the frames, measured and cut (Crop Black Bars).
+    auto_crop: Option<crate::auto_crop::AutoCrop>,
     // Borrowed memory descriptors, valid only while game/core are loaded.
     memory: Vec<MemoryDescriptor>,
     system_dir: CString,
@@ -64,6 +96,14 @@ struct Host {
     rumble: Rumble,
     asked_for_rumble: bool,
     suppress_speculative_rumble: bool,
+    /// The next frames aren't shown (set_hidden).
+    hidden: bool,
+    /// A frame is running: the only time GET_AUDIO_VIDEO_ENABLE answers.
+    in_frame: bool,
+    /// What the states are for, told to FinalBurn Neo alone (None for the
+    /// others, whose states keep their layout): untold, it takes every state
+    /// for netplay's, and stops keeping the best scores of hiscore.dat.
+    state_use: Option<c_uint>,
     sensors: sensors::Enabled,
     netpacket: Option<NetpacketCallback>,
     net: Link,
@@ -74,10 +114,20 @@ struct Host {
     declared: std::collections::HashMap<String, Vec<String>>,
     /// Each declared option's description, as the core named it.
     declared_desc: std::collections::HashMap<String, String>,
+    /// The declared keys in the core's order.
+    declared_order: Vec<String>,
     /// PokeDaisy's own commands and slot.'s to it, answered for it alone.
     pd: PdHost,
     /// The core ended the game (SHUTDOWN).
     shut_down: bool,
+    /// The core draws with OpenGL ES (SET_HW_RENDER): its framebuffer.
+    hw: Option<Box<HwRender>>,
+    /// A Run-Ahead copy never draws on the GPU: it answers SET_HW_RENDER no.
+    hw_refused: bool,
+    /// The core's pictures stay on the GPU, and the last one that did:
+    /// `video` then holds an older whole frame, for its edges alone.
+    keep_on_gpu: bool,
+    on_gpu: Option<hw_render::GpuPicture>,
 }
 
 /// What PokeDaisy and slot. say to each other (cores/pokedaisy).
@@ -85,6 +135,10 @@ struct Host {
 struct PdHost {
     enabled: bool,
     throttle: c_uint,
+    /// Under fast-forward, the game's frames run each second.
+    throttle_rate: f32,
+    /// PD_ENV_SET_AUDIO_REALTIME, as last said.
+    realtime: bool,
     hold: bool,
     view: Option<String>,
     menu: bool,
@@ -149,6 +203,11 @@ unsafe fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> {
         return None;
     }
     Some(f(&mut *p))
+}
+
+/// The files beside this core's game, when it has some.
+pub(crate) unsafe fn with_companions<R>(f: impl FnOnce(&Companions) -> R) -> Option<R> {
+    with_host(|host| host.companions.clone()).flatten().map(|files| f(&files))
 }
 
 /// A core's warnings and errors, to Android's log as "SlotCore": what a
@@ -225,6 +284,28 @@ unsafe extern "C" fn slot_http_get(url: *const c_char, post: *const c_char, out:
     if hook(&text(url), post.as_deref(), std::path::Path::new(&text(out))) { 0 } else { -1 }
 }
 
+/// More than any panel has: a list without its end is left there.
+const INPUT_NAMES_MAX: usize = 1024;
+
+/// The first player's buttons and sticks out of a core's list.
+unsafe fn read_input_names(mut at: *const InputDescriptor) -> Vec<InputName> {
+    let mut names = Vec::new();
+    if at.is_null() { return names; }
+    for _ in 0..INPUT_NAMES_MAX {
+        let input = &*at;
+        if input.description.is_null() { break; }
+        let stick = input.device == DEVICE_ANALOG && input.index < 2 && input.id < 2;
+        if input.port == 0 && (stick || (input.device == DEVICE_JOYPAD && input.id < 16)) {
+            names.push(InputName {
+                stick, index: input.index as u8, id: input.id as u8,
+                name: std::ffi::CStr::from_ptr(input.description).to_string_lossy().into_owned(),
+            });
+        }
+        at = at.add(1);
+    }
+    names
+}
+
 unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
     match cmd {
         SLOT_GET_HTTP => {
@@ -243,7 +324,13 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
                         map.num_descriptors as usize).to_vec() };
             }).is_some()
         }
+        GET_VFS_INTERFACE => with_companions(|_| ()).is_some() && crate::companions::answer(data),
         PD_ENV_SET_HUD => with_host(|h| pd_set_hud(h, data)).unwrap_or(false),
+        PD_ENV_SET_AUDIO_REALTIME => with_host(|h| {
+            if !h.pd.enabled { return false; }
+            if !data.is_null() { h.pd.realtime = *(data as *const bool); }
+            true
+        }).unwrap_or(false),
         SLOT_ENV_VIEW => with_host(|h| {
             if !h.pd.enabled || data.is_null() { return false; }
             let view = std::ffi::CStr::from_ptr(data as *const c_char).to_string_lossy().into_owned();
@@ -269,7 +356,7 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
             if !h.pd.enabled || data.is_null() { return false; }
             let state = &mut *(data as *mut ThrottleState);
             state.mode = h.pd.throttle;
-            state.rate = if h.pd.throttle == THROTTLE_FAST_FORWARD { 0.0 } else { 60.0 };
+            state.rate = if h.pd.throttle == THROTTLE_FAST_FORWARD { h.pd.throttle_rate } else { 60.0 };
             true
         }).unwrap_or(false),
         GET_FASTFORWARDING => with_host(|h| {
@@ -278,6 +365,47 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
             true
         }).unwrap_or(false),
         SHUTDOWN => with_host(|h| h.shut_down = true).is_some(),
+        SET_HW_RENDER => {
+            if data.is_null() { return false; }
+            let cb = &mut *(data as *mut HwRenderCallback);
+            with_host(|h| {
+                if h.hw_refused || !hw_render::accepts(cb) { return false; }
+                cb.get_current_framebuffer = Some(hw_render::current_framebuffer);
+                cb.get_proc_address = Some(hw_render::proc_address);
+                h.hw = Some(Box::new(HwRender::new(*cb)));
+                true
+            }).unwrap_or(false)
+        }
+        GET_PREFERRED_HW_RENDER => {
+            if data.is_null() { return false; }
+            *(data as *mut c_uint) = hw_render::CONTEXT_OPENGLES3;
+            true
+        }
+        // Only while a frame runs. Asked while saving a state, FinalBurn Neo
+        // and Beetle PCE choose the state's layout by it: unanswered there,
+        // as always, so the player's states stay the same size.
+        GET_AUDIO_VIDEO_ENABLE => {
+            if data.is_null() { return false; }
+            // PokeDaisy alone is told that a speculative frame's sound is
+            // thrown away: it counts where the song is by what is heard.
+            match with_host(|h| (h.in_frame, h.hidden, h.pd.enabled && h.suppress_speculative_rumble)) {
+                Some((true, hidden, unheard)) => {
+                    *(data as *mut c_int) = if unheard { 0 } else { AV_ENABLE_AUDIO }
+                        | if hidden { 0 } else { AV_ENABLE_VIDEO };
+                    true
+                }
+                _ => false,
+            }
+        }
+        GET_SAVESTATE_CONTEXT => with_host(|h| h.state_use).flatten().is_some_and(|state_use| {
+            // FinalBurn Neo first asks without a pointer whether it is known.
+            if !data.is_null() { *(data as *mut c_uint) = state_use; }
+            true
+        }),
+        SET_INPUT_DESCRIPTORS => {
+            let names = read_input_names(data as *const InputDescriptor);
+            with_host(|h| h.input_names = names).is_some()
+        }
         GET_CAN_DUPE => {
             if data.is_null() {
                 return false;
@@ -334,7 +462,8 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
             with_host(|h| {
                 h.aspect = display_aspect(&av.geometry);
                 h.timing = Some((av.timing.fps, av.timing.sample_rate));
-            }).is_some()
+                h.hw.as_mut().is_none_or(|hw| hw.grow(av.geometry.max_width, av.geometry.max_height))
+            }) == Some(true)
         }
         GET_VARIABLE => {
             if data.is_null() {
@@ -375,6 +504,7 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
                 return with_host(|h| h.declared.clear()).is_some();
             }
             let mut list = std::collections::HashMap::new();
+            let mut order = Vec::new();
             let mut descs = std::collections::HashMap::new();
             let mut p = data as *const Variable;
             for _ in 0..4096 {
@@ -407,10 +537,20 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
                         })
                         .unwrap_or_default()
                 };
-                list.insert(key.to_string(), values);
+                if list.insert(key.to_string(), values).is_none() { order.push(key.to_string()); }
                 p = p.add(1);
             }
-            with_host(|h| { h.declared = list; h.declared_desc = descs; }).is_some()
+            with_host(|h| {
+                for (key, values) in &list {
+                    if !reads_every_option(key) || h.options.contains_key(key) { continue; }
+                    if let Some(default) = values.first().and_then(|v| CString::new(v.as_str()).ok()) {
+                        h.options.insert(key.clone(), default);
+                    }
+                }
+                h.declared = list;
+                h.declared_desc = descs;
+                h.declared_order = order;
+            }).is_some()
         }
         GET_RUMBLE_INTERFACE => {
             if data.is_null() {
@@ -591,8 +731,38 @@ unsafe extern "C" fn video_refresh(
         return;
     }
     with_host(|h| {
+        if data as usize == hw_render::FRAME_BUFFER_VALID {
+            let Some(hw) = h.hw.as_mut() else { return };
+            if h.keep_on_gpu {
+                h.on_gpu = hw.drawn(width, height, [0; 4]);
+                let Some(picture) = h.on_gpu.as_mut() else { return };
+                h.frame = picture.frame;
+                let Some(crop) = h.auto_crop.as_mut() else { return };
+                crop.set_aspect(h.aspect);
+                let due = crop.due(picture.frame);
+                if let Some(size) = hw.glanced(&mut h.video) { crop.measure(&h.video, size); }
+                if due { hw.glance(picture.frame); }
+                picture.cut = crop.cut();
+                h.frame = crop.left();
+                return;
+            }
+            h.on_gpu = None;
+            if let Some(size) = hw.read_frame(width, height, &mut h.video) {
+                h.frame = match h.auto_crop.as_mut() {
+                    Some(crop) => {
+                        crop.set_aspect(h.aspect);
+                        crop.apply(&mut h.video, size)
+                    }
+                    None => size,
+                };
+            }
+            return;
+        }
         if h.native {
             copy_native_frame(h, data, width, height, pitch);
+            if let Some(crop) = h.auto_crop.as_mut() {
+                h.frame = crop.apply(&mut h.video, h.frame);
+            }
             return;
         }
         let cols = width.min(GBA_W) as usize;
@@ -645,8 +815,9 @@ fn display_aspect(geometry: &GameGeometry) -> f32 {
 unsafe fn copy_native_frame(h: &mut Host, data: *const c_void, width: c_uint, height: c_uint,
     pitch: usize)
 {
-    let cols = width.min(NATIVE_MAX) as usize;
-    let rows = height.min(NATIVE_MAX) as usize;
+    let most = native_max(h.pd.enabled);
+    let cols = width.min(most.0) as usize;
+    let rows = height.min(most.1) as usize;
     if cols == 0 || rows == 0 {
         return;
     }
@@ -735,7 +906,7 @@ unsafe extern "C" fn audio_batch(data: *const i16, frames: usize) -> usize {
 
 unsafe extern "C" fn input_poll() {}
 
-unsafe extern "C" fn input_state(port: c_uint, device: c_uint, _index: c_uint, id: c_uint) -> i16 {
+unsafe extern "C" fn input_state(port: c_uint, device: c_uint, index: c_uint, id: c_uint) -> i16 {
     if device == DEVICE_POINTER {
         if port != 0 { return 0; }
         return with_host(|h| {
@@ -745,6 +916,15 @@ unsafe extern "C" fn input_state(port: c_uint, device: c_uint, _index: c_uint, i
                 POINTER_X => x,
                 POINTER_Y => y,
                 POINTER_PRESSED => i16::from(pressed),
+                _ => 0,
+            }
+        }).unwrap_or(0);
+    }
+    if device == DEVICE_ANALOG {
+        return with_host(|h| {
+            let Some(axes) = h.analog.get(port as usize) else { return 0 };
+            match (index, id) {
+                (0 | 1, 0 | 1) => axes[(index * 2 + id) as usize],
                 _ => 0,
             }
         }).unwrap_or(0);
@@ -776,6 +956,7 @@ type GpspBackendFn = unsafe extern "C" fn() -> c_int;
 // KPA mGBA: the solar sensor's light, 0..=255 (scripts/patch-mgba-sun.py).
 type SetSunFn = unsafe extern "C" fn(c_int);
 type MgbaGbLinkFaultFn = unsafe extern "C" fn() -> u32;
+type ShownPictureFn = unsafe extern "C" fn(*mut u32) -> u32;
 struct AudioSidecar {
     transfer: AudioSidecarFn,
     snapshot: Vec<u8>,
@@ -784,8 +965,33 @@ struct AudioSidecar {
 
 /// FinalBurn Neo's cheats are core options named so, one per cheat.
 pub const OPTION_CHEAT_PREFIX: &str = "fbneo-cheat-";
+/// FinalBurn Neo's options that are the machine's own DIP switches.
+pub const DIP_SWITCH_PREFIX: &str = "fbneo-dipswitch-";
 /// A cheat code that sets a core option: "option:<key>=<value>".
 pub const OPTION_CHEAT: &str = "option:";
+/// A code of slot.'s own (the N64's Widescreen and 60 FPS): the N64 cores
+/// leave it out of the states they save, so a state never keeps it once the
+/// setting is off (their cheat patches).
+pub const OWN_CODE: &str = "own:";
+/// The same, at work only while its first line's condition holds.
+pub const OWN_CODE_WHILE: &str = "own-while:";
+/// The same, at work only while the core draws a wide picture.
+pub const OWN_CODE_WIDE: &str = "own-wide:";
+
+/// How a core is handed a code: its number, whose top two bits tell slot.'s
+/// own codes from the player's, and its text.
+fn numbered_code(index: usize, code: &str) -> (c_uint, &str) {
+    let index = index as c_uint;
+    if let Some(code) = code.strip_prefix(OWN_CODE) {
+        (index | 1 << 30, code)
+    } else if let Some(code) = code.strip_prefix(OWN_CODE_WHILE) {
+        (index | 2 << 30, code)
+    } else if let Some(code) = code.strip_prefix(OWN_CODE_WIDE) {
+        (index | 3 << 30, code)
+    } else {
+        (index, code)
+    }
+}
 
 /// "[Cheat][mslug] Infinite Lives" -> "Infinite Lives".
 fn option_cheat_name(desc: &str) -> String {
@@ -794,6 +1000,47 @@ fn option_cheat_name(desc: &str) -> String {
         rest = after.trim_start();
     }
     if rest.is_empty() { desc.trim().to_owned() } else { rest.to_owned() }
+}
+
+/// A cheat's name without the last heading of its file, which FinalBurn Neo
+/// glues before it: a heading that says whose cheat it is goes after the
+/// name, a note to the reader goes away ("You must turn OFF ALL cheats at
+/// the beginning of the bonus levels.Infinite Time", 2026-12-31).
+fn arcade_cheat_name(key: &str, desc: &str) -> String {
+    // The key ends with the name alone, its spaces and = : # as _.
+    let plain = |text: &str| text.replace([' ', '=', ':', '#'], "_");
+    let whole = option_cheat_name_after_file(desc);
+    let own = key.strip_prefix(OPTION_CHEAT_PREFIX).and_then(|rest| rest.splitn(3, '-').nth(2)).unwrap_or("");
+    let own = own.trim_end_matches('_');
+    let Some((at, _)) = whole.char_indices().rev().nth(own.chars().count().wrapping_sub(1)) else {
+        return option_cheat_name(desc);
+    };
+    let (heading, name) = whole.split_at(at);
+    if plain(name) != own { return option_cheat_name(desc); }
+    let name = name.trim();
+    match cheat_section(heading) {
+        Some(section) if !name.contains(&section) => format!("{name} ({section})"),
+        _ => name.to_owned(),
+    }
+}
+
+/// "[Cheat][mslug] Infinite Time" -> "Infinite Time", whatever it starts with.
+fn option_cheat_name_after_file(desc: &str) -> &str {
+    let desc = desc.trim();
+    let Some(rest) = desc.strip_prefix("[Cheat][") else { return desc };
+    rest.split_once(']').map_or(desc, |(_, name)| name.trim_start())
+}
+
+/// Whose cheats a heading announces: "[ Ryu (1st Char.) ]", "-=Cheats just
+/// for Megaman=-". None for a rule of dashes or a note.
+fn cheat_section(heading: &str) -> Option<String> {
+    if heading.contains(">>>") || heading.trim_end().ends_with('.') { return None; }
+    let words = heading.trim_matches(|c: char| c.is_whitespace() || "-=*[]<>_~#".contains(c));
+    let words = words.strip_prefix("Cheats just for ").unwrap_or(words);
+    let words = words.strip_suffix(" Cheats").or_else(|| words.strip_suffix(" cheats")).unwrap_or(words)
+        .replace('\'', "").split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = words.replace(" (1st Char.)", ", 1st").replace(" (2nd Char.)", ", 2nd");
+    (!words.is_empty() && words.chars().count() <= 28).then_some(words)
 }
 
 /// "fbneo-cheat-12-mslug-..." -> 12.
@@ -808,16 +1055,22 @@ pub struct LibretroCore {
     api: Api,
     is_gpsp: bool,
     is_fbneo: bool,
+    memory_cheats: Vec<MemoryCheat>,
     gpsp_audio: Option<AudioSidecar>,
     gpsp_backend: Option<GpspBackendFn>,
     gpsp_last_backend: i32,
     gpsp_backend_check_frames: u16,
     is_mgba: bool,
+    /// The battery's size when the game was loaded. Once it runs, Genesis
+    /// Plus GX reports it up to the last byte written, and PicoDrive reports
+    /// none until the game writes to it, though the RAM is there.
+    battery_size: usize,
     mgba_audio_exports: Option<(AudioSidecarSizeFn, AudioSidecarFn)>,
     mgba_audio: Option<AudioSidecar>,
     mgba_active_battery: Option<ActiveBatteryFn>,
     mgba_set_sun: Option<SetSunFn>,
     mgba_gb_link_fault: Option<MgbaGbLinkFaultFn>,
+    shown_picture: Option<ShownPictureFn>,
     // mGBA's retro_serialize_size() serializes the whole core internally;
     // skip this duplicate work on stable-sized speculative snapshots.
     mgba_runahead_size_age: u16,
@@ -826,6 +1079,8 @@ pub struct LibretroCore {
     rom_path: Option<CString>,
     av: AvInfo,
     loaded: bool,
+    /// The pad plugged in each port once the game is loaded.
+    pad: c_uint,
     secondary: bool,
     _lib: Library,
 }
@@ -868,7 +1123,7 @@ impl LibretroCore {
             return Err(CoreError::Unsupported("a secondary core is already open".into()));
         }
         Self::open_inner(dylib, system_dir, save_dir, options)
-            .map(|mut core| { core.secondary = true; core })
+            .map(|mut core| { core.secondary = true; core.host.hw_refused = true; core })
             .inspect_err(|_| SECONDARY_LIVE.store(false, Ordering::SeqCst))
     }
 
@@ -905,6 +1160,12 @@ impl LibretroCore {
             self.host.frame = (GBA_W, GBA_H);
             self.host.video = vec![0; VIDEO_BYTES];
         }
+    }
+
+    /// The pad to plug in: the core's usual one (DEVICE_JOYPAD) unless told.
+    /// Set before the game loads.
+    pub fn set_pad(&mut self, pad: c_uint) {
+        self.pad = pad;
     }
 
     pub fn native_video(&self) -> bool {
@@ -982,6 +1243,9 @@ impl LibretroCore {
             unsafe { lib.get::<MgbaGbLinkFaultFn>(b"slot_mgba_gb_link_fault\0") }
                 .ok().map(|v| *v)
         } else { None };
+        // slot.'s own export in the three N64 cores.
+        let shown_picture = unsafe { lib.get::<ShownPictureFn>(b"retro_slot_picture\0") }
+            .ok().map(|v| *v);
         let gpsp_backend = if is_gpsp {
             unsafe { lib.get::<GpspBackendFn>(b"slot_gpsp_backend_is_interpreter\0") }
                 .ok().map(|v| *v)
@@ -1014,6 +1278,7 @@ impl LibretroCore {
             return Err(CoreError::Unsupported(format!("libretro api {version}")));
         }
         let mut host = Box::new(Host {
+            companions: (name == Some("libsnes9x_libretro.so")).then(crate::companions::current).flatten(),
             video: vec![0; VIDEO_BYTES],
             native: false,
             frame: (GBA_W, GBA_H),
@@ -1023,16 +1288,26 @@ impl LibretroCore {
             timing: None,
             format: PixelFormat::default(),
             audio: Vec::new(),
-            inputs: [0; 2],
-            port2: 0,
+            inputs: [0; 4],
+            port2: 0, ports34: [0; 2],
             pointer: (0, 0, false),
+            analog: [[0; 4]; 4],
+            input_names: Vec::new(),
+            auto_crop: None,
             shut_down: false,
+            hw: None,
+            hw_refused: false,
+            keep_on_gpu: false,
+            on_gpu: None,
             memory: Vec::new(),
             system_dir: cdir(system_dir)?,
             save_dir: cdir(save_dir)?,
             rumble: Rumble::default(),
             asked_for_rumble: false,
             suppress_speculative_rumble: false,
+            hidden: false,
+            in_frame: false,
+            state_use: (name == Some("libfbneo_libretro.so")).then_some(STATE_FOR_DISK),
             sensors: sensors::Enabled::default(),
             netpacket: None,
             net: Link::default(),
@@ -1044,6 +1319,7 @@ impl LibretroCore {
             options_dirty: false,
             declared: std::collections::HashMap::new(),
             declared_desc: std::collections::HashMap::new(),
+            declared_order: Vec::new(),
             pd: PdHost { enabled: is_pokedaisy, ..PdHost::default() },
         });
         unsafe {
@@ -1060,16 +1336,19 @@ impl LibretroCore {
             api,
             is_gpsp,
             is_fbneo: name == Some("libfbneo_libretro.so"),
+            memory_cheats: Vec::new(),
             gpsp_audio,
             gpsp_backend,
             gpsp_last_backend: -1,
             gpsp_backend_check_frames: 0,
             is_mgba,
+            battery_size: 0,
             mgba_audio_exports,
             mgba_audio: None,
             mgba_active_battery,
             mgba_set_sun,
             mgba_gb_link_fault,
+            shown_picture,
             mgba_runahead_size_age: 0,
             host,
             rom: Vec::new(),
@@ -1079,6 +1358,7 @@ impl LibretroCore {
                 sample_rate: 0.0,
             },
             loaded: false,
+            pad: DEVICE_JOYPAD,
             secondary: false,
             _lib: lib,
         })
@@ -1092,6 +1372,12 @@ impl LibretroCore {
             let _a = Active::bind(&mut self.host);
             unsafe { (self.api.unload_game)() };
         }
+        self.host.on_gpu = None;
+        // The core's GL objects go once it stopped drawing.
+        if let Some(mut hw) = self.host.hw.take() {
+            let _a = Active::bind(&mut self.host);
+            hw.stop();
+        }
         // This snapshot belongs to the currently loaded ROM and must never
         // be reused when another ROM allocates a different audio queue.
         self.mgba_audio = None;
@@ -1100,6 +1386,7 @@ impl LibretroCore {
         // Release the borrowed descriptor pointers only after libretro
         // returns and Active drops its exclusive Host borrow.
         self.host.memory.clear();
+        self.memory_cheats.clear();
         self.loaded = false;
     }
 }
@@ -1114,6 +1401,7 @@ impl Drop for LibretroCore {
         if self.secondary {
             SECONDARY_LIVE.store(false, Ordering::SeqCst);
         } else {
+            if let Some(files) = &self.host.companions { crate::companions::release(files); }
             LIVE.store(false, Ordering::SeqCst);
         }
     }
@@ -1165,14 +1453,33 @@ fn copy_gba_achievement_map(descriptors: &[MemoryDescriptor], ram: &mut [u8]) ->
     valid
 }
 
+/// The bytes at a console `address`, false unless one descriptor holds
+/// them all.
+fn read_map(descriptors: &[MemoryDescriptor], address: usize, out: &mut [u8]) -> bool {
+    let Some(end) = address.checked_add(out.len()) else { return false };
+    let Some((desc, source)) = descriptors.iter().find_map(|desc| {
+        let holds = !desc.ptr.is_null() && desc.disconnect == 0 && desc.start <= address
+            && desc.start.checked_add(desc.len).is_some_and(|last| end <= last);
+        let source = desc.offset.checked_add(address.checked_sub(desc.start)?)?;
+        (holds && source.checked_add(out.len())? <= isize::MAX as usize).then_some((desc, source))
+    }) else { return false };
+    // SAFETY: the core's own memory, borrowed until it unloads its game, and
+    // the range was checked against what it declared.
+    unsafe {
+        std::ptr::copy_nonoverlapping((desc.ptr as *const u8).add(source), out.as_mut_ptr(), out.len());
+    }
+    true
+}
+
 /// mGBA's GB/GBC libretro memory descriptors use actual GB CPU addresses:
 /// ROM 0000-7fff, VRAM 8000-9fff, battery A000-bfff, WRAM C000-dfff,
-/// IO ff00-ff7f and HRAM ff80-ffff. GBC extended banks occupy 10000+.
+/// IO ff00-ff7f and HRAM ff80-ffff. GBC extended banks occupy 10000+, and the
+/// battery's banks past the first 16000-33fff (rcheevos' Game Boy map).
 /// Assemble the address space without inventing values for unmapped windows.
 fn copy_gb_achievement_map(
     descriptors: &[MemoryDescriptor], ram: &mut [u8], coverage: &mut [u8],
 ) -> usize {
-    const LIMIT: usize = 0x17000;
+    const LIMIT: usize = 0x34000;
     if ram.len() < LIMIT || coverage.len() < LIMIT { return 0; }
     coverage[..LIMIT].fill(0);
     let mut filled = 0usize;
@@ -1180,7 +1487,11 @@ fn copy_gb_achievement_map(
         if desc.ptr.is_null() || desc.disconnect != 0 { continue; }
         let start = desc.start;
         if start >= LIMIT { continue; }
-        let len = desc.len.min(LIMIT - start);
+        // PokeDaisy's mGBA gives the battery its whole size (32 KiB) at
+        // A000, but the console sees 8 KiB of it there: the rest would
+        // cover the work RAM and the GBC's extended banks.
+        let window = if start == 0xa000 { 0x2000 } else { LIMIT - start };
+        let len = desc.len.min(window);
         if len == 0 { continue; }
         if desc.offset.checked_add(len).is_none_or(|end| end > isize::MAX as usize) {
             continue;
@@ -1196,6 +1507,65 @@ fn copy_gb_achievement_map(
         for flag in &mut coverage[start..start + len] {
             if *flag == 0 { filled += 1; }
             *flag = 1;
+        }
+    }
+    // The echo RAM is the work RAM again, up to fdff, as RetroArch reads it.
+    let (work, echo) = (0xc000..0xde00, 0xe000);
+    ram.copy_within(work.clone(), echo);
+    coverage.copy_within(work.clone(), echo);
+    filled + coverage[echo..echo + work.len()].iter().filter(|flag| **flag == 1).count()
+}
+
+/// The descriptor holding a console `address` and where in it, as rcheevos'
+/// rc_libretro_memory_get_descriptor.
+fn descriptor_at(descriptors: &[MemoryDescriptor], address: usize) -> Option<(&MemoryDescriptor, usize)> {
+    descriptors.iter().find_map(|desc| {
+        let mut offset = if desc.select == 0 {
+            address.checked_sub(desc.start)?
+        } else if (desc.start ^ address) & desc.select == 0 {
+            address.wrapping_sub(desc.start)
+        } else {
+            return None;
+        };
+        if desc.select != 0 {
+            // The bits the console leaves out of the address, closed up.
+            let mut mask = desc.disconnect;
+            while mask != 0 {
+                let low = (mask - 1) & !mask;
+                offset = (offset & low) | ((offset >> 1) & !low);
+                mask = (mask & (mask - 1)) >> 1;
+            }
+        }
+        (offset < desc.len).then_some((desc, offset))
+    })
+}
+
+/// What a NES core maps past the console's own RAM: the cart's RAM at 6000,
+/// battery or not, and its ROM at 8000. RetroArch reads them there; the save
+/// RAM slot. asks the core for is only a battery's.
+fn copy_nes_cart_map(descriptors: &[MemoryDescriptor], ram: &mut [u8], coverage: &mut [u8]) -> usize {
+    // rcheevos' NES regions. One is read until its first unmapped byte.
+    const REGIONS: [(usize, usize); 7] = [(0x2000, 0x2008), (0x2008, 0x4000), (0x4000, 0x4018),
+        (0x4018, 0x4020), (0x4020, 0x6000), (0x6000, 0x8000), (0x8000, 0x10000)];
+    if ram.len() < 0x10000 || coverage.len() < 0x10000 { return 0; }
+    let mut filled = 0;
+    for (start, end) in REGIONS {
+        let mut at = start;
+        while at < end {
+            let Some((desc, offset)) = descriptor_at(descriptors, at) else { break };
+            let mut len = (desc.len - offset).min(end - at);
+            if desc.disconnect != 0 {
+                let step = desc.disconnect & desc.disconnect.wrapping_neg();
+                len = len.min(step - (at & (step - 1)));
+            }
+            let Some(source) = desc.offset.checked_add(offset)
+                .filter(|source| source.checked_add(len).is_some_and(|end| end <= isize::MAX as usize))
+            else { break };
+            if !desc.ptr.is_null() {
+                // The core's own memory, borrowed until it unloads its game.
+                filled += cover(unsafe { (desc.ptr as *const u8).add(source) }, len, at, ram, coverage);
+            }
+            at += len;
         }
     }
     filled
@@ -1219,32 +1589,45 @@ struct HomeMap {
     /// the console's own order and says so (RETRO_MEMDESC_BIGENDIAN:
     /// Geolith) has each word's two bytes swapped, as RetroArch does.
     host_words: bool,
+    /// A second RAM the core describes only in its memory map: (its bus
+    /// address, where it goes in the snapshot, its length). The 32X's
+    /// 256 KiB SDRAM, after the Mega Drive's own RAM.
+    extra: Option<(usize, usize, usize)>,
 }
 
 /// libretro.h: RETRO_MEMDESC_BIGENDIAN.
 const MEMDESC_BIGENDIAN: u64 = 1 << 1;
+/// libretro.h: RETRO_MEMDESC_SYSTEM_RAM.
+const MEMDESC_SYSTEM_RAM: u64 = 1 << 2;
+
+/// The biggest arcade RAM achievements read (the CPS-3's).
+const ARCADE_RAM: usize = 0x80000;
 
 fn home_map(console: u32) -> Option<HomeMap> {
     match console {
-        7 => Some(HomeMap { ram: 0x800, mirror_to: 0x2000, save_at: 0x6000, save_max: 0x2000, bus: 0, host_words: false }),
-        3 => Some(HomeMap { ram: 0x20000, mirror_to: 0x20000, save_at: 0x20000, save_max: 0x20000, bus: 0x7e0000, host_words: false }),
-        1 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0x10000, bus: 0xff0000, host_words: false }),
+        7 => Some(HomeMap { ram: 0x800, mirror_to: 0x2000, save_at: 0x6000, save_max: 0x2000, bus: 0, host_words: false, extra: None }),
+        3 => Some(HomeMap { ram: 0x20000, mirror_to: 0x20000, save_at: 0x20000, save_max: 0x20000, bus: 0x7e0000, host_words: false, extra: None }),
+        1 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0x10000, bus: 0xff0000, host_words: false, extra: None }),
         // Master System and Game Gear: 8 KiB RAM, cart RAM at 0x2000 (32 KiB).
-        11 | 15 => Some(HomeMap { ram: 0x2000, mirror_to: 0x2000, save_at: 0x2000, save_max: 0x8000, bus: 0xc000, host_words: false }),
+        11 | 15 => Some(HomeMap { ram: 0x2000, mirror_to: 0x2000, save_at: 0x2000, save_max: 0x8000, bus: 0xc000, host_words: false, extra: None }),
         // Neo Geo Pocket: 16 KiB RAM (0x4000 on the bus), nothing after.
-        14 => Some(HomeMap { ram: 0x4000, mirror_to: 0x4000, save_at: 0x4000, save_max: 0, bus: 0x4000, host_words: false }),
+        14 => Some(HomeMap { ram: 0x4000, mirror_to: 0x4000, save_at: 0x4000, save_max: 0, bus: 0x4000, host_words: false, extra: None }),
         // Lynx: its 64 KiB RAM.
-        13 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0, bus: 0, host_words: false }),
+        13 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0, bus: 0, host_words: false, extra: None }),
         // Pokemon mini: 8 KiB, as RetroArch lays PokeMini's RAM.
-        24 => Some(HomeMap { ram: 0x2000, mirror_to: 0x2000, save_at: 0x2000, save_max: 0, bus: 0, host_words: false }),
+        24 => Some(HomeMap { ram: 0x2000, mirror_to: 0x2000, save_at: 0x2000, save_max: 0, bus: 0, host_words: false, extra: None }),
         // WonderSwan: 64 KiB RAM, cart RAM at 0x10000 (as far as the
         // 256 KiB window reaches: 192 KiB).
-        53 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0x30000, bus: 0, host_words: false }),
+        53 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0x30000, bus: 0, host_words: false, extra: None }),
         // PC Engine HuCards: 8 KiB RAM (bank 0xf8 on the bus), nothing after.
-        8 => Some(HomeMap { ram: 0x2000, mirror_to: 0x2000, save_at: 0x2000, save_max: 0, bus: 0x1f0000, host_words: false }),
-        // Arcade (FinalBurn Neo's Neo Geo): its 64 KiB 68000 RAM, as the
-        // core hands it to RetroArch.
-        27 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x10000, save_max: 0, bus: 0, host_words: true }),
+        8 => Some(HomeMap { ram: 0x2000, mirror_to: 0x2000, save_at: 0x2000, save_max: 0, bus: 0x1f0000, host_words: false, extra: None }),
+        // Arcade: the main RAM as the core hands it to RetroArch, 64 KiB on
+        // the Neo Geo, the CPS-1 and CPS-2, 128 on the PGM, 512 on the CPS-3.
+        27 => Some(HomeMap { ram: ARCADE_RAM, mirror_to: ARCADE_RAM, save_at: ARCADE_RAM, save_max: 0, bus: 0, host_words: true, extra: None }),
+        // Sega 32X (PicoDrive): the Mega Drive's 64 KiB, the 32X's SDRAM at
+        // 0x10000 (0x06000000 on the SH2s' bus), cart RAM at 0x50000.
+        10 => Some(HomeMap { ram: 0x10000, mirror_to: 0x10000, save_at: 0x50000, save_max: 0x10000, bus: 0xff0000,
+            host_words: false, extra: Some((0x0600_0000, 0x10000, 0x40000)) }),
         _ => None,
     }
 }
@@ -1252,6 +1635,15 @@ fn home_map(console: u32) -> Option<HomeMap> {
 /// Each 16-bit word's two bytes swapped (big-endian RAM read as the host's).
 fn swap_words(ram: &mut [u8]) {
     for pair in ram.chunks_exact_mut(2) { pair.swap(0, 1); }
+}
+
+/// The coverage of the frame before, cleared: all of it, or for one RAM
+/// alone (the arcade's, whose window is eight times most boards') the part
+/// that RAM fills, when nothing is marked past it.
+fn clear_coverage(map: &HomeMap, size: usize, coverage: &mut [u8]) {
+    let alone = map.mirror_to == map.ram && map.save_max == 0 && map.extra.is_none();
+    let end = if alone && coverage.get(size) == Some(&0) { size } else { coverage.len() };
+    coverage[..end].fill(0);
 }
 
 /// Copy `len` bytes to `at`, marking them as mapped. Returns newly covered bytes.
@@ -1268,23 +1660,43 @@ fn cover(src: *const u8, len: usize, at: usize, ram: &mut [u8], coverage: &mut [
 }
 
 impl LibretroCore {
+    /// RetroArch's memory cheats, written before each frame: into the RAM
+    /// the core maps (its system RAM regions one after the other), else its
+    /// RETRO_MEMORY_SYSTEM_RAM.
+    fn write_memory_cheats(&mut self) {
+        if self.memory_cheats.is_empty() { return; }
+        let mut regions: Vec<&mut [u8]> = self.host.memory.iter()
+            .filter(|d| d.flags & MEMDESC_SYSTEM_RAM != 0 && !d.ptr.is_null() && d.len > 0)
+            .map(|d| unsafe { std::slice::from_raw_parts_mut((d.ptr as *mut u8).add(d.offset), d.len) })
+            .collect();
+        if regions.is_empty() {
+            let data = unsafe { (self.api.get_memory_data)(MEMORY_SYSTEM_RAM) } as *mut u8;
+            let size = unsafe { (self.api.get_memory_size)(MEMORY_SYSTEM_RAM) };
+            if data.is_null() || size == 0 { return; }
+            regions.push(unsafe { std::slice::from_raw_parts_mut(data, size) });
+        }
+        for cheat in &self.memory_cheats { cheat.apply(&mut regions); }
+    }
+
     fn copy_home_achievement_map(&self, map: &HomeMap, ram: &mut [u8], coverage: &mut [u8]) -> usize {
         let limit = map.save_at + map.save_max;
         if ram.len() < limit || coverage.len() < limit { return 0; }
-        coverage[..limit].fill(0);
         let mut source = unsafe { (self.api.get_memory_data)(MEMORY_SYSTEM_RAM) } as *const u8;
         let mut size = unsafe { (self.api.get_memory_size)(MEMORY_SYSTEM_RAM) };
         if source.is_null() || size == 0 {
             // bsnes and others may only describe the work RAM in a memory map.
-            if let Some(desc) = self.host.memory.iter().find(|d| {
-                !d.ptr.is_null() && d.start == map.bus && d.len >= map.ram
-            }) {
+            // RACE describes the Neo Geo Pocket's from address 0, not where
+            // the console has it: the one marked as system RAM then.
+            let usable = || self.host.memory.iter().filter(|d| !d.ptr.is_null() && d.len >= map.ram.min(0x10000));
+            if let Some(desc) = usable().find(|d| d.start == map.bus)
+                .or_else(|| usable().find(|d| d.flags & MEMDESC_SYSTEM_RAM != 0)) {
                 source = unsafe { (desc.ptr as *const u8).add(desc.offset) };
-                size = map.ram;
+                size = desc.len.min(map.ram);
             }
         }
-        if source.is_null() || size == 0 { return 0; }
+        if source.is_null() || size == 0 { coverage[..limit].fill(0); return 0; }
         let size = size.min(map.ram);
+        clear_coverage(map, size, &mut coverage[..limit]);
         let mut filled = 0;
         let mut at = 0;
         while at < map.mirror_to {
@@ -1296,8 +1708,13 @@ impl LibretroCore {
                 && unsafe { (d.ptr as *const u8).add(d.offset) } == source
         });
         if map.host_words && big {
-            let end = map.mirror_to.min(ram.len());
+            let end = size.min(ram.len());
             swap_words(&mut ram[..end]);
+        }
+        if let Some((bus, at, len)) = map.extra {
+            if let Some(desc) = self.host.memory.iter().find(|d| !d.ptr.is_null() && d.start == bus && d.len >= len) {
+                filled += cover(unsafe { (desc.ptr as *const u8).add(desc.offset) }, len, at, ram, coverage);
+            }
         }
         let save = unsafe { (self.api.get_memory_data)(MEMORY_SAVE_RAM) } as *const u8;
         let save_size = unsafe { (self.api.get_memory_size)(MEMORY_SAVE_RAM) }.min(map.save_max);
@@ -1308,7 +1725,112 @@ impl LibretroCore {
     }
 }
 
+impl LibretroCore {
+    /// Tell the core what the next state is for. Two consoles playing
+    /// together keep netplay's all along.
+    fn tell_state_use(&mut self, state_use: c_uint) {
+        if self.host.state_use.is_some_and(|told| told != STATE_FOR_NETPLAY) {
+            self.host.state_use = Some(state_use);
+        }
+    }
+
+    fn save_state(&mut self, buf: &mut Vec<u8>, state_use: c_uint) -> Result<(), CoreError> {
+        self.tell_state_use(state_use);
+        // Unlike gpSP, pinned mGBA's retro_serialize_size() calls
+        // mCoreSaveStateNamed() and allocates/writes an entire extra state.
+        // Calling it before every retro_serialize() doubles the state-work
+        // in Run-Ahead. Only reuse a known nonempty caller-owned buffer;
+        // normal save/rewind calls supply an empty Vec and remain unchanged.
+        // Revalidate periodically and retry immediately if the state grows.
+        let reuse_mgba = self.is_mgba && !buf.is_empty()
+            && self.mgba_runahead_size_age < 120;
+        let size = if reuse_mgba {
+            self.mgba_runahead_size_age += 1;
+            buf.len()
+        } else {
+            self.mgba_runahead_size_age = 0;
+            // Pinned mGBA finishes its deferred setup in whichever of
+            // retro_run/serialize_size/serialize/unserialize comes first,
+            // and that setup publishes SET_MEMORY_MAPS. Without a bound
+            // host the map is lost and achievements see no RAM.
+            let _a = Active::bind(&mut self.host);
+            unsafe { (self.api.serialize_size)() }
+        };
+        if size == 0 {
+            return Err(CoreError::State("core reports no state".into()));
+        }
+        buf.resize(size, 0);
+        // The N64 cores run on to the end of the frame to save, drawing.
+        if self.host.hw.is_some() { hw_render::clear_frontend_state(); }
+        let mut ok = {
+            let _a = Active::bind(&mut self.host);
+            unsafe { (self.api.serialize)(buf.as_mut_ptr() as *mut c_void, size) }
+        };
+        if !ok && reuse_mgba {
+            // A newly required save-data/RTC section may increase size.
+            // Never continue Run-Ahead with a truncated libretro state.
+            let fresh = {
+                let _a = Active::bind(&mut self.host);
+                unsafe { (self.api.serialize_size)() }
+            };
+            if fresh == 0 {
+                return Err(CoreError::State("core reports no state".into()));
+            }
+            self.mgba_runahead_size_age = 0;
+            buf.resize(fresh, 0);
+            ok = {
+                let _a = Active::bind(&mut self.host);
+                unsafe { (self.api.serialize)(buf.as_mut_ptr() as *mut c_void, fresh) }
+            };
+        }
+        if self.host.hw.is_some() { hw_render::restore_frontend_state(); }
+        if ok { Ok(()) } else { Err(CoreError::State("serialize refused".into())) }
+    }
+
+    fn load_state(&mut self, data: &[u8], state_use: c_uint) -> Result<(), CoreError> {
+        self.tell_state_use(state_use);
+        if data.is_empty() {
+            return Err(CoreError::State("empty state".into()));
+        }
+        if self.host.hw.is_some() { hw_render::clear_frontend_state(); }
+        let ok = {
+            let _a = Active::bind(&mut self.host);
+            unsafe { (self.api.unserialize)(data.as_ptr() as *const c_void, data.len()) }
+        };
+        if self.host.hw.is_some() { hw_render::restore_frontend_state(); }
+        if ok {
+            Ok(())
+        } else {
+            Err(CoreError::State("unserialize refused".into()))
+        }
+    }
+}
+
 impl RetroCore for LibretroCore {
+    fn identity(&self) -> Option<(String, String)> {
+        let info = self.api.get_system_info?;
+        let mut out = SystemInfo {
+            library_name: ptr::null(), library_version: ptr::null(),
+            valid_extensions: ptr::null(), need_fullpath: false, block_extract: false,
+        };
+        unsafe { info(&mut out) };
+        let text = |p: *const c_char| (!p.is_null())
+            .then(|| unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned());
+        Some((text(out.library_name)?, text(out.library_version).unwrap_or_default()))
+    }
+    fn achievement_ram(&self) -> &[u8] {
+        if !self.loaded {
+            return &[];
+        }
+        let data = unsafe { (self.api.get_memory_data)(MEMORY_SYSTEM_RAM) } as *const u8;
+        let size = unsafe { (self.api.get_memory_size)(MEMORY_SYSTEM_RAM) };
+        if data.is_null() || size == 0 {
+            return &[];
+        }
+        // The core's memory lives as long as its game; &self keeps the core
+        // from running while the slice is read.
+        unsafe { std::slice::from_raw_parts(data, size) }
+    }
     fn achievement_memory_for_console(
         &self, ram: &mut [u8], coverage: &mut [u8], console: u32
     ) -> [usize; 3] {
@@ -1320,7 +1842,13 @@ impl RetroCore for LibretroCore {
         }
         if let Some(map) = home_map(console) {
             // Valid only with the work RAM itself mapped at address 0.
-            let filled = self.copy_home_achievement_map(&map, ram, coverage);
+            if console == 7 && coverage.len() >= 0x10000 {
+                coverage[0x8000..0x10000].fill(0);
+            }
+            let mut filled = self.copy_home_achievement_map(&map, ram, coverage);
+            if console == 7 {
+                filled += copy_nes_cart_map(&self.host.memory, ram, coverage);
+            }
             return [if coverage.first() == Some(&1) { filled } else { 0 }, 0, 0];
         }
         self.achievement_memory(ram)
@@ -1355,12 +1883,25 @@ impl RetroCore for LibretroCore {
             .filter(|(key, values)| key.starts_with(OPTION_CHEAT_PREFIX) && values.len() > 1)
             .map(|(key, values)| {
                 let desc = self.host.declared_desc.get(key).map(String::as_str).unwrap_or(key);
-                (key.clone(), option_cheat_name(desc), values.clone())
+                (key.clone(), arcade_cheat_name(key, desc), values.clone())
             })
             .collect();
         // In the file's order: the key carries the cheat's number.
         cheats.sort_by_key(|(key, _, _)| option_cheat_number(key));
         cheats
+    }
+    fn dip_switches(&self) -> Vec<(String, String, Vec<String>)> {
+        self.host.declared_order.iter().filter(|key| key.starts_with(DIP_SWITCH_PREFIX))
+            .filter_map(|key| {
+                let desc = self.host.declared_desc.get(key).map(String::as_str).unwrap_or(key);
+                Some((key.clone(), option_cheat_name(desc), self.host.declared.get(key)?.clone()))
+            })
+            .collect()
+    }
+    fn reset(&mut self) {
+        let (true, Some(reset)) = (self.loaded, self.api.reset) else { return };
+        let _a = Active::bind(&mut self.host);
+        unsafe { reset() };
     }
     fn set_cheats(&mut self, codes: &[String]) {
         if !self.loaded { return; }
@@ -1381,12 +1922,16 @@ impl RetroCore for LibretroCore {
                 }
             }
         }
-        let codes: Vec<&String> = codes.iter().filter(|c| !c.starts_with(OPTION_CHEAT)).collect();
+        // RetroArch's memory cheats: slot. writes them itself (run_frame).
+        self.memory_cheats = codes.iter().filter_map(|code| memory_cheats::parse(code)).flatten().collect();
+        let codes: Vec<&String> = codes.iter()
+            .filter(|c| !c.starts_with(OPTION_CHEAT) && !c.starts_with(MEMORY_CHEAT)).collect();
         let (Some(reset), Some(set)) = (self.api.cheat_reset, self.api.cheat_set) else { return };
         unsafe { reset() };
         for (index, code) in codes.iter().enumerate() {
-            let Ok(code) = CString::new(code.as_str()) else { continue };
-            unsafe { set(index as std::ffi::c_uint, true, code.as_ptr()) };
+            let (number, code) = numbered_code(index, code);
+            let Ok(code) = CString::new(code) else { continue };
+            unsafe { set(number, true, code.as_ptr()) };
         }
     }
 
@@ -1428,6 +1973,7 @@ impl RetroCore for LibretroCore {
         self.gpsp_last_backend = -1;
         self.gpsp_backend_check_frames = 0;
         self.mgba_runahead_size_age = 0;
+        self.battery_size = unsafe { (self.api.get_memory_size)(MEMORY_SAVE_RAM) };
         self.try_init_mgba_audio();
         let mut av = SystemAvInfo::default();
         {
@@ -1443,15 +1989,31 @@ impl RetroCore for LibretroCore {
         };
         self.host.aspect = display_aspect(&av.geometry);
         self.host.timing = None;
+        // A core that draws with OpenGL ES gets its framebuffer now, at its
+        // largest picture, and makes its GL objects (context_reset).
+        if let Some(mut hw) = self.host.hw.take() {
+            let (w, h) = (av.geometry.max_width.max(av.geometry.base_width),
+                av.geometry.max_height.max(av.geometry.base_height));
+            let started = {
+                let _a = Active::bind(&mut self.host);
+                hw.start(w.max(1), h.max(1))
+            };
+            self.host.hw = Some(hw);
+            if !started {
+                self.unload();
+                return Err(CoreError::Load("OpenGL ES framebuffer refused".into()));
+            }
+        }
         if self.host.native && av.geometry.base_width > 0 && av.geometry.base_height > 0 {
-            let (w, h) = (av.geometry.base_width.min(NATIVE_MAX), av.geometry.base_height.min(NATIVE_MAX));
+            let most = native_max(self.host.pd.enabled);
+            let (w, h) = (av.geometry.base_width.min(most.0), av.geometry.base_height.min(most.1));
             self.host.frame = (w, h);
             self.host.video = vec![0; (w * h * 4) as usize];
         }
         unsafe {
-            (self.api.set_controller_port_device)(0, DEVICE_JOYPAD);
+            (self.api.set_controller_port_device)(0, self.pad);
             // Home console Multiplayer plays the second player on port 2.
-            if self.host.native { (self.api.set_controller_port_device)(1, DEVICE_JOYPAD); }
+            if self.host.native { (self.api.set_controller_port_device)(1, self.pad); }
         }
         Ok(())
     }
@@ -1475,9 +2037,20 @@ impl RetroCore for LibretroCore {
     fn set_throttle(&mut self, throttle: Throttle) {
         self.host.pd.throttle = match throttle {
             Throttle::Normal => THROTTLE_NONE,
-            Throttle::FastForward => THROTTLE_FAST_FORWARD,
+            Throttle::FastForward { frames_per_second } => {
+                self.host.pd.throttle_rate = frames_per_second;
+                THROTTLE_FAST_FORWARD
+            }
             Throttle::Rewinding => THROTTLE_REWINDING,
         };
+    }
+
+    fn audio_realtime(&self) -> bool {
+        self.host.pd.realtime
+    }
+
+    fn read_memory(&self, address: u32, out: &mut [u8]) -> bool {
+        self.loaded && read_map(&self.host.memory, address as usize, out)
     }
 
     fn set_hold(&mut self, hold: bool) {
@@ -1506,21 +2079,98 @@ impl RetroCore for LibretroCore {
         self.host.port2 = input.0;
     }
 
+    fn set_ports34(&mut self, input: [ButtonMask; 2]) {
+        self.host.ports34 = input.map(|mask| mask.0);
+    }
+
+    fn set_analog(&mut self, port: usize, axes: [i16; 4]) {
+        if let Some(slot) = self.host.analog.get_mut(port) { *slot = axes; }
+    }
+
+    fn input_names(&self) -> &[InputName] { &self.host.input_names }
+
+    fn set_auto_crop(&mut self, on: bool) {
+        self.settle_video();
+        let host = &mut self.host;
+        match host.auto_crop.as_mut() {
+            Some(crop) => if let Some(size) = crop.set_on(on, &mut host.video) { host.frame = size; },
+            None => host.auto_crop = Some(crate::auto_crop::AutoCrop::new(on)),
+        }
+    }
+
+    fn set_screen_fill(&mut self, shape: f32, stretched: bool) {
+        if let Some(crop) = self.host.auto_crop.as_mut() { crop.set_fill(shape, stretched); }
+    }
+
+    fn set_border(&mut self, border: Option<[f32; 4]>, squashed: Option<f32>) {
+        if let Some(crop) = self.host.auto_crop.as_mut() {
+            crop.set_border(border);
+            crop.set_squashed(squashed);
+        }
+    }
+
+    fn black_bars(&self) -> [u32; 4] {
+        self.host.auto_crop.as_ref().map_or([0; 4], |crop| crop.bands())
+    }
+
+    fn whole_video_size(&self) -> (u32, u32) {
+        self.host.auto_crop.as_ref().and_then(|crop| crop.whole_size()).unwrap_or(self.host.frame)
+    }
+
+    fn set_gpu_video(&mut self, on: bool) {
+        if !on { self.settle_video(); }
+        self.host.keep_on_gpu = on && self.host.hw.is_some();
+    }
+
+    fn gpu_video(&self) -> Option<hw_render::GpuPicture> { self.host.on_gpu }
+
+    fn graphics_lost(&mut self) -> bool {
+        // Its picture went with the context; the pixels kept stay.
+        self.host.on_gpu = None;
+        let Some(mut hw) = self.host.hw.take() else { return true };
+        let rebuilt = {
+            let _a = Active::bind(&mut self.host);
+            hw.context_lost()
+        };
+        self.host.hw = Some(hw);
+        rebuilt
+    }
+
+    fn settle_video(&mut self) {
+        let host = &mut self.host;
+        let Some(picture) = host.on_gpu.take() else { return };
+        let Some(hw) = host.hw.as_mut() else { return };
+        if hw.read_now(picture.frame, &mut host.video).is_none() { return; }
+        host.frame = host.auto_crop.as_mut().map_or(picture.frame, |crop| crop.trim(&mut host.video));
+    }
+
     fn shut_down(&self) -> bool { self.host.shut_down }
 
     fn link_step_fault(&self) -> bool {
         self.mgba_gb_link_fault.is_some_and(|probe| unsafe { probe() != 0 })
     }
 
+    fn shown_picture(&self) -> Option<(u32, u32)> {
+        let ask = self.shown_picture.filter(|_| self.loaded)?;
+        let mut line = 0;
+        let at = unsafe { ask(&mut line) };
+        Some((at, line))
+    }
+
     fn run_frame_linked(&mut self, p1: ButtonMask, p2: ButtonMask) {
         if !self.loaded {
             return;
         }
-        self.host.inputs = [p1.0, p2.0];
+        self.host.inputs = [p1.0, p2.0, self.host.ports34[0], self.host.ports34[1]];
+        if let Some(hw) = self.host.hw.as_mut() { hw.before_run(); }
+        self.write_memory_cheats();
+        self.host.in_frame = true;
         {
             let _a = Active::bind(&mut self.host);
             unsafe { (self.api.run)() };
         }
+        self.host.in_frame = false;
+        if self.host.hw.is_some() { hw_render::restore_frontend_state(); }
         if self.host.pd.pointer_lift && self.host.pd.pointer_read {
             self.host.pointer.2 = false;
             self.host.pd.pointer_lift = false;
@@ -1564,6 +2214,10 @@ impl RetroCore for LibretroCore {
         unsafe { report_audio_status(skip) };
     }
 
+    fn set_hidden(&mut self, hidden: bool) {
+        self.host.hidden = hidden;
+    }
+
     fn video_xrgb8888(&self) -> &[u8] {
         &self.host.video
     }
@@ -1573,7 +2227,8 @@ impl RetroCore for LibretroCore {
     }
 
     fn display_aspect(&self) -> f32 {
-        if self.host.native { self.host.aspect } else { 0.0 }
+        let tall = self.host.auto_crop.as_ref().map_or(1.0, |crop| crop.stretch());
+        if self.host.native { self.host.aspect * tall } else { 0.0 }
     }
 
     fn take_audio(&mut self) -> Vec<i16> {
@@ -1592,72 +2247,30 @@ impl RetroCore for LibretroCore {
 
     fn serialize(&mut self) -> Result<Vec<u8>, CoreError> {
         let mut buf = Vec::new();
-        self.serialize_into(&mut buf)?;
+        self.save_state(&mut buf, STATE_FOR_DISK)?;
         Ok(buf)
     }
 
     fn serialize_into(&mut self, buf: &mut Vec<u8>) -> Result<(), CoreError> {
-        // Unlike gpSP, pinned mGBA's retro_serialize_size() calls
-        // mCoreSaveStateNamed() and allocates/writes an entire extra state.
-        // Calling it before every retro_serialize() doubles the state-work
-        // in Run-Ahead. Only reuse a known nonempty caller-owned buffer;
-        // normal save/rewind calls supply an empty Vec and remain unchanged.
-        // Revalidate periodically and retry immediately if the state grows.
-        let reuse_mgba = self.is_mgba && !buf.is_empty()
-            && self.mgba_runahead_size_age < 120;
-        let size = if reuse_mgba {
-            self.mgba_runahead_size_age += 1;
-            buf.len()
-        } else {
-            self.mgba_runahead_size_age = 0;
-            // Pinned mGBA finishes its deferred setup in whichever of
-            // retro_run/serialize_size/serialize/unserialize comes first,
-            // and that setup publishes SET_MEMORY_MAPS. Without a bound
-            // host the map is lost and achievements see no RAM.
-            let _a = Active::bind(&mut self.host);
-            unsafe { (self.api.serialize_size)() }
-        };
-        if size == 0 {
-            return Err(CoreError::State("core reports no state".into()));
+        self.save_state(buf, STATE_FOR_RUNAHEAD)
+    }
+
+    fn serialize_for_copy(&mut self, buf: &mut Vec<u8>) -> Result<(), CoreError> {
+        self.save_state(buf, STATE_FOR_DISK)
+    }
+
+    fn set_netplay_states(&mut self, on: bool) {
+        if self.host.state_use.is_some() {
+            self.host.state_use = Some(if on { STATE_FOR_NETPLAY } else { STATE_FOR_DISK });
         }
-        buf.resize(size, 0);
-        let mut ok = {
-            let _a = Active::bind(&mut self.host);
-            unsafe { (self.api.serialize)(buf.as_mut_ptr() as *mut c_void, size) }
-        };
-        if !ok && reuse_mgba {
-            // A newly required save-data/RTC section may increase size.
-            // Never continue Run-Ahead with a truncated libretro state.
-            let fresh = {
-                let _a = Active::bind(&mut self.host);
-                unsafe { (self.api.serialize_size)() }
-            };
-            if fresh == 0 {
-                return Err(CoreError::State("core reports no state".into()));
-            }
-            self.mgba_runahead_size_age = 0;
-            buf.resize(fresh, 0);
-            ok = {
-                let _a = Active::bind(&mut self.host);
-                unsafe { (self.api.serialize)(buf.as_mut_ptr() as *mut c_void, fresh) }
-            };
-        }
-        if ok { Ok(()) } else { Err(CoreError::State("serialize refused".into())) }
     }
 
     fn unserialize(&mut self, data: &[u8]) -> Result<(), CoreError> {
-        if data.is_empty() {
-            return Err(CoreError::State("empty state".into()));
-        }
-        let ok = {
-            let _a = Active::bind(&mut self.host);
-            unsafe { (self.api.unserialize)(data.as_ptr() as *const c_void, data.len()) }
-        };
-        if ok {
-            Ok(())
-        } else {
-            Err(CoreError::State("unserialize refused".into()))
-        }
+        self.load_state(data, STATE_FOR_DISK)
+    }
+
+    fn restore_speculative_state(&mut self, data: &[u8]) -> Result<(), CoreError> {
+        self.load_state(data, STATE_FOR_RUNAHEAD)
     }
 
     fn speculative_audio_supported(&self) -> bool {
@@ -1783,6 +2396,22 @@ impl RetroCore for LibretroCore {
         Ok(())
     }
 
+    fn whole_battery(&self) -> Option<Vec<u8>> {
+        let data = unsafe { (self.api.get_memory_data)(MEMORY_SAVE_RAM) };
+        if data.is_null() || self.battery_size == 0 { return None; }
+        Some(unsafe { std::slice::from_raw_parts(data as *const u8, self.battery_size) }.to_vec())
+    }
+
+    fn load_whole_battery(&mut self, data: &[u8]) -> Result<(), CoreError> {
+        let dst = unsafe { (self.api.get_memory_data)(MEMORY_SAVE_RAM) };
+        if dst.is_null() || data.len() != self.battery_size {
+            return Err(CoreError::State(format!(
+                "battery of {} bytes, this one has {}", data.len(), self.battery_size)));
+        }
+        unsafe { ptr::copy_nonoverlapping(data.as_ptr(), dst as *mut u8, data.len()) };
+        Ok(())
+    }
+
     fn save_rtc(&self) -> Option<Vec<u8>> {
         let data = unsafe { (self.api.get_memory_data)(MEMORY_RTC) };
         let len = unsafe { (self.api.get_memory_size)(MEMORY_RTC) };
@@ -1857,11 +2486,24 @@ mod tests {
         assert_eq!(option_cheat_name("[Cheat][mslug] Infinite Time"), "Infinite Time");
         assert_eq!(option_cheat_name("Infinite Time"), "Infinite Time");
         assert_eq!(option_cheat_number("fbneo-cheat-12-mslug-Infinite_Time"), 12);
+        // Its file's last heading comes glued before it.
+        let name = |key: &str, heading: &str, name: &str| arcade_cheat_name(
+            &format!("fbneo-cheat-{key}"), &format!("[Cheat][{}] {heading}{name}", key.split('-').nth(1).unwrap()));
+        assert_eq!(name("2-sf2-Infinite_Time", "", "Infinite Time"), "Infinite Time");
+        assert_eq!(name("2-sf2-Infinite_Time", "You must turn OFF ALL cheats at the beginning of the bonus levels.", "Infinite Time"), "Infinite Time");
+        assert_eq!(name("90-sf2-Never_Faint_PL1", ">>> Cheats are added under <<<", "Never Faint PL1"), "Never Faint PL1");
+        assert_eq!(name("7-kof97-Rounds_won_set___0_Now!_PL1", "-= 'Extra' Mode cheats =-", "Rounds won set = 0 Now! PL1"),
+            "Rounds won set = 0 Now! PL1 (Extra Mode)");
+        assert_eq!(name("9-mvsc-Infinite_Mega-Buster_PL1", "-=Cheats just for Megaman=-", "Infinite Mega-Buster PL1"),
+            "Infinite Mega-Buster PL1 (Megaman)");
+        assert_eq!(name("9-mshvsf-Easy_Command", "[ Ryu (1st Char.) ]", "Easy Command"), "Easy Command (Ryu, 1st)");
+        assert_eq!(name("9-csclub-Select_Team_PL1", "-------------------", "Select Team PL1"), "Select Team PL1");
         assert_eq!(option_cheat_number("fbneo-cheat-x"), u32::MAX);
     }
 
     fn host_with(options: HashMap<String, CString>, options_dirty: bool) -> Box<Host> {
         Box::new(Host {
+            companions: None,
             video: vec![0; VIDEO_BYTES],
             native: false,
             frame: (GBA_W, GBA_H),
@@ -1871,16 +2513,26 @@ mod tests {
             timing: None,
             format: PixelFormat::Xrgb8888,
             audio: Vec::new(),
-            inputs: [0; 2],
-            port2: 0,
+            inputs: [0; 4],
+            port2: 0, ports34: [0; 2],
             pointer: (0, 0, false),
+            analog: [[0; 4]; 4],
+            input_names: Vec::new(),
+            auto_crop: None,
             shut_down: false,
+            hw: None,
+            hw_refused: false,
+            keep_on_gpu: false,
+            on_gpu: None,
             memory: Vec::new(),
             system_dir: CString::new(".").unwrap(),
             save_dir: CString::new(".").unwrap(),
             rumble: Rumble::default(),
             asked_for_rumble: false,
             suppress_speculative_rumble: false,
+            hidden: false,
+            in_frame: false,
+            state_use: None,
             sensors: sensors::Enabled::default(),
             netpacket: None,
             net: Link::default(),
@@ -1890,6 +2542,7 @@ mod tests {
             options_dirty,
             declared: HashMap::new(),
             declared_desc: HashMap::new(),
+            declared_order: Vec::new(),
             pd: PdHost::default(),
         })
     }
@@ -1982,16 +2635,94 @@ mod tests {
         ];
         regions[3].select = 0xFFFFFF80;
         let mut ram = vec![0xCC; 0x58000];
-        let mut coverage = vec![0; 0x17000];
+        let mut coverage = vec![0; 0x34000];
         assert!(copy_gb_achievement_map(&regions, &mut ram, &mut coverage) > 0);
         assert_eq!(ram[0xc000], 0x15);
         assert_eq!(ram[0x10000], 0x15);
         assert_eq!(ram[0xff80], 0x87);
         assert_eq!(coverage[0xc000], 1);
-        assert_eq!(coverage[0xe000], 0, "echo RAM must never imply valid gameplay RAM");
+        assert_eq!((ram[0xe000], coverage[0xe000]), (0x15, 1), "echo RAM is the work RAM");
+        assert_eq!(coverage[0xfdff], 1);
         assert_eq!(coverage[0xff7f], 0);
         assert_eq!(coverage[0xff80], 1);
         assert_eq!(coverage[0x16fff], 0);
+    }
+
+    #[test]
+    fn a_whole_battery_at_a000_never_covers_the_work_ram() {
+        // In PokeDaisy's order: the work RAM, the battery, the GBC banks.
+        let mut wram = vec![0x15u8; 0x8000];
+        let mut hram = vec![0x87u8; 0x7f];
+        let mut battery = vec![0xffu8; 0x8000];
+        let regions = [
+            test_ra_descriptor(&mut wram, 0xc000, 0, 0x1000),
+            test_ra_descriptor(&mut wram, 0xd000, 0x1000, 0x1000),
+            test_ra_descriptor(&mut hram, 0xff80, 0, 0x7f),
+            test_ra_descriptor(&mut battery, 0xa000, 0, 0x8000),
+            test_ra_descriptor(&mut wram, 0x10000, 0x2000, 0x6000),
+        ];
+        // The GBC banks, then the same Game Boy game without them.
+        for (regions, bank) in [(&regions[..], 0x15), (&regions[..4], 0xcc)] {
+            let mut ram = vec![0xCC; 0x58000];
+            let mut coverage = vec![0; 0x34000];
+            assert!(copy_gb_achievement_map(regions, &mut ram, &mut coverage) > 0);
+            assert!(ram[0xa000..0xc000].iter().all(|b| *b == 0xff));
+            assert!(ram[0xc000..0xe000].iter().all(|b| *b == 0x15));
+            assert!(ram[0xff80..0xffff].iter().all(|b| *b == 0x87));
+            assert!(ram[0x10000..0x16000].iter().all(|b| *b == bank));
+            assert!(ram[0xe000..0xfe00].iter().all(|b| *b == 0x15));
+            assert_eq!(coverage[0x10000] == 1, bank == 0x15);
+        }
+    }
+
+    #[test]
+    fn game_boy_achievements_read_every_bank_of_the_battery_and_the_echo_ram() {
+        // mGBA: the first bank at A000, the other three of a 32 KiB battery
+        // at 16000.
+        let mut wram = vec![0x15u8; 0x2000];
+        let mut battery: Vec<u8> = (0..4u8).flat_map(|bank| [0x40 + bank; 0x2000]).collect();
+        let regions = [
+            test_ra_descriptor(&mut wram, 0xc000, 0, 0x1000),
+            test_ra_descriptor(&mut wram, 0xd000, 0x1000, 0x1000),
+            test_ra_descriptor(&mut battery, 0xa000, 0, 0x2000),
+            test_ra_descriptor(&mut battery, 0x16000, 0x2000, 0x6000),
+        ];
+        let mut ram = vec![0xCC; 0x60000];
+        let mut coverage = vec![1; 0x60000]; // the frame before's
+        copy_gb_achievement_map(&regions, &mut ram, &mut coverage);
+        for (at, value) in [(0xa000, 0x40), (0x16000, 0x41), (0x18000, 0x42), (0x1bfff, 0x43), (0xe000, 0x15)] {
+            assert_eq!((ram[at], coverage[at]), (value, 1), "{at:x}");
+        }
+        assert_eq!((coverage[0x1c000], coverage[0x33fff], coverage[0xfe00]), (0, 0, 0));
+        // No work RAM: no echo of it either.
+        copy_gb_achievement_map(&regions[2..], &mut ram, &mut coverage);
+        assert_eq!(coverage[0xe000], 0);
+    }
+
+    #[test]
+    fn nes_achievements_read_a_carts_ram_without_a_battery_and_its_rom() {
+        // FCEUmm: a descriptor per mapped 1 KiB page, then the PPU's memory
+        // behind an address bit of its own.
+        let mut work: Vec<u8> = (0..8u8).flat_map(|page| [0x60 + page; 0x400]).collect();
+        let mut rom = vec![0x99u8; 0x8000];
+        let mut ppu = vec![0xEEu8; 0x800];
+        const PPU: usize = 1 << 31;
+        let mut regions: Vec<_> = (0..8).map(|page|
+            test_ra_descriptor(&mut work, 0x6000 + page * 0x400, page * 0x400, 0x400)).collect();
+        regions.extend((0..32).map(|page|
+            test_ra_descriptor(&mut rom, 0x8000 + page * 0x400, page * 0x400, 0x400)));
+        let mut names = test_ra_descriptor(&mut ppu, PPU | 0x2000, 0, 0x800);
+        (names.select, names.disconnect) = (PPU, PPU);
+        regions.push(names);
+        let mut ram = vec![0xCC; 0x60000];
+        let mut coverage = vec![0; 0x60000];
+        assert_eq!(copy_nes_cart_map(&regions, &mut ram, &mut coverage), 0x2000 + 0x8000);
+        for (at, value) in [(0x6000, 0x60), (0x7fff, 0x67), (0x8000, 0x99), (0xffff, 0x99)] {
+            assert_eq!((ram[at], coverage[at]), (value, 1), "{at:x}");
+        }
+        assert_eq!((coverage[0x2000], coverage[0x5fff], coverage[0x10000]), (0, 0, 0));
+        // A core with no map keeps what it gave before.
+        assert_eq!(copy_nes_cart_map(&[], &mut ram, &mut vec![0; 0x60000]), 0);
     }
 
     #[test]
@@ -2011,6 +2742,21 @@ mod tests {
         assert!(ram[..0x8000].iter().all(|b| *b == 0x11));
         assert!(ram[0x8000..0x48000].iter().all(|b| *b == 0x22));
         assert!(ram[0x48000..].iter().all(|b| *b == 0x33));
+    }
+
+    #[test]
+    fn memory_is_read_at_the_consoles_addresses() {
+        let mut iwram: Vec<u8> = (0..0x100).map(|i| i as u8).collect();
+        let mut ewram = vec![7u8; 0x40];
+        let map = [test_ra_descriptor(&mut iwram, 0x03000000, 0x80, 0x80),
+            test_ra_descriptor(&mut ewram, 0x02000000, 0, 0x40)];
+        let mut word = [0; 4];
+        assert!(read_map(&map, 0x03000010, &mut word));
+        assert_eq!(word, [0x90, 0x91, 0x92, 0x93], "past the backing offset");
+        assert!(read_map(&map, 0x0200003c, &mut word));
+        assert!(!read_map(&map, 0x0200003d, &mut word), "past its end");
+        assert!(!read_map(&map, 0x04000000, &mut word) && !read_map(&[], 0x03000010, &mut word));
+        assert!(!read_map(&map, usize::MAX - 1, &mut word));
     }
 
     #[test]
@@ -2060,11 +2806,31 @@ mod tests {
     }
 
     #[test]
+    fn a_cps3_game_s_whole_ram_is_read_and_a_neo_geo_s_clears_only_its_own() {
+        let map = home_map(27).unwrap();
+        assert_eq!((map.ram, map.mirror_to), (0x80000, 0x80000));
+        let mut coverage = vec![1; 0x80000];
+        clear_coverage(&map, 0x10000, &mut coverage);
+        assert!(coverage.iter().all(|&b| b == 0), "another game's marks don't stay");
+        coverage[..0x10000].fill(1);
+        clear_coverage(&map, 0x10000, &mut coverage);
+        assert!(coverage.iter().all(|&b| b == 0));
+        // A console with a save after its RAM is cleared whole.
+        let mut coverage = vec![1; 0x20000];
+        coverage[0x10000] = 0;
+        clear_coverage(&home_map(1).unwrap(), 0x10000, &mut coverage);
+        assert!(coverage.iter().all(|&b| b == 0));
+    }
+
+    #[test]
     fn every_home_map_fits_the_achievement_window() {
-        for console in [1, 3, 7, 8, 11, 13, 14, 15, 24, 27, 53] {
+        for console in [1, 3, 7, 8, 10, 11, 13, 14, 15, 24, 27, 53] {
             let map = home_map(console).expect("mapped console");
             assert!(map.ram <= map.mirror_to && map.mirror_to <= map.save_at, "{console}");
-            assert!(map.save_at + map.save_max <= 0x40000, "{console}");
+            assert!(map.save_at + map.save_max <= 0x80000, "{console}");
+            if let Some((_, at, len)) = map.extra {
+                assert!(map.mirror_to <= at && at + len <= map.save_at, "{console}");
+            }
         }
         assert!(home_map(5).is_none() && home_map(4).is_none());
     }
@@ -2180,6 +2946,50 @@ mod tests {
     }
 
     #[test]
+    fn pokedaisy_says_when_its_music_is_at_its_real_speed() {
+        let mut other = host_with(HashMap::new(), false);
+        {
+            let _active = Active::bind(&mut other);
+            assert!(!unsafe { environment(PD_ENV_SET_AUDIO_REALTIME, ptr::null_mut()) });
+        }
+        let mut host = host_with(HashMap::new(), false);
+        host.pd.enabled = true;
+        host.pd.throttle = THROTTLE_FAST_FORWARD;
+        host.pd.throttle_rate = 239.0;
+        let mut state = ThrottleState { mode: 0, rate: 0.0 };
+        let mut on = true;
+        {
+            let _active = Active::bind(&mut host);
+            assert!(unsafe { environment(PD_ENV_SET_AUDIO_REALTIME, ptr::null_mut()) },
+                "asked whether every sample is played");
+            assert!(unsafe { environment(GET_THROTTLE_STATE, &mut state as *mut _ as *mut c_void) });
+        }
+        assert!(!host.pd.realtime, "the question is not an answer");
+        assert_eq!((state.mode, state.rate), (THROTTLE_FAST_FORWARD, 239.0));
+        {
+            let _active = Active::bind(&mut host);
+            assert!(unsafe { environment(PD_ENV_SET_AUDIO_REALTIME, &mut on as *mut bool as *mut c_void) });
+        }
+        assert!(host.pd.realtime);
+    }
+
+    #[test]
+    fn pokedaisy_alone_is_told_a_speculative_frame_is_not_heard() {
+        for pokedaisy in [false, true] {
+            let mut host = host_with(HashMap::new(), false);
+            host.pd.enabled = pokedaisy;
+            host.in_frame = true;
+            host.suppress_speculative_rumble = true;
+            let mut av: c_int = -1;
+            {
+                let _active = Active::bind(&mut host);
+                assert!(unsafe { environment(GET_AUDIO_VIDEO_ENABLE, &mut av as *mut c_int as *mut c_void) });
+            }
+            assert_eq!(av & AV_ENABLE_AUDIO != 0, !pokedaisy);
+        }
+    }
+
+    #[test]
     fn pokedaisy_tells_its_view_and_slot_keeps_it_as_the_option() {
         let mut host = host_with(HashMap::new(), false);
         host.pd.enabled = true;
@@ -2231,6 +3041,27 @@ mod tests {
             !host.declared.contains_key("mgba_sgb_border"),
             "a key the core never declared came back declared"
         );
+    }
+
+    #[test]
+    fn an_n64_core_reads_its_own_defaults_for_the_options_slot_leaves_alone() {
+        let chosen = HashMap::from([("mupen64plus-pak1".to_string(), CString::new("rumble").unwrap())]);
+        let mut host = host_with(chosen, false);
+        let active = Active::bind(&mut host);
+        let entries = [
+            (c"mupen64plus-MaxTxCacheSize", c"Max texture cache size; 8000|1500|4000"),
+            (c"mupen64plus-pak1", c"Player 1 Pak; memory|rumble|none"),
+            (c"fceumm_region", c"Region; Auto|NTSC|PAL"),
+        ];
+        let mut list: Vec<Variable> = entries.iter()
+            .map(|(key, value)| Variable { key: key.as_ptr(), value: value.as_ptr() }).collect();
+        list.push(Variable { key: ptr::null(), value: ptr::null() });
+        assert!(unsafe { environment(SET_VARIABLES, list.as_ptr() as *mut c_void) });
+        drop(active);
+        let read = |key: &str| host.options.get(key).and_then(|v| v.to_str().ok());
+        assert_eq!(read("mupen64plus-MaxTxCacheSize"), Some("8000"));
+        assert_eq!(read("mupen64plus-pak1"), Some("rumble"), "slot.'s own choice stays");
+        assert_eq!(read("fceumm_region"), None, "the other cores keep their own");
     }
 
     #[test]
@@ -2380,6 +3211,58 @@ mod tests {
                 "the skip and the draw did not read as an underrun and a healthy buffer"
             );
         });
+    }
+
+    #[test]
+    fn an_arcade_games_best_scores_are_kept_even_once_its_state_is_saved() {
+        // Untold what a state is for, FinalBurn Neo took it for netplay's and
+        // dropped the best scores from the first state on (2026-12-31).
+        let mut core = core_noting_its_pads(false);
+        let ask = |core: &mut LibretroCore| {
+            let mut told: c_uint = 99;
+            let _active = Active::bind(&mut core.host);
+            unsafe { environment(GET_SAVESTATE_CONTEXT, &mut told as *mut c_uint as *mut c_void) }.then_some(told)
+        };
+        let _ = core.serialize();
+        assert_eq!(ask(&mut core), None, "every other core's states keep their layout");
+        core.host.state_use = Some(STATE_FOR_DISK);
+        {
+            let _active = Active::bind(&mut core.host);
+            assert!(unsafe { environment(GET_SAVESTATE_CONTEXT, ptr::null_mut()) }, "known, as it first asks");
+        }
+        let mut buf = Vec::new();
+        let _ = core.serialize_into(&mut buf);
+        assert_eq!(ask(&mut core), Some(STATE_FOR_RUNAHEAD));
+        let _ = core.serialize();
+        assert_eq!(ask(&mut core), Some(STATE_FOR_DISK));
+        let _ = core.restore_speculative_state(&[1]);
+        assert_eq!(ask(&mut core), Some(STATE_FOR_RUNAHEAD), "read as it was made");
+        let _ = core.serialize_for_copy(&mut buf);
+        assert_eq!(ask(&mut core), Some(STATE_FOR_DISK), "Run-Ahead's copy holds none of this one's pointers");
+        core.set_netplay_states(true);
+        let _ = core.serialize_into(&mut buf);
+        assert_eq!(ask(&mut core), Some(STATE_FOR_NETPLAY));
+        core.set_netplay_states(false);
+        assert_eq!(ask(&mut core), Some(STATE_FOR_DISK));
+    }
+
+    #[test]
+    fn a_core_is_told_a_frame_is_hidden_only_while_it_runs_one() {
+        let mut host = host_with(HashMap::new(), false);
+        let ask = |host: &mut Host| {
+            let mut av: c_int = -1;
+            let _active = Active::bind(host);
+            let answered = unsafe {
+                environment(GET_AUDIO_VIDEO_ENABLE, &mut av as *mut c_int as *mut c_void)
+            };
+            answered.then_some(av)
+        };
+        host.hidden = true;
+        assert_eq!(ask(&mut host), None, "saving a state: the state keeps its layout");
+        host.in_frame = true;
+        assert_eq!(ask(&mut host), Some(AV_ENABLE_AUDIO), "hidden, its sound still made");
+        host.hidden = false;
+        assert_eq!(ask(&mut host), Some(AV_ENABLE_AUDIO | AV_ENABLE_VIDEO));
     }
 
     #[test]
@@ -3048,20 +3931,108 @@ mod tests {
     }
 
     #[test]
+    fn a_core_tells_slots_own_codes_from_the_players() {
+        assert_eq!(numbered_code(0, "8033B21D 0008"), (0, "8033B21D 0008"));
+        assert_eq!(numbered_code(1, "own:81003D86 3FE3"), (0x4000_0001, "81003D86 3FE3"));
+        assert_eq!(numbered_code(2, "own-while:D002A8C3 000B+81003D86 3FE3"),
+            (0x8000_0002, "D002A8C3 000B+81003D86 3FE3"));
+        assert_eq!(numbered_code(1, "own-wide:81150148 3FE3"), (0xC000_0001, "81150148 3FE3"));
+    }
+
+    thread_local! {
+        static PLUGGED: RefCell<Vec<(c_uint, c_uint)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// A core that loads anything and notes the pads plugged in it.
+    fn core_noting_its_pads(native: bool) -> LibretroCore {
+        unsafe extern "C" fn nothing() {}
+        unsafe extern "C" fn version() -> c_uint { 1 }
+        unsafe extern "C" fn av_info(_: *mut SystemAvInfo) {}
+        unsafe extern "C" fn set_environment(_: EnvironmentFn) {}
+        unsafe extern "C" fn set_video(_: VideoRefreshFn) {}
+        unsafe extern "C" fn set_sample(_: AudioSampleFn) {}
+        unsafe extern "C" fn set_batch(_: AudioBatchFn) {}
+        unsafe extern "C" fn set_poll(_: InputPollFn) {}
+        unsafe extern "C" fn set_state(_: InputStateFn) {}
+        unsafe extern "C" fn plug(port: c_uint, device: c_uint) {
+            PLUGGED.with(|p| p.borrow_mut().push((port, device)));
+        }
+        unsafe extern "C" fn load_game(_: *const GameInfo) -> bool { true }
+        unsafe extern "C" fn no_size() -> usize { 0 }
+        unsafe extern "C" fn serialize(_: *mut c_void, _: usize) -> bool { false }
+        unsafe extern "C" fn unserialize(_: *const c_void, _: usize) -> bool { false }
+        unsafe extern "C" fn no_memory(_: c_uint) -> *mut c_void { ptr::null_mut() }
+        unsafe extern "C" fn no_memory_size(_: c_uint) -> usize { 0 }
+        PLUGGED.with(|p| p.borrow_mut().clear());
+        let mut host = host_with(HashMap::new(), false);
+        host.native = native;
+        LibretroCore {
+            api: Api {
+                init: nothing, deinit: nothing, api_version: version,
+                get_system_av_info: av_info, set_environment, set_video_refresh: set_video,
+                set_audio_sample: set_sample, set_audio_sample_batch: set_batch,
+                set_input_poll: set_poll, set_input_state: set_state,
+                set_controller_port_device: plug, load_game, unload_game: nothing, run: nothing,
+                serialize_size: no_size, serialize, unserialize,
+                get_memory_data: no_memory, get_memory_size: no_memory_size,
+                cheat_reset: None, cheat_set: None, reset: None, get_system_info: None,
+            },
+            is_gpsp: false, is_fbneo: false, memory_cheats: Vec::new(), gpsp_audio: None,
+            gpsp_backend: None, gpsp_last_backend: -1, gpsp_backend_check_frames: 0,
+            is_mgba: false, battery_size: 0, mgba_audio_exports: None, mgba_audio: None,
+            mgba_active_battery: None, mgba_set_sun: None, mgba_gb_link_fault: None, shown_picture: None,
+            mgba_runahead_size_age: 0, host, rom: Vec::new(), rom_path: None,
+            av: AvInfo { fps: 0.0, sample_rate: 0.0 },
+            loaded: false, pad: DEVICE_JOYPAD, secondary: true,
+            _lib: libloading::os::unix::Library::this().into(),
+        }
+    }
+
+    #[test]
+    fn both_players_of_a_32x_game_get_the_six_button_pad() {
+        let rom = std::env::temp_dir().join(format!("slot-pads-{}.32x", std::process::id()));
+        std::fs::write(&rom, [0u8; 16]).unwrap();
+        let mut core = core_noting_its_pads(true);
+        core.set_pad(PAD_SIX_BUTTONS);
+        core.load(&rom).unwrap();
+        assert_eq!(PLUGGED.with(|p| p.take()), [(0, 0x201), (1, 0x201)]);
+        // Every other game keeps the core's usual pad.
+        let mut core = core_noting_its_pads(true);
+        core.load(&rom).unwrap();
+        assert_eq!(PLUGGED.with(|p| p.take()), [(0, DEVICE_JOYPAD), (1, DEVICE_JOYPAD)]);
+        let _ = std::fs::remove_file(&rom);
+    }
+
+    #[test]
     fn input_state_answers_each_port_from_its_own_mask() {
         let mut host = host_with(HashMap::new(), false);
-        host.inputs = [ButtonMask::A, ButtonMask::B | ButtonMask::START];
+        host.inputs = [ButtonMask::A, ButtonMask::B | ButtonMask::START, ButtonMask::UP, ButtonMask::L];
         let _active = Active::bind(&mut host);
 
         let mask = |port| unsafe { input_state(port, DEVICE_JOYPAD, 0, JOYPAD_MASK) } as u16;
         assert_eq!(mask(0), ButtonMask::A);
         assert_eq!(mask(1), ButtonMask::B | ButtonMask::START);
+        assert_eq!((mask(2), mask(3)), (ButtonMask::UP, ButtonMask::L), "the N64's third and fourth");
+    }
+
+    #[test]
+    fn an_n64_stick_reads_each_axis_of_its_own_port() {
+        let mut host = host_with(HashMap::new(), false);
+        host.analog = [[0x7fff, -0x7fff, 0, 0x4000], [1, 2, 3, 4], [0; 4], [0, 0, 0, 7]];
+        let _active = Active::bind(&mut host);
+        let axis = |port, index, id| unsafe { input_state(port, DEVICE_ANALOG, index, id) };
+        assert_eq!((axis(0, 0, 0), axis(0, 0, 1)), (0x7fff, -0x7fff), "left stick");
+        assert_eq!((axis(0, 1, 0), axis(0, 1, 1)), (0, 0x4000), "right stick");
+        assert_eq!(axis(1, 1, 1), 4);
+        assert_eq!(axis(0, 2, 0), 0, "no analog buttons");
+        assert_eq!(axis(3, 1, 1), 7, "the fourth player's");
+        assert_eq!(axis(4, 0, 0), 0, "no fifth port");
     }
 
     #[test]
     fn input_state_answers_single_buttons_on_port_1() {
         let mut host = host_with(HashMap::new(), false);
-        host.inputs = [0, ButtonMask::B];
+        host.inputs = [0, ButtonMask::B, 0, 0];
         let _active = Active::bind(&mut host);
 
         let button = |id| unsafe { input_state(1, DEVICE_JOYPAD, 0, id) };
@@ -3070,12 +4041,12 @@ mod tests {
     }
 
     #[test]
-    fn input_state_answers_nothing_past_port_1() {
+    fn input_state_answers_nothing_past_port_4() {
         let mut host = host_with(HashMap::new(), false);
-        host.inputs = [u16::MAX, u16::MAX];
+        host.inputs = [u16::MAX; 4];
         let _active = Active::bind(&mut host);
 
-        assert_eq!(unsafe { input_state(2, DEVICE_JOYPAD, 0, JOYPAD_MASK) }, 0);
+        assert_eq!(unsafe { input_state(4, DEVICE_JOYPAD, 0, JOYPAD_MASK) }, 0);
     }
 
     #[test]
@@ -3152,6 +4123,29 @@ mod tests {
             can_dupe,
             "the frontend does keep the last frame, so it must say so"
         );
+    }
+
+    #[test]
+    fn a_game_says_what_its_first_player_s_buttons_do() {
+        let mut host = host_with(HashMap::new(), false);
+        let _active = Active::bind(&mut host);
+        let input = |port, device, index, id, description: &'static CStr| InputDescriptor {
+            port, device, index, id, description: description.as_ptr() };
+        let mut list = [
+            input(0, DEVICE_JOYPAD, 0, 13, c"Accelerator"),
+            input(0, DEVICE_ANALOG, 0, 0, c"Steering"),
+            input(1, DEVICE_JOYPAD, 0, 0, c"The second player's"),
+            input(0, 2, 0, 0, c"A mouse's"),
+            InputDescriptor { port: 0, device: 0, index: 0, id: 0, description: ptr::null() },
+        ];
+        assert!(unsafe { environment(SET_INPUT_DESCRIPTORS, list.as_mut_ptr() as *mut c_void) });
+        let names = unsafe { with_host(|h| h.input_names.clone()) }.unwrap();
+        assert_eq!(names, [
+            InputName { stick: false, index: 0, id: 13, name: "Accelerator".into() },
+            InputName { stick: true, index: 0, id: 0, name: "Steering".into() },
+        ]);
+        assert!(unsafe { environment(SET_INPUT_DESCRIPTORS, ptr::null_mut()) });
+        assert!(unsafe { with_host(|h| h.input_names.is_empty()) }.unwrap());
     }
 
     #[test]
@@ -3248,6 +4242,42 @@ mod tests {
         show(&mut host, 0);
         assert_eq!(host.frame, (3, 2));
         assert_eq!(picture(&host), vec![1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn only_pokedaisy_hands_over_a_picture_of_the_screens_own_size() {
+        for (pokedaisy, size) in [(true, (960, 640)), (false, (640, 640))] {
+            let mut host = host_with(HashMap::new(), false);
+            host.pd.enabled = pokedaisy;
+            host.native = true;
+            host.format = PixelFormat::Xrgb8888;
+            let picture = vec![0x00ff_ffffu32; 960 * 640];
+            unsafe { copy_native_frame(&mut host, picture.as_ptr().cast(), 960, 640, 960 * 4) };
+            assert_eq!(host.frame, size);
+            assert_eq!(host.video.len(), (size.0 * size.1 * 4) as usize);
+        }
+    }
+
+    #[test]
+    fn a_software_cores_black_bars_are_measured_then_cut() {
+        let mut host = host_with(HashMap::new(), false);
+        host.native = true;
+        host.format = PixelFormat::Xrgb8888;
+        host.auto_crop = Some(crate::auto_crop::AutoCrop::new(false));
+        let mut picture = vec![0u32; 320 * 224];
+        picture[320 * 14..320 * 210].fill(0x00ff_ffff);
+        let show = |host: &mut Host| for _ in 0..200 {
+            let _active = Active::bind(host);
+            unsafe { video_refresh(picture.as_ptr().cast(), 320, 224, 320 * 4); }
+        };
+        show(&mut host);
+        assert_eq!(host.frame, (320, 224), "off: whole");
+        assert_eq!(host.auto_crop.as_ref().unwrap().bands(), [0, 14, 0, 14]);
+        host.auto_crop = Some(crate::auto_crop::AutoCrop::new(true));
+        show(&mut host);
+        assert_eq!(host.frame, (320, 196));
+        assert_eq!(host.video.len(), 320 * 196 * 4);
+        assert!(host.video.chunks_exact(4).all(|p| p[0] == 255));
     }
 
     #[test]

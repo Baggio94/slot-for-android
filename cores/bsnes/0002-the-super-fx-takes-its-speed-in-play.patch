@@ -1,0 +1,63 @@
+diff --git a/bsnes/sfc/coprocessor/superfx/serialization.cpp b/bsnes/sfc/coprocessor/superfx/serialization.cpp
+index 214f5dd..1571409 100644
+--- a/bsnes/sfc/coprocessor/superfx/serialization.cpp
++++ b/bsnes/sfc/coprocessor/superfx/serialization.cpp
+@@ -1,6 +1,7 @@
+ auto SuperFX::serialize(serializer& s) -> void {
+   GSU::serialize(s);
+   Thread::serialize(s);
++  if(s.mode() == serializer::Load) takeSpeed();
+ 
+   s.array(ram.data(), ram.size());
+ }
+diff --git a/bsnes/sfc/coprocessor/superfx/superfx.cpp b/bsnes/sfc/coprocessor/superfx/superfx.cpp
+index 847f6a0..e1872b4 100644
+--- a/bsnes/sfc/coprocessor/superfx/superfx.cpp
++++ b/bsnes/sfc/coprocessor/superfx/superfx.cpp
+@@ -44,11 +44,17 @@ auto SuperFX::unload() -> void {
+   ram.reset();
+ }
+ 
+-auto SuperFX::power() -> void {
++//slot.: the chip's speed as the settings have it now: changed while the game
++//runs, and after a state, which brings the speed it was saved at.
++auto SuperFX::takeSpeed() -> void {
+   double overclock = max(1.0, min(8.0, configuration.hacks.superfx.overclock / 100.0));
++  frequency = Frequency * overclock;
++}
+ 
++auto SuperFX::power() -> void {
+   GSU::power();
+-  create(SuperFX::Enter, Frequency * overclock);
++  create(SuperFX::Enter, Frequency);
++  takeSpeed();
+ 
+   romMask = rom.size() - 1;
+   ramMask = ram.size() - 1;
+diff --git a/bsnes/sfc/coprocessor/superfx/superfx.hpp b/bsnes/sfc/coprocessor/superfx/superfx.hpp
+index 97df3df..702ede2 100644
+--- a/bsnes/sfc/coprocessor/superfx/superfx.hpp
++++ b/bsnes/sfc/coprocessor/superfx/superfx.hpp
+@@ -10,6 +10,7 @@ struct SuperFX : Processor::GSU, Thread {
+   auto main() -> void;
+   auto unload() -> void;
+   auto power() -> void;
++  auto takeSpeed() -> void;
+ 
+   //bus.cpp
+   struct CPUROM : Memory {
+diff --git a/bsnes/sfc/interface/interface.cpp b/bsnes/sfc/interface/interface.cpp
+index 51d3b9b..46a465f 100644
+--- a/bsnes/sfc/interface/interface.cpp
++++ b/bsnes/sfc/interface/interface.cpp
+@@ -321,7 +321,9 @@ auto Interface::configure(string configuration) -> bool {
+ }
+ 
+ auto Interface::configure(string name, string value) -> bool {
+-  return SuperFamicom::configuration.write(name, value);
++  bool written = SuperFamicom::configuration.write(name, value);
++  if(name == "Hacks/SuperFX/Overclock" && cartridge.has.SuperFX) superfx.takeSpeed();
++  return written;
+ }
+ 
+ auto Interface::frameSkip() -> uint {

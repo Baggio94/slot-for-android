@@ -78,3 +78,68 @@ fn real_context_loss_preserves_texture_ids_pixels_and_settings_and_allows_retry(
     assert_eq!(unsafe { gl::GetError() }, gl::NO_ERROR);
     drop(gpu); // Normal destruction while its owning context is current.
 }
+
+/// Made on another thread and sent to the GPU only when first drawn, a
+/// picture looks as one uploaded at once does, before and after a lost
+/// context.
+#[test]
+fn a_picture_kept_for_its_first_draw_looks_the_same() {
+    use slot_gfx::TextureBatch;
+    let surface = TestEgl::new();
+    let (red, blue) = ([200, 20, 20, 255].repeat(16), [20, 20, 200, 255].repeat(16));
+    let draw = |gpu: &mut Compositor, a, b| {
+        gpu.begin_frame();
+        gpu.draw_list(&[Draw::Tex { x: 0., y: 0., w: 100., h: 100., tex: a, alpha: 1. },
+            Draw::Turned { x: 200., y: 50., w: 80., h: 80., tex: b, alpha: 0.7, turn: 0.3 }]);
+        gpu.read_frame()
+    };
+    let mut at_once = Compositor::new(&surface).unwrap();
+    at_once.enable_context_recovery();
+    let (a, b) = (at_once.create_texture(4, 4, &red), at_once.create_texture(4, 4, &blue));
+    let expected = draw(&mut at_once, a, b);
+    drop(at_once);
+
+    let [mut words, mut icons] = TextureBatch::split([3, 2]);
+    let worker = std::thread::spawn(move || { let tex = icons.create_texture(4, 4, &[9; 64]); (icons, tex) });
+    let a = words.create_texture(4, 4, &red);
+    let mut gpu = Compositor::new(&surface).unwrap();
+    gpu.enable_context_recovery();
+    gpu.keep_room(5);
+    gpu.defer_uploads(true);
+    let later = gpu.create_texture(4, 4, &[7; 64]);
+    let given = gpu.create_texture_owned(4, 4, red.clone());
+    gpu.defer_uploads(false);
+    let (icons, b) = worker.join().unwrap();
+    assert!(a != b && b != later);
+    gpu.place(words);
+    gpu.place(icons);
+    // Changed while it still waits: the change is what is drawn.
+    gpu.update_texture(b, 4, 4, &blue);
+    assert_eq!(expected, draw(&mut gpu, a, b));
+    assert_eq!(expected, draw(&mut gpu, given, b), "given over, not copied: the same picture");
+    // Given over to a texture that waits, and to one drawn already.
+    gpu.update_texture_owned(later, 4, 4, blue.clone());
+    assert_eq!(expected, draw(&mut gpu, a, later));
+    gpu.update_texture_owned(later, 4, 4, red.clone());
+    gpu.update_texture_owned(later, 4, 4, blue.clone());
+    assert_eq!(expected, draw(&mut gpu, a, later));
+    gpu.upload_waiting(usize::MAX);
+    assert_eq!(expected, draw(&mut gpu, a, b));
+    // A batch that comes once its empty places were drawn still shows.
+    let [mut late] = TextureBatch::split([1]);
+    late.create_texture(4, 4, &red);
+    let mut after = Compositor::new(&surface).unwrap();
+    after.enable_context_recovery();
+    after.keep_room(1);
+    let other = after.create_texture(4, 4, &blue);
+    let [mut same] = TextureBatch::split([1]);
+    let first = same.create_texture(4, 4, &red);
+    draw(&mut after, first, other);
+    after.place(late);
+    assert_eq!(expected, draw(&mut after, first, other));
+    drop(after);
+    drop(surface);
+    let replacement = TestEgl::new();
+    gpu.restore_after_context_loss(&replacement).unwrap();
+    assert_eq!(expected, draw(&mut gpu, a, b));
+}

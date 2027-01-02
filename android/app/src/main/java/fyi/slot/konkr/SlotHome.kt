@@ -1,5 +1,6 @@
 package fyi.slot.konkr
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
@@ -41,15 +42,21 @@ internal object SlotHome {
         private set
 
     /** slot. is the Home app Android goes to. */
-    fun isDefault(context: Context): Boolean = context.packageManager.resolveActivity(
+    fun isDefault(context: Context): Boolean = defaultPackage(context) == context.packageName
+
+    /** The Home app Android goes to. */
+    fun defaultPackage(context: Context): String? = context.packageManager.resolveActivity(
         Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
-        PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName == context.packageName
+        PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
 
     /** Home, as Android's Home key asks for it: slot.'s home task. No
      *  component, or Android would make an ordinary task of it. */
-    fun intent(context: Context): Intent = Intent(Intent.ACTION_MAIN)
+    fun intent(context: Context): Intent = homeOf(context.packageName)
+
+    /** The same for the Home app [pkg]. */
+    fun homeOf(pkg: String): Intent = Intent(Intent.ACTION_MAIN)
         .addCategory(Intent.CATEGORY_HOME)
-        .setPackage(context.packageName)
+        .setPackage(pkg)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     /** MainActivity.onCreate: false, this is the slot.; true, another one
@@ -79,7 +86,9 @@ internal object SlotHome {
             if (isDefault(activity)) {
                 return forward(activity, carried(activity, intent(activity)), "to the home one")
             }
-            // No longer the Home app: its task, as it is.
+            // No longer the Home app: its task, as it is, with the game a
+            // frontend asked for.
+            live.acceptFrontendLaunch(Intent().also { activity.carryFrontendLaunch(it) })
             try {
                 activity.getSystemService(ActivityManager::class.java)?.moveTaskToFront(live.taskId, 0)
             } catch (error: Exception) {
@@ -119,16 +128,59 @@ internal object SlotHome {
 
     /** slot. as its icon starts it: an ordinary task, even from the home
      *  one (Android never puts an ordinary start into a home task). */
-    private fun ordinary(activity: MainActivity): Intent =
+    private fun ordinary(activity: Activity): Intent =
         Intent(activity, MainActivity::class.java)
             .setAction(Intent.ACTION_MAIN)
             .addCategory(Intent.CATEGORY_LAUNCHER)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     /** What the second slot. was asked with, on the way to the first. */
-    private fun carried(activity: MainActivity, to: Intent): Intent {
+    private fun carried(activity: Activity, to: Intent): Intent {
         activity.intent?.extras?.let { to.putExtras(it) }
         return to
+    }
+
+    val isRunning: Boolean get() = running?.get()?.let { !it.isFinishing && !it.isDestroyed } == true
+
+    /** PlayActivity: its game goes to the slot. running, or starts one. It
+     *  [stays] under the one it starts, and goes by itself. */
+    fun play(activity: Activity, stays: Boolean = false) {
+        val live = running?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+        val home = playsAsHome(isDefault(activity), running = live != null, runningAsHome = runningAsHome)
+        forward(activity, carried(activity, if (home) intent(activity) else ordinary(activity)),
+            if (live != null) "to the running one" else "to a new one", stays)
+    }
+
+    /** Which slot. a frontend's game goes to: the home one, unless one runs
+     *  in an ordinary task (Home would close it and start again). */
+    internal fun playsAsHome(isHome: Boolean, running: Boolean, runningAsHome: Boolean): Boolean =
+        isHome && (!running || runningAsHome)
+
+    /** Whether slot. takes the screen with nothing sliding: a frontend's game
+     *  (ES-DE slid away to the left for a quarter of a second on the RG
+     *  Rotate, slot. being its Home app, 2026-12-31) or an Android game slot.
+     *  started. From its icon, Android's own way to open an app. */
+    internal fun crossesStill(frontend: Boolean, androidGame: Boolean): Boolean = frontend || androidGame
+
+    /** What asks Android for it, besides the whole-screen scale-up
+     *  (AndroidGames.noTransition). A slot. that [opens] is on screen before
+     *  Android reads the scale-up: Cocoon slid away with a white edge for a
+     *  third of a second before the game, slot. having been closed (Odin 3,
+     *  Android 15, 2027-01-01). The flag, as iiSU, NeoStation and ES-DE put
+     *  it, is read at once. A slot. only brought back keeps the scale-up,
+     *  which Android 14 and later take only without the flag. */
+    internal fun stillFlag(sdk: Int, opens: Boolean): Int =
+        if (sdk < 34 || opens) Intent.FLAG_ACTIVITY_NO_ANIMATION else 0
+
+    /** A frontend's game isn't slot. opened by its icon: for that one Android
+     *  first shows the picture it kept of slot., the old game's, 0.3 s
+     *  before the new one (Home, then another game chosen in Cocoon; Retroid
+     *  Pocket Nova, Siham 2026-12-31). Asked as ES-DE asks, it doesn't. The
+     *  recent apps keep their picture. */
+    internal fun forAGame(to: Intent) {
+        if (!to.hasCategory(Intent.CATEGORY_LAUNCHER)) return
+        to.removeCategory(Intent.CATEGORY_LAUNCHER)
+        to.action = Intent.ACTION_VIEW
     }
 
     /** Its own task goes with it: a task left empty stays among the
@@ -137,13 +189,19 @@ internal object SlotHome {
      *  which went again, about 25 times a second (RG Rotate, 3.5.0-beta14,
      *  Siham 2026-12-11). Finished, it goes once that slot. is in front, as
      *  SlotHomeActivity did before 3.5.0-beta8. */
-    private fun forward(activity: MainActivity, to: Intent, where: String): Boolean {
+    private fun forward(activity: Activity, to: Intent, where: String, stays: Boolean = false): Boolean {
+        activity.carryFrontendLaunch(to)
+        if (FrontendLaunch.asked(activity.intent)) forAGame(to)
+        val still = crossesStill(FrontendLaunch.asked(activity.intent), AndroidGames.playing != null)
+        val live = running?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+        if (still) to.addFlags(stillFlag(android.os.Build.VERSION.SDK_INT, opens = live == null))
         try {
-            activity.startActivity(to, if (AndroidGames.playing != null) AndroidGames.noTransition(activity) else null)
+            activity.startActivity(to, if (still) AndroidGames.noTransition(activity) else null)
             SlotLog.i(TAG, "A second slot. went: $where")
         } catch (error: Exception) {
             SlotLog.w(TAG, "A second slot. couldn't go $where", error)
         }
+        if (stays) return true
         if (activity.intent?.hasCategory(Intent.CATEGORY_HOME) == true) activity.finish()
         else activity.finishAndRemoveTask()
         @Suppress("DEPRECATION")

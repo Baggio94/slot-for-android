@@ -3,17 +3,15 @@ use slot_gfx::{Draw, TexId};
 use crate::art::render_svg;
 use crate::barcode::{code39, CODE39_NARROW, CODE39_WIDE};
 use crate::density;
+use crate::handheld::{handheld, konkr_pocket_advance, Handheld, ModelName};
 use crate::plate::UndoFace;
 use crate::text;
 
 const STICKER_SVG: &str = include_str!("../assets/sticker.svg");
 
 const WORDMARK_SVG: &str = include_str!("../assets/wordmark.svg");
-// Scalable artwork traced from the KONKR and Pocket Advance branding
-// supplied specifically for this Android device, not substitute type.
-const KONKR_SVG: &str = include_str!("../assets/konkr-logo.svg");
-const POCKET_ADVANCE_SVG: &str = include_str!("../assets/pocket-advance-logo.svg");
-// slot.'s own wordmark, the boot logo's vector, for every other handheld.
+// slot.'s own wordmark, the boot logo's vector, for a handheld whose maker
+// has no logo here.
 const SLOT_WORDMARK_SVG: &str = include_str!("../assets/slot-wordmark.svg");
 
 const WORDMARK_W: u32 = 250;
@@ -135,6 +133,14 @@ impl Canvas {
             .unwrap_or(0.0)
     }
 
+    /// `s` and its size, smaller until it fits `room`, then cut short.
+    fn fitted(&self, s: &str, max_px: f32, room: f32) -> (String, f32) {
+        let (mut s, mut px) = (s.to_string(), max_px);
+        while px > 8.0 && self.print_measure(&s, px) > room { px -= 0.5; }
+        while !s.is_empty() && self.print_measure(&s, px) > room { s.pop(); }
+        (s.trim_end().to_string(), px)
+    }
+
     fn dc(&mut self, x: f32, y: f32, px: f32, c: [u8; 3]) -> f32 {
         let bar_w = px * 0.78;
         let t = (px / 8.0).round().max(1.0);
@@ -246,11 +252,18 @@ const PORT_CREDITS_TAIL: [&str; 8] = [
 enum Lower<'a> {
     /// Original Slot: its wordmark.
     Original,
-    /// The KONKR Pocket Advance: the KONKR and POCKET ADVANCE logos.
-    Konkr,
+    /// A handheld whose maker is known: its logo, then the model's name as
+    /// the maker writes it.
+    Maker(&'a Handheld),
     /// Any other Android handheld: slot.'s wordmark and the device's name.
     Handheld(&'a str),
 }
+
+/// Where a maker's logo and the model's name go under the barcode panel:
+/// each one's optical size and box (see mark_in), the gap between them side
+/// by side, the logo's row, and what follows it.
+#[derive(Clone, Copy)]
+struct Place { logo: (f32, f32, f32), name: (f32, f32), gap: f32, top: f32, row: f32, after: f32 }
 
 /// The KONKR port uses the *same* SVG backing, Code39 barcode, typography,
 /// dimensions and logo as original Slot, with truthful port credits.
@@ -262,38 +275,38 @@ pub fn sticker_face_konkr(f: &StickerFields) -> UndoFace {
         f, &all, &["S/LOT-KONKR", ""],
         "2026 SLOT. COMMUNITY",
         option_env!("SLOT_VERSION").unwrap_or("DEV BUILD"),
-        "MODEL NO. KONKR ADV", Lower::Konkr, STICKER_W,
+        "MODEL NO. KONKR ADV", Lower::Maker(&konkr_pocket_advance()), STICKER_W,
     )
-}
-
-/// Any Android handheld other than the KONKR: slot.'s wordmark and the
-/// device's name where the KONKR has its logos, its model on the first row.
-/// `name` is what the device calls itself ("RETROID POCKET CLASSIC"),
-/// `model` its Android model ("Retroid Pocket Classic").
-pub fn sticker_face_handheld(f: &StickerFields, name: &str, model: &str) -> UndoFace {
-    sticker_face_handheld_w(f, name, model, STICKER_W)
 }
 
 /// The narrowest label: the credits column and a barcode panel still wide
 /// enough for the serial.
 pub const STICKER_MIN_W: u32 = 440;
 
-/// sticker_face_handheld `w` wide (STICKER_MIN_W..=STICKER_W), for a screen
-/// narrower than the KONKR's: printed at full size rather than shrunk, the
-/// barcode panel narrower, slot.'s wordmark beside the name (the RG Rotate,
-/// Siham 2026-11-15).
-pub fn sticker_face_handheld_w(f: &StickerFields, name: &str, model: &str, w: u32) -> UndoFace {
+/// Any Android handheld other than the KONKR Pocket Advance. `maker` and
+/// `model` are Android's (Moorechip, Retroid Pocket Classic): they choose
+/// the logo and the name's lettering, always in the label's own ink. `name`
+/// is what the device is called when its maker isn't known.
+///
+/// `w` wide (STICKER_MIN_W..=STICKER_W), for a screen narrower than the
+/// KONKR's: printed at full size rather than shrunk, the barcode panel
+/// narrower, the logo beside the name (the RG Rotate, Siham 2026-11-15).
+pub fn sticker_face_handheld(f: &StickerFields, maker: &str, name: &str, model: &str, w: u32) -> UndoFace {
     let mut all = [""; 10];
     all[..2].copy_from_slice(&["SLOT. FOR ANDROID", "HANDHELDS. ORIGINAL SLOT."]);
     all[2..].copy_from_slice(&PORT_CREDITS_TAIL);
+    let known = handheld(maker, model);
     let name = name.trim().to_uppercase();
+    let lower = match &known {
+        Some(handheld) => Lower::Maker(handheld),
+        None => Lower::Handheld(if name.is_empty() { "ANDROID HANDHELD" } else { name.as_str() }),
+    };
     let model = model_row(&model.trim().to_uppercase());
     sticker_face_custom(
         f, &all, &["S/LOT-ANDROID", ""],
         "2026 SLOT. COMMUNITY",
         option_env!("SLOT_VERSION").unwrap_or("DEV BUILD"),
-        &model, Lower::Handheld(if name.is_empty() { "ANDROID HANDHELD" } else { name.as_str() }),
-        w.clamp(STICKER_MIN_W, STICKER_W),
+        &model, lower, w.clamp(STICKER_MIN_W, STICKER_W),
     )
 }
 
@@ -415,7 +428,66 @@ fn sticker_face_custom(f: &StickerFields, credits: &[&str; 10],
 
     let mut ry = panel_y as f32 + panel_h as f32 + 10.0;
     let right_edge = (panel_x + panel_w) as f32;
-    if let (Lower::Handheld(name), true) = (mark, width < 600) {
+    if let Lower::Maker(handheld) = mark {
+        // The name beside the logo, as the maker says it, or under it when
+        // it is too long to be read there (Siham 2026-12-31). The KONKR
+        // Pocket Advance keeps original Slot's layout. Each logo has the
+        // same optical size whatever its shape, right-aligned.
+        let edge = right_edge - 14.0;
+        let narrow = width < 600;
+        let under = Place { logo: (5200.0, 190.0, 37.0), name: (3300.0, 23.0), gap: 0.0, top: 6.0, row: 38.0, after: 71.0 };
+        let beside = if narrow {
+            Place { logo: (2600.0, 128.0, 34.0), name: (1500.0, 19.0), gap: 13.0, top: 7.0, row: 34.0, after: 39.0 }
+        } else {
+            Place { logo: (7600.0, 200.0, 46.0), name: (5200.0, 28.0), gap: 18.0, top: 14.0, row: 50.0, after: 63.0 }
+        };
+        let draw = |place: &Place| {
+            let (area, w, h) = place.logo;
+            mark_in(handheld.brand.logo(), area, w, h)
+        };
+        let room_beside = |lw: f32| panel_w as f32 - 14.0 - lw - beside.gap;
+        let mut logo = draw(&beside);
+        // Whole, or up to a fifth smaller: a narrow label has no other place.
+        let fits = narrow || *handheld != konkr_pocket_advance() && {
+            let room = room_beside(mark_size(&logo).0);
+            match &handheld.name {
+                ModelName::Svg(svg) => mark_size(&mark_in(svg, beside.name.0, f32::MAX, beside.name.1)).0 * 0.8 <= room,
+                ModelName::Text(name) => c.print_measure(name, beside.name.1 * 0.8) <= room,
+            }
+        };
+        let place = if fits { beside } else { logo = draw(&under); under };
+        let (lw, lh) = mark_size(&logo);
+        let room = if fits { room_beside(lw) } else { (panel_w as f32 - 14.0).min(300.0) };
+        ry = panel_y as f32 + panel_h as f32 + place.top;
+        // The row the name is centred in: the logo's own, or the next.
+        let (top, row) = if fits { (ry, place.row) } else { (ry + 44.0, 23.0) };
+        let nw = match &handheld.name {
+            ModelName::Svg(svg) => {
+                let name = mark_in(svg, place.name.0, room, place.name.1);
+                let (nw, nh) = mark_size(&name);
+                if let Some((px, _, (tw, th))) = name {
+                    c.blit((edge - nw) as u32, (top + (row - nh) / 2.0) as u32, &px, tw, th);
+                }
+                nw
+            }
+            ModelName::Text(name) => {
+                let (name, px) = c.fitted(name, if narrow { 21.0 } else { place.name.1 }, room);
+                let nw = c.print_measure(&name, px);
+                c.print(edge - nw, top + row / 2.0 - px * 0.82, &name, px, WHITE);
+                nw
+            }
+        };
+        let x = edge - lw - if fits && nw > 0.0 { nw + place.gap } else { 0.0 };
+        if let Some((px, _, (tw, th))) = logo {
+            c.blit(x as u32, (ry + (place.row - lh) / 2.0) as u32, &px, tw, th);
+        }
+        ry += place.after;
+        for line in [copyright, home] {
+            let px = SMALL_PX * 0.88;
+            let lw = c.print_measure(line, px);
+            ry = c.print(edge - lw, ry, line, px, WHITE);
+        }
+    } else if let (Lower::Handheld(name), true) = (mark, width < 600) {
         // A narrow label: slot.'s wordmark left of the name on one line,
         // then the copyright and version.
         ry = panel_y as f32 + panel_h as f32 + 5.0;
@@ -423,15 +495,14 @@ fn sticker_face_custom(f: &StickerFields, credits: &[&str; 10],
         let mark = vector_mark(SLOT_WORDMARK_SVG, 86);
         let (mw, mh) = mark.as_ref().map_or((0.0, 0.0), |m| (m.1 .0 as f32, m.1 .1 as f32));
         let gap = if mark.is_some() { 12.0 } else { 0.0 };
-        let mut px = 22.0;
-        while px > 8.0 && mw + gap + c.print_measure(name, px) > room { px -= 0.5; }
-        let nw = c.print_measure(name, px);
+        let (name, px) = c.fitted(name, 22.0, room - mw - gap);
+        let nw = c.print_measure(&name, px);
         let line_h = mh.max(px * 1.6);
         if let Some((logo, _, (tw, th))) = mark {
             c.blit((right_edge - 14.0 - nw - gap - mw) as u32, (ry + (line_h - mh) / 2.0) as u32, &logo, tw, th);
         }
         // The name's capitals centred on the wordmark's height.
-        c.print(right_edge - nw - 14.0, ry + line_h / 2.0 - px * 0.82, name, px, WHITE);
+        c.print(right_edge - nw - 14.0, ry + line_h / 2.0 - px * 0.82, &name, px, WHITE);
         ry += line_h + 4.0;
         for line in [copyright, home] {
             let px = SMALL_PX * 0.88;
@@ -447,32 +518,9 @@ fn sticker_face_custom(f: &StickerFields, credits: &[&str; 10],
             c.blit((right_edge - w as f32 - 14.0) as u32, ry as u32, &logo, tw, th);
             ry += h as f32 + 2.0;
         }
-        let mut px = 20.0;
-        while px > 8.0 && c.print_measure(name, px) > 290.0 { px -= 0.5; }
-        let nw = c.print_measure(name, px);
-        ry = c.print(right_edge - nw - 14.0, ry, name, px, WHITE) + 1.0;
-        for line in [copyright, home] {
-            let px = SMALL_PX * 0.88;
-            let lw = c.print_measure(line, px);
-            ry = c.print(right_edge - lw - 14.0, ry, line, px, WHITE);
-        }
-    } else if matches!(mark, Lower::Konkr) {
-        // The original 217 px KONKR mark used 56 px of the 92 px lower
-        // zone, leaving the edition and version printed beyond the sticker.
-        // Reserve explicit space for all four rows. Keep the source artwork
-        // vector-based, and give the very wide POCKET ADVANCE wordmark more
-        // horizontal pixels so its thin strokes remain clean.
-        ry = panel_y as f32 + panel_h as f32 + 3.0;
-        if let Some((logo, (w, h), (tw, th))) = vector_mark(KONKR_SVG, 155) {
-            c.blit((right_edge - w as f32 - 14.0) as u32,
-                   ry as u32, &logo, tw, th);
-            ry += h as f32 + 2.0;
-        }
-        if let Some((edition, (w, h), (tw, th))) = vector_mark(POCKET_ADVANCE_SVG, 305) {
-            c.blit((right_edge - w as f32 - 14.0) as u32,
-                   ry as u32, &edition, tw, th);
-            ry += h as f32 + 2.0;
-        }
+        let (name, px) = c.fitted(name, 20.0, 290.0);
+        let nw = c.print_measure(&name, px);
+        ry = c.print(right_edge - nw - 14.0, ry, &name, px, WHITE) + 1.0;
         for line in [copyright, home] {
             let px = SMALL_PX * 0.88;
             let lw = c.print_measure(line, px);
@@ -517,6 +565,24 @@ fn vector_mark(source: &str, w: u32) -> Option<Mark> {
     let h = (w as f32 * size.height() / size.width()).round() as u32;
     let (tw, th) = (density::px(w), density::px(h));
     Some((render_svg(source, tw, th)?, (w, h), (tw, th)))
+}
+
+/// `source` at the optical size `area`, in a box of `bw` x `bh`: a flat
+/// drawing comes out wider, a square one taller. Always the label's ink,
+/// never a maker's colour (Siham 2026-12-28).
+fn mark_in(source: &str, area: f32, bw: f32, bh: f32) -> Option<Mark> {
+    let size = usvg::Tree::from_str(source, &usvg::Options::default()).ok()?.size();
+    let ratio = size.width() / size.height();
+    let w = (area * ratio).sqrt().min(bw).min(bh * ratio);
+    let mut mark = vector_mark(source, (w.round() as u32).max(1))?;
+    for p in mark.0.chunks_exact_mut(4) {
+        p[..3].copy_from_slice(&WHITE);
+    }
+    Some(mark)
+}
+
+fn mark_size(mark: &Option<Mark>) -> (f32, f32) {
+    mark.as_ref().map_or((0.0, 0.0), |m| (m.1 .0 as f32, m.1 .1 as f32))
 }
 
 pub fn draw_sticker(face: Option<TexId>, out: &mut Vec<Draw>) {

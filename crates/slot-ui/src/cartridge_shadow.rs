@@ -273,6 +273,7 @@ pub fn cast_mask(body: Body) -> CartFace {
     match body {
         Body::Gba => crate::cart_shadow(),
         Body::Home(mould) => crate::home_cart_shadow(mould),
+        Body::Special(mould) => crate::special_cart_shadow(mould),
         Body::Gb(shell) => {
             let cart = Cart {
                 platform: if shell == GbShell::Notched { Platform::Gb } else { Platform::Gbc },

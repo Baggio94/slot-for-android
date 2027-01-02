@@ -3,8 +3,23 @@
 use super::*;
 
 impl Engine {
+    /// push_hold_scene, as this frame's whole picture.
+    pub(super) fn draw_hold_scene(&mut self) {
+        let mut commands = Vec::new();
+        self.push_hold_scene(&mut commands);
+        self.gpu.fit(self.size);
+        self.gpu.begin_frame();
+        self.gpu.draw_list(&commands);
+        self.gpu.end_frame(self.size);
+    }
+
     /// The CRT-off / black-hold picture: dark slot, seated cartridge.
     pub(super) fn push_hold_scene(&self, commands: &mut Vec<Draw>) {
+        if self.frontend_dark() {
+            commands.push(black_screen());
+            if self.exiting_screen && !self.frontend.swapping() { commands.push(Draw::Game); }
+            return;
+        }
         commands.push(Draw::Rect {
             x: 0.0, y: 0.0, w: out_w() as f32, h: OUT_H as f32,
             // The shelf's own ground: black in OLED, as the shelf after it;
@@ -19,14 +34,20 @@ impl Engine {
         if let Some((tex, tint, _)) = self.active_wallpaper() {
             slot_ui::draw_ground_tinted(Some(tex), tint, commands);
         }
+        // A frontend's game: its cart alone, none before it is found. The one
+        // it takes the place of stays until then: the cart and its slot went
+        // out for a frame between the two.
+        let alone = self.frontend_hides_shelf();
+        if alone && !self.inserted && self.progress == 0.0
+            && !self.frontend.cart_out() && !self.frontend.swapping() { return; }
         if let Some(shelf) = self.shelves.get(self.active) {
             if let Some(cart) = shelf.carts.get(shelf.index) {
                 let (rest, scale) = shelf.selected_at();
                 // Match upstream slot. v1.7: neighbours move out/fade in sync with
                 // the 450ms seat animation and return on reverse ejection.
-                shelf.draw_row(Some(cart.stem.as_str()), 0.0, self.progress, 1.0, commands);
+                if !alone { shelf.draw_row(Some(cart.stem.as_str()), 0.0, self.progress, 1.0, commands); }
                 SlotChrome {
-                    cart, face: shelf.face(shelf.index), rest, scale,
+                    cart, face: shelf.shown(shelf.index), rest, scale,
                     seat: self.progress, alert: None, dim: 0.0,
                     screen: self.screen_power, game: true, over: false,
                     slot_faces: pick_slot_faces(self.slot_faces, self.home_slot_faces, Some(cart)),
@@ -195,21 +216,20 @@ impl Engine {
             }
             let Some((tex, w, h)) = engine.lid_clock_face(slot, &key,
                 || slot_ui::quick_value_face_within(&text, lit, 1400)) else { return 0.0 };
+            let travel = slot_ui::words_travel(w, scale, width - 48.0);
             let (w, h) = (w * scale, h * scale);
-            let room = width - 48.0;
-            if w <= room {
+            if travel <= 0.0 {
                 commands.push(Draw::Tex { x: cx - w / 2.0, y, w, h, tex, alpha: a });
             } else {
-                let travel = w - room;
                 let shift = if slot == 4 && engine.lid_covered && a >= 1.0 {
                     let since = engine.lid_title_started.get_or_insert_with(Instant::now);
                     finite_title_scroll(travel, since.elapsed().as_secs_f32()).0
                 } else { 0.0 };
                 commands.push(Draw::Span(Some(slot_gfx::Span {
                     left: 24.0, right: width - 24.0,
-                    feather_left: if shift > 0.5 { 24.0 } else { 0.01 },
-                    feather_right: if travel - shift > 0.5 { 24.0 } else { 0.01 } })));
-                commands.push(Draw::Tex { x: 24.0 - shift, y, w, h, tex, alpha: a });
+                    feather_left: shift.clamp(0.01, 24.0),
+                    feather_right: (travel - shift).clamp(0.01, 24.0) })));
+                commands.push(Draw::Tex { x: 24.0 - slot_ui::MENU_PAD as f32 * scale - shift, y, w, h, tex, alpha: a });
                 commands.push(Draw::Span(None));
             }
             h
@@ -382,12 +402,15 @@ impl Engine {
         let Some(cart) = shelf.carts.get(shelf.index) else { return };
         let (rest, scale) = shelf.selected_at();
         shelf.draw_row(Some(cart.stem.as_str()), 0.0, 1.0, 1.0, commands);
+        let start = commands.len();
         SlotChrome {
-            cart, face: shelf.face(shelf.index), rest, scale,
+            cart, face: shelf.shown(shelf.index), rest, scale,
             seat: 1.0, alert: None, dim: 0.0,
             screen: 0.0, game: true, over: false,
             slot_faces: pick_slot_faces(self.slot_faces, self.home_slot_faces, Some(cart)),
         }.draw_with_cast_shadow(commands, self.clear_layers().0, self.clear_layers().1,
             pick_closer(self.slot_faces, self.home_closers, Some(cart)), false, shelf.cast_shadow(shelf.index));
+        // The clock and Game Info are above the slot.
+        slot_ui::melt_above_bar(cart, 1.0, commands, start);
     }
 }

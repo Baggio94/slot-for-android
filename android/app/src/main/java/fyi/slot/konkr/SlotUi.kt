@@ -149,17 +149,19 @@ internal object SlotUi {
             cornerRadius = menuPixel(context, 11).toFloat()
         }
 
-    fun menuHeader(context: Context, title: String): View =
+    /** [from]: the line above the title, when it isn't a menu's path. */
+    fun menuHeader(context: Context, title: String, from: String? = null): View =
         android.widget.LinearLayout(context).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             // Where the window opens from, as the native pages' paths.
-            val path = when (title.uppercase(Locale.ROOT)) {
+            val path = from ?: when (title.uppercase(Locale.ROOT)) {
                 "APPS", "RETROACHIEVEMENTS" -> "MENU"
                 "ROMM", "SLOT. FOLDER", "OLD SLOT FOLDER", "BIOS FOLDER" -> "MENU › LIBRARY"
                 "FILTER" -> "LIBRARY › ROMM"
                 "SIGN OUT", "ACHIEVEMENTS & ACCOUNT" -> "MENU › RETROACHIEVEMENTS"
                 "SAVES ALREADY IN THIS FOLDER", "STATES ALREADY IN THIS FOLDER" ->
                     "LIBRARY › SAVES & STATES"
+                "COLLECTION GAMES", "RENAME COLLECTION" -> "SHELVES"
                 "SLEEP WHEN CLOSED" -> "SETTINGS › HANDHELD"
                 // A game starting from the shelf.
                 else -> "slot."
@@ -168,7 +170,9 @@ internal object SlotUi {
                 setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, menuPixel(context, 13).toFloat())
                 letterSpacing = .15f
                 alpha = .5f
-                setPadding(menuPixel(context, 12), 0, 0, 0)
+                setPadding(menuPixel(context, 15), 0, 0, 0)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
             }, android.widget.LinearLayout.LayoutParams(-1, menuPixel(context, 18)))
             addView(menuHeading(context, title),
                 android.widget.LinearLayout.LayoutParams(-1, menuPixel(context, 32)))

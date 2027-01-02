@@ -1,0 +1,58 @@
+diff --git a/GLideN64/src/GLideNHQ/TxCache.cpp b/GLideN64/src/GLideNHQ/TxCache.cpp
+index 5e6098e..3bca263 100644
+--- a/GLideN64/src/GLideNHQ/TxCache.cpp
++++ b/GLideN64/src/GLideNHQ/TxCache.cpp
+@@ -34,6 +34,7 @@
+ #include <memory.h>
+ #include <stdlib.h>
+ #include <assert.h>
++#include <sys/stat.h>
+ 
+ #include <osal_files.h>
+ 
+@@ -91,6 +92,15 @@ public:
+ };
+ 
+ 
++// slot.: a link in the cache folder is the player's own pack. It is only ever
++// read: one that could not be (damaged, or its card pulled out) was emptied
++// for a new cache.
++static bool playersPack(const std::string &path)
++{
++	struct stat file;
++	return lstat(path.c_str(), &file) == 0 && S_ISLNK(file.st_mode);
++}
++
+ /************************** TxMemoryCache *************************************/
+ 
+ class TxMemoryCache : public TxCacheImpl
+@@ -353,6 +363,9 @@ bool TxMemoryCache::save(const wchar_t *path, const wchar_t *filename, int confi
+ 	} else
+ 		assert(_filename == filename);
+ 
++	if (playersPack(_fullPath))
++		return false;
++
+ 	/* dump cache to disk */
+ 	osal_mkdirp(path);
+ 
+@@ -690,6 +703,9 @@ bool TxFileStorage::open(bool forRead)
+ 		return _infile.good();
+ 	}
+ 
++	if (playersPack(_fullPath))
++		return false;
++
+ 	if (osal_path_existsA(_fullPath.c_str()) != 0) {
+ 		assert(_storagePos != 0L);
+ 		_outfile.open(_fullPath, std::ofstream::out | std::ofstream::binary);
+@@ -728,6 +744,9 @@ void TxFileStorage::clear()
+ 	if (_outfile.is_open())
+ 		_outfile.close();
+ 
++	if (playersPack(_fullPath))
++		return;
++
+ 	_outfile.open(_fullPath, std::ofstream::out | std::ofstream::binary | std::ofstream::trunc);
+ 	const int version = TXCACHE_FORMAT_VERSION;
+ 	FWRITE(version);

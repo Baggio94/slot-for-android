@@ -22,6 +22,8 @@ internal object RomWarmCache {
     // Home-console ROMs share the same 256 MiB eviction budget as GB/GBA;
     // a Neo Geo set is kept whole, as its .zip.
     private val CACHE_NAME = Regex("[a-f0-9]{64}\\.(${(Systems.ROM_EXTENSIONS + Systems.NEOGEO_SET).joinToString("|")})")
+    /** Is this file of the cache a ROM's copy? */
+    fun isCopy(name: String) = CACHE_NAME.matches(name)
     /** A key stops the reading for this long; a launch of the same ROM
      *  takes the copy over meanwhile (A is a key too). */
     private const val PAUSE_MS = 700L
@@ -76,6 +78,10 @@ internal object RomWarmCache {
         val digest = GameKeys.digest(rawUri)
         val dir = File(context.cacheDir, "rom-cache").apply { mkdirs() }
         val target = File(dir, "$digest.$ext")
+        // The file replaced since its copy: the new one is warmed.
+        val sourceExt = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+        val stamp = RomCacheStamp.of(context, uri)
+        if (RomCacheStamp.dropStale(dir, digest, sourceExt, stamp)) Log.i(TAG, "ROM changed on the card: copied again")
         if (target.isFile && target.length() >= Systems.minRomBytes(ext)) return
 
         val temporary = File(dir, "$digest.warm.tmp")
@@ -129,6 +135,7 @@ internal object RomWarmCache {
             // launcher; all writes are atomic from the perspective of readers.
             if (!target.exists()) {
                 temporary.setLastModified(System.currentTimeMillis() - WARM_AGE_MS)
+                RomCacheStamp.write(dir, digest, sourceExt, stamp)
                 if (!temporary.renameTo(target)) return
                 Log.i(TAG, "Warmed selected ROM ($count bytes)")
             }
@@ -144,9 +151,6 @@ internal object RomWarmCache {
 
     private fun trim(dir: File, selected: File) {
         val all = dir.listFiles() ?: return
-        // The source stamps of 3.2.2-beta3/beta4 (<digest>.src), no longer
-        // read: Neo Geo sets are matched by their files since beta4.
-        all.forEach { if (it.isFile && (it.name.endsWith(".src") || it.name.endsWith(".src.tmp"))) it.delete() }
         val files = all.filter {
             it.isFile && CACHE_NAME.matches(it.name)
         }.sortedByDescending { it.lastModified() }
@@ -156,5 +160,6 @@ internal object RomWarmCache {
             if (kept + file.length() > MAX_TOTAL) file.delete()
             else kept += file.length()
         }
+        RomCacheStamp.trim(dir)
     }
 }

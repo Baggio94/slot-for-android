@@ -1,0 +1,58 @@
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index 1eafa10..d28d337 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -2819,6 +2819,7 @@ unsigned retro_api_version(void) { return RETRO_API_VERSION; }
+ 
+ void retro_cheat_reset(void)
+ {
++    cheat_restore_memory(&g_cheat_ctx, &g_dev.r4300);
+     cheat_delete_all(&g_cheat_ctx);
+     /* Joey64 (2026-12-06): the ROM database's own fixes (its Cheat0 lines, e.g. Star Revenge 4.9's osViBlack) stay on
+      * when the frontend resets its cheats; before, any cheat change dropped them until the next start. */
+diff --git a/mupen64plus-core/src/main/cheat.c b/mupen64plus-core/src/main/cheat.c
+index 0294bb8..1e98b7f 100644
+--- a/mupen64plus-core/src/main/cheat.c
++++ b/mupen64plus-core/src/main/cheat.c
+@@ -382,6 +382,29 @@ void cheat_apply_cheats(struct cheat_ctx* ctx, struct r4300_core* r4300, int ent
+ }
+ 
+ 
++/* Puts back what the running cheats wrote over, the last write first. slot.
++ * switches one cheat off by resetting them all and setting the others again
++ * (retro_cheat_reset): their old values went with the list, and a value the
++ * game writes only once stayed as the cheat left it. */
++void cheat_restore_memory(struct cheat_ctx* ctx, struct r4300_core* r4300)
++{
++    struct list_head *at, *line;
++
++    if (ctx->active_cheats.prev == NULL || r4300->rdram == NULL || r4300->rdram->dram == NULL)
++        return;
++
++    for (at = ctx->active_cheats.prev; at != &ctx->active_cheats; at = at->prev) {
++        cheat_t *cheat = list_entry(at, cheat_t, list);
++        for (line = cheat->cheat_codes.prev; line != &cheat->cheat_codes; line = line->prev) {
++            cheat_code_t *code = list_entry(line, cheat_code_t, list);
++            if (code->old_value != CHEAT_CODE_MAGIC_VALUE) {
++                execute_cheat(r4300, code->address, code->old_value, NULL);
++                code->old_value = CHEAT_CODE_MAGIC_VALUE;
++            }
++        }
++    }
++}
++
+ void cheat_delete_all(struct cheat_ctx* ctx)
+ {
+     cheat_t *cheat, *safe_cheat;
+diff --git a/mupen64plus-core/src/main/cheat.h b/mupen64plus-core/src/main/cheat.h
+index 2023577..e21bd2a 100644
+--- a/mupen64plus-core/src/main/cheat.h
++++ b/mupen64plus-core/src/main/cheat.h
+@@ -46,6 +46,7 @@ void cheat_init(struct cheat_ctx* ctx);
+ void cheat_uninit(struct cheat_ctx* ctx);
+ int cheat_add_new(struct cheat_ctx* ctx, const char* name, m64p_cheat_code* code_list, int num_codes);
+ int cheat_set_enabled(struct cheat_ctx* ctx, const char* name, int enabled);
++void cheat_restore_memory(struct cheat_ctx* ctx, struct r4300_core* r4300);
+ void cheat_delete_all(struct cheat_ctx* ctx);
+ int cheat_add_hacks(struct cheat_ctx* ctx, const char* rom_cheats);
+ 

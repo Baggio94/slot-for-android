@@ -1,0 +1,295 @@
+Game Link: answer the other console at once.
+
+The console whose clock drives a transfer waits for the other's byte, which
+only came while the other emulated: a few milliseconds of each frame. A thread
+now gives the answer check() would have given, without that wait. The idea of
+an answering thread is NX Redux's (gambatte/002, GPL-2.0 as Gambatte); this
+one answers only while the game is seen waiting on the outside clock, one byte
+at a time, so no byte is ever answered twice or lost.
+
+diff --git a/libgambatte/libretro/libretro.cpp b/libgambatte/libretro/libretro.cpp
+index b82c6e9..e8ed131 100644
+--- a/libgambatte/libretro/libretro.cpp
++++ b/libgambatte/libretro/libretro.cpp
+@@ -3256,6 +3256,7 @@ void retro_unload_game()
+    rom_loaded = false;
+ #ifdef HAVE_NETWORK
+    /* Off the bus before the machine goes away. */
++   gb_net_serial.stop();
+    gb_link_serial.stop();
+    gb.setSerialIO(NULL);
+    gb_link_infrared.stop();
+diff --git a/libgambatte/libretro/net_serial.cpp b/libgambatte/libretro/net_serial.cpp
+index 62a2304..63bce81 100644
+--- a/libgambatte/libretro/net_serial.cpp
++++ b/libgambatte/libretro/net_serial.cpp
+@@ -69,14 +69,166 @@ NetSerial::NetSerial()
+ , server_fd_(-1)
+ , sockfd_(-1)
+ , lastConnectAttempt_(0)
++#ifndef _WIN32
++, threadRunning_(false)
++, threadStop_(false)
++, armed_(false)
++, received_(false)
++, sb_(0xFF)
++, receivedData_(0xFF)
++, receivedFast_(false)
++#endif
+ {
++#ifndef _WIN32
++	pthread_mutex_init(&mutex_, NULL);
++	pthread_cond_init(&armedCond_, NULL);
++#endif
+ }
+ 
+ NetSerial::~NetSerial()
+ {
+ 	stop();
++#ifndef _WIN32
++	pthread_cond_destroy(&armedCond_);
++	pthread_mutex_destroy(&mutex_);
++#endif
++}
++
++#ifndef _WIN32
++namespace {
++struct Locked {
++	explicit Locked(pthread_mutex_t& mutex) : mutex_(mutex) { pthread_mutex_lock(&mutex_); }
++	~Locked() { pthread_mutex_unlock(&mutex_); }
++	pthread_mutex_t& mutex_;
++};
++}
++
++void* NetSerial::answerThread(void* self)
++{
++	static_cast<NetSerial*>(self)->answerLoop();
++	return NULL;
++}
++
++void NetSerial::startAnswering()
++{
++	threadStop_ = false;
++	threadRunning_ = pthread_create(&thread_, NULL, answerThread, this) == 0;
++	if (!threadRunning_) {
++		/* check() still answers, as it always did. */
++		gambatte_log(RETRO_LOG_ERROR, "GameLink answers without its thread\n");
++	}
++}
++
++void NetSerial::stopAnswering()
++{
++	if (!threadRunning_) {
++		return;
++	}
++	{
++		Locked lock(mutex_);
++		threadStop_ = true;
++		pthread_cond_signal(&armedCond_);
++	}
++	pthread_join(thread_, NULL);
++	threadRunning_ = false;
++}
++
++void NetSerial::answerLoop()
++{
++	pthread_mutex_lock(&mutex_);
++	while (!threadStop_) {
++		if (!canAnswer()) {
++			pthread_cond_wait(&armedCond_, &mutex_);
++			continue;
++		}
++		/* Wait for the peer without the lock: the emulation needs it. */
++		struct pollfd wait = { sockfd_, POLLIN, 0 };
++		pthread_mutex_unlock(&mutex_);
++		int const ready = poll(&wait, 1, 20);
++		pthread_mutex_lock(&mutex_);
++		if (ready <= 0 || threadStop_ || !canAnswer() || sockfd_ != wait.fd) {
++			continue;
++		}
++		if (!answerArrived()) {
++			/* Half a pair, or a socket check() has to look at. */
++			pthread_mutex_unlock(&mutex_);
++			usleep(1000);
++			pthread_mutex_lock(&mutex_);
++		}
++	}
++	pthread_mutex_unlock(&mutex_);
++}
++
++/* Under mutex_, canAnswer(). Never blocks: a whole pair is there, or not. */
++bool NetSerial::answerArrived()
++{
++	unsigned char buffer[2];
++	int available = 0;
++	if (ioctl(sockfd_, FIONREAD, &available) < 0 || available < 2 ||
++			!gambatteLinkRecvTwo(sockfd_, buffer)) {
++		return false;
++	}
++	unsigned char const answer[2] = { sb_, 128 };
++	if (!gambatteLinkSendTwo(sockfd_, answer)) {
++		gambatte_log(RETRO_LOG_ERROR, "Error writing to socket: %s\n", strerror(errno));
++		close(sockfd_);
++		sockfd_ = -1;
++		return true;
++	}
++	receivedData_ = buffer[0];
++	receivedFast_ = buffer[1];
++	received_ = true;
++	armed_ = false;
++	return true;
+ }
+ 
++void NetSerial::tick(unsigned long, bool, unsigned char sb, unsigned char sc)
++{
++	if (is_stopped_) {
++		return;
++	}
++	Locked lock(mutex_);
++	sb_ = sb;
++	if ((sc & 0x81) != 0x80) {
++		armed_ = false;
++	}
++}
++
++unsigned char NetSerial::send(unsigned char data, bool fastCgb)
++{
++	Locked lock(mutex_);
++	return sendLocked(data, fastCgb);
++}
++
++bool NetSerial::check(unsigned char out, unsigned char& in, bool& fastCgb)
++{
++	Locked lock(mutex_);
++	if (received_) {
++		received_ = false;
++		in = receivedData_;
++		fastCgb = receivedFast_;
++		return true;
++	}
++	bool const could = canAnswer();
++	if (checkLocked(out, in, fastCgb)) {
++		armed_ = false;
++		return true;
++	}
++	sb_ = out;
++	armed_ = true;
++	if (!could && canAnswer()) {
++		pthread_cond_signal(&armedCond_);
++	}
++	return false;
++}
++
++#define SEND sendLocked
++#define CHECK checkLocked
++#else
++#define SEND send
++#define CHECK check
++#endif
++
+ bool NetSerial::start(bool is_server, int port, const std::string& hostname)
+ {
+ 	stop();
+@@ -88,12 +240,23 @@ bool NetSerial::start(bool is_server, int port, const std::string& hostname)
+ 	hostname_ = hostname;
+ 	is_stopped_ = false;
+ 
++#ifdef _WIN32
+ 	return checkAndRestoreConnection(false);
++#else
++	armed_ = false;
++	received_ = false;
++	bool const connected = checkAndRestoreConnection(false);
++	startAnswering();
++	return connected;
++#endif
+ }
+ void NetSerial::stop()
+ {
+ 	if (!is_stopped_) {
+ 		gambatte_log(RETRO_LOG_INFO, "Stopping GameLink network\n");
++#ifndef _WIN32
++		stopAnswering();
++#endif
+ 		is_stopped_ = true;
+ 		if (sockfd_ >= 0) {
+ 			close(sockfd_);
+@@ -258,7 +421,7 @@ bool NetSerial::startClientSocket()
+ 	return true;
+ }
+ 
+-unsigned char NetSerial::send(unsigned char data, bool fastCgb)
++unsigned char NetSerial::SEND(unsigned char data, bool fastCgb)
+ {
+ 	unsigned char buffer[2];
+ 
+@@ -300,7 +463,7 @@ unsigned char NetSerial::send(unsigned char data, bool fastCgb)
+ 	return buffer[0];
+ }
+ 
+-bool NetSerial::check(unsigned char out, unsigned char& in, bool& fastCgb)
++bool NetSerial::CHECK(unsigned char out, unsigned char& in, bool& fastCgb)
+ {
+ 	unsigned char buffer[2];
+ #ifdef _WIN32
+diff --git a/libgambatte/libretro/net_serial.h b/libgambatte/libretro/net_serial.h
+index fb0edeb..ff56b21 100644
+--- a/libgambatte/libretro/net_serial.h
++++ b/libgambatte/libretro/net_serial.h
+@@ -8,6 +8,9 @@
+ 
+ #include <gambatte.h>
+ #include <time.h>
++#ifndef _WIN32
++#include <pthread.h>
++#endif
+ 
+ class NetSerial : public gambatte::SerialIO
+ {
+@@ -20,6 +23,10 @@ class NetSerial : public gambatte::SerialIO
+ 
+ 		virtual bool check(unsigned char out, unsigned char& in, bool& fastCgb);
+ 		virtual unsigned char send(unsigned char data, bool fastCgb);
++#ifndef _WIN32
++		virtual void tick(unsigned long cc, bool doubleSpeed,
++		                  unsigned char sb, unsigned char sc);
++#endif
+ 
+ 	private:
+ 		bool startServerSocket();
+@@ -36,6 +43,35 @@ class NetSerial : public gambatte::SerialIO
+ 		int sockfd_;
+ 
+ 		clock_t lastConnectAttempt_;
++
++#ifndef _WIN32
++		/* The console whose clock drives a transfer waits for the other's
++		 * byte, and the other only looked at its socket while it emulated: a
++		 * few milliseconds of each frame, so every transfer cost up to a
++		 * frame on both sides. This thread answers at once, but only while
++		 * the game waits on the outside clock with its byte in SB (check, then
++		 * tick), and once until check() has handed the received byte over:
++		 * exactly the answer check() would have given, without the wait. */
++		static void* answerThread(void* self);
++		void answerLoop();
++		void startAnswering();
++		void stopAnswering();
++		bool answerArrived();
++		bool canAnswer() const { return sockfd_ >= 0 && armed_ && !received_; }
++		bool checkLocked(unsigned char out, unsigned char& in, bool& fastCgb);
++		unsigned char sendLocked(unsigned char data, bool fastCgb);
++
++		pthread_t thread_;
++		pthread_mutex_t mutex_;  /* every field below, and all socket use */
++		pthread_cond_t armedCond_;
++		bool threadRunning_;
++		bool threadStop_;
++		bool armed_;             /* the game waits on the outside clock */
++		bool received_;          /* answered, for check() to hand over */
++		unsigned char sb_;
++		unsigned char receivedData_;
++		bool receivedFast_;
++#endif
+ };
+ 
+ #endif

@@ -200,7 +200,8 @@ class SlotModeService : AccessibilityService() {
         else -> false
     }
 
-    /** BACK from a Retroid's built-in controller (MainInput.isRetroidSlotKey). */
+    /** BACK from a Retroid's built-in controller. Other handhelds' Back stays
+     *  the Android game's own. */
     private fun retroidKey(event: KeyEvent): Boolean {
         val device = event.device ?: return false
         return !device.isVirtual && device.name.contains("Retroid", ignoreCase = true)

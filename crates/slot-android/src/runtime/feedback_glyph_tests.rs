@@ -19,3 +19,18 @@ fn each_message_shows_what_it_is() {
     }
     assert_eq!(glyph("Anything", true), G::Warning);
 }
+
+#[test]
+fn a_long_message_of_something_done_wears_no_warning() {
+    for done in ["BIOS ready. Used from your next game.", "slot. folder ready.",
+        "slot. folder ready: your saves and settings are back.", "Code copied. Send it to your friend.",
+        "Game saved. The copy for the other core will be made later.", "Signed out of RA. Unlocks kept.",
+        "Signed in as Player."] {
+        assert_eq!(glyph(done, true), G::Check, "{done}");
+    }
+    for wrong in ["Too many games: 40 ready, rest skipped.", "Now choose your BIOS folder.",
+        "BIOS folder unavailable. BIOS kept.", "ROM folder too big: some games skipped.",
+        "Couldn't import BIOS. Check the folder.", "Sign-out unfinished. Unlocks kept."] {
+        assert_eq!(glyph(wrong, true), G::Warning, "{wrong}");
+    }
+}

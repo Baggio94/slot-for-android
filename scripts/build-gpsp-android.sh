@@ -4,11 +4,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NDK="${ANDROID_NDK_HOME:-${ANDROID_SDK_ROOT:?Set ANDROID_NDK_HOME or ANDROID_SDK_ROOT}/ndk/27.2.12479018}"
 LLVM="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-[ -x "$LLVM/aarch64-linux-android31-clang" ] || {
+[ -x "$LLVM/aarch64-linux-android30-clang" ] || {
   echo "Android NDK 27 arm64 compiler not found in $LLVM" >&2; exit 1;
 }
-# Pinned upstream libretro gpSP commit (2026-09-19).
-PIN="5819380c2ffb0900219d700a382ee68c464ebb99"
+# Pinned upstream libretro gpSP commit (2026-12-14). It holds the Wireless Adapter and PSG
+# fixes slot. took from NX Redux before (nx-001, 002, 006, 007).
+PIN="6d362f608b1ea758062c8a0720f921946229ecf6"
 OUT="$ROOT/.build/gpsp"
 SRC="$OUT/source"
 mkdir -p "$OUT"
@@ -52,9 +53,10 @@ ASAN_OPTIONS=detect_leaks=0 "$OUT/awtest-asan"
 # libretro/RetroArch save-state format stays exactly as pinned upstream.
 python3 "$ROOT/scripts/patch-gpsp-speculative-audio.py" "$SRC"
 python3 "$ROOT/scripts/patch-gpsp-backend-diagnostic.py" "$SRC"
+python3 "$ROOT/scripts/patch-gpsp-bios-states.py" "$SRC"
 make -C "$SRC" -j4 platform=arm64 \
-  CC="$LLVM/aarch64-linux-android31-clang" \
-  CXX="$LLVM/aarch64-linux-android31-clang++" \
+  CC="$LLVM/aarch64-linux-android30-clang" \
+  CXX="$LLVM/aarch64-linux-android30-clang++" \
   AR="$LLVM/llvm-ar"
 CORE="$SRC/gpsp_libretro.so"
 [ -s "$CORE" ] || { echo "Missing gpSP libretro library" >&2; exit 1; }
@@ -77,6 +79,6 @@ for license in COPYING LICENSE LICENSE.txt; do
 done
 # F11: ship pinned-core and safety-patch provenance in the release APK.
 cat > "$ROOT/android/app/src/main/assets/core-build-gpsp.json" <<EOF
-{"core":"gpsp","revision":"$PIN","patches":["aw-session-reset.patch","patch-gpsp-speculative-audio.py","patch-gpsp-backend-diagnostic.py"],"native_aw_harness":"asan-passed"}
+{"core":"gpsp","revision":"$PIN","patches":["aw-session-reset.patch","patch-gpsp-speculative-audio.py","patch-gpsp-backend-diagnostic.py","patch-gpsp-bios-states.py"],"native_aw_harness":"asan-passed"}
 EOF
 echo "gpSP arm64 core: $DEST/libgpsp_libretro.so"

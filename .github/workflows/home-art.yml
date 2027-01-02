@@ -26,7 +26,7 @@ on:
     inputs:
       platform:
         type: choice
-        options: [all, '3.0', '3.2', '32x-n64', GB, GBC, GBA, NES, SNES, MD, NGP, NGPC, WS, WSC, GG, SMS, LYNX, POKEMINI, PCE, NEOGEO, 32X, N64]
+        options: [all, '3.0', '3.2', '32x-n64', GB, GBC, GBA, NES, SNES, MD, NGP, NGPC, WS, WSC, GG, SMS, LYNX, POKEMINI, PCE, NEOGEO, 32X, N64, ARCADE]
         default: all
       limit:
         description: Games to ask ScreenScraper about, per platform (empty for no limit)
@@ -46,6 +46,9 @@ on:
         description: Import contributed labels only (no ScreenScraper lookup)
         type: boolean
         default: false
+      arcade_trial:
+        description: Publish only the arcade's marquees and logos of this trial run (its run id), without asking ScreenScraper
+        default: ''
       publish:
         description: Publish to the R2 bucket
         type: boolean
@@ -59,7 +62,56 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The marquees and logos a trial harvest already brought: ARCADE*.json and their files, nothing else.
+  arcade-signs:
+    if: ${{ inputs.arcade_trial }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 -m pip install --quiet Pillow numpy
+      - run: python3 -m unittest tools/home-art/test_harvest.py
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: cart-art-trial-*
+          merge-multiple: true
+          path: trial
+          run-id: ${{ inputs.arcade_trial }}
+          github-token: ${{ github.token }}
+      - name: Cut the generic ones on the game's name
+        run: python3 tools/home-art/arcade_signs.py --trial trial --out art
+      - uses: actions/upload-artifact@v6
+        with:
+          name: arcade-signs
+          path: art
+      - name: Publish
+        if: ${{ inputs.publish }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          set -euo pipefail
+          test -n "$R2_BUCKET" || { echo "::error::R2 secrets are missing"; exit 1; }
+          endpoint="https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com"
+          aws s3 cp art/files "s3://$R2_BUCKET/files" --recursive \
+            --cache-control 'public, max-age=31536000, immutable' \
+            --endpoint-url "$endpoint" --only-show-errors
+          # The index last, so a reader never meets a missing file.
+          for index in ARCADE.names.json ARCADE.titles.json ARCADE.json; do
+            aws s3 cp "art/$index" "s3://$R2_BUCKET/$index" \
+              --cache-control 'public, max-age=3600' --content-type application/json \
+              --endpoint-url "$endpoint" --only-show-errors
+          done
+          echo "published to the bucket"
+
   harvest:
+    if: ${{ !inputs.arcade_trial }}
     runs-on: ubuntu-latest
     timeout-minutes: 340
     env:

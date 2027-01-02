@@ -67,7 +67,7 @@ internal object HomeCartLabels {
      *  System's western, Japanese and card moulds are selected separately. */
     internal val NEW_LABEL_PLATFORMS = setOf(
         Systems.SMS, Systems.GG, Systems.NGP, Systems.WS, Systems.LYNX, Systems.POKEMINI,
-        Systems.PCE, Systems.NEOGEO)
+        Systems.PCE, Systems.NEOGEO, Systems.SEGA32X, Systems.N64, Systems.ARCADE)
 
     /** The home systems whose real labels slot. fetches. */
     internal val LABEL_PLATFORMS = setOf(Systems.NES, Systems.SNES, Systems.MD) + NEW_LABEL_PLATFORMS
@@ -128,6 +128,8 @@ internal object HomeCartLabels {
         "sms_card" to floatArrayOf(18f / 312, 21f / 500, 279f / 312, 290f / 500),
         "lynx" to floatArrayOf(5f / 312, 69f / 326, 302f / 312, 211f / 326),
         "pokemini" to floatArrayOf(19f / 312, 107f / 300, 274f / 312, 149f / 300),
+        "sega32x" to floatArrayOf(53f / 312, 27f / 208, 206f / 312, 123f / 208),
+        "n64" to floatArrayOf(88f / 312, 22f / 200, 138f / 312, 158f / 200),
     )
 
     internal val ANY_REGION = listOf("us", "wor", "eu", "jp", "ss", "fr", "de", "uk", "sp", "it", "asi", "kr")
@@ -294,11 +296,31 @@ internal object HomeCartLabels {
                        shouldContinue: () -> Boolean): Http {
         fun enc(value: String) = URLEncoder.encode(value, "UTF-8")
         val (id, password, soft) = creds
+        // ScreenScraper knows an arcade game by its ZIP's name alone:
+        // `crc` is the set asked for (scraperKeys).
+        val arcade = rom.platform == Systems.ARCADE
+        val sum = if (arcade) "" else "&crc=$crc"
         val url = "$API?devid=${enc(id)}&devpassword=${enc(password)}&softname=${enc(soft)}" +
-            "&output=json&romtype=rom&systemeid=${systemId(rom.platform)}&crc=$crc" +
-            "&romnom=${enc(rom.filename.ifBlank { rom.title })}" +
-            (if (rom.size > 0) "&romtaille=${rom.size}" else "")
-        return get(url, MAX_JSON, shouldContinue)
+            "&output=json&romtype=rom&systemeid=${systemId(rom.platform)}$sum" +
+            "&romnom=${enc(if (arcade) "$crc.zip" else rom.filename.ifBlank { rom.title })}" +
+            (if (rom.size > 0 && sum.isNotEmpty()) "&romtaille=${rom.size}" else "")
+        val reply = get(url, MAX_JSON, shouldContinue)
+        val code = answerCode(reply.code, reply.body)
+        if (code == 503 && reply.code == 200) {
+            Log.w(TAG, "ScreenScraper answered in words: ${String(reply.body, Charsets.UTF_8).take(80)}")
+        }
+        return Http(code, reply.body)
+    }
+
+    /** ScreenScraper may say in plain words, with HTTP 200, that it doesn't
+     *  know a game ("Erreur : Rom/Iso/Dossier non trouvée"): a 404, or it is
+     *  asked again at every start as after a network error. Its other words
+     *  (a login refused, too busy) are no answer about the game. */
+    internal fun answerCode(code: Int, body: ByteArray): Int {
+        if (code != 200) return code
+        val start = String(body, 0, minOf(body.size, 200), Charsets.UTF_8).trimStart()
+        if (start.startsWith("{")) return 200
+        return if (start.contains("non trouv", ignoreCase = true)) 404 else 503
     }
 
     /** The label as stored for the shelf: the scan as it is (slot. covers it
@@ -333,6 +355,9 @@ internal object HomeCartLabels {
                 cut = Bitmap.createBitmap(image, lx, ly, lw, lh)
                 image = cut
             }
+            signBox(media.type, image.width, image.height)?.let { (x, y, w, h) ->
+                cut = Bitmap.createBitmap(image, x, y, w, h).also { image = it }
+            }
             val k = minOf(1f, LABEL_MAX.toFloat() / maxOf(image.width, image.height))
             if (k < 1f) {
                 scaled = Bitmap.createScaledBitmap(image, (image.width * k).toInt().coerceAtLeast(1),
@@ -362,6 +387,9 @@ internal object HomeCartLabels {
             return media to bytes
         }
         for (crc in crcs) label(crc)?.let { return it }
+        // The arcade's and the Neo Geo's are sets, found above: here one of
+        // eight letters would pass for a checksum, its game for a namesake.
+        if (rom.platform == Systems.ARCADE || rom.platform == Systems.NEOGEO) return null
         // Not by its checksum: by its name, as the carousel and RomM match
         // names (a hack, a translation, another region's dump).
         val named = ArtNames.crcFor(context, rom.platform, rom.filename.ifBlank { rom.title })
@@ -389,18 +417,40 @@ internal object HomeCartLabels {
         // A Neo Geo game is a set of chips: the art set knows it by its name
         // (or its parent's, for a clone), never by a checksum.
         if (rom.platform == Systems.NEOGEO) neoGeoKey(context, rom) to null
+        else if (rom.platform == Systems.ARCADE) arcadeKey(context, rom) to null
         else HomeFingerprintCache.get(context, rom.uri, rom.size, rom.modified) {
             RomReads.read(rom.uri) {
                 val stream = context.contentResolver.openInputStream(Uri.parse(rom.uri))
                     ?: throw IllegalStateException("ROM unreadable")
-                RomSource.useRom(stream, rom.filename.ifBlank { rom.title }) { input, _ -> checksums(input) }
+                RomSource.useRom(stream, rom.filename.ifBlank { rom.title }) { input, _ ->
+                    // The art set knows an N64 game by its .z64 bytes.
+                    checksums(if (rom.platform == Systems.N64) N64Rom.bigEndian(input) else input)
+                }
             }
         }
 
+    /** The set whose marquee the art holds: the game's, else its original's. */
+    internal fun arcadeKey(context: Context, rom: Rom): String {
+        val set = ArcadeSets.setOf(rom.filename.ifBlank { rom.title })
+        return (listOf(set) + ArcadeSets.companions(ArcadeSets.all(context), set))
+            .firstOrNull { SlotArtSet.entries(context, Systems.ARCADE, it) != null } ?: set
+    }
+
+    /** What ScreenScraper is asked for, in turn: a dump's checksums; an
+     *  arcade game's set, then the game it is a version of. */
+    internal fun scraperKeys(platform: String, name: String, crcs: List<String>,
+                             sets: () -> Map<String, ArcadeSets.Entry>): List<String> {
+        if (platform != Systems.ARCADE) return crcs
+        val set = ArcadeSets.setOf(name)
+        val known = sets()
+        return listOf(set) + ArcadeSets.companions(known, set).filter { known[it]?.bios == false }
+    }
+
     /** The set the art knows: the file's set ("Title (set).neo" too), else
-     *  its parent in FinalBurn Neo's dat, else a parent by name. */
+     *  the set of that title, its parent in FinalBurn Neo's dat, else a
+     *  parent by name. */
     internal fun neoGeoKey(context: Context, rom: Rom): String {
-        val set = NeoGeoSets.setOf(context, rom.filename.ifBlank { rom.title })
+        val set = NeoGeoSets.labelSet(context, rom.filename.ifBlank { rom.title })
         if (SlotArtSet.neoGeoSet(context, set) == set) return set
         NeoGeoSets.parentOf(context, set)?.let { parent ->
             SlotArtSet.neoGeoSet(context, parent)?.let { return it }
@@ -486,14 +536,15 @@ internal object HomeCartLabels {
     }
 
     fun fill(context: Context, shouldContinue: () -> Boolean, onSaved: (String) -> Unit,
-             ownOnly: Boolean = false): Boolean {
+             ownOnly: Boolean = false, only: String? = null): Boolean {
         loadShells(context)
         val creds = credentials()
         val now = android.os.SystemClock.elapsedRealtime()
         if ((!ownOnly && (creds == null || now < closedUntil)) || !shouldContinue()) return false
         val state = state(context)
         val real = realDone(context)
-        val (all, missing) = missingOf(context, state, real)
+        val (all, listed) = missingOf(context, state, real)
+        val missing = if (only == null) listed else listed.filter { it.uri == only }
         if (missing.isEmpty()) return false
         // The shelf's "LABELS n/total" counter, for the home carts' own pass.
         var checked = all.size - missing.size
@@ -507,8 +558,8 @@ internal object HomeCartLabels {
         val pre = HashMap<String, java.util.concurrent.Future<Prefetched?>>()
         var prefetchedUntil = 0
         try {
-        for ((i, listed) in ready.withIndex()) {
-            var rom = listed
+        for ((i, found) in ready.withIndex()) {
+            var rom = found
             if (!shouldContinue() || (!ownOnly && asks >= MAX_ATTEMPTS)) break
             val end = minOf(ready.size, i + 8)
             if (end > prefetchedUntil) {
@@ -542,7 +593,8 @@ internal object HomeCartLabels {
                     asks++
                     asked = true
                     var reply: Http? = null
-                    for (crc in listOfNotNull(whole, bare).distinct()) {
+                    for (crc in scraperKeys(rom.platform, rom.filename.ifBlank { rom.title },
+                        listOfNotNull(whole, bare).distinct()) { ArcadeSets.all(context) }) {
                         if (!shouldContinue()) break
                         reply = lookup(rom, crc, auth, shouldContinue)
                         if (reply.code != 404) break

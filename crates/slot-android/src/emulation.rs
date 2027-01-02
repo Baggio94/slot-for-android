@@ -11,9 +11,17 @@ pub struct EmulationProfile {
     // None means a legacy per-game profile inherits global Show Stats.
     // A newly edited profile persists its own explicit ON/OFF selection.
     pub show_fps_override: Option<bool>,
+    /// Show Stats' corner (settings::stats_place), with show_fps_override.
+    pub stats_corner: u8,
     // Frame Pacing RESPONSIVE (Choreographer loop) instead of NATIVE.
     pub responsive_loop: bool,
     pub run_ahead_frames: u8,
+    /// Frame Pacing and Run-Ahead changed in this game; the others follow
+    /// Settings > Emulation, whatever else was changed in the game.
+    #[serde(default)]
+    pub pacing_own: bool,
+    #[serde(default)]
+    pub run_ahead_own: bool,
     // U1 pause menus: all are optional and inherit the corresponding
     // global preference until this specific ROM+core is edited.
     pub screen_shader: Option<Shader>,
@@ -30,6 +38,8 @@ pub struct EmulationProfile {
     pub gb_palettes_override: Option<bool>,
     pub ff_speed_override: Option<u8>,
     pub ff_sound_override: Option<bool>,
+    /// Fast Forward Sound's Steady, this game's own.
+    pub ff_steady_override: Option<bool>,
     pub rewind_override: Option<bool>,
     pub rewind_speed_override: Option<u8>,
     pub turbo_override: Option<bool>, // original KONKR "X/Y Buttons"
@@ -67,6 +77,24 @@ pub struct EmulationProfile {
     pub vignette_override: Option<u8>,
     #[serde(default)]
     pub curvature_override: Option<u8>,
+    /// A home console game's Crop Black Bars (Siham 2026-12-25); the N64's
+    /// is its system's.
+    #[serde(default)]
+    pub crop_bars_override: Option<bool>,
+    /// A Nintendo 64 game's Widescreen (Siham 2026-12-25): its system's
+    /// until changed in the game, for one that doesn't draw well wide.
+    #[serde(default)]
+    pub n64_widescreen_override: Option<bool>,
+    /// A Nintendo 64 game's HD Textures (Siham 2026-12-26), when the player
+    /// put a pack for it in Textures/N64: on unless turned off in the game.
+    #[serde(default)]
+    pub n64_textures_override: Option<bool>,
+    /// A Nintendo 64 game's Touch Control: the D-pad for the few that use it.
+    #[serde(default)]
+    pub n64_touch_override: Option<u8>,
+    /// A game's Overclock in percent, changed in game (else its list's).
+    #[serde(default)]
+    pub overclock_override: Option<u8>,
 }
 
 pub const MOTION_MIN: u8 = 1;
@@ -146,16 +174,22 @@ pub fn lux_luminance(lux: f32) -> u8 {
     (lux.max(0.0).cbrt() * 8.0).min(f32::from(MAX_LUMINANCE)) as u8
 }
 
+/// In GameEmulationLocal: whether the game's pacing and Run-Ahead are its own.
+const PACING_OWN: &str = "pacing_own";
+const RUN_AHEAD_OWN: &str = "run_ahead_own";
+
 impl EmulationProfile {
     pub fn from_settings(settings: &Settings) -> Self {
         Self { show_fps: settings.show_fps,
             show_fps_override: None,
+            stats_corner: settings.stats_corner,
             responsive_loop: settings.responsive_loop,
             run_ahead_frames: settings.run_ahead_frames,
+            pacing_own: false, run_ahead_own: false,
             screen_shader: None, screen_bezel: None, screen_overlay: None, screen_custom_shader: None,
             colour_correction_override: None,
             gb_palettes_override: None, ff_speed_override: None,
-            ff_sound_override: None, rewind_override: None,
+            ff_sound_override: None, ff_steady_override: None, rewind_override: None,
             rewind_speed_override: None,
             turbo_override: None, rumble_override: None, rumble_level_override: None,
             eject_save_override: None, sun: None, motion: None,
@@ -164,7 +198,20 @@ impl EmulationProfile {
             sprite_limit_override: None, left_bar_override: None, ws_palette_override: None,
             pokemini_palette_override: None, pokemini_filter_override: None,
             pokemini_lcd_mode_override: None, pokemini_shake_override: None,
-            vignette_override: None, curvature_override: None }
+            vignette_override: None, curvature_override: None,
+            crop_bars_override: None, n64_widescreen_override: None, n64_textures_override: None,
+            n64_touch_override: None,
+            overclock_override: None }
+    }
+    /// Settings > Emulation as the game runs with it: its own choice, else
+    /// the global one, for each of its rows.
+    pub fn take_globals(&mut self, settings: &Settings) {
+        if !self.pacing_own { self.responsive_loop = settings.responsive_loop; }
+        if !self.run_ahead_own { self.run_ahead_frames = settings.run_ahead_frames; }
+        match self.show_fps_override {
+            Some(on) => self.show_fps = on,
+            None => (self.show_fps, self.stats_corner) = (settings.show_fps, settings.stats_corner),
+        }
     }
     /// Materialise the *current* game's per-ROM settings without mutating
     /// Settings.json or any other game's configured defaults.
@@ -202,6 +249,7 @@ impl EmulationProfile {
         if let Some(value)=self.gb_palettes_override { settings.gb_palettes=value; }
         if let Some(value)=self.ff_speed_override { settings.ff_speed=value; }
         if let Some(value)=self.ff_sound_override { settings.ff_sound=value; }
+        if let Some(value)=self.ff_steady_override { settings.ff_steady=value; }
         if let Some(value)=self.rewind_override { settings.rewind=value; }
         if let Some(speed)=self.rewind_speed_override { settings.rewind_speed=speed; }
         if let Some(value)=self.turbo_override { settings.turbo=value; }
@@ -211,7 +259,7 @@ impl EmulationProfile {
         if let Some(value)=self.blending_override { *settings.blending_mut(platform)=value; }
         if let Some(value)=self.lcd_effect_override { settings.set_lcd_effect_for(platform,value); }
         if let Some(value)=self.dither_override {
-            if platform==Platform::Md { settings.dither_blend_md=value; }
+            settings.set_dither_for(platform,value);
         }
         if let Some(value)=self.upscaler_override {
             if platform==Platform::Gba { settings.upscaler_gbav=value; }
@@ -220,6 +268,10 @@ impl EmulationProfile {
             match platform {
                 Platform::Sms => settings.no_sprite_limit_sms=value,
                 Platform::Gg => settings.no_sprite_limit_gg=value,
+                Platform::Nes => settings.no_sprite_limit_nes=value,
+                Platform::Snes => settings.no_sprite_limit_snes=value,
+                Platform::Md => settings.no_sprite_limit_md=value,
+                Platform::Pce => settings.no_sprite_limit_pce=value,
                 _ => {}
             }
         }
@@ -235,6 +287,11 @@ impl EmulationProfile {
         }
         if let Some(value)=self.vignette_override { settings.set_crt_look(platform,false,value); }
         if let Some(value)=self.curvature_override { settings.set_crt_look(platform,true,value); }
+        if let Some(value)=self.crop_bars_override { settings.crop_bars=value; }
+        if let Some(value)=self.n64_widescreen_override { settings.n64_keep_4_3=!value; }
+        if let Some(value)=self.n64_textures_override { settings.n64_no_textures=!value; }
+        if let Some(value)=self.n64_touch_override { settings.n64_touch=value; }
+        if self.overclock_override.is_some() { settings.overclock=self.overclock_override; }
         if platform==Platform::Pokemini {
             if let Some(value)=self.pokemini_palette_override { settings.pokemini_palette=value; }
             if let Some(value)=self.pokemini_filter_override { settings.pokemini_lcd_filter=value; }
@@ -278,6 +335,7 @@ impl EmulationProfile {
             |settings::SHADER_NGP_KEY|settings::SHADER_WS_KEY
             |settings::SHADER_LYNX_KEY|settings::SHADER_POKEMINI_KEY
             |settings::SHADER_PICO8_KEY|settings::SHADER_NEOGEO_KEY|settings::SHADER_PCE_KEY
+            |settings::SHADER_32X_KEY|settings::SHADER_N64_KEY|settings::SHADER_ARCADE_KEY
                 if platform!=Platform::Gba => {
                 self.screen_shader=Some(view.shader_for(platform));
                 self.screen_custom_shader=Some(view.custom_shader_for(platform)
@@ -285,7 +343,8 @@ impl EmulationProfile {
             }
             2|22|23|24 => self.colour_correction_override=Some(view.colour_for(platform)),
             25..=27|44..=46|settings::BEZEL_SMS_KEY..=settings::BEZEL_POKEMINI_KEY
-            |settings::BEZEL_NEOGEO_KEY|settings::BEZEL_PCE_KEY|settings::BEZEL_PICO8_KEY =>
+            |settings::BEZEL_NEOGEO_KEY|settings::BEZEL_PCE_KEY|settings::BEZEL_PICO8_KEY
+            |settings::BEZEL_32X_KEY|settings::BEZEL_N64_KEY|settings::BEZEL_ARCADE_KEY =>
             {
                 self.screen_bezel=Some(view.bezel_for(platform));
                 self.screen_overlay=Some(view.custom_overlay_for(platform)
@@ -294,7 +353,10 @@ impl EmulationProfile {
             3 if platform==Platform::Gb =>
                 self.gb_palettes_override=Some(view.gb_palettes),
             4 => self.ff_speed_override=Some(view.ff_speed),
-            5 => self.ff_sound_override=Some(view.ff_sound),
+            5 => {
+                self.ff_sound_override=Some(view.ff_sound);
+                self.ff_steady_override=Some(view.ff_steady);
+            },
             6 => {
                 self.rewind_override=Some(view.rewind);
                 self.rewind_speed_override=Some(view.rewind_speed);
@@ -308,11 +370,14 @@ impl EmulationProfile {
             60..=65|settings::BLENDING_SMS_KEY|settings::BLENDING_GG_KEY
             |settings::BLENDING_NGP_KEY|settings::BLENDING_WS_KEY
             |settings::BLENDING_LYNX_KEY|settings::BLENDING_POKEMINI_KEY
-            |settings::BLENDING_PICO8_KEY|settings::BLENDING_NEOGEO_KEY|settings::BLENDING_PCE_KEY =>
+            |settings::BLENDING_PICO8_KEY|settings::BLENDING_NEOGEO_KEY|settings::BLENDING_PCE_KEY
+            |settings::BLENDING_32X_KEY|settings::BLENDING_N64_KEY|settings::BLENDING_ARCADE_KEY =>
                 self.blending_override=Some(view.blending_for(platform)),
             k if Settings::lcd_effect_platform(k) == Some(platform) =>
                 self.lcd_effect_override=Some(view.lcd_effect_for(platform)),
             69 if platform==Platform::Md => self.dither_override=Some(view.dither_blend_md),
+            settings::DITHER_32X_KEY if platform==Platform::Sega32x =>
+                self.dither_override=Some(view.dither_blend_32x),
             k if Settings::crt_platform(k).is_some_and(|(p, _)| p == platform) => {
                 let (_, curve) = Settings::crt_platform(k).unwrap_or((platform, false));
                 let value = view.crt_look(platform, curve);
@@ -323,6 +388,22 @@ impl EmulationProfile {
                 if matches!(platform,Platform::Sms|Platform::Gg) =>
                 self.sprite_limit_override=Some(if platform==Platform::Gg
                     {view.no_sprite_limit_gg} else {view.no_sprite_limit_sms}),
+            settings::SPRITE_LIMIT_NES_KEY if platform==Platform::Nes =>
+                self.sprite_limit_override=Some(view.no_sprite_limit_nes),
+            settings::SPRITE_LIMIT_SNES_KEY if platform==Platform::Snes =>
+                self.sprite_limit_override=Some(view.no_sprite_limit_snes),
+            settings::SPRITE_LIMIT_MD_KEY if platform==Platform::Md =>
+                self.sprite_limit_override=Some(view.no_sprite_limit_md),
+            settings::SPRITE_LIMIT_PCE_KEY if platform==Platform::Pce =>
+                self.sprite_limit_override=Some(view.no_sprite_limit_pce),
+            settings::CROP_BARS_KEY if crate::video_mode::home_console(platform) =>
+                self.crop_bars_override=Some(view.crop_bars),
+            settings::N64_WIDESCREEN_KEY if platform==Platform::N64 =>
+                self.n64_widescreen_override=Some(!view.n64_keep_4_3),
+            settings::N64_TEXTURES_KEY if platform==Platform::N64 =>
+                self.n64_textures_override=Some(!view.n64_no_textures),
+            settings::N64_TOUCH_KEY if platform==Platform::N64 =>
+                self.n64_touch_override=Some(view.n64_touch),
             settings::LEFT_BAR_SMS_KEY if platform==Platform::Sms =>
                 self.left_bar_override=Some(view.hide_left_bar_sms),
             settings::LEFT_BAR_NES_KEY if platform==Platform::Nes =>
@@ -361,12 +442,18 @@ impl EmulationProfile {
         let before = *self;
         match key {
             10 => {
-                self.show_fps = !self.show_fps;
+                (self.show_fps, self.stats_corner) =
+                    settings::step_stats(self.show_fps, self.stats_corner, right);
                 self.show_fps_override = Some(self.show_fps);
             },
-            11 => self.responsive_loop = !self.responsive_loop,
-            12 => self.run_ahead_frames =
-                settings::cycle_u8(self.run_ahead_frames, 2, right),
+            11 => {
+                self.responsive_loop = !self.responsive_loop;
+                self.pacing_own = true;
+            },
+            12 => {
+                self.run_ahead_frames = settings::cycle_u8(self.run_ahead_frames, 2, right);
+                self.run_ahead_own = true;
+            },
             _ => return false,
         }
         *self != before
@@ -453,12 +540,16 @@ impl EmulationProfile {
             Some(local) => {
                 if let Some(v) = local.get("responsive_loop").and_then(|v| v.as_bool()) { self.responsive_loop = v; }
                 if let Some(v) = local.get("run_ahead_frames").and_then(|v| v.as_u64()) { self.run_ahead_frames = v.min(2) as u8; }
+                let own = |key| local.get(key).and_then(|v| v.as_bool()).unwrap_or(true);
+                (self.pacing_own, self.run_ahead_own) = (own(PACING_OWN), own(RUN_AHEAD_OWN));
                 self.screen_bezel = local.get("screen_bezel").cloned()
                     .and_then(|v| serde_json::from_value::<Option<Bezel>>(v).ok()).flatten();
             }
             // Before this handheld kept any (2.4's files, tests): as saved.
-            None if !root.join("GameEmulationLocal").is_dir() => {}
+            None if !root.join("GameEmulationLocal").is_dir() =>
+                (self.pacing_own, self.run_ahead_own) = (true, true),
             None => {
+                (self.pacing_own, self.run_ahead_own) = (false, false);
                 if let Some((responsive, ahead)) = settings::device_pacing(root) {
                     self.responsive_loop = responsive;
                     self.run_ahead_frames = ahead;
@@ -471,6 +562,8 @@ impl EmulationProfile {
         let data = serde_json::to_vec(&serde_json::json!({
             "responsive_loop": self.responsive_loop,
             "run_ahead_frames": self.run_ahead_frames,
+            PACING_OWN: self.pacing_own,
+            RUN_AHEAD_OWN: self.run_ahead_own,
             "screen_bezel": self.screen_bezel,
         })).map_err(io::Error::other)?;
         Self::atomic_write(&Self::local_path(root, uri, core), &data)
@@ -497,6 +590,30 @@ impl EmulationProfile {
             });
             let _ = slot_store::atomic_write(&local.join(name), keep.to_string().as_bytes());
         }
+    }
+    /// Before 3.5.0 any change in a game, its shader say, kept the Frame
+    /// Pacing and Run-Ahead of the moment for it, and Settings > Emulation no
+    /// longer reached it. Once, with the global ones of then: what differs
+    /// was this game's own choice, the rest follows.
+    pub fn free_inherited_pacing_once(root: &Path, responsive: bool, run_ahead: u8) {
+        let local = root.join("GameEmulationLocal");
+        let done = local.join(".pacing-own");
+        if done.exists() { return; }
+        let Ok(dir) = fs::read_dir(&local) else { return };
+        let mut kept = true;
+        for file in dir.flatten() {
+            if file.path().extension().is_none_or(|e| e != "json") { continue; }
+            let Ok(bytes) = fs::read(file.path()) else { continue };
+            let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&bytes) else { continue };
+            let Some(map) = value.as_object_mut() else { continue };
+            let pacing = map.get("responsive_loop").and_then(|v| v.as_bool()).is_some_and(|v| v != responsive);
+            let ahead = map.get("run_ahead_frames").and_then(|v| v.as_u64()).is_some_and(|v| v != u64::from(run_ahead));
+            if map.contains_key(PACING_OWN) { continue; }
+            map.insert(PACING_OWN.into(), pacing.into());
+            map.insert(RUN_AHEAD_OWN.into(), ahead.into());
+            kept &= slot_store::atomic_write(&file.path(), value.to_string().as_bytes()).is_ok();
+        }
+        if kept { let _ = slot_store::atomic_write(&done, b"1"); }
     }
     fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
         fs::create_dir_all(path.parent().expect("app-owned profile path"))?;
@@ -556,6 +673,7 @@ mod tests {
         EmulationProfile::keep_device_fields_once(&root);
         let uri = "content://roms/a";
         let mine = EmulationProfile { responsive_loop: true, run_ahead_frames: 1,
+            pacing_own: true, run_ahead_own: true,
             screen_bezel: Some(Bezel::None), ..EmulationProfile::default() };
         mine.clone().save(&root, uri, Core::Mgba).unwrap();
         // Another handheld's profile for the game comes through the folder.
@@ -573,6 +691,60 @@ mod tests {
         assert_eq!(fresh.screen_bezel, None);
         let _ = fs::remove_dir_all(&root);
     }
+    #[test]
+    fn frame_pacing_changed_in_settings_reaches_a_game_whose_shader_was_changed() {
+        let root = std::env::temp_dir().join(format!("slot-profile-pacing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mut settings = Settings { responsive_loop: false, run_ahead_frames: 0, ..Settings::default() };
+        let uri = "content://roms/a";
+        let mut game = EmulationProfile::from_settings(&settings);
+        game.screen_shader = Some(Shader::CrtRoyale);
+        game.save(&root, uri, Core::Mgba).unwrap();
+        settings.responsive_loop = true;
+        settings.run_ahead_frames = 1;
+        let mut game = EmulationProfile::load(&root, uri, Core::Mgba).unwrap();
+        game.take_globals(&settings);
+        assert_eq!((game.responsive_loop, game.run_ahead_frames), (true, 1));
+        assert_eq!(game.screen_shader, Some(Shader::CrtRoyale));
+        // Changed in the game: its own from then on, and that row alone.
+        assert!(game.change(11, true));
+        game.save(&root, uri, Core::Mgba).unwrap();
+        settings.run_ahead_frames = 2;
+        let mut game = EmulationProfile::load(&root, uri, Core::Mgba).unwrap();
+        game.take_globals(&settings);
+        assert_eq!((game.responsive_loop, game.run_ahead_frames), (false, 2));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn games_kept_at_the_old_global_pacing_follow_settings_again_and_a_choice_stays() {
+        let root = std::env::temp_dir().join(format!("slot-profile-free-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let local = root.join("GameEmulationLocal");
+        fs::create_dir_all(&local).unwrap();
+        let old = |uri: &str, responsive: bool, ahead: u8| {
+            EmulationProfile::default().save(&root, uri, Core::Mgba).unwrap();
+            fs::write(EmulationProfile::local_path(&root, uri, Core::Mgba),
+                format!(r#"{{"responsive_loop":{responsive},"run_ahead_frames":{ahead},"screen_bezel":null}}"#)).unwrap();
+        };
+        old("same", false, 0);
+        old("chosen", true, 2);
+        EmulationProfile::free_inherited_pacing_once(&root, false, 0);
+        let now = Settings { responsive_loop: true, run_ahead_frames: 1, ..Settings::default() };
+        let pacing = |uri: &str, settings: &Settings| {
+            let mut game = EmulationProfile::load(&root, uri, Core::Mgba).unwrap();
+            game.take_globals(settings);
+            (game.responsive_loop, game.run_ahead_frames)
+        };
+        assert_eq!(pacing("same", &now), (true, 1));
+        assert_eq!(pacing("chosen", &now), (true, 2));
+        // Once: a later start with other globals changes nothing of it.
+        EmulationProfile::free_inherited_pacing_once(&root, true, 2);
+        let native = Settings { responsive_loop: false, run_ahead_frames: 0, ..Settings::default() };
+        assert_eq!(pacing("chosen", &native), (true, 2));
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn motion_sensitivity_steps_between_its_ends() {
         let mut profile = EmulationProfile::default();
@@ -714,6 +886,82 @@ mod tests {
     }
 
     #[test]
+    fn widescreen_is_turned_off_for_one_n64_game_alone() {
+        let globals = Settings::first_install_defaults();
+        assert!(settings::CoreExtras::of(&globals).n64_widescreen, "on for every game");
+        let mut profile = EmulationProfile::from_settings(&globals);
+        assert!(profile.change_visual_and_gameplay(&globals, Platform::N64, settings::N64_WIDESCREEN_KEY, true));
+        let kept: EmulationProfile =
+            serde_json::from_str(&serde_json::to_string(&profile).unwrap()).unwrap();
+        let mut view = globals.clone();
+        kept.apply_visual_and_gameplay(&mut view, Platform::N64);
+        assert!(!settings::CoreExtras::of(&view).n64_widescreen, "4:3 in this game");
+        assert!(settings::CoreExtras::of(&globals).n64_widescreen, "the others stay wide");
+        // Another game with a profile of its own follows the system's.
+        let other = EmulationProfile::from_settings(&globals);
+        let mut off = globals.clone();
+        off.n64_keep_4_3 = true;
+        other.apply_visual_and_gameplay(&mut off, Platform::N64);
+        assert!(!settings::CoreExtras::of(&off).n64_widescreen);
+    }
+
+    #[test]
+    fn hd_textures_are_turned_off_and_on_for_one_n64_game_alone() {
+        let globals = Settings::first_install_defaults();
+        assert!(settings::CoreExtras::of(&globals).n64_textures, "a pack put in the folder is used");
+        let mut profile = EmulationProfile::from_settings(&globals);
+        let seen: Vec<_> = (0..2).map(|_| {
+            assert!(profile.change_visual_and_gameplay(&globals, Platform::N64, settings::N64_TEXTURES_KEY, true));
+            let kept: EmulationProfile =
+                serde_json::from_str(&serde_json::to_string(&profile).unwrap()).unwrap();
+            let mut view = globals.clone();
+            kept.apply_visual_and_gameplay(&mut view, Platform::N64);
+            settings::CoreExtras::of(&view).n64_textures
+        }).collect();
+        assert_eq!(seen, [false, true]);
+        assert!(!profile.change_visual_and_gameplay(&globals, Platform::Gba, settings::N64_TEXTURES_KEY, true));
+        assert!(!serde_json::to_string(&globals).unwrap().contains("textures"), "never a system setting");
+    }
+
+    #[test]
+    fn touch_control_is_each_n64_games_own() {
+        use settings::TouchControl;
+        let globals = Settings::first_install_defaults();
+        assert_eq!(globals.n64_touch_control(), TouchControl::Stick);
+        let mut profile = EmulationProfile::from_settings(&globals);
+        let seen: Vec<_> = (0..3).map(|_| {
+            assert!(profile.change_visual_and_gameplay(&globals, Platform::N64, settings::N64_TOUCH_KEY, true));
+            let mut view = globals.clone();
+            profile.apply_visual_and_gameplay(&mut view, Platform::N64);
+            view.n64_touch_control()
+        }).collect();
+        assert_eq!(seen, [TouchControl::Dpad, TouchControl::Off, TouchControl::Stick]);
+        assert!(!profile.change_visual_and_gameplay(&globals, Platform::Gba, settings::N64_TOUCH_KEY, true));
+    }
+
+    #[test]
+    fn crop_black_bars_is_each_home_console_games_own() {
+        let globals = Settings::first_install_defaults();
+        assert!(!globals.crop_bars, "no game is cut unless asked");
+        for platform in settings::CRT_PLATFORMS.into_iter().chain([Platform::Sega32x, Platform::Arcade]) {
+            let mut profile = EmulationProfile::from_settings(&globals);
+            assert!(profile.change_visual_and_gameplay(&globals, platform, settings::CROP_BARS_KEY, true));
+            let kept: EmulationProfile =
+                serde_json::from_str(&serde_json::to_string(&profile).unwrap()).unwrap();
+            let mut view = globals.clone();
+            kept.apply_visual_and_gameplay(&mut view, platform);
+            assert!(settings::CoreExtras::of(&view).crops_bars(platform), "{platform:?}");
+            assert!(!settings::CoreExtras::of(&globals).crops_bars(platform));
+            // Off again: the game's own Off.
+            assert!(profile.change_visual_and_gameplay(&view, platform, settings::CROP_BARS_KEY, true));
+            assert_eq!(profile.crop_bars_override, Some(false));
+        }
+        let mut profile = EmulationProfile::from_settings(&globals);
+        assert!(!profile.change_visual_and_gameplay(&globals, Platform::Gba, settings::CROP_BARS_KEY, true));
+        assert!(settings::CoreExtras::of(&globals).crops_bars(Platform::N64), "the N64's row, on");
+    }
+
+    #[test]
     fn home_vignette_curvature_and_neo_geo_pce_looks_are_per_game() {
         // 3.2.1: Vignette +5 out of the box, the Neo Geo's off.
         assert_eq!(Settings::first_install_defaults().crt_vignette, settings::VIGNETTE_3_2_1);
@@ -734,7 +982,8 @@ mod tests {
         }
         for (platform, shader, bezel, blending) in [
             (Platform::NeoGeo, settings::SHADER_NEOGEO_KEY, settings::BEZEL_NEOGEO_KEY, settings::BLENDING_NEOGEO_KEY),
-            (Platform::Pce, settings::SHADER_PCE_KEY, settings::BEZEL_PCE_KEY, settings::BLENDING_PCE_KEY)]
+            (Platform::Pce, settings::SHADER_PCE_KEY, settings::BEZEL_PCE_KEY, settings::BLENDING_PCE_KEY),
+            (Platform::Arcade, settings::SHADER_ARCADE_KEY, settings::BEZEL_ARCADE_KEY, settings::BLENDING_ARCADE_KEY)]
         {
             let mut profile = EmulationProfile::from_settings(&globals);
             assert!(profile.change_visual_and_gameplay(&globals, platform, shader, true), "{platform:?} shader");
@@ -804,8 +1053,29 @@ mod tests {
         assert_eq!(profile.show_fps_override, None);
         assert!(profile.change(10, true));
         assert_eq!(profile.show_fps_override, Some(true));
-        assert!(profile.change(10, true));
+        for _ in 0..4 { assert!(profile.change(10, true)); }
         assert_eq!(profile.show_fps_override, Some(false));
+    }
+
+    #[test]
+    fn a_game_keeps_its_own_corner_for_its_stats() {
+        let mut globals = Settings::default();
+        (globals.show_fps, globals.stats_corner) = (true, 3);
+        // Saved before the corners: the global place.
+        let mut game: EmulationProfile = serde_json::from_str("{}").unwrap();
+        game.take_globals(&globals);
+        assert_eq!((game.show_fps, game.stats_corner), (true, 3));
+        // Turned on for this game before the corners: where it was.
+        let mut old: EmulationProfile = serde_json::from_str(
+            r#"{"show_fps":true,"show_fps_override":true}"#).unwrap();
+        old.take_globals(&globals);
+        assert_eq!((old.show_fps, old.stats_corner), (true, 0));
+        // Moved in the game: the global one stays.
+        assert!(old.change(10, true));
+        let mut kept: EmulationProfile =
+            serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+        kept.take_globals(&globals);
+        assert_eq!((kept.show_fps, kept.stats_corner), (true, 1));
     }
 
     #[test]
@@ -932,6 +1202,8 @@ mod tests {
         mgba.show_fps_override = Some(false);
         mgba.save(&root, uri, Core::Mgba).unwrap();
         assert_eq!(EmulationProfile::load(&root, uri, Core::Mgba), Some(mgba));
+        // This handheld keeps its own pacing from here on: none for that core.
+        let inherited = EmulationProfile { pacing_own: false, run_ahead_own: false, ..inherited };
         assert_eq!(EmulationProfile::load(&root, uri, Core::Gpsp), Some(inherited));
 
         EmulationProfile::clear(&root, uri, Core::Mgba).unwrap();

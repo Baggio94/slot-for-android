@@ -68,7 +68,9 @@ tracking starts cannot be recovered.
 Unlocks are saved atomically before the trophy notification appears. They survive
 ejects, shutdowns, and restarts. Automatic sync covers all games, including while the shelf
 is open. Network failures back off from 30 seconds to five minutes and retry automatically;
-no manual sync is needed. Only server-confirmed awards leave the pending state. Confirmed
+no manual sync is needed. Only server-confirmed awards leave the pending state. An award the
+server refuses for good (an achievement deleted or demoted since) is set aside until
+slot starts again, so it never holds back the others. Confirmed
 records are retained so an offline restart does not award the same achievement again.
 
 The cache and unlock ledger are separated by account. Keep `Saves/RetroAchievements` when

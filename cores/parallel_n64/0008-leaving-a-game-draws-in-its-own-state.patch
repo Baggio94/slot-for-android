@@ -1,0 +1,42 @@
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index bef8bbf..6713c1a 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -4299,8 +4299,16 @@ bool retro_load_game_special(unsigned game_type, const struct retro_game_info *i
+    return false;
+ }
+ 
++#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
++static void glsm_enter(void);
++static void glsm_exit(void);
++#endif
++
+ void retro_unload_game(void)
+ {
++    /* no frame was run: glsm has nothing of the core's to bind */
++    const bool drew = !first_time;
++
+     /* Force the RSP plugin's run loop to bail: the EmuThreadStep() below
+      * drives one more emulation step, and parallel-rsp's DoRspCycles spins
+      * until SP_STATUS_HALT, which a half-finished task may never reach.
+@@ -4309,7 +4317,20 @@ void retro_unload_game(void)
+     mupencorestop = 1;
+     first_time = 1;
+ 
++    /* This last step runs the display list the game was in the middle of,
++     * so it draws: with the core's own state bound, as in retro_run. In
++     * the frontend's vertex array the attributes GLideN64 turns on have no
++     * vertices, and Adreno's driver reads them from address 0: leaving a
++     * game closed the app. */
++#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
++    if (drew)
++        glsm_enter();
++#endif
+     EmuThreadStep();
++#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
++    if (drew)
++        glsm_exit();
++#endif
+ 
+     /* The run loop has stopped (mupencorestop above; r4300_execute torn
+      * down).  Mark the emulator stopped so the core lets us release the

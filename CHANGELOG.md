@@ -2,6 +2,29 @@
 
 This changelog covers the public releases of slot. for Android, an Android port born on the KONKR Pocket Advance (formerly slot. for KONKR Pocket Advance). Earlier development experiments are preserved in Git history.
 
+## v3.5.0 — January 2027
+
+- Nintendo 64: Mupen64Plus-Next (default), ParaLLEl N64 and Joey64; Resolution (Native to 4x, 4x by default on Snapdragon 8 Gen 2 and later), Widescreen, Crop Black Bars, 60 FPS codes verified by game, HD Textures, Overclock, changed while the game runs; Controller Pak, Rumble Pak, Transfer Pak, 64DD; Touch Control for handhelds without a stick; own overlay; netplay.
+- HD Textures: thirteen packs downloaded, resumed after a cut and reduced on the handheld, offered before the game; player's .hts / .htc in the slot. folder's Textures/N64. The list of packs is read once a day at most (slot-n64-textures), so a new one needs no update; a newer version of a pack is offered once, before the game.
+- Sega 32X (PicoDrive) as a system of its own, six-button pad, own overlay, netplay.
+- Arcade (FinalBurn Neo, every board) as a system of its own: marquee labels and Logo Only, coin door and tokens for multiplayer, FinalBurn Neo's cheats, pedals, wheel and six-button layouts, machine settings, Overclock, samples and hiscore.dat from the BIOS folder, whole RAM read for RetroAchievements; Neo Geo sets found there go on the Neo Geo shelf.
+- Frontends: games started by ES-DE, Cocoon, NeoStation, iiSU, Daijisho, Beacon and others (docs/FRONTENDS.md), with or without a core asked for, from the ROM folder or outside it; PlayActivity; no slide, logo or old picture between the two apps, with slot. open or closed, frontend as the Home app or not (Android 12 to 15); idea of PR #181 by yakirari.
+- Launch times: the game is prepared while slot. starts; folders, BIOS, save states, shelf and menus read or drawn beside or after it.
+- Special cartridges: Rumble, gyro, solar, tilt and Camera shells, labels cut to their shape, own back shell and board.
+- Save states compressed (RetroArch's format); saves compressed by RetroArch read (#116); .before-slot copies only for a save slot. never had (#187); SAVE FAILED menu on eject: try again, cancel or eject without saving (PR #182 by yunake).
+- RetroAchievements: one empty pointer no longer drops a whole set (#183), expired sign-in, refused and late offline unlocks, memory read as RetroArch does on NES and Game Boy.
+- Fast Forward Sound (Steady, Sped-Up, OFF); every speed runs all its frames.
+- Default Core (Auto, mGBA, gpSP / Gambatte) for GBA, GB and GBC; PokeDaisy 1.7.3.
+- Controls: each stick direction plays any button; buttons by their real names on each system. Back is the slot. button on every handheld (menu, save states twice, eject held); Android's back gesture opens the menu and no longer ejects.
+- Show Stats: FPS of the game itself and SPEED, in any corner.
+- Screen: one order for the Screen page; no pixel art smoothers on the Nintendo 64; scanlines even at every size; PICO-8 at Original Ratio by default; the picture turns to the side a phone is held (#167, and PR #180 by Gamehavenlatam).
+- Frame Pacing: Native by default on the Retroid Pocket Nova and KONKR Pocket Advance, Responsive on the RG Rotate and Retroid Pocket Classic.
+- Shelf: new Nintendo 64, 32X, Arcade, Neo Geo, Neo Geo Pocket and PC Engine wallpapers; up to 24 collections; homebrew labels (PR #177 by yunake).
+- slot. folder: first copy four files at a time, nothing copied twice, a card's folder taken by a new handheld without a question.
+- RomM: a save that didn't reach the server goes again by itself.
+- Android 11 (#171).
+- Stable Android 3.5.0, versionCode 972. Signed ARM64 upgrade retaining existing package, signature and user data.
+
 ## v3.4.0 — 12 December 2026
 
 - Android as a system of its own (no ROM, no core): Android cartridge mould, slot bar and shelf wallpaper; installed games found by Android's game category (Auto Detection) or every app (Show All Apps), Y on the APPS page adds or removes one (#169); labels drawn from the app's sharpest icon, redrawn after an app update (Cart Studio labels kept).

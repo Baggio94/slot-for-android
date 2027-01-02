@@ -16,6 +16,20 @@ class AudioBufferTunerTest {
         assertEquals(1000, AudioBufferTuner(48000, 480, 1000).frames)
     }
 
+    @Test fun theOdin3sSoundIsNotAnEighthOfASecondLate() {
+        // Its minimum: 5766 frames (120 ms), in a track of 11532.
+        val tuner = AudioBufferTuner(48000, 5766, 11532)
+        assertEquals(3072, tuner.frames)
+        assertEquals(3456, tuner.afterUnderruns(1))
+        assertEquals(4080, AudioBufferTuner(48000, 5766, 11532, 85).frames)
+    }
+
+    @Test fun aNintendo64GameStartsWithTheWholeReserve() {
+        // The KONKR: 85 ms at once, instead of 51 ms growing by 8.
+        assertEquals(4080, AudioBufferTuner(48000, 2052, 4104, 85).frames)
+        assertEquals(4000, AudioBufferTuner(48000, 2052, 4000, 85).frames)
+    }
+
     @Test fun growsByEightMillisecondsOnUnderrunsUpToTheWholeTrack() {
         val tuner = AudioBufferTuner(48000, 480, 2000)
         assertNull(tuner.afterUnderruns(0))

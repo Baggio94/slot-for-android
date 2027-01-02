@@ -928,6 +928,7 @@ dependencies = [
  "flate2",
  "jni",
  "libc",
+ "libloading",
  "lz4_flex",
  "png 0.17.16",
  "ring",
@@ -961,13 +962,16 @@ version = "0.1.0"
 name = "slot-retro"
 version = "0.1.0"
 dependencies = [
+ "gl",
  "libloading",
+ "slot-gfx",
 ]
 
 [[package]]
 name = "slot-store"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "tempfile",
 ]
 

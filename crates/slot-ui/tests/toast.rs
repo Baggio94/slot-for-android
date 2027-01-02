@@ -102,6 +102,14 @@ fn a_toast_fades_on_the_same_curve_as_the_bar() {
 }
 
 #[test]
+fn a_link_end_in_two_sentences_stays_long_enough_to_be_read() {
+    let mut h = Hud::new();
+    h.toast(Toast::LinkLostOwnGameBack, 1_000);
+    assert!(h.toast_visible(3_999));
+    assert!(!h.toast_visible(4_000));
+}
+
+#[test]
 fn saying_the_same_thing_twice_re_shows_it_rather_than_stacking() {
     let mut h = Hud::new();
     h.toast(Toast::StateSaved, 1_000);

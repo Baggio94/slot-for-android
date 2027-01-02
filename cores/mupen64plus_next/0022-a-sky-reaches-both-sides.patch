@@ -1,0 +1,135 @@
+diff --git a/GLideN64/src/GraphicsDrawer.cpp b/GLideN64/src/GraphicsDrawer.cpp
+index 8f0f671..11a9c81 100644
+--- a/GLideN64/src/GraphicsDrawer.cpp
++++ b/GLideN64/src/GraphicsDrawer.cpp
+@@ -930,6 +930,31 @@ void GraphicsDrawer::_setFlatShape(FlatShape _shape)
+ 	gSP.changed |= CHANGED_VIEWPORT;
+ }
+ 
++/* slot.: what to widen the triangles about to be drawn by: more than 1 for the
++ * sky of a wide picture (F-Zero X), which stopped short of both sides and left
++ * the last pictures' pieces there (Wide2D.c). */
++f32 GraphicsDrawer::_skyStretch() const
++{
++	if (triangles.num != 6 || !wideShapeOn() || gDP.colorImage.width <= VI.width * 98 / 100 ||
++		gDP.otherMode.depthCompare != 0 || gDP.otherMode.depthUpdate != 0)
++		return 1.0f;
++
++	const f32 big = 1.0e6f, w = triangles.vertices[triangles.elements[0]].w;
++	if (w <= 1.0f)
++		return 1.0f;
++	f32 left = big, top = big, right = -big, bottom = -big;
++	for (u32 i = 0; i < triangles.num; ++i) {
++		const SPVertex & v = triangles.vertices[triangles.elements[i]];
++		if (fabsf(v.w - w) > w * 0.001f || (v.modify & MODIFY_XY) != 0)
++			return 1.0f;
++		left = std::min(left, v.x / v.w);
++		right = std::max(right, v.x / v.w);
++		top = std::min(top, v.y / v.w);
++		bottom = std::max(bottom, v.y / v.w);
++	}
++	return wideSkyStretch(left, top, right, bottom, dwnd().isAdjustScreen() ? dwnd().getAdjustScale() : 1.0f);
++}
++
+ void GraphicsDrawer::drawTriangles()
+ {
+ 	if (triangles.num == 0 || !_canDraw()) {
+@@ -938,6 +963,16 @@ void GraphicsDrawer::drawTriangles()
+ 		return;
+ 	}
+ 
++	/* the game may draw with the same vertices again: they get their places back */
++	const f32 skyStretch = _skyStretch();
++	f32 skyX[6] = {};
++	if (skyStretch != 1.0f) {
++		for (u32 i = 0; i < 6; ++i)
++			skyX[i] = triangles.vertices[triangles.elements[i]].x;
++		for (u32 i = 0; i < 6; ++i)
++			triangles.vertices[triangles.elements[i]].x = skyX[i] * skyStretch;
++	}
++
+ 	_setFlatShape(_flatShape());
+ 	_prepareDrawTriangle(DrawingState::Triangle);
+ 	Context::DrawTriangleParameters triParams;
+@@ -970,6 +1005,10 @@ void GraphicsDrawer::drawTriangles()
+ 		gfxContext.drawTriangles(triParams);
+ 	}
+ 
++	if (skyStretch != 1.0f) {
++		for (u32 i = 0; i < 6; ++i)
++			triangles.vertices[triangles.elements[i]].x = skyX[i];
++	}
+ 	triangles.num = 0;
+ 	triangles.maxElement = 0;
+ 	dropRenderState();
+diff --git a/GLideN64/src/GraphicsDrawer.h b/GLideN64/src/GraphicsDrawer.h
+index 38e74cb..4ceedaf 100644
+--- a/GLideN64/src/GraphicsDrawer.h
++++ b/GLideN64/src/GraphicsDrawer.h
+@@ -218,6 +218,7 @@ private:
+ 	void _prepareDrawTriangle(DrawingState _drawingState);
+ 	bool _canDraw() const;
+ 	FlatShape _flatShape();
++	f32 _skyStretch() const;
+ 	void _setFlatShape(FlatShape _shape);
+ 	FlatShape m_flatShape = FlatShape::None;
+ 	f32 m_panelStretch = 1.0f, m_panelShift = 0.0f;
+diff --git a/GLideN64/src/WideShape/Wide2D.c b/GLideN64/src/WideShape/Wide2D.c
+index 5cbc3c1..92b2cc2 100644
+--- a/GLideN64/src/WideShape/Wide2D.c
++++ b/GLideN64/src/WideShape/Wide2D.c
+@@ -52,6 +52,19 @@ int wide2dPanel(float left, float top, float right, float bottom, float width, f
+     return 1;
+ }
+ 
++float wideSkyStretch(float left, float top, float right, float bottom, float scale)
++{
++    const float wide = (right - left) * 0.5f, high = (bottom - top) * 0.5f;
++    const float aside = (right + left) * 0.5f, above = (bottom + top) * 0.5f;
++    float made;     /* its width against its height, in the 4:3 picture */
++    if (high < 0.98f || high > 1.1f || above > 0.02f || above < -0.02f || aside > 0.02f || aside < -0.02f)
++        return 1.0f;
++    made = wide / high;
++    if (scale < 1.0f)
++        return made > 0.97f && made < 1.03f ? 1.0f / scale : 1.0f;
++    return made > 0.73f && made < 0.77f ? 4.0f / 3.0f : 1.0f;
++}
++
+ void wide2dStart(void)
+ {
+     memset(s_now, 0, sizeof(s_now));
+diff --git a/GLideN64/src/WideShape/WideShape.c b/GLideN64/src/WideShape/WideShape.c
+index ec4ad88..618fe4c 100644
+--- a/GLideN64/src/WideShape/WideShape.c
++++ b/GLideN64/src/WideShape/WideShape.c
+@@ -119,4 +119,5 @@ void wideShapeScanout(uint32_t origin, uint32_t width, uint8_t *rdram, const uin
+ }
+ 
+ int wideShapeDrawn(void) { return !s_on || s_drawn; }
++int wideShapeOn(void) { return s_on && s_drawn; }
+ int wideShapeShown(void) { return !s_on || s_shown; }
+diff --git a/GLideN64/src/WideShape/WideShape.h b/GLideN64/src/WideShape/WideShape.h
+index b56b6f4..82c44f5 100644
+--- a/GLideN64/src/WideShape/WideShape.h
++++ b/GLideN64/src/WideShape/WideShape.h
+@@ -19,6 +19,8 @@ void wideShapeScanout(uint32_t origin, uint32_t width, uint8_t *rdram, const uin
+ /* the picture being drawn, the picture shown: 1 wide, 0 a 4:3 one */
+ int wideShapeDrawn(void);
+ int wideShapeShown(void);
++/* 1 only while a wide game draws a wide picture */
++int wideShapeOn(void);
+ 
+ /* The 2D of a wide picture (Wide2D.c), in N64 pixels of a picture width x
+  * height: 1 when it keeps the whole width, 0 when it is narrowed. */
+@@ -34,6 +36,11 @@ int wide2dScissorIsWhole(float left, float right, float width);
+  * outer side where it is and narrows its inner one by scale. */
+ int wide2dPanel(float left, float top, float right, float bottom, float width, float height,
+     float scale, float *stretch, float *shift);
++/* A sky: a panel facing the camera, made to fill the 4:3 picture, and narrowed
++ * with all of the 3D. Its sides are in a picture -1 .. 1 both ways; scale is
++ * what GLideN64 narrows the 3D by, 1 when the game's own code does it. What to
++ * widen the panel by for it to reach both sides, 1 for anything else. */
++float wideSkyStretch(float left, float top, float right, float bottom, float scale);
+ void wide2dStart(void);
+ void wide2dNextPicture(void);
+ 

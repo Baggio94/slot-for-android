@@ -40,6 +40,9 @@ internal fun MainActivity.pushControllers() {
             .put("id", id)
             .put("name", device.name ?: "Controller")
             .put("fp", if (isBuiltIn(device)) "builtin" else device.descriptor)
+            // Its own mark, for the choices made before slot. knew that this
+            // one is the handheld's own.
+            .put("own", device.descriptor)
             // L3 / R3 (stick clicks): the Hotkeys page offers them only if present.
             .put("sticks", device.hasKeys(KeyEvent.KEYCODE_BUTTON_THUMBL,
                 KeyEvent.KEYCODE_BUTTON_THUMBR).all { it })
@@ -58,12 +61,17 @@ internal fun MainActivity.pushControllers() {
 /** The handheld's own controls. Some report as external: the KONKR's
  *  are an internal USB "Microsoft X-box 360 pad" (045e:028e, dumpsys
  *  input 2026-11-06), and a Retroid's may be too. Anbernic's (the RG
- *  Rotate's) is an external "Retrogame_Joypad" (Siham 2026-11-15). */
+ *  Rotate's) is an external "Retrogame_Joypad" (Siham 2026-11-15), and
+ *  AYN's (the Odin 3's) an external "Odin Controller" (2026-12-30). */
 internal fun MainActivity.isBuiltIn(device: InputDevice): Boolean =
-    !device.isExternal ||
-        (device.vendorId == 0x045e && device.productId == 0x028e) ||
-        device.name.orEmpty().contains("Retroid", ignoreCase = true) ||
-        device.name.orEmpty().equals("Retrogame_Joypad", ignoreCase = true)
+    handheldsOwn(device.isExternal, device.vendorId, device.productId, device.name.orEmpty())
+
+internal fun handheldsOwn(external: Boolean, vendor: Int, product: Int, name: String): Boolean =
+    !external ||
+        (vendor == 0x045e && product == 0x028e) ||
+        name.contains("Retroid", ignoreCase = true) ||
+        name.equals("Retrogame_Joypad", ignoreCase = true) ||
+        name.equals("Odin Controller", ignoreCase = true)
 
 /** A key (or hat direction) of a controller: to Settings > Controls. */
 internal fun MainActivity.sendKey(event: InputEvent, code: Int, pressed: Boolean, stick: Boolean = false) {
@@ -132,8 +140,8 @@ internal fun MainActivity.trackTwoFingers(event: MotionEvent) {
 
 /** Touch on the carousel (runtime/touch.rs): one finger, its position
  *  from 0 to 1 across the view. The native side ignores it anywhere but
- *  on the carousel and in a PokeDaisy game (its touchscreen). A second
- *  finger cancels. */
+ *  on the carousel, in a PokeDaisy game (its touchscreen) and in an N64
+ *  game (its touch stick). A second finger cancels. */
 internal fun MainActivity.sendTouch(event: MotionEvent) {
     if (!hasView) return
     trackTwoFingers(event)
@@ -172,9 +180,13 @@ internal fun MainActivity.requestUnbufferedJoystick() {
     }
 }
 
-/** BACK from a Retroid's built-in controller, not the navigation bar. */
-internal fun MainActivity.isRetroidSlotKey(keyCode: Int, event: KeyEvent): Boolean {
-    if (keyCode != KeyEvent.KEYCODE_BACK) return false
-    val device = event.device ?: return false
-    return !device.isVirtual && device.name.contains("Retroid", ignoreCase = true)
-}
+/** A Back button: the slot. button on every handheld (Siham 2027-01-02; the
+ *  Retroids' alone before, and one press ejected on the Odin 3). */
+internal fun isSlotBack(keyCode: Int, event: KeyEvent): Boolean =
+    isSlotBack(keyCode, event.flags, event.device?.isVirtual ?: true)
+
+/** [virtual]: the navigation bar's or the gesture's Back (onBackPressed).
+ *  A fallback is Android's own Back, made from a button nobody took. */
+internal fun isSlotBack(keyCode: Int, flags: Int, virtual: Boolean): Boolean =
+    keyCode == KeyEvent.KEYCODE_BACK && !virtual &&
+        flags and (KeyEvent.FLAG_FALLBACK or KeyEvent.FLAG_VIRTUAL_HARD_KEY) == 0

@@ -84,9 +84,16 @@ internal fun Romm.ownLabel(context: Context, game: Game, crcs: List<String>): By
 }
 
 /** The art set's dump named like the game (ArtNames: the carousel's
- *  rules), as a list for the lookup. */
-internal fun Romm.crcsByName(context: Context, game: Game): List<String> =
-    listOfNotNull(ArtNames.crcFor(context, game.platform, game.title))
+ *  rules), as a list for the lookup. An arcade or Neo Geo game is known by
+ *  its file's set. */
+internal fun Romm.crcsByName(context: Context, game: Game): List<String> {
+    val rom = HomeCartLabels.Rom("", game.platform, game.title, game.file, game.size, -1, "", "")
+    return when (game.platform) {
+        Systems.ARCADE -> listOf(HomeCartLabels.arcadeKey(context, rom))
+        Systems.NEOGEO -> listOf(HomeCartLabels.neoGeoKey(context, rom))
+        else -> listOfNotNull(ArtNames.crcFor(context, game.platform, game.title))
+    }
+}
 
 // ---------------------------------------------------------------------
 // Headers
@@ -208,7 +215,8 @@ internal fun Romm.parseHeader(platform: String, header: ByteArray): Header? {
             else Header(plain(ascii(0xac, 4)), "", "", false, null)
         Systems.GB, Systems.GBC -> if (header.size < 0x14b) null
             else Header("", ascii(0x134, 11).substringBefore('\u0000').trim(), plain(ascii(0x13f, 4)),
-                header[0x14a].toInt() == 0, header[0x143].toInt() and 0xff)
+                header[0x14a].toInt() == 0, header[0x143].toInt() and 0xff,
+                header[0x147].toInt() and 0xff)
         else -> null
     }
 }

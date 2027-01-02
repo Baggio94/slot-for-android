@@ -1,0 +1,235 @@
+diff --git a/GLideN64/src/WideShape/WideShape.c b/GLideN64/src/WideShape/WideShape.c
+index 2de883c..2b67796 100644
+--- a/GLideN64/src/WideShape/WideShape.c
++++ b/GLideN64/src/WideShape/WideShape.c
+@@ -54,6 +54,8 @@ void wideShapeStart(int wide)
+     newPictures(wide);
+ }
+ 
++void wideShapeChange(int wide) { newPictures(wide); }
++
+ int wideShapeResumed(void) { return s_resumed > 0; }
+ 
+ void wideShapeNoPicture(void)
+diff --git a/GLideN64/src/WideShape/WideShape.h b/GLideN64/src/WideShape/WideShape.h
+index f3eee50..f64e071 100644
+--- a/GLideN64/src/WideShape/WideShape.h
++++ b/GLideN64/src/WideShape/WideShape.h
+@@ -11,6 +11,9 @@ extern "C" {
+ 
+ /* a game starts; wide: its picture is wider than 4:3 */
+ void wideShapeStart(int wide);
++/* Widescreen is turned on or off in play: none of the pictures seen has the
++ * new shape */
++void wideShapeChange(int wide);
+ /* a display list is about to be drawn; readable: its microcode has the
+  * commands and the vertices wide_shape.h knows */
+ void wideShapeTask(uint8_t *rdram, uint32_t ucodeData, uint32_t list, int readable);
+diff --git a/custom/GLideN64/mupenplus/Config_mupenplus.cpp b/custom/GLideN64/mupenplus/Config_mupenplus.cpp
+index eb32504..140d061 100644
+--- a/custom/GLideN64/mupenplus/Config_mupenplus.cpp
++++ b/custom/GLideN64/mupenplus/Config_mupenplus.cpp
+@@ -8,6 +8,7 @@
+ #include <algorithm>
+ 
+ #include "../Config.h"
++#include "../DisplayWindow.h"
+ #include "../GLideN64.h"
+ #include "../GBI.h"
+ #include "../RSP.h"
+@@ -140,6 +141,18 @@ void LoadCustomSettings(bool internal)
+ 	}
+ }
+ 
++/* slot.: Widescreen or the Resolution changed in play (libretro.c). The next
++ * refresh makes every buffer again at the new size (DisplayWindow's
++ * resizeWindow). A game whose own settings ask for native pixels keeps them. */
++extern "C" void gliden64_picture_shape(uint32_t factorBefore)
++{
++	config.frameBufferEmulation.aspect = AspectRatio;
++	if (config.frameBufferEmulation.nativeResFactor == factorBefore)
++		config.frameBufferEmulation.nativeResFactor = EnableNativeResFactor;
++	wideShapeChange(AspectRatio != Config::a43);
++	dwnd().setWindowSize(get_retro_screen_width(), get_retro_screen_height());
++}
++
+ extern "C" void Config_LoadConfig()
+ {
+ 	u32 hacks = config.generalEmulation.hacks;
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index 8808428..b92ba29 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -1087,11 +1087,91 @@ static void read_cpu_speed(void)
+        CountPerOp = 1; // Force CountPerOp == 1
+ }
+ 
+-static void update_variables(bool startup)
++/* slot.: the picture's shape and size (Widescreen, Resolution), read as the
++ * game starts and again while it runs. */
++static void read_picture_shape(void)
+ {
+     struct retro_variable var;
+     static const char *screen_size_key = CORE_NAME "-43screensize";
+ 
++    var.key = CORE_NAME "-aspect";
++    var.value = NULL;
++    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
++    {
++       if (!strcmp(var.value, "16:9 adjusted")) {
++          AspectRatio = 3; // Aspect::aAdjust
++          // `retro_screen_aspect` is calculated on the fly when retrieving the `-169screensize` setting.
++          screen_size_key = CORE_NAME "-169screensize";
++       } else if (!strcmp(var.value, "16:9")) {
++          AspectRatio = 0; // Aspect::aStretch
++          screen_size_key = CORE_NAME "-169screensize";
++       } else {
++          AspectRatio = 1; // Aspect::a43
++          retro_screen_aspect = 4.0 / 3.0;
++          screen_size_key = CORE_NAME "-43screensize";
++       }
++    }
++
++    var.key = CORE_NAME "-EnableNativeResFactor";
++    var.value = NULL;
++    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
++    {
++      EnableNativeResFactor = atoi(var.value);
++    }
++
++    var.key = screen_size_key;
++    var.value = NULL;
++    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
++    {
++       sscanf(var.value, "%dx%d", &retro_screen_width, &retro_screen_height);
++       if (AspectRatio != 1) // Calculate the correct aspect ratio when using a ratio different than 4:3.
++       {
++          retro_screen_aspect = (float)retro_screen_width / (float)retro_screen_height;
++       }
++
++       // Sanity check... not optimal since we will render at a higher res, but otherwise
++       // GLideN64 might blit a bigger image onto a smaller framebuffer
++       // This is a recent regression.
++       // slot.: 640x360 is a wide picture drawn at 2x, not the console's own
++       // 320 columns: its menus, 4:3 in the middle, kept only 240 of them.
++       if (retro_screen_width == 320 && retro_screen_height == 240)
++       {
++          // Force factor to 1 for low resolutions, unless set manually
++          EnableNativeResFactor = !EnableNativeResFactor ? 1 : EnableNativeResFactor;
++       }
++    }
++}
++
++/* slot.: they changed in play. GLideN64 draws at the new size from its next
++ * picture on, as when a window is resized on a computer; the frontend makes
++ * room for it now, and learns its shape with that picture
++ * (wide_shape_geometry). */
++void gliden64_picture_shape(uint32_t factorBefore); /* custom/GLideN64/mupenplus/Config_mupenplus.cpp */
++static float picture_shape_told;
++static void picture_shape_in_play(void)
++{
++    const uint32_t width = retro_screen_width, height = retro_screen_height;
++    const uint32_t aspect = AspectRatio, factor = EnableNativeResFactor;
++    struct retro_system_av_info info;
++
++    if (!emu_initialized || current_rdp_type != RDP_PLUGIN_GLIDEN64 || EnableThreadedRenderer)
++        return;
++    read_picture_shape();
++    if (width == retro_screen_width && height == retro_screen_height && aspect == AspectRatio
++            && factor == EnableNativeResFactor)
++        return;
++
++    retro_get_system_av_info(&info);
++    if (picture_shape_told > 0.0f)
++        info.geometry.aspect_ratio = picture_shape_told;
++    environ_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &info);
++    gliden64_picture_shape(factor);
++}
++
++static void update_variables(bool startup)
++{
++    struct retro_variable var;
++
+     if (startup)
+     {
+        bool save_state_in_background = true;
+@@ -1578,52 +1658,7 @@ static void update_variables(bool startup)
+              r4300_emumode = EMUMODE_DYNAREC;
+        }
+ 
+-       var.key = CORE_NAME "-aspect";
+-       var.value = NULL;
+-       if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+-       {
+-          if (!strcmp(var.value, "16:9 adjusted")) {
+-             AspectRatio = 3; // Aspect::aAdjust
+-             // `retro_screen_aspect` is calculated on the fly when retrieving the `-169screensize` setting.
+-             screen_size_key = CORE_NAME "-169screensize";
+-          } else if (!strcmp(var.value, "16:9")) {
+-             AspectRatio = 0; // Aspect::aStretch
+-             screen_size_key = CORE_NAME "-169screensize";
+-          } else {
+-             AspectRatio = 1; // Aspect::a43
+-             retro_screen_aspect = 4.0 / 3.0;
+-             screen_size_key = CORE_NAME "-43screensize";
+-          }
+-       }
+-
+-       var.key = CORE_NAME "-EnableNativeResFactor";
+-       var.value = NULL;
+-       if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+-       {
+-         EnableNativeResFactor = atoi(var.value);
+-       }
+-
+-       var.key = screen_size_key;
+-       var.value = NULL;
+-       if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+-       {
+-          sscanf(var.value, "%dx%d", &retro_screen_width, &retro_screen_height);
+-          if (AspectRatio != 1) // Calculate the correct aspect ratio when using a ratio different than 4:3.
+-          {
+-             retro_screen_aspect = (float)retro_screen_width / (float)retro_screen_height;
+-          }
+-
+-          // Sanity check... not optimal since we will render at a higher res, but otherwise
+-          // GLideN64 might blit a bigger image onto a smaller framebuffer
+-          // This is a recent regression.
+-          // slot.: 640x360 is a wide picture drawn at 2x, not the console's own
+-          // 320 columns: its menus, 4:3 in the middle, kept only 240 of them.
+-          if (retro_screen_width == 320 && retro_screen_height == 240)
+-          {
+-             // Force factor to 1 for low resolutions, unless set manually
+-             EnableNativeResFactor = !EnableNativeResFactor ? 1 : EnableNativeResFactor;
+-          }
+-       }
++       read_picture_shape();
+ 
+        // If we use Angrylion, we force 640x480
+        // TODO: ?
+@@ -1710,7 +1745,10 @@ static void update_variables(bool startup)
+     }
+ 
+     if (!startup)
++    {
+        read_cpu_speed();
++       picture_shape_in_play();
++    }
+ 
+ #ifdef HAVE_PARALLEL_RDP
+     if (current_rdp_type == RDP_PLUGIN_PARALLEL)
+@@ -2262,12 +2300,11 @@ static void pgo_flush(void)
+  * WideShape.c): the frontend is told before the picture that changes. */
+ static void wide_shape_geometry(void)
+ {
+-    static float shown;
+     struct retro_system_av_info info;
+     const float aspect = wideShapeShown() ? retro_screen_aspect : 4.0f / 3.0f;
+-    if (aspect == shown)
++    if (aspect == picture_shape_told)
+         return;
+-    shown = aspect;
++    picture_shape_told = aspect;
+     retro_get_system_av_info(&info);
+     info.geometry.aspect_ratio = aspect;
+     environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &info.geometry);

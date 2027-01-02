@@ -8,7 +8,8 @@ import java.util.Locale
  *  an arcade folder (arcade, fbneo, fba, mame) is a Neo Geo cart, and its
  *  shelf name is the dat's title (Siham 2026-11-28). */
 internal object NeoGeoSets {
-    internal class Entry(val parent: String, val title: String)
+    /** [own]: how many files a version has of its own, 0 when it shares none. */
+    internal class Entry(val parent: String, val title: String, val own: Int = 0)
 
     @Volatile private var sets: Map<String, Entry>? = null
 
@@ -16,8 +17,9 @@ internal object NeoGeoSets {
         val out = HashMap<String, Entry>(1024)
         for (line in lines) {
             val parts = line.split('\t')
-            if (parts.size != 3 || parts[0].isBlank() || parts[2].isBlank()) continue
-            out[parts[0].trim().lowercase(Locale.ROOT)] = Entry(parts[1].trim().lowercase(Locale.ROOT), parts[2].trim())
+            if (parts.size !in 3..4 || parts[0].isBlank() || parts[2].isBlank()) continue
+            out[parts[0].trim().lowercase(Locale.ROOT)] = Entry(parts[1].trim().lowercase(Locale.ROOT), parts[2].trim(),
+                parts.getOrNull(3)?.trim()?.toIntOrNull() ?: 0)
         }
         return out
     }
@@ -70,6 +72,21 @@ internal object NeoGeoSets {
     fun clonesOf(context: Context, set: String): List<String> =
         all(context).filter { it.value.parent == set }.keys.sorted()
 
+    /** The set whose label a file wears: its own, else the game its name is
+     *  the title of ("Metal Slug (USA).neo"). */
+    internal fun labelSet(sets: Map<String, Entry>, filename: String): String {
+        val set = setIn(sets, filename)
+        if (set in sets) return set
+        val title = filename.substringAfterLast('/').substringBeforeLast('.')
+        // Said without its subtitle, when a single game has that name.
+        return byTitle(sets, title) ?: titleKey(title).takeIf { it.length >= 3 }?.let { key ->
+            sets.entries.filter { it.value.parent.isBlank() && titleKey(it.value.title.substringBefore(" - ")) == key }
+                .singleOrNull()?.key
+        } ?: set
+    }
+
+    fun labelSet(context: Context, filename: String): String = labelSet(all(context), filename)
+
     fun setOf(context: Context, filename: String): String = setIn(all(context), filename)
 
     fun isSet(context: Context, filename: String): Boolean = setOf(context, filename) in all(context)
@@ -77,6 +94,18 @@ internal object NeoGeoSets {
     /** The set's parent in the dat (a clone's original), or null. */
     fun parentOf(context: Context, set: String): String? =
         all(context)[set]?.parent?.takeIf { it.isNotBlank() && it != set }
+
+    /** The other ZIP a version's own reads, its original's: only a set's ZIP
+     *  has one (a .neo holds its whole game). */
+    internal fun needs(sets: Map<String, Entry>, filename: String): List<String> {
+        if (!filename.endsWith(".zip", ignoreCase = true)) return emptyList()
+        val set = ArcadeSets.setOf(filename)
+        return listOfNotNull(sets[set]?.parent?.takeIf { it.isNotBlank() && it != set })
+    }
+
+    fun needs(context: Context, filename: String): List<String> = needs(all(context), filename)
+
+    fun ownFiles(context: Context, filename: String): Int = all(context)[ArcadeSets.setOf(filename)]?.own ?: 0
 
     /** The shelf name of a Neo Geo set's file, or "" when the dat has none. */
     fun title(context: Context, filename: String): String =

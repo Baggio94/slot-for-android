@@ -10,3 +10,9 @@ The overlays are not covered by slot.'s GPL-3.0 license; all rights remain with 
 Changes: cut from 1920x1080 (16:9) to the KONKR's 3:2 screen (960x640): the
 side panels are narrowed and their LED and logo re-centred, the 10:9 screen
 window is unchanged. See tools/watomsk-overlays/make.py.
+
+assets/watomsk/ holds his other overlays, recomposed the same way for each
+screen shape (tools/watomsk-overlays/export.py; the Nintendo 64's by
+n64-32x.sh). The Sega 32X's (assets/watomsk/sega32x-*.png) is not his: it was
+made for slot. in the style of his Sega ones, with the SEGA of his Master
+System overlay.

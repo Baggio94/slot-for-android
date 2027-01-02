@@ -2,7 +2,7 @@
 //! This module only converts metadata and never attempts filesystem I/O on URIs.
 use serde::Deserialize;
 use slot_store::{sort_key, Cart, Outline, Platform, ShellChoice, ShellFinish};
-use slot_store::gb::{Class, Header};
+use slot_store::gb::Header;
 use std::path::PathBuf;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -20,6 +20,10 @@ pub struct RomEntry {
     pub uri: String,
     #[serde(default)]
     pub code: String,
+    /// The ROM's CRC32 (hex), read by the scan for GBA carts with an M
+    /// game code only: whether they are GBA Video carts.
+    #[serde(default)]
+    pub crc: String,
     #[serde(default)]
     pub color_only: bool,
     #[serde(default)]
@@ -34,6 +38,9 @@ pub struct RomEntry {
     pub gb_japan: bool,
     #[serde(default)]
     pub gb_cgb_flag: Option<i32>,
+    /// The cartridge type byte: a Rumble cart's, the Game Boy Camera's.
+    #[serde(default)]
+    pub gb_mapper: Option<i32>,
     // NES / SNES / Mega Drive header facts from the same scan: the
     // region (J, U, E or empty) and battery-backed save.
     #[serde(default)]
@@ -58,6 +65,13 @@ pub struct RomEntry {
     /// "Stakes Winner 2 (stakwin2).neo" too (NeoGeoSets.setOf).
     #[serde(default)]
     pub neo_set: String,
+    /// An arcade game's driver in FinalBurn Neo ("capcom/d_cps2"), its board.
+    #[serde(default)]
+    pub arcade_board: String,
+    /// The other ZIPs it reads (its original's, its board's BIOS), a line
+    /// each: "sf2=content://…", nothing after the = when no scan met it.
+    #[serde(default)]
+    pub arcade_parts: String,
 }
 
 /// A Neo Geo game both as a .zip set and as a .neo is one cart, its .zip's
@@ -108,6 +122,41 @@ pub fn twin_of(uri: &str) -> Option<String> {
         .map(|entry| entry.twin_uri.clone())
 }
 
+/// The board of the arcade game at `uri`, as FinalBurn Neo files its driver.
+pub fn arcade_board(uri: &str) -> Option<String> {
+    let library = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+    library.entries.as_ref().into_iter().flat_map(|all| all.iter()).chain(library.guest.iter())
+        .find(|entry| entry.uri == uri && !entry.arcade_board.is_empty())
+        .map(|entry| entry.arcade_board.clone())
+}
+
+/// The other ZIPs the arcade or Neo Geo game at `uri` reads
+/// (RomEntry::arcade_parts). One the scan of its folder didn't meet (a
+/// frontend's game) is looked for among the library's own of its system.
+pub fn arcade_parts(uri: &str) -> String {
+    let library = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+    let all = || library.entries.as_ref().into_iter().flat_map(|all| all.iter()).chain(library.guest.iter());
+    let Some(game) = all().find(|entry| entry.uri == uri) else { return String::new() };
+    game.arcade_parts.lines().filter_map(|line| line.split_once('=')).map(|(set, address)| {
+        let zip = format!("{set}.zip");
+        let found = if address.is_empty() {
+            all().find(|e| Platform::parse(&e.platform) == Platform::parse(&game.platform)
+                && e.filename.eq_ignore_ascii_case(&zip)).map_or("", |e| e.uri.as_str())
+        } else { address };
+        format!("{set}={found}")
+    }).collect::<Vec<_>>().join("\n")
+}
+
+/// The sets the arcade or Neo Geo game of this file name reads too.
+pub fn arcade_needs(stem: &str) -> Vec<String> {
+    let library = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+    let zip = format!("{stem}.zip");
+    library.entries.as_ref().into_iter().flat_map(|all| all.iter()).chain(library.guest.iter())
+        .find(|e| matches!(Platform::parse(&e.platform), Some(Platform::Arcade | Platform::NeoGeo)) && e.filename.eq_ignore_ascii_case(&zip))
+        .map(|e| e.arcade_parts.lines().filter_map(|line| line.split_once('=')).map(|(set, _)| set.to_string()).collect())
+        .unwrap_or_default()
+}
+
 pub struct LibraryState {
     pub version: u64,
     /// None: no folder selected yet, show empty shelf and onboarding.
@@ -119,6 +168,14 @@ pub struct LibraryState {
     /// The Android games (MainAndroidGames), told apart from the ROM
     /// folder's scan and joined to it on the shelves.
     pub android: Vec<RomEntry>,
+    /// The game a frontend handed over from outside the ROM folder: on the
+    /// shelves while it is played (set_guest, drop_guest).
+    pub guest: Option<RomEntry>,
+    /// Every guest's portable name since slot. started: its saves are still
+    /// being copied once its cart is gone.
+    pub guest_keys: BTreeMap<String, String>,
+    /// No ROM folder is chosen: the guest is the whole library.
+    pub guest_alone: bool,
 }
 
 pub static LIBRARY: Mutex<LibraryState> = Mutex::new(LibraryState {
@@ -126,6 +183,9 @@ pub static LIBRARY: Mutex<LibraryState> = Mutex::new(LibraryState {
     entries: None,
     keys: BTreeMap::new(),
     android: Vec::new(),
+    guest: None,
+    guest_keys: BTreeMap::new(),
+    guest_alone: false,
 });
 
 /// A game's name that stays the same on another handheld: its system and
@@ -136,13 +196,7 @@ pub static LIBRARY: Mutex<LibraryState> = Mutex::new(LibraryState {
 /// folder instead. A cart outside the library keeps its address.
 pub fn game_key(uri: &str) -> String {
     let library = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
-    library.keys.get(uri).cloned().unwrap_or_else(|| uri.to_owned())
-}
-
-/// Resolve the stable game ID used by external frontends to the current
-/// SAF address. IDs are unique within `game_keys`.
-pub fn uri_for_game_key(keys: &BTreeMap<String, String>, id: &str) -> Option<String> {
-    keys.iter().find_map(|(uri, key)| (key == id).then(|| uri.clone()))
+    library.guest_keys.get(uri).or_else(|| library.keys.get(uri)).cloned().unwrap_or_else(|| uri.to_owned())
 }
 
 /// Every cart's portable name (see `game_key`).
@@ -231,7 +285,8 @@ fn auto_shell(entry: &RomEntry, platform: Platform) -> Option<ShellChoice> {
         // The region's mould, a publisher's, and the game's colour.
         Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms | Platform::Gg
         | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-        | Platform::NeoGeo | Platform::Pce | Platform::Android => slot_ui::home_shell(
+        | Platform::NeoGeo | Platform::Pce | Platform::Android | Platform::Sega32x
+        | Platform::N64 | Platform::Arcade => slot_ui::home_shell(
             platform, entry.title.trim(), &entry.home_region, &entry.home_maker)
             .map(|shell| colour_swan(shell, entry)),
         Platform::Gb | Platform::Gbc => {
@@ -246,14 +301,11 @@ fn auto_shell(entry: &RomEntry, platform: Platform) -> Option<ShellChoice> {
                         code: entry.gb_code.clone(),
                         japan: entry.gb_japan,
                         cgb,
+                        mapper: entry.gb_mapper.and_then(|m| u8::try_from(m).ok()),
                     };
                     let material = slot_ui::gb_shell_from_header(&header);
                     ShellChoice {
-                        outline: if header.class() == Class::ColourOnly {
-                            Outline::Rounded
-                        } else {
-                            Outline::Notched
-                        },
+                        outline: slot_ui::gb_outline_from_header(&header),
                         colour: material.colour,
                         finish: material.finish.stored(),
                     }
@@ -276,6 +328,16 @@ fn auto_shell(entry: &RomEntry, platform: Platform) -> Option<ShellChoice> {
     }
 }
 
+/// The game code a cart shows on the shelf. A GBA cart keeps an M code (a
+/// GBA Video's) only when its ROM is a known GBA Video dump: a ROM hack or
+/// homebrew that made one up stays on the GBA shelf (Reddit, 2026-12-14).
+pub(crate) fn shelf_code(platform: Platform, code: &str, crc: &str) -> String {
+    let made_up = platform == Platform::Gba
+        && slot_store::gba_video::video_code(code)
+        && !slot_store::gba_video::is_gba_video(code, crc);
+    if made_up { String::new() } else { code.to_owned() }
+}
+
 /// The automatic shell of a cart known only by its name (a RomM game, not
 /// downloaded yet): the home systems' region mould and colour; the Game
 /// Boys' from their header once slot. read it from the server, their plain
@@ -283,22 +345,23 @@ fn auto_shell(entry: &RomEntry, platform: Platform) -> Option<ShellChoice> {
 pub fn remote_shell(platform: Platform, title: &str, gb: Option<RemoteGbHeader>) -> Option<ShellChoice> {
     let gb = gb.unwrap_or_default();
     let entry = RomEntry {
-        title: title.to_owned(), platform: String::new(), uri: String::new(), code: String::new(),
+        title: title.to_owned(), platform: String::new(), uri: String::new(), code: String::new(), crc: String::new(),
         color_only: gb.cgb_flag == Some(0xc0), shell_override: None, gb_title: gb.title,
-        gb_code: gb.code, gb_japan: gb.japan, gb_cgb_flag: gb.cgb_flag,
-        home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
+        gb_code: gb.code, gb_japan: gb.japan, gb_cgb_flag: gb.cgb_flag, gb_mapper: gb.mapper,
+        home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), arcade_board: String::new(), arcade_parts: String::new(), filename: String::new(),
     };
     auto_shell(&entry, platform)
 }
 
 /// A Game Boy cart's header fields, as RomLibrary reads them (0x134 title,
-/// 0x13F code, 0x14A destination, 0x143 CGB flag).
+/// 0x13F code, 0x14A destination, 0x143 CGB flag, 0x147 cartridge type).
 #[derive(Clone, Debug, Default)]
 pub struct RemoteGbHeader {
     pub title: String,
     pub code: String,
     pub japan: bool,
     pub cgb_flag: Option<i32>,
+    pub mapper: Option<i32>,
 }
 
 /// The shell a cart wears with a Cart Studio choice over its automatic one.
@@ -311,6 +374,12 @@ pub fn chosen_shell(platform: Platform, auto: Option<ShellChoice>, chosen: Optio
                 !platform.handheld()
                     && chosen.outline.platform() != Some(platform)
             }) {
+                chosen.outline = auto.outline;
+            }
+            // A Rumble cart or a Game Boy Camera given a colour alone keeps
+            // its shape: only its header knows it.
+            if let Some(auto) = auto.filter(|auto| chosen.outline == slot_store::Outline::Auto
+                && slot_ui::Special::of_outline(auto.outline).is_some()) {
                 chosen.outline = auto.outline;
             }
             chosen
@@ -390,7 +459,7 @@ pub fn carts_by_platform(entries: &[RomEntry]) -> [Vec<Cart>; Platform::ALL.len(
         let Some(platform) = Platform::parse(&entry.platform) else { continue };
         // A ROM is a document; an Android game is its app, and only that.
         let addressed = if platform.external() { android_package(&entry.uri).is_some() }
-            else { entry.uri.starts_with("content://") };
+            else { rom_address(&entry.uri) };
         if entry.title.trim().is_empty() || !addressed {
             continue;
         }
@@ -403,7 +472,7 @@ pub fn carts_by_platform(entries: &[RomEntry]) -> [Vec<Cart>; Platform::ALL.len(
             platform,
             stem: entry.title.trim().to_owned(),
             title: title.to_owned(),
-            code: entry.code.clone(),
+            code: shelf_code(platform, &entry.code, &entry.crc),
             // Kept as opaque URI for the planned Android ContentResolver bridge.
             // Never pass this through std::fs::File or libc open().
             rom: PathBuf::from(&entry.uri),
@@ -418,6 +487,50 @@ pub fn carts_by_platform(entries: &[RomEntry]) -> [Vec<Cart>; Platform::ALL.len(
         shelf.sort_by_cached_key(|cart| sort_key(cart.navigation_title()));
     }
     groups
+}
+
+/// slot.'s own copy of a frontend's file, when the frontend's address
+/// doesn't name it (MainFrontend.kt): the only file address a cart has.
+const GUEST_COPY: &str = "file:///";
+
+/// A ROM slot. can open: a document, or its own copy of a frontend's file.
+/// Asked by the shelves and by A alike (a copy went in and never started).
+pub fn rom_address(uri: &str) -> bool { uri.starts_with("content://") || uri.starts_with(GUEST_COPY) }
+
+/// Whether a guest is on the shelves (read each frame).
+static GUEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn has_guest() -> bool { GUEST.load(std::sync::atomic::Ordering::Acquire) }
+
+/// A frontend's game from outside the ROM folder joins the shelves, in the
+/// place of the last one. Its saves take the name they would have in the ROM
+/// folder: they are its own there, should it be put in one day.
+pub fn set_guest(mut entry: RomEntry) {
+    keep_saved_shells(std::slice::from_mut(&mut entry));
+    drop_guest();
+    let mut state = LIBRARY.lock().unwrap_or_else(|err| err.into_inner());
+    state.guest_alone = state.entries.is_none();
+    let mut entries = state.entries.as_deref().cloned().unwrap_or_default();
+    entries.retain(|known| known.uri != entry.uri);
+    if let Some(key) = game_keys(std::slice::from_ref(&entry)).remove(&entry.uri) {
+        state.guest_keys.insert(entry.uri.clone(), key);
+    }
+    entries.push(entry.clone());
+    state.guest = Some(entry);
+    GUEST.store(true, std::sync::atomic::Ordering::Release);
+    state.entries = Some(std::sync::Arc::new(entries));
+    state.version = state.version.wrapping_add(1);
+}
+
+/// The frontend's game is over: its cart leaves the shelves.
+pub fn drop_guest() {
+    let mut state = LIBRARY.lock().unwrap_or_else(|err| err.into_inner());
+    let Some(guest) = state.guest.take() else { return };
+    let mut entries = state.entries.as_deref().cloned().unwrap_or_default();
+    entries.retain(|known| known.uri != guest.uri);
+    let alone = std::mem::take(&mut state.guest_alone);
+    state.entries = (!alone).then(|| std::sync::Arc::new(entries));
+    GUEST.store(false, std::sync::atomic::Ordering::Release);
+    state.version = state.version.wrapping_add(1);
 }
 
 /// The ROM folder's games with the Android games: any Android entry the
@@ -483,6 +596,11 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetLibrary(
     let keys = game_keys(&entries);
     let mut state = LIBRARY.lock().unwrap_or_else(|err| err.into_inner());
     state.keys = keys;
+    // The frontend's game being played stays on its shelf.
+    if let Some(guest) = state.guest.clone().filter(|guest| entries.iter().all(|entry| entry.uri != guest.uri)) {
+        entries.push(guest);
+    }
+    state.guest_alone = false;
     state.entries = Some(std::sync::Arc::new(entries));
     state.version = state.version.wrapping_add(1);
     crate::game::log_launch_timing(&format!(
@@ -516,24 +634,11 @@ mod tests {
     fn named(platform: &str, filename: &str, uri: &str) -> RomEntry {
         RomEntry {
             platform: platform.into(), title: filename.into(), uri: uri.into(),
-            code: String::new(), color_only: false, shell_override: None,
-            gb_title: String::new(), gb_code: String::new(), gb_japan: false, gb_cgb_flag: None,
+            code: String::new(), crc: String::new(), color_only: false, shell_override: None,
+            gb_title: String::new(), gb_code: String::new(), gb_japan: false, gb_cgb_flag: None, gb_mapper: None,
             home_region: String::new(), home_battery: false,
-            home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: filename.into(),
+            home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), arcade_board: String::new(), arcade_parts: String::new(), filename: filename.into(),
         }
-    }
-
-    #[test]
-    fn external_game_ids_resolve_to_the_current_library_uri() {
-        let keys = BTreeMap::from([
-            ("content://card/a.gba".into(), "gba/a.gba".into()),
-            ("content://card/b.gba".into(), "gba/b.gba".into()),
-        ]);
-        assert_eq!(
-            uri_for_game_key(&keys, "gba/a.gba").as_deref(),
-            Some("content://card/a.gba")
-        );
-        assert_eq!(uri_for_game_key(&keys, "gba/missing.gba"), None);
     }
 
     #[test]
@@ -656,6 +761,47 @@ mod tests {
         assert_eq!(game_keys(&[entry])[uri], "snes/chrono trigger.sfc");
     }
     #[test]
+    fn an_arcade_game_from_a_frontend_finds_its_original_on_the_shelf() {
+        let entry = |platform: &str, file: &str, parts: &str| {
+            let mut entry = named(platform, file, &format!("content://arcade-parts/{file}"));
+            entry.arcade_parts = parts.into();
+            entry.arcade_board = "capcom/d_cps1".into();
+            entry
+        };
+        let mut library = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+        let before = (library.entries.take(), library.guest.take());
+        library.entries = Some(std::sync::Arc::new(vec![entry("ARCADE", "sf2.zip", "")]));
+        library.guest = Some(entry("ARCADE", "sf2j.zip", "sf2=\nother="));
+        drop(library);
+        let found = (arcade_parts("content://arcade-parts/sf2j.zip"), arcade_needs("sf2j"),
+            arcade_board("content://arcade-parts/sf2.zip"), arcade_parts("content://arcade-parts/sf2.zip"));
+        let mut library = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+        (library.entries, library.guest) = before;
+        assert_eq!(found.0, "sf2=content://arcade-parts/sf2.zip\nother=");
+        assert_eq!(found.1, ["sf2", "other"]);
+        assert_eq!(found.2.as_deref(), Some("capcom/d_cps1"));
+        assert_eq!(found.3, "");
+    }
+    #[test]
+    fn a_neo_geo_version_finds_its_original_on_the_neo_geo_shelf() {
+        let entry = |platform: &str, file: &str, parts: &str| {
+            let mut entry = named(platform, file, &format!("content://{platform}/{file}"));
+            entry.arcade_parts = parts.into();
+            entry
+        };
+        let mut library = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+        let before = (library.entries.take(), library.guest.take());
+        library.entries = Some(std::sync::Arc::new(vec![entry("ARCADE", "kof98.zip", ""), entry("NEOGEO", "kof98.zip", ""),
+            entry("NEOGEO", "kof98a.zip", "kof98=")]));
+        drop(library);
+        let found = (arcade_parts("content://NEOGEO/kof98a.zip"), arcade_needs("kof98a"));
+        let mut library = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+        (library.entries, library.guest) = before;
+        assert_eq!(found.0, "kof98=content://NEOGEO/kof98.zip");
+        assert_eq!(found.1, ["kof98"]);
+    }
+
+    #[test]
     fn shelf_navigation_skips_empty_platforms() {
         assert_eq!(next_populated(0, 1, &[]), 0);
         assert_eq!(next_populated(0, 1, &[2, 0, 0]), 0);
@@ -672,10 +818,10 @@ mod tests {
             .insert("content://roms/studio-test".into(), Some("chosen".into()));
         let entry = |uri: &str| RomEntry {
             platform: "GBA".into(), title: "Game".into(), uri: uri.into(),
-            code: String::new(), color_only: false, shell_override: Some("old".into()),
+            code: String::new(), crc: String::new(), color_only: false, shell_override: Some("old".into()),
             gb_title: String::new(), gb_code: String::new(),
-            gb_japan: false, gb_cgb_flag: None,
-            home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
+            gb_japan: false, gb_cgb_flag: None, gb_mapper: None,
+            home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), arcade_board: String::new(), arcade_parts: String::new(), filename: String::new(),
         };
         let mut entries = vec![entry("content://roms/studio-test"), entry("content://roms/other")];
         keep_saved_shells(&mut entries);
@@ -687,10 +833,10 @@ mod tests {
     fn sorts_and_rejects_non_saf_entries() {
         let example = |platform: &str, title: &str, uri: &str| RomEntry {
             platform: platform.into(), title: title.into(), uri: uri.into(),
-            code: String::new(), color_only: false, shell_override: None,
+            code: String::new(), crc: String::new(), color_only: false, shell_override: None,
             gb_title: String::new(), gb_code: String::new(),
-            gb_japan: false, gb_cgb_flag: None,
-            home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
+            gb_japan: false, gb_cgb_flag: None, gb_mapper: None,
+            home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), arcade_board: String::new(), arcade_parts: String::new(), filename: String::new(),
         };
         let grouped = carts_by_platform(&[
             example("GBA", "Zelda", "content://roms/z"),
@@ -708,11 +854,11 @@ mod tests {
     fn all_six_platforms_are_available_to_recents_and_favorites() {
         let entry = |platform: &str, slug: &str| RomEntry {
             platform: platform.into(), title: slug.into(),
-            uri: format!("content://roms/{slug}"), code: String::new(),
+            uri: format!("content://roms/{slug}"), code: String::new(), crc: String::new(),
             color_only: false, shell_override: None,
             gb_title: String::new(), gb_code: String::new(),
-            gb_japan: false, gb_cgb_flag: None,
-            home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
+            gb_japan: false, gb_cgb_flag: None, gb_mapper: None,
+            home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), arcade_board: String::new(), arcade_parts: String::new(), filename: String::new(),
         };
         let grouped = carts_by_platform(&[
             entry("GBA", "gba"), entry("GB", "gb"), entry("GBC", "gbc"),
@@ -744,11 +890,11 @@ mod tests {
         let entry = |platform: &str, name: &str, title: &str, code: &str, flag: i32| {
             RomEntry {
                 platform: platform.into(), title: name.into(),
-                uri: format!("content://roms/{name}"), code: String::new(),
+                uri: format!("content://roms/{name}"), code: String::new(), crc: String::new(),
                 color_only: flag == 0xc0, shell_override: None,
                 gb_title: title.into(), gb_code: code.into(),
-                gb_japan: false, gb_cgb_flag: Some(flag),
-                home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: String::new(),
+                gb_japan: false, gb_cgb_flag: Some(flag), gb_mapper: None,
+                home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), arcade_board: String::new(), arcade_parts: String::new(), filename: String::new(),
             }
         };
         let mut manual = entry("GB", "Manual", "POKEMON RED", "", 0);
@@ -770,4 +916,34 @@ mod tests {
         assert_eq!(pick(1, "Manual").outline, Outline::Rounded);
     }
 
+    #[test]
+    fn a_rumble_cart_and_the_camera_wear_their_own_shape_and_keep_it_recoloured() {
+        use slot_ui::{body_of, Body, Special};
+        let entry = |platform: &str, name: &str, code: &str, mapper: Option<i32>, shell: Option<&str>| RomEntry {
+            platform: platform.into(), title: name.into(),
+            uri: format!("content://roms/{name}"), code: if platform == "GBA" { code.into() } else { String::new() },
+            crc: String::new(), color_only: false, shell_override: shell.map(str::to_owned),
+            gb_title: String::new(), gb_code: if platform == "GBA" { String::new() } else { code.into() },
+            gb_japan: false, gb_cgb_flag: Some(0x80), gb_mapper: mapper,
+            home_region: String::new(), home_battery: false, home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), arcade_board: String::new(), arcade_parts: String::new(), filename: String::new(),
+        };
+        let grouped = carts_by_platform(&[
+            entry("GBC", "Pinball", "VPHP", Some(0x1e), None),
+            entry("GBC", "Pinball Red", "VPHE", Some(0x1e), Some("auto aa1122 solid")),
+            entry("GBC", "Pinball Usual", "VPHE", Some(0x1e), Some("notched aa1122 solid")),
+            entry("GB", "Camera", "", Some(0xfc), None),
+            entry("GB", "Tetris", "", Some(0), None),
+            entry("GBA", "Drill Dozer", "V49E", None, Some("auto 112233 clear")),
+        ]);
+        let cart = |title: &str| grouped.iter().flatten().find(|cart| cart.title == title).unwrap();
+        assert_eq!(body_of(cart("Pinball")), Body::Special(Special::GbRumble));
+        assert_eq!(cart("Pinball").shell.unwrap().colour, [0x33, 0x30, 0x31], "black in Europe");
+        assert_eq!(body_of(cart("Pinball Red")), Body::Special(Special::GbRumble));
+        assert_eq!(cart("Pinball Red").shell.unwrap().colour, [0xaa, 0x11, 0x22]);
+        assert_eq!(body_of(cart("Pinball Usual")), Body::Gb(slot_ui::GbShell::Notched));
+        assert_eq!(body_of(cart("Camera")), Body::Special(Special::GbCamera));
+        assert_eq!(cart("Camera").shell.unwrap().colour, [0x29, 0x2c, 0x39]);
+        assert_eq!(body_of(cart("Tetris")), Body::Gb(slot_ui::GbShell::Notched));
+        assert_eq!(body_of(cart("Drill Dozer")), Body::Special(Special::GbaRumble));
+    }
 }

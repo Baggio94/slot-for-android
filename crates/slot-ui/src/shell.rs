@@ -56,8 +56,7 @@ const EXACT: &[(&str, Shell)] = &[
     ("U32", CLEAR),
     ("U33", CLEAR),
     ("V49", shell([0xa9, 0x51, 0x3b], Finish::Solid)),
-    ("KYGE", YOSHI),
-    ("KYGP", YOSHI),
+    ("KYG", YOSHI),
     ("RZW", shell([0x5f, 0x62, 0x64], Finish::Translucent)),
     ("RZWJ", shell([0xec, 0xee, 0xe8], Finish::Solid)),
 ];
@@ -65,6 +64,8 @@ const EXACT: &[(&str, Shell)] = &[
 const CLEAR: Shell = shell([0xd9, 0xdb, 0xd8], Finish::Translucent);
 const YOSHI: Shell = shell([0x2f, 0x8f, 0x4e], Finish::Solid);
 
+/// GBA Video carts' light grey. The library leaves an M code on a GBA cart
+/// only when it is a known GBA Video dump (slot_store::gba_video).
 const FAMILY: &[(u8, Shell)] = &[(b'M', shell([0xc6, 0xc6, 0xc9], Finish::Solid))];
 
 /// Classic NES Series: the NES cartridge's light grey.
@@ -94,8 +95,9 @@ const GB_CODES: &[(&str, Shell)] = &[
     ("KKK", KIRBY),
     ("KCE", shell([0x1f, 0x9f, 0xb6], Finish::Translucent)),
     ("VCA", shell([0xf0, 0xa9, 0x5e], Finish::Translucent)),
+    // Yellow in Japan only; black in America and in Europe.
     ("VPHJ", PINBALL),
-    ("VPHP", PINBALL),
+    ("VPH", DUAL_MODE_SHELL),
     ("BMG", DUAL_MODE_SHELL),
 ];
 
@@ -107,7 +109,12 @@ const GB_OVERSEAS_TITLES: &[(&str, Shell)] = &[
     ("DONKEYKONGL", shell([0xf2, 0xc4, 0x1b], Finish::Solid)),
 ];
 
-const PINBALL: Shell = shell([0xe2, 0xb4, 0x13], Finish::Solid);
+pub(crate) const PINBALL: Shell = shell([0xe2, 0xb4, 0x13], Finish::Solid);
+/// The battery door of the yellow Pinball cart.
+pub(crate) const PINBALL_DOOR: [u8; 3] = [0x2c, 0x29, 0x2f];
+/// The Game Boy Camera's blue-black, and its mapper.
+const CAMERA: Shell = shell([0x29, 0x2c, 0x39], Finish::Solid);
+const CAMERA_MAPPER: Option<u8> = Some(0xfc);
 
 const CRYSTAL: Shell = shell([0x86, 0xb9, 0xbf], Finish::Glitter);
 const KIRBY: Shell = shell([0xec, 0x94, 0xb4], Finish::Translucent);
@@ -128,7 +135,8 @@ pub fn shell_for(cart: &Cart) -> Shell {
         Platform::Gb | Platform::Gbc => gb_shell_for(&cart.rom),
         Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms | Platform::Gg
         | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-        | Platform::NeoGeo | Platform::Pce | Platform::Android => crate::home::home_mould_of(cart)
+        | Platform::NeoGeo | Platform::Pce | Platform::Android | Platform::Sega32x
+        | Platform::N64 | Platform::Arcade => crate::home::home_mould_of(cart)
             .map_or(DEFAULT_SHELL, |m| shell(m.art().colour, Finish::Solid)),
     }
 }
@@ -171,6 +179,7 @@ pub fn gb_shell_from_header(h: &slot_store::gb::Header) -> Shell {
     };
     by_code(&h.code, GB_CODES)
         .or_else(by_title)
+        .or_else(|| (h.mapper == CAMERA_MAPPER).then_some(CAMERA))
         .unwrap_or_else(|| flag_shell(h.class()))
 }
 
@@ -233,7 +242,7 @@ pub fn shell_presets() -> Vec<(&'static str, Shell)> {
         ("Pokémon LeafGreen", "BPG"),
         ("Boktai clear", "U3I"),
         ("Drill Dozer red", "V49"),
-        ("Yoshi green", "KYGE"),
+        ("Yoshi green", "KYG"),
         ("WarioWare smoke", "RZW"),
         ("Made in Wario white", "RZWJ"),
     ];
@@ -385,6 +394,26 @@ const PCE_SWATCHES: &[Swatch] = &[
 ];
 
 /// The Android cart's plastics (the kit's, 2026-12-10).
+const SEGA32X_SWATCHES: &[Swatch] = &[
+    swatch("32X black", [18, 18, 19], Finish::Solid),
+];
+
+const ARCADE_SWATCHES: &[Swatch] = &[
+    swatch("Arcade black", [48, 49, 54], Finish::Solid),
+];
+
+/// The N64's grey and the coloured carts of the US and Europe
+/// (ScreenScraper's support-2D, Siham 2026-12-14).
+const N64_SWATCHES: &[Swatch] = &[
+    swatch("N64 grey", [164, 159, 165], Finish::Solid),
+    swatch("Black", [19, 19, 19], Finish::Solid),
+    swatch("Blue", [34, 43, 150], Finish::Solid),
+    swatch("Red", [135, 21, 30], Finish::Solid),
+    swatch("Green", [9, 73, 44], Finish::Solid),
+    swatch("Gold", [109, 92, 8], Finish::Solid),
+    swatch("Yellow", [165, 133, 22], Finish::Solid),
+];
+
 const ANDROID_SWATCHES: &[Swatch] = &[
     swatch("Graphite", [54, 57, 65], Finish::Translucent),
     swatch("Android green", [61, 220, 132], Finish::Solid),
@@ -426,5 +455,8 @@ pub fn system_swatches(platform: Platform) -> &'static [Swatch] {
         Platform::NeoGeo => NEOGEO_SWATCHES,
         Platform::Pce => PCE_SWATCHES,
         Platform::Android => ANDROID_SWATCHES,
+        Platform::Sega32x => SEGA32X_SWATCHES,
+        Platform::N64 => N64_SWATCHES,
+        Platform::Arcade => ARCADE_SWATCHES,
     }
 }

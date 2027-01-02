@@ -6,10 +6,10 @@ game's own instruction, and mGBA ran it forever (the same patch as
 slot.'s own mGBA, cores/mgba/zzz-cheat-reset-puts-rom-back.patch).
 
 diff --git a/third_party/mgba/src/platform/libretro/libretro.c b/third_party/mgba/src/platform/libretro/libretro.c
-index db7f003..1c1d7a1 100644
+index 82b12ff..c962ba4 100644
 --- a/third_party/mgba/src/platform/libretro/libretro.c
 +++ b/third_party/mgba/src/platform/libretro/libretro.c
-@@ -1052,7 +1052,18 @@ bool retro_unserialize(const void* data, size_t size) {
+@@ -1086,7 +1086,18 @@ bool retro_unserialize(const void* data, size_t size) {
  }
  
  void retro_cheat_reset(void) {

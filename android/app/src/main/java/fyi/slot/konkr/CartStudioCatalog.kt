@@ -33,6 +33,8 @@ internal object CartStudioCatalog {
         val size: Long,
         val modified: Long,
         val filename: String = "",
+        /** A Game Boy cart whose label is a strip (StripLabels). */
+        val rumble: Boolean = false,
     )
 
     internal data class Fingerprint(
@@ -43,24 +45,32 @@ internal object CartStudioCatalog {
             .uppercase(Locale.ROOT).padStart(8, '0')
     }
 
+    /** The frontend's game from outside the ROM folder, while it is played
+     *  (FrontendFile.cart): it has a label too. */
+    @Volatile var guest: JSONObject? = null
+
     /** Use the same ROM index already accepted by nativeSetLibrary. */
     fun games(context: Context): List<Rom> {
         val file = File(context.filesDir, LIBRARY)
-        if (!file.isFile || file.length() !in 1..MAX_LIBRARY_BYTES) return emptyList()
-        val root = JSONObject(file.readText(Charsets.UTF_8))
-        if (root.optInt("schema") != 1) return emptyList()
-        val entries = root.optJSONArray("games") ?: return emptyList()
-        val result = ArrayList<Rom>(entries.length())
-        for (i in 0 until entries.length().coerceAtMost(RomLibrary.MAX_ROMS)) {
-            val row = entries.optJSONObject(i) ?: continue
-            val uri = row.optString("uri")
-            val platform = row.optString("platform")
-            if (!uri.startsWith("content://") || platform !in STUDIO_PLATFORMS) continue
-            result.add(Rom(uri, platform, row.optString("title"),
-                row.optLong("size", -1), row.optLong("modified", -1),
-                row.optString("filename")))
-        }
-        return result
+        val index = if (file.isFile && file.length() in 1..MAX_LIBRARY_BYTES) file.readText(Charsets.UTF_8) else null
+        return games(index, guest)
+    }
+
+    internal fun games(index: String?, guest: JSONObject?): List<Rom> {
+        val entries = index?.let(::JSONObject)?.takeIf { it.optInt("schema") == 1 }?.optJSONArray("games")
+        val listed = (0 until (entries?.length() ?: 0).coerceAtMost(RomLibrary.MAX_ROMS))
+            .mapNotNull { entries?.optJSONObject(it) }.filter { it.optString("uri").startsWith("content://") }
+            .mapNotNull(::rom)
+        // Its copy, when the frontend gave no name, is a file of slot.'s own.
+        val alone = guest?.let(::rom)?.takeIf { game -> listed.none { it.uri == game.uri } }
+        return if (alone == null) listed else listed + alone
+    }
+
+    private fun rom(row: JSONObject): Rom? {
+        val platform = row.optString("platform").takeIf { it in STUDIO_PLATFORMS } ?: return null
+        return Rom(row.optString("uri"), platform, row.optString("title"),
+            row.optLong("size", -1), row.optLong("modified", -1),
+            row.optString("filename"), StripLabels.rumble(row.optInt("gb_mapper", -1)))
     }
 
     /**
@@ -184,7 +194,10 @@ internal object CartStudioCatalog {
                     in Systems.HOME_PLATFORMS -> Systems.platformFor(embeddedExt) == rom.platform
                     else -> false
                 }) { "Unexpected cartridge platform in ZIP" }
-                fingerprintStream(input, copierHeader = rom.platform == Systems.SNES)
+                fingerprintStream(
+                    // The art set knows an N64 game by its .z64 bytes.
+                    if (rom.platform == Systems.N64) N64Rom.bigEndian(input) else input,
+                    copierHeader = rom.platform == Systems.SNES)
             }
         }
         if (rom.size > 0 && rom.modified > 0 && fingerprint.head.size == HEAD_BYTES) synchronized(this) {

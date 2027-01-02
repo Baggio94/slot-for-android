@@ -89,11 +89,47 @@ struct TexturePixels {
     rgba: std::sync::Arc<RecoveryPixels>,
 }
 
+/// Textures made on another thread while the GL thread starts: their ids are
+/// known before the renderer exists, the first it hands out (keep_room).
+pub struct TextureBatch {
+    first: usize,
+    room: usize,
+    made: Vec<TexturePixels>,
+}
+
+impl TextureBatch {
+    /// One batch per room, their ids one after the other from the first.
+    pub fn split<const N: usize>(rooms: [usize; N]) -> [TextureBatch; N] {
+        let mut first = 0;
+        rooms.map(|room| {
+            let batch = TextureBatch { first, room, made: Vec::with_capacity(room) };
+            first += room;
+            batch
+        })
+    }
+
+    pub fn create_texture(&mut self, w: u32, h: u32, rgba: &[u8]) -> TexId {
+        // Past its room a picture would take another's place: the last one
+        // is shown twice instead.
+        debug_assert!(self.made.len() < self.room, "no room for one more texture");
+        if self.made.len() < self.room {
+            self.made.push(TexturePixels { w, h, filter: gl::LINEAR, rgba: RecoveryPixels::new(rgba) });
+        }
+        TexId(self.first + self.made.len().max(1) - 1)
+    }
+}
+
 pub struct Sprites {
     context_lost: bool,
     prog: gl::types::GLuint,
     white: gl::types::GLuint,
-    textures: Vec<gl::types::GLuint>,
+    /// GL names. 0: its pixels are kept (recovery), not on the GPU yet; they
+    /// go there when it is first drawn, or before (upload_waiting).
+    textures: Vec<std::cell::Cell<gl::types::GLuint>>,
+    /// New textures wait for their first draw (defer_uploads).
+    deferring: bool,
+    /// Every texture before this one is on the GPU.
+    waiting_from: std::cell::Cell<usize>,
     sizes: Vec<(u32, u32)>,
     // Cast shadows are physical black coverage, never palette-remapped ink.
     shadow_textures: Vec<bool>,
@@ -137,7 +173,7 @@ impl Sprites {
             .ok_or_else(|| GfxError::Context("texture recovery was not enabled".into()))?;
         // Upload first without allocating a second CPU copy of every texture.
         for p in pixels {
-            p.rgba.with_rgba(|rgba| target.push(p.w, p.h, rgba, p.filter))
+            p.rgba.with_rgba(|rgba| target.push(p.w, p.h, rgba.into(), p.filter))
                 .map_err(GfxError::Context)?;
         }
         target.shadow_textures.clone_from(&self.shadow_textures);
@@ -209,6 +245,8 @@ impl Sprites {
             prog,
             white,
             textures: Vec::new(),
+            deferring: false,
+            waiting_from: std::cell::Cell::new(0),
             sizes: Vec::new(),
             shadow_textures: Vec::new(),
             continuous_textures: Vec::new(),
@@ -231,7 +269,12 @@ impl Sprites {
     }
 
     pub fn create_texture(&mut self, w: u32, h: u32, rgba: &[u8]) -> TexId {
-        self.push(w, h, rgba, gl::LINEAR)
+        self.push(w, h, rgba.into(), gl::LINEAR)
+    }
+
+    /// [Self::create_texture], its pixels given over: kept without a copy.
+    pub(crate) fn create_texture_owned(&mut self, w: u32, h: u32, rgba: Vec<u8>) -> TexId {
+        self.push(w, h, rgba.into(), gl::LINEAR)
     }
 
     pub fn create_shadow_texture(&mut self, w: u32, h: u32, rgba: &[u8]) -> TexId {
@@ -248,12 +291,13 @@ impl Sprites {
     }
 
     pub fn create_texture_nearest(&mut self, w: u32, h: u32, rgba: &[u8]) -> TexId {
-        self.push(w, h, rgba, gl::NEAREST)
+        self.push(w, h, rgba.into(), gl::NEAREST)
     }
 
-    fn push(&mut self, w: u32, h: u32, rgba: &[u8], filter: gl::types::GLenum) -> TexId {
-        let tex = crate::gl::texture(w, h, filter, gl::CLAMP_TO_EDGE, gl::RGBA, Some(rgba));
-        self.textures.push(tex);
+    fn push(&mut self, w: u32, h: u32, rgba: std::borrow::Cow<'_, [u8]>, filter: gl::types::GLenum) -> TexId {
+        let tex = if self.deferring && self.recovery.is_some() { 0 }
+            else { crate::gl::texture(w, h, filter, gl::CLAMP_TO_EDGE, gl::RGBA, Some(&rgba)) };
+        self.textures.push(std::cell::Cell::new(tex));
         self.sizes.push((w, h));
         self.shadow_textures.push(false);
         self.continuous_textures.push(false);
@@ -262,14 +306,84 @@ impl Sprites {
                 w,
                 h,
                 filter,
-                rgba: RecoveryPixels::new(rgba),
+                rgba: RecoveryPixels::owned(rgba.into_owned()),
             });
         }
         TexId(self.textures.len() - 1)
     }
 
+    /// While on, a new texture is only kept: slot. starts without waiting
+    /// for the GPU to take every menu's words (needs recovery).
+    pub(crate) fn defer_uploads(&mut self, on: bool) {
+        self.deferring = on;
+    }
+
+    /// The first `count` ids are for TextureBatches, empty until placed.
+    pub(crate) fn keep_room(&mut self, count: usize) {
+        assert!(self.textures.is_empty() && self.recovery.is_some(), "room is kept first, with recovery on");
+        let was = std::mem::replace(&mut self.deferring, true);
+        for _ in 0..count { self.push(1, 1, vec![0; 4].into(), gl::LINEAR); }
+        self.deferring = was;
+    }
+
+    pub(crate) fn place(&mut self, batch: TextureBatch) {
+        for (at, pixels) in (batch.first..).zip(batch.made) {
+            let (Some(size), Some(kept)) = (self.sizes.get_mut(at),
+                self.recovery.as_mut().and_then(|r| r.get_mut(at))) else { return };
+            *size = (pixels.w, pixels.h);
+            *kept = pixels;
+            // Drawn empty before it came: its pixels go at its next draw.
+            let empty = self.textures[at].replace(0);
+            if empty != 0 { unsafe { gl::DeleteTextures(1, &empty) }; }
+        }
+        self.waiting_from.set(self.waiting_from.get().min(batch.first));
+    }
+
+    /// Up to about `bytes` of the textures still waiting go to the GPU.
+    pub(crate) fn upload_waiting(&self, bytes: usize) {
+        let mut sent = 0;
+        while let Some(tex) = self.textures.get(self.waiting_from.get()) {
+            if tex.get() == 0 {
+                if sent >= bytes { return; }
+                let (w, h) = self.sizes[self.waiting_from.get()];
+                sent += (w * h * 4) as usize;
+                self.upload(self.waiting_from.get());
+            }
+            self.waiting_from.set(self.waiting_from.get() + 1);
+        }
+    }
+
+    fn upload(&self, at: usize) {
+        let Some(p) = self.recovery.as_ref().and_then(|r| r.get(at)) else { return };
+        if let Ok(tex) = p.rgba.with_rgba(|rgba|
+            crate::gl::texture(p.w, p.h, p.filter, gl::CLAMP_TO_EDGE, gl::RGBA, Some(rgba))) {
+            self.textures[at].set(tex);
+        }
+    }
+
+    /// The texture's GL name, its pixels on the GPU.
+    fn name(&self, id: TexId) -> Option<gl::types::GLuint> {
+        let tex = self.textures.get(id.0)?;
+        if tex.get() == 0 { self.upload(id.0); }
+        Some(tex.get())
+    }
+
+    /// [Self::update_texture], its pixels given over: a texture not on the
+    /// GPU yet keeps them without a copy.
+    pub(crate) fn update_texture_owned(&mut self, id: TexId, w: u32, h: u32, rgba: Vec<u8>) {
+        let waiting = self.textures.get(id.0).is_some_and(|tex| tex.get() == 0);
+        let kept = self.recovery.as_mut().and_then(|r| r.get_mut(id.0));
+        match (waiting, kept) {
+            (true, Some(pixels)) if rgba.len() >= (w * h * 4) as usize => {
+                (pixels.w, pixels.h, pixels.rgba) = (w, h, RecoveryPixels::owned(rgba));
+                self.sizes[id.0] = (w, h);
+            }
+            _ => self.update_texture(id, w, h, &rgba),
+        }
+    }
+
     pub fn update_texture(&mut self, id: TexId, w: u32, h: u32, rgba: &[u8]) {
-        let Some(tex) = self.textures.get(id.0) else {
+        let Some(tex) = self.textures.get(id.0).map(std::cell::Cell::get) else {
             return;
         };
         if rgba.len() < (w * h * 4) as usize {
@@ -283,8 +397,10 @@ impl Sprites {
             pixels.h = h;
             pixels.rgba = RecoveryPixels::new(rgba);
         }
+        // Still waiting: its first draw sends these.
+        if tex == 0 { return; }
         unsafe {
-            gl::BindTexture(gl::TEXTURE_2D, *tex);
+            gl::BindTexture(gl::TEXTURE_2D, tex);
             gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
             gl::TexImage2D(
                 gl::TEXTURE_2D,
@@ -304,7 +420,7 @@ impl Sprites {
     /// size or larger, without reallocating it: a texture changing in small
     /// parts while it is drawn (a label's writing, step by step).
     pub fn update_texture_region(&mut self, id: TexId, x: u32, y: u32, w: u32, h: u32, rgba: &[u8]) {
-        let (Some(tex), Some(&(tw, th))) = (self.textures.get(id.0), self.sizes.get(id.0)) else {
+        let (Some(tex), Some(&(tw, th))) = (self.textures.get(id.0).map(std::cell::Cell::get), self.sizes.get(id.0)) else {
             return;
         };
         if w == 0 || h == 0 || x + w > tw || y + h > th || rgba.len() < (w * h * 4) as usize {
@@ -313,8 +429,9 @@ impl Sprites {
         if let Some(pixels) = self.recovery.as_ref().and_then(|r| r.get(id.0)) {
             pixels.rgba.patch(tw, x, y, w, h, rgba);
         }
+        if tex == 0 { return; }
         unsafe {
-            gl::BindTexture(gl::TEXTURE_2D, *tex);
+            gl::BindTexture(gl::TEXTURE_2D, tex);
             gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
             gl::TexSubImage2D(
                 gl::TEXTURE_2D,
@@ -343,7 +460,7 @@ impl Sprites {
     }
 
     pub fn source(&self, id: TexId) -> Option<gl::types::GLuint> {
-        self.textures.get(id.0).copied()
+        self.name(id)
     }
 
     pub fn draw(&self, items: &[Draw], quad: &Quad) {
@@ -397,13 +514,13 @@ impl Sprites {
                     h,
                     tex,
                     alpha,
-                } => match self.textures.get(tex.0) {
+                } => match self.name(tex) {
                     Some(t) => {
                         let size = self.sizes.get(tex.0).copied().unwrap_or((0, 0));
                         let (x, y, w, h) = if self.continuous_textures.get(tex.0).copied().unwrap_or(false) {
                             (x,y,w,h)
                         } else { on_grid([x, y, w, h], size, self.grid) };
-                        (x, y, w, h, *t, [1.0, 1.0, 1.0, alpha], 0.0)
+                        (x, y, w, h, t, [1.0, 1.0, 1.0, alpha], 0.0)
                     }
                     None => continue,
                 },
@@ -415,12 +532,12 @@ impl Sprites {
                     tex,
                     alpha,
                     turn,
-                } => match self.textures.get(tex.0) {
-                    Some(t) => (x, y, w, h, *t, [1.0, 1.0, 1.0, alpha], turn),
+                } => match self.name(tex) {
+                    Some(t) => (x, y, w, h, t, [1.0, 1.0, 1.0, alpha], turn),
                     None => continue,
                 },
-                Draw::Quad { tex, alpha, .. } => match self.textures.get(tex.0) {
-                    Some(t) => (0.0, 0.0, 1.0, 1.0, *t, [1.0, 1.0, 1.0, alpha], 0.0),
+                Draw::Quad { tex, alpha, .. } => match self.name(tex) {
+                    Some(t) => (0.0, 0.0, 1.0, 1.0, t, [1.0, 1.0, 1.0, alpha], 0.0),
                     None => continue,
                 },
                 Draw::Game | Draw::Shot { .. } => continue,
@@ -502,7 +619,8 @@ impl Drop for Sprites {
             return;
         }
         unsafe {
-            gl::DeleteTextures(self.textures.len() as i32, self.textures.as_ptr());
+            // Cell<u32> is laid out as u32; GL passes over the zeros.
+            gl::DeleteTextures(self.textures.len() as i32, self.textures.as_ptr().cast());
             gl::DeleteTextures(1, &self.white);
             gl::DeleteProgram(self.prog);
         }

@@ -44,10 +44,12 @@ class RommTest {
         "BYTE".toByteArray().copyInto(gb, 0x13f)
         gb[0x143] = 0x80.toByte()
         gb[0x14a] = 1
+        gb[0x147] = 0x1e
         val header = Romm.parseHeader(Systems.GBC, gb)!!
         assertEquals("POKEMON YEL", header.gbTitle)
         assertEquals("BYTE", header.gbCode)
         assertEquals(0x80, header.gbCgbFlag)
+        assertEquals(0x1e, header.gbMapper)
         assertFalse(header.gbJapan)
         val gba = ByteArray(0x150)
         "AXVE".toByteArray().copyInto(gba, 0xac)
@@ -209,11 +211,34 @@ class RommTest {
     }
 
     @Test
-    fun anArcadePlatformGivesOnlyItsNeoGeoSets() {
+    fun aVersionBringsItsOriginalOnlyWhenItsZipLeavesFilesOut() {
+        val sets = java.io.File("src/main/assets/arcade-sets.tsv").useLines { ArcadeSets.parse(it) }
+        val neoGeo = java.io.File("src/main/assets/neogeo-sets.tsv").useLines { NeoGeoSets.parse(it) }
+        val zip = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(zip).use { out ->
+            for (i in 1..sets.getValue("sf2j").own) { out.putNextEntry(java.util.zip.ZipEntry("rom$i.bin")); out.write(i) }
+            out.setComment("a set")
+        }
+        val files = Romm.filesInZip(zip.toByteArray())
+        assertEquals(sets.getValue("sf2j").own, files)
+        assertTrue(Romm.leavesFilesOut(sets.getValue("sf2j").own, files))
+        // It holds everything, or shares nothing, or is no ZIP.
+        assertFalse(Romm.leavesFilesOut(sets.getValue("sf2j").own, files + 1))
+        assertFalse(Romm.leavesFilesOut(sets.getValue("sf2").own, 5))
+        assertFalse(Romm.leavesFilesOut(sets.getValue("sf2j").own, Romm.filesInZip(ByteArray(64))))
+        assertTrue(neoGeo.getValue("kof98a").own > 0)
+        assertEquals(0, neoGeo.getValue("kof98").own)
+    }
+
+    @Test
+    fun anArcadePlatformGivesItsNeoGeoSetsToTheNeoGeoAndItsOthersToTheArcade() {
         assertTrue(Romm.isArcade("arcade"))
         assertTrue(Romm.isArcade("FBNeo"))
         assertFalse(Romm.isArcade("neogeoaes"))
-        assertNull(Romm.platformOf("arcade"))
+        assertTrue(Romm.isArcade("mame2003-plus"))
+        assertEquals("ARCADE", Romm.platformOf("arcade"))
+        assertEquals("arcade", Romm.folderNames("arcade", Systems.ARCADE).first())
+        assertEquals("neogeo", Romm.folderNames("arcade", Systems.NEOGEO).first())
         val known = setOf("mslug.zip", "Metal Slug (mslug).neo")
         assertTrue(Romm.isNeoGeoSet("mslug.zip") { it in known })
         assertTrue(Romm.isNeoGeoSet("Metal Slug (mslug).neo") { it in known })
@@ -237,7 +262,7 @@ class RommTest {
             Romm.ServerSave(4, "mslug.nv", "2026-11-28T09:00:00", "geolith", ""),
         )
         val fbneo = neoGeo("FinalBurn Neo")
-        assertEquals(listOf("mslug.memcard"), fbneo.companions.map { it.first })
+        assertEquals(listOf("mslug.memcard", "mslug.hi"), fbneo.companions.map { it.first })
         // slot.'s core's own first, then another client's.
         assertEquals(2L, RommSaves.newestNamed(saves, fbneo, "mslug.memcard")?.id)
         assertEquals(1L, RommSaves.newest(saves, fbneo)?.id)
@@ -245,5 +270,11 @@ class RommTest {
         assertEquals(listOf("mslug.nv", "mslug.srm"), geolith.companions.map { it.first })
         assertEquals(4L, RommSaves.newestNamed(saves, geolith, "mslug.nv")?.id)
         assertNull(RommSaves.newestNamed(saves, geolith, "mslug.srm"))
+    }
+
+    @Test fun aNintendo64StateComesBackFromTheServer() {
+        // 16.8 MB, a few MB less once compressed; a save stays small.
+        assertTrue(Romm.assetLimit("states") >= 17 * 1024 * 1024)
+        assertEquals(Romm.MAX_SAVE, Romm.assetLimit("saves"))
     }
 }

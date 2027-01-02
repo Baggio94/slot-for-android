@@ -38,10 +38,27 @@ pub enum Outline {
     Pce,
     /// slot.'s Android cart (3.5.0).
     Android,
+    /// The Sega 32X cart.
+    Sega32x,
+    /// The Nintendo 64 cart.
+    N64,
+    /// The arcade cart: its label is the cabinet's marquee (3.5.0).
+    Arcade,
+    /// The usual Game Boy Advance cart, for a game that came in another.
+    Gba,
+    // The Game Boy family's bigger carts (3.5.0): a motor, a sensor, a lens.
+    GbRumble,
+    GbCamera,
+    GbaRumble,
+    GbaRumbleJp,
+    GbaGyro,
+    GbaGyroJp,
+    GbaSolar,
+    GbaTilt,
 }
 
 impl Outline {
-    pub const NAMES: [(Outline, &'static str); 30] = [
+    pub const NAMES: [(Outline, &'static str); 42] = [
         (Outline::Auto, "auto"),
         (Outline::Notched, "notched"),
         (Outline::Rounded, "rounded"),
@@ -72,6 +89,18 @@ impl Outline {
         (Outline::NeoGeo, "neogeo"),
         (Outline::Pce, "pce"),
         (Outline::Android, "android"),
+        (Outline::Sega32x, "sega32x"),
+        (Outline::N64, "n64"),
+        (Outline::Arcade, "arcade"),
+        (Outline::Gba, "gba"),
+        (Outline::GbRumble, "gb-rumble"),
+        (Outline::GbCamera, "gb-camera"),
+        (Outline::GbaRumble, "gba-rumble"),
+        (Outline::GbaRumbleJp, "gba-rumble-jp"),
+        (Outline::GbaGyro, "gba-gyro"),
+        (Outline::GbaGyroJp, "gba-gyro-jp"),
+        (Outline::GbaSolar, "gba-solar"),
+        (Outline::GbaTilt, "gba-tilt"),
     ];
 
     pub fn name(self) -> &'static str {
@@ -87,7 +116,9 @@ impl Outline {
         use crate::Platform;
         match self {
             Outline::Auto => None,
-            Outline::Notched | Outline::Rounded => Some(Platform::Gb),
+            Outline::Notched | Outline::Rounded | Outline::GbRumble | Outline::GbCamera => Some(Platform::Gb),
+            Outline::Gba | Outline::GbaRumble | Outline::GbaRumbleJp | Outline::GbaGyro
+            | Outline::GbaGyroJp | Outline::GbaSolar | Outline::GbaTilt => Some(Platform::Gba),
             Outline::Nes | Outline::Famicom | Outline::FamicomNamco | Outline::FamicomKonami => {
                 Some(Platform::Nes)
             }
@@ -109,6 +140,9 @@ impl Outline {
             Outline::NeoGeo => Some(Platform::NeoGeo),
             Outline::Pce => Some(Platform::Pce),
             Outline::Android => Some(Platform::Android),
+            Outline::Sega32x => Some(Platform::Sega32x),
+            Outline::N64 => Some(Platform::N64),
+            Outline::Arcade => Some(Platform::Arcade),
         }
     }
 }

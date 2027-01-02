@@ -10,7 +10,9 @@ use crate::link::cable::{self as cable, Cable};
 use crate::link::kind::LinkKind;
 use crate::link::balance::{self as link_balance, Balance};
 use crate::link::lane::{self as link_lane, Lane};
+use crate::link::sticks::{self as link_sticks, Sticks};
 use crate::link::state as link_state;
+use crate::link::battery;
 use crate::link::resync::{self as link_sync, Sync};
 use crate::link::multiplayer::Role;
 use crate::link::rollback::Rollback;
@@ -18,7 +20,8 @@ use crate::link::rollback::Rollback;
 const MAX_RECEIVE_PER_FRAME: usize = 256;
 /// Internet links send a round-trip PING every this many frames.
 const PING_EVERY_FRAMES: u64 = 30;
-const MAX_INITIAL_STATE: usize = 16 * 1024 * 1024;
+// Mupen64Plus-Next's state is 16.8 MB (its 8 MB of RAM and more).
+const MAX_INITIAL_STATE: usize = 20 * 1024 * 1024;
 const MAX_FUTURE_FRAMES: u64 = 256;
 // Original Slot cable::state_packets emits at most 60,000 state bytes per
 // TCP frame (plus one kind byte). Reject larger or malformed packets before
@@ -39,6 +42,7 @@ fn valid_cable_packet_shape(packet: &[u8]) -> bool {
         Some(3) => packet.len() == 1,
         Some(&link_lane::KIND_LANE) => packet.len() == link_lane::LANE_PACKET_LEN,
         Some(&link_balance::KIND_BALANCE) => packet.len() == link_balance::BALANCE_PACKET_LEN,
+        Some(&link_sticks::KIND_STICKS) => packet.len() == link_sticks::STICKS_PACKET_LEN,
         _ => false,
     }
 }
@@ -174,6 +178,10 @@ pub struct LinkPlay {
     balance: Option<Balance>,
     /// A frame just waited by `balance`: the runtime drops its time.
     balance_waited: bool,
+    /// The N64: both players' sticks beside their buttons (link/sticks.rs).
+    sticks: Option<Sticks>,
+    /// States travel with the battery the core leaves out (battery.rs).
+    battery: bool,
 }
 
 impl LinkPlay {
@@ -183,7 +191,7 @@ impl LinkPlay {
         if on && !self.pair {
             if let Some(cable) = self.cable.as_mut() {
                 cable.use_rollback();
-                self.rollback = Some(Rollback::new(cable));
+                self.rollback = Some(Rollback::new(cable, self.battery));
                 report("Link rollback: on, the other player's input is guessed and corrected");
             }
         }
@@ -245,7 +253,19 @@ impl LinkPlay {
         core: &mut dyn RetroCore,
         role: Role,
         mode: LinkKind,
+        wire: Box<dyn LinkChannel>,
+    ) -> Result<Self, String> {
+        Self::begin_with(core, role, mode, wire, false)
+    }
+
+    /// [begin], the battery beside the states for a core that leaves it out
+    /// of them (slot_store::Core::battery_outside_state).
+    pub fn begin_with(
+        core: &mut dyn RetroCore,
+        role: Role,
+        mode: LinkKind,
         mut wire: Box<dyn LinkChannel>,
+        battery: bool,
     ) -> Result<Self, String> {
         let net = core.net();
         net.clear();
@@ -269,7 +289,7 @@ impl LinkPlay {
                 // exchange Join's local half first, then Host combines
                 // player 0 + player 1. Upstream single-state mocks retain
                 // the old authoritative Host-only protocol.
-                let state = core.serialize().map_err(|e| e.to_string())?;
+                let state = battery::capture(core, battery).map_err(|e| e.to_string())?;
                 if state.len() > MAX_INITIAL_STATE {
                     return Err("Link state exceeds the safe transport limit".into());
                 }
@@ -300,8 +320,8 @@ impl LinkPlay {
                     // Host starts from a load of what it sends, as Join does:
                     // a load also resets what a state leaves out, such as
                     // Genesis Plus GX's pads, on both consoles alike.
-                    core.unserialize(&state).map_err(|e| e.to_string())?;
-                    for packet in cable::state_packets(&state) {
+                    battery::restore(core, &state, battery).map_err(|e| e.to_string())?;
+                    for packet in cable::state_packets(&battery::packed(&state, battery)) {
                         wire.send(NETPACKET_RELIABLE, &packet);
                     }
                 }
@@ -338,11 +358,25 @@ impl LinkPlay {
             lane_inputs: Vec::new(),
             balance: None,
             balance_waited: false,
+            sticks: None,
+            battery,
         })
     }
 
     #[cfg(test)]
     pub fn mode(&self) -> LinkKind { self.mode }
+
+    /// The N64: sticks go with the buttons (lockstep only: no rollback, no
+    /// UDP fast lane, which carries buttons alone).
+    pub fn with_sticks(mut self) -> Self {
+        self.sticks = Some(Sticks::default());
+        self
+    }
+
+    /// This console's sticks for the frames it sends next (with_sticks).
+    pub fn hold_sticks(&mut self, axes: [i16; 4]) {
+        if let Some(sticks) = self.sticks.as_mut() { sticks.hold(axes); }
+    }
 
     /// Cable lockstep: the input delay in frames, and the last round trip
     /// (Internet only), for the player to see.
@@ -515,6 +549,13 @@ impl LinkPlay {
                     if let Some(balance) = self.balance.as_mut() { balance.heard(theirs, their_delay); }
                     continue;
                 }
+                if let Some((frame, axes)) = link_sticks::decode(&packet) {
+                    if frame > cable.frame().saturating_add(MAX_FUTURE_FRAMES) {
+                        return self.fail(LinkError::InvalidState);
+                    }
+                    if let Some(sticks) = self.sticks.as_mut() { sticks.heard(frame, axes); }
+                    continue;
+                }
                 if link_sync::is_sync_packet(&packet) && self.sync_off {
                     continue;
                 }
@@ -606,6 +647,9 @@ impl LinkPlay {
                 }
             }
             if let Some(state) = cable.take_state() {
+                let Some(state) = battery::unpacked(state, self.battery, MAX_INITIAL_STATE) else {
+                    return self.fail(LinkError::InvalidState);
+                };
                 let local = match core.serialize() {
                     Ok(local) => local,
                     Err(_) => return self.fail(LinkError::InvalidState),
@@ -613,7 +657,7 @@ impl LinkPlay {
                 if self.bios_checked && !link_state::same_bios(&state, &local) {
                     return self.fail(LinkError::BiosMismatch);
                 }
-                if core.unserialize(&state).is_err() {
+                if battery::restore(core, &state, self.battery).is_err() {
                     return self.fail(LinkError::InvalidState);
                 }
                 cable.prime();
@@ -634,6 +678,11 @@ impl LinkPlay {
             let packets = cable.sample_adaptive(buttons);
             if !packets.is_empty() {
                 for packet in &packets {
+                    // The N64's sticks for that frame go just before its
+                    // buttons: whoever has the buttons has the sticks.
+                    if let (Some(sticks), Some((frame, _))) = (self.sticks.as_mut(), cable::decode(packet)) {
+                        self.wire.send(NETPACKET_RELIABLE, &sticks.sent(frame));
+                    }
                     self.wire.send(NETPACKET_RELIABLE, packet);
                 }
                 if self.wire.is_closed() { return self.fail(LinkError::Disconnected); }
@@ -673,17 +722,26 @@ impl LinkPlay {
                 let frame = cable.frame();
                 if sync.resync_now(frame) {
                     if sync.host() {
-                        let Ok(state) = core.serialize() else {
+                        let Ok(state) = battery::capture(core, self.battery) else {
                             return self.fail(LinkError::InvalidState);
                         };
-                        for packet in link_sync::resync_packets(&state) {
+                        // Host loads what it sends, as at the start: a load
+                        // also resets what a state leaves out (the N64's
+                        // compiled code), or the two would drift apart again.
+                        if self.battery && battery::restore(core, &state, true).is_err() {
+                            return self.fail(LinkError::InvalidState);
+                        }
+                        for packet in link_sync::resync_packets(&battery::packed(&state, self.battery)) {
                             self.wire.send(NETPACKET_RELIABLE, &packet);
                         }
                         sync.resynced(frame);
                         self.last_resync = Some(frame);
                         report(&format!("Link resync: sent the state at frame {frame} ({} bytes)", state.len()));
                     } else if let Some(state) = sync.take_state() {
-                        if core.unserialize(&state).is_err() {
+                        let Some(state) = battery::unpacked(state, self.battery, MAX_INITIAL_STATE) else {
+                            return self.fail(LinkError::InvalidState);
+                        };
+                        if battery::restore(core, &state, self.battery).is_err() {
                             return self.fail(LinkError::InvalidState);
                         }
                         sync.resynced(frame);
@@ -701,6 +759,14 @@ impl LinkPlay {
             }
             if let Some((p0, p1)) = cable.ready() {
                 self.waiting_for_input_since = None;
+                if let Some(sticks) = self.sticks.as_mut() {
+                    let frame = cable.frame();
+                    let (mine, theirs) = sticks.at(frame);
+                    let me = usize::from(cable.player() == 1);
+                    core.set_analog(me, mine);
+                    core.set_analog(1 - me, theirs);
+                    sticks.forget_before(frame);
+                }
                 let core_started = Instant::now();
                 core.run_frame_linked(p0, p1);
                 // Do not advance remote input counters after the native GB
@@ -721,8 +787,8 @@ impl LinkPlay {
                 let frame = cable.frame();
                 let mut hashes = Vec::new();
                 if self.sync.as_ref().is_some_and(|sync| sync.due(frame)) {
-                    if let Ok(state) = core.serialize() {
-                        hashes.push((frame, link_sync::pair_hash(&state)));
+                    if let Ok(state) = battery::capture(core, self.battery) {
+                        hashes.push((frame, link_sync::state_hash(&state, self.battery)));
                     }
                 }
                 self.check_sync(&hashes, frame);
@@ -811,14 +877,21 @@ impl LinkPlay {
             if confirmed < current { return self.wait_for_peer(); }
             let Some(sync) = self.sync.as_mut() else { return self.fail(LinkError::InvalidState) };
             if sync.host() {
-                let Ok(state) = core.serialize() else { return self.fail(LinkError::InvalidState) };
-                for packet in link_sync::resync_packets(&state) {
+                let Ok(state) = battery::capture(core, self.battery) else { return self.fail(LinkError::InvalidState) };
+                // Host loads what it sends, as at the start.
+                if self.battery && battery::restore(core, &state, true).is_err() {
+                    return self.fail(LinkError::InvalidState);
+                }
+                for packet in link_sync::resync_packets(&battery::packed(&state, self.battery)) {
                     self.wire.send(NETPACKET_RELIABLE, &packet);
                 }
                 sync.resynced(current);
                 report(&format!("Link resync: sent the state at frame {current} ({} bytes)", state.len()));
             } else if let Some(state) = sync.take_state() {
-                if core.unserialize(&state).is_err() { return self.fail(LinkError::InvalidState); }
+                let Some(state) = battery::unpacked(state, self.battery, MAX_INITIAL_STATE) else {
+                    return self.fail(LinkError::InvalidState);
+                };
+                if battery::restore(core, &state, self.battery).is_err() { return self.fail(LinkError::InvalidState); }
                 sync.resynced(current);
                 if let Some(rollback) = self.rollback.as_mut() { rollback.restart_at(current); }
                 report(&format!("Link resync: took Host's state at frame {current}"));
@@ -1218,19 +1291,31 @@ mod tests {
         audio: usize,
         /// This console goes its own way at this frame, every time it runs it.
         drift_at: Option<u64>,
+        /// The two ports' sticks (an N64's), played into `acc` too.
+        analog: [[i16; 4]; 2],
     }
     impl InputCore {
-        fn new() -> Self { InputCore { frame: 0, acc: 1, history: Default::default(), audio: 0, drift_at: None } }
+        fn new() -> Self {
+            InputCore { frame: 0, acc: 1, history: Default::default(), audio: 0, drift_at: None, analog: [[0; 4]; 2] }
+        }
     }
     impl RetroCore for InputCore {
         fn load(&mut self, _: &std::path::Path) -> Result<(), slot_retro::CoreError> { Ok(()) }
         fn run_frame(&mut self, input: ButtonMask) { self.run_frame_linked(input, ButtonMask(0)); }
         fn run_frame_linked(&mut self, p0: ButtonMask, p1: ButtonMask) {
             self.acc = self.acc.wrapping_mul(0x100_0000_01b3) ^ (u64::from(p0.0) << 16 | u64::from(p1.0));
+            for (port, axes) in self.analog.iter().enumerate() {
+                for (at, axis) in axes.iter().enumerate() {
+                    self.acc = self.acc.wrapping_mul(31) ^ (u64::from(*axis as u16) << (port * 4 + at));
+                }
+            }
             self.frame += 1;
             if self.drift_at == Some(self.frame) { self.acc ^= 0xdead; }
             self.history.insert(self.frame, self.acc);
             self.audio += 1;
+        }
+        fn set_analog(&mut self, port: usize, axes: [i16; 4]) {
+            if let Some(slot) = self.analog.get_mut(port) { *slot = axes; }
         }
         fn video_xrgb8888(&self) -> &[u8] { &[] }
         fn take_audio(&mut self) -> Vec<i16> { let n = std::mem::take(&mut self.audio); vec![0; n] }
@@ -1335,8 +1420,16 @@ mod tests {
         let mut h = LinkPlay::begin(&mut host, Role::Host, LinkKind::Cable, host_wire).unwrap().with_rollback(true);
         let mut g = LinkPlay::begin(&mut guest, Role::Join, LinkKind::Cable, guest_wire).unwrap().with_rollback(true);
         assert!(h.rollback_on() && g.rollback_on());
-        let (ran_h, ran_g) = play(&mut h, &mut host, &mut g, &mut guest, &clock, 0..1500);
-        let (rollbacks, replayed, ahead) = h.rollback.as_mut().unwrap().take_counts();
+        // Read as it goes: the session's own report takes them every 5 s,
+        // which a busy machine may need for all the turns.
+        let (mut ran_h, mut ran_g) = (0, 0);
+        let (mut rollbacks, mut replayed, mut ahead) = (0, 0, 0);
+        for from in (0..1500).step_by(100) {
+            let ran = play(&mut h, &mut host, &mut g, &mut guest, &clock, from..from + 100);
+            let counts = h.rollback.as_mut().unwrap().take_counts();
+            (ran_h, ran_g) = (ran_h + ran.0, ran_g + ran.1);
+            (rollbacks, replayed, ahead) = (rollbacks + counts.0, replayed + counts.1, ahead.max(counts.2));
+        }
         assert!(rollbacks > 0 && replayed > 0 && ahead > 1, "guesses were corrected ({rollbacks}, {replayed}, {ahead})");
         // Six turns each way: step by step would wait most turns.
         assert!(ran_h > 1300 && ran_g > 1300, "ran {ran_h} and {ran_g} of 1500");
@@ -1377,6 +1470,123 @@ mod tests {
         assert!(with * 4 < without, "in step, far fewer rollbacks ({with} vs {without})");
         let (_, waits) = join_ahead_rollbacks(true, 0);
         assert!(waits <= 1, "consoles in step hardly ever wait ({waits})");
+    }
+
+    #[test]
+    fn two_n64s_play_the_same_game_with_both_players_sticks() {
+        let (host_wire, guest_wire, clock, _) = late_pair(3);
+        let (mut host, mut guest) = (InputCore::new(), InputCore::new());
+        let mut h = LinkPlay::begin(&mut host, Role::Host, LinkKind::Cable, host_wire).unwrap().with_sticks();
+        let mut g = LinkPlay::begin(&mut guest, Role::Join, LinkKind::Cable, guest_wire).unwrap().with_sticks();
+        let mut moved = 0;
+        for turn in 0..900u64 {
+            clock.fetch_add(1, Ordering::Relaxed);
+            // Each player's stick wanders, whole and in between.
+            let wave = |at: u64| ((at % 200) as i32 * 327 - 32_700) as i16;
+            h.hold_sticks([wave(turn), -wave(turn / 2), 0, 0x7fff]);
+            g.hold_sticks([0, wave(turn * 3), -0x7fff, wave(turn)]);
+            assert!(!matches!(h.frame(&mut host, host_press(turn)), Frame::Failed(_)));
+            assert!(!matches!(g.frame(&mut guest, guest_press(turn)), Frame::Failed(_)));
+            if host.analog[0][0] != 0 && host.analog[1][1] != 0 { moved += 1; }
+        }
+        assert!(moved > 100, "both sticks reached the game ({moved})");
+        assert_eq!(host.analog[0][3], guest.analog[0][3], "Host's stick on port 1 on both");
+        same_history(&host, &guest, h.cable.as_ref().unwrap().frame().min(g.cable.as_ref().unwrap().frame()));
+        assert_eq!(h.sync.as_ref().unwrap().resyncs(), 0, "no desync found");
+    }
+
+    /// A console whose states leave its battery out (N64, PicoDrive): the
+    /// frame count and the last input are the state, the battery is apart.
+    struct CartCore {
+        frame: u64,
+        seen: u64,
+        battery: Vec<u8>,
+        /// Frames since the last load: not in the state, as an N64's
+        /// compiled code; `timing` is how much the game depends on it.
+        since_load: u64,
+        timing: u64,
+    }
+    impl RetroCore for CartCore {
+        fn load(&mut self, _: &std::path::Path) -> Result<(), slot_retro::CoreError> { Ok(()) }
+        fn run_frame(&mut self, _: ButtonMask) { self.frame += 1; }
+        fn run_frame_linked(&mut self, p0: ButtonMask, p1: ButtonMask) {
+            self.frame += 1;
+            // The game reads its record, and writes one now and then.
+            self.since_load += 1;
+            self.seen = self.seen.wrapping_mul(31) + self.timing * self.since_load + u64::from(self.battery[0]) + u64::from(p0.0 ^ p1.0);
+            if self.frame % 50 == 0 { self.battery[1] = self.seen as u8; }
+        }
+        fn video_xrgb8888(&self) -> &[u8] { &[] }
+        fn take_audio(&mut self) -> Vec<i16> { Vec::new() }
+        fn serialize(&mut self) -> Result<Vec<u8>, slot_retro::CoreError> {
+            Ok([self.frame.to_le_bytes(), self.seen.to_le_bytes()].concat())
+        }
+        fn unserialize(&mut self, state: &[u8]) -> Result<(), slot_retro::CoreError> {
+            let (a, b) = state.split_at_checked(8).filter(|_| state.len() == 16)
+                .ok_or_else(|| slot_retro::CoreError::State("not this core's state".into()))?;
+            self.frame = u64::from_le_bytes(a.try_into().unwrap());
+            self.seen = u64::from_le_bytes(b.try_into().unwrap());
+            self.since_load = 0;
+            Ok(())
+        }
+        // As PicoDrive and Genesis Plus GX: the save file's battery is not
+        // the whole one.
+        fn save_ram(&self) -> Option<Vec<u8>> { None }
+        fn load_save_ram(&mut self, _: &[u8]) -> Result<(), slot_retro::CoreError> {
+            Err(slot_retro::CoreError::Unsupported("nothing written yet".into()))
+        }
+        fn whole_battery(&self) -> Option<Vec<u8>> { Some(self.battery.clone()) }
+        fn load_whole_battery(&mut self, data: &[u8]) -> Result<(), slot_retro::CoreError> {
+            self.battery.copy_from_slice(data);
+            Ok(())
+        }
+        fn av_info(&self) -> slot_retro::AvInfo {
+            slot_retro::AvInfo { fps: 60.0, sample_rate: 32768.0 }
+        }
+    }
+
+    #[test]
+    fn after_a_resync_an_n64_game_stays_the_same_on_both_consoles() {
+        let (host_wire, guest_wire, clock, _) = late_pair(3);
+        let mut host = CartCore { frame: 40, seen: 5, battery: vec![7, 1], since_load: 0, timing: 1 };
+        let mut guest = CartCore { frame: 90, seen: 8, battery: vec![9, 4], since_load: 0, timing: 1 };
+        let mut h = LinkPlay::begin_with(&mut host, Role::Host, LinkKind::Cable, host_wire, true).unwrap();
+        let mut g = LinkPlay::begin_with(&mut guest, Role::Join, LinkKind::Cable, guest_wire, true).unwrap();
+        for turn in 0..1500u64 {
+            clock.fetch_add(1, Ordering::Relaxed);
+            // Something only Join's console has.
+            if turn == 300 { guest.seen ^= 1; }
+            assert!(!matches!(h.frame(&mut host, host_press(turn)), Frame::Failed(_)));
+            assert!(!matches!(g.frame(&mut guest, guest_press(turn)), Frame::Failed(_)));
+        }
+        assert_eq!(h.sync.as_ref().unwrap().resyncs(), 1, "brought back once, and for good");
+        assert_eq!(host.frame - host.since_load, guest.frame - guest.since_load, "both loaded the same frame");
+    }
+
+    #[test]
+    fn join_plays_with_hosts_battery_and_gets_their_own_back() {
+        for rollback in [false, true] {
+            for (hosts, joins) in [([7, 1], [9, 4]), ([7, 1], [0, 0]), ([0, 0], [9, 4])] {
+                let (host_wire, guest_wire, clock, _) = late_pair(3);
+                let mut host = CartCore { frame: 40, seen: 5, battery: hosts.to_vec(), since_load: 0, timing: 0 };
+                let mut guest = CartCore { frame: 90, seen: 8, battery: joins.to_vec(), since_load: 0, timing: 0 };
+                let own = battery::capture(&mut guest, true).unwrap();
+                let mut h = LinkPlay::begin_with(&mut host, Role::Host, LinkKind::Cable, host_wire, true)
+                    .unwrap().with_rollback(rollback);
+                let mut g = LinkPlay::begin_with(&mut guest, Role::Join, LinkKind::Cable, guest_wire, true)
+                    .unwrap().with_rollback(rollback);
+                for turn in 0..900u64 {
+                    clock.fetch_add(1, Ordering::Relaxed);
+                    assert!(!matches!(h.frame(&mut host, host_press(turn)), Frame::Failed(_)));
+                    assert!(!matches!(g.frame(&mut guest, guest_press(turn)), Frame::Failed(_)));
+                }
+                assert!(host.frame > 400, "they play");
+                assert_eq!(h.sync.as_ref().unwrap().resyncs(), 0, "same records, no drift");
+                assert_eq!(guest.battery[0], hosts[0], "Join reads Host's records");
+                battery::restore(&mut guest, &own, true).unwrap();
+                assert_eq!((guest.frame, guest.battery), (90, joins.to_vec()), "Join's own game is whole");
+            }
+        }
     }
 
     #[test]

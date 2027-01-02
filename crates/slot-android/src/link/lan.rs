@@ -226,6 +226,8 @@ fn answer(wire: &mut dyn Wire, info: &HostInfo, stop: &AtomicBool) {
 /// others are not held up for it.
 /// The error `find` ends with when the only hosts it heard wait with
 /// another game file.
+/// How long another host may still answer once one refused, saying why.
+const OTHERS_WAIT: Duration = Duration::from_secs(5);
 pub const OTHER_GAME_FILE: &str = "only hosts waiting with another game file answered";
 
 pub fn find<T>(
@@ -235,7 +237,10 @@ pub fn find<T>(
     bound: Duration,
     mut connect: impl FnMut(SocketAddrV4) -> io::Result<T>,
 ) -> io::Result<T> {
-    let deadline = Instant::now() + bound;
+    let mut deadline = Instant::now() + bound;
+    // The host that said why it refused: told once the others had their
+    // chance (OTHERS_WAIT), without waiting for the whole search.
+    let mut refused: Option<io::Error> = None;
     let mut next_ask = Instant::now();
     let mut tried: HashMap<SocketAddrV4, Instant> = HashMap::new();
     // Preserve an explicit Lab v2 greeting rejection while continuing to
@@ -256,7 +261,9 @@ pub fn find<T>(
         }
         let now = Instant::now();
         if now >= deadline {
-            return if greeting_refused {
+            return if let Some(error) = refused {
+                Err(error)
+            } else if greeting_refused {
                 Err(io::Error::new(io::ErrorKind::InvalidData,
                     "an advertised host rejected the KMLB/2 game/core/BIOS identity"))
             } else if !other_codes.is_empty() {
@@ -298,6 +305,10 @@ pub fn find<T>(
                         io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData)
                         || error.to_string().contains("did not accept the greeting") {
                         greeting_refused = true;
+                    }
+                    if crate::link::net::refused_by(&error).is_some() {
+                        deadline = deadline.min(Instant::now() + OTHERS_WAIT);
+                        refused = Some(error);
                     }
                 }
             }

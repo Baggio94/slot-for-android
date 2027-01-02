@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use crate::atomic::{atomic_write, sync_dir};
 use crate::core::Core;
+use crate::packed::{pack_state, unpack_state};
 use crate::platform::Platform;
 
 pub const RING_MAX: usize = 10;
@@ -18,6 +19,7 @@ pub struct StateEntry {
     pub thumb: PathBuf,
 }
 
+#[derive(Clone)]
 pub struct StateRing {
     dir: PathBuf,
 }
@@ -36,7 +38,7 @@ impl StateRing {
     pub fn push(&self, state: &[u8], thumb_png: &[u8], stamp: &str) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         atomic_write(&self.path(stamp, THUMB_EXT), thumb_png)?;
-        atomic_write(&self.path(stamp, STATE_EXT), state)?;
+        atomic_write(&self.path(stamp, STATE_EXT), &pack_state(state))?;
         self.evict()
     }
 
@@ -70,7 +72,7 @@ impl StateRing {
     }
 
     pub fn read(&self, stamp: &str) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
-        let state = std::fs::read(self.stamped(stamp, STATE_EXT)?)?;
+        let state = unpack_state(std::fs::read(self.stamped(stamp, STATE_EXT)?)?)?;
         let thumb = std::fs::read(self.path(stamp, THUMB_EXT)).unwrap_or_default();
         Ok((state, thumb))
     }
@@ -83,12 +85,12 @@ impl StateRing {
 
     pub fn write_resume(&self, state: &[u8]) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
-        atomic_write(&self.path(RESUME, STATE_EXT), state)
+        atomic_write(&self.path(RESUME, STATE_EXT), &pack_state(state))
     }
 
     pub fn read_resume(&self) -> std::io::Result<Option<Vec<u8>>> {
         match std::fs::read(self.path(RESUME, STATE_EXT)) {
-            Ok(b) => Ok(Some(b)),
+            Ok(b) => unpack_state(b).map(Some),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }

@@ -267,6 +267,10 @@ pub struct GamePass {
     light: [f32; 2],
     /// LCD Effect caches, drawn ahead of the game pass.
     caches: RefCell<LcdCaches>,
+    /// What a core's own framebuffer is copied through, and the texture it
+    /// is set to.
+    copy_fbo: gl::types::GLuint,
+    copy_tex: gl::types::GLuint,
     /// Counts game frames uploaded, so the shadow cache follows the game.
     serial: u64,
     /// Dot Matrix: background, dots, then the lightest and darkest shade
@@ -278,6 +282,8 @@ pub struct GamePass {
     src: [f32; 4],
     /// Canvas rect the whole 240x160 game texture maps to.
     area: [f32; 4],
+    /// Where a still goes when it is not `area` (set_still_area).
+    still: Option<[f32; 4]>,
     /// The game texture's current size: 240x160, or a home console frame.
     size: (u32, u32),
     /// Screen > Upscaler (GBA Video), as asked and as this context runs it.
@@ -307,6 +313,8 @@ pub struct GamePass {
     user_key: Cell<Option<RoyaleKey>>,
     user_error: RefCell<Option<String>>,
     fit: Fit,
+    /// set_any_lines.
+    any_lines: bool,
     /// A home console picture at the top of the screen, not centred (a
     /// Watomsk logo sits in the band under it).
     top: bool,
@@ -353,6 +361,7 @@ impl GamePass {
         target.src = self.src;
         target.area = self.area;
         target.fit = self.fit;
+        target.any_lines = self.any_lines;
         if let Some((size, rgba)) = &self.paper_pixels {
             target.set_paper(*size, rgba);
         }
@@ -374,6 +383,8 @@ impl GamePass {
         let dot_bg = crate::gl::texture(1, 1, gl::NEAREST, gl::REPEAT, gl::RGBA, Some(&[128, 128, 128, 255]));
         Ok(GamePass {
             context_lost: false,
+            copy_fbo: 0,
+            copy_tex: 0,
             programs,
             game,
             #[cfg(target_os = "android")]
@@ -395,6 +406,7 @@ impl GamePass {
             power: 1.0,
             src: WHOLE_TEXTURE,
             area: default_area(),
+            still: None,
             size: (SRC_W, SRC_H),
             upscaler: Upscaler::Off,
             running: Upscaler::Off,
@@ -414,6 +426,7 @@ impl GamePass {
             user_key: Cell::new(None),
             user_error: RefCell::new(None),
             fit: Fit::Canvas,
+            any_lines: false,
             top: false,
             bounds: None,
             crt: [0.0, 0.0],
@@ -582,6 +595,7 @@ impl GamePass {
             self.royale_pic.set((0, (1, 1)));
             return;
         }
+        let (game, size) = self.own_lines(quad, ScreenEffect::CrtRoyale, src, size, area);
         let (_, _, w, h) = screen_rect_in(area, 1.0);
         let view = crate::royale::view_size(src, (w * self.fbo_scale[0], h * self.fbo_scale[1]));
         let mut chain = self.royale.borrow_mut();
@@ -601,7 +615,7 @@ impl GamePass {
         }
         let key = (self.serial, size, view);
         if self.royale_key.get() != Some(key) || self.royale_pic.get().0 == 0 {
-            self.royale_pic.set((royale.run(self.game, self.serial, quad), view));
+            self.royale_pic.set((royale.run(game, self.serial, quad), view));
             self.royale_key.set(Some(key));
         }
     }
@@ -743,6 +757,12 @@ impl GamePass {
         self.src = rect;
     }
 
+    /// Where draw_still puts its picture: a fitted frame has no area of its
+    /// own, and the last handheld game's was taken. None: the area.
+    pub fn set_still_area(&mut self, area: Option<[f32; 4]>) { self.still = area; }
+
+    pub fn still_area(&self) -> [f32; 4] { self.still.unwrap_or(self.area) }
+
     pub fn set_area(&mut self, area: [f32; 4]) {
         self.area = area;
     }
@@ -750,6 +770,10 @@ impl GamePass {
     pub fn set_fit(&mut self, fit: Fit) {
         self.fit = fit;
     }
+
+    /// The game is drawn at any resolution (Nintendo 64), not pixel by pixel:
+    /// the shaders' scanlines may be as many as the screen shows evenly.
+    pub fn set_any_lines(&mut self, any: bool) { self.any_lines = any; }
 
     pub fn set_top(&mut self, top: bool) {
         self.top = top;
@@ -773,6 +797,8 @@ impl GamePass {
         let format = gl::BGRA;
         let tex = crate::gl::texture(w, h, gl::NEAREST, gl::CLAMP_TO_EDGE, format, None);
         unsafe { gl::DeleteTextures(1, &self.game) };
+        // Its name may come back for the new one: attached again.
+        self.copy_tex = 0;
         self.game = tex;
         self.size = (w, h);
         #[cfg(target_os = "android")]
@@ -836,6 +862,60 @@ impl GamePass {
         }
     }
 
+    /// The game's picture copied on the GPU from the framebuffer the core
+    /// drew it in: `frame` in its corner, less `cut` (left, top, right,
+    /// bottom). Nothing waits for the GPU, no pixel goes through the CPU.
+    pub fn take_from(&mut self, fbo: u32, frame: (u32, u32), cut: [u32; 4], bottom_up: bool) {
+        let ((fw, fh), [l, t, r, b]) = (frame, cut);
+        if fbo == 0 || fw <= l + r || fh <= t + b { return; }
+        let (w, h) = (fw - l - r, fh - t - b);
+        self.resize(w, h);
+        // Not compared with the last one: drawn again whatever it is.
+        self.last_frame.clear();
+        self.stale.set(true);
+        self.serial = self.serial.wrapping_add(1);
+        let (top, bottom) = if bottom_up { (fh - t, b) } else { (t, fh - b) };
+        unsafe {
+            if self.copy_fbo == 0 { gl::GenFramebuffers(1, &mut self.copy_fbo); }
+            let scissor = gl::IsEnabled(gl::SCISSOR_TEST) == gl::TRUE;
+            if scissor { gl::Disable(gl::SCISSOR_TEST); }
+            gl::BindFramebuffer(gl::READ_FRAMEBUFFER, fbo);
+            gl::ReadBuffer(gl::COLOR_ATTACHMENT0);
+            gl::BindFramebuffer(gl::DRAW_FRAMEBUFFER, self.copy_fbo);
+            if self.copy_tex != self.game {
+                self.copy_tex = self.game;
+                gl::FramebufferTexture2D(gl::DRAW_FRAMEBUFFER, gl::COLOR_ATTACHMENT0,
+                    gl::TEXTURE_2D, self.game, 0);
+                // The alpha a core leaves in its picture means nothing.
+                gl::BindTexture(gl::TEXTURE_2D, self.game);
+                gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_SWIZZLE_A, gl::ONE as i32);
+            }
+            gl::BlitFramebuffer(l as i32, top as i32, (fw - r) as i32, bottom as i32,
+                0, 0, w as i32, h as i32, gl::COLOR_BUFFER_BIT, gl::NEAREST);
+            gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
+            if scissor { gl::Enable(gl::SCISSOR_TEST); }
+        }
+    }
+
+    /// The game texture as it is, for the tests: its width, and its pixels
+    /// (R, G, B, A) from the top line.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn game_pixels(&self) -> (u32, Vec<u8>) {
+        let (w, h) = self.size;
+        let mut pixels = vec![0; (w * h * 4) as usize];
+        unsafe {
+            let mut fbo = 0;
+            gl::GenFramebuffers(1, &mut fbo);
+            gl::BindFramebuffer(gl::FRAMEBUFFER, fbo);
+            gl::FramebufferTexture2D(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, self.game, 0);
+            gl::PixelStorei(gl::PACK_ALIGNMENT, 1);
+            gl::ReadPixels(0, 0, w as i32, h as i32, gl::RGBA, gl::UNSIGNED_BYTE, pixels.as_mut_ptr().cast());
+            gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
+            gl::DeleteFramebuffers(1, &fbo);
+        }
+        (w, pixels)
+    }
+
     /// Where a fitted frame's picture is on the canvas (x, y, w, h in
     /// canvas units): what a finger or a HUD over the picture follows.
     /// None for the Game Boy Advance canvas (its own picture rect).
@@ -888,7 +968,9 @@ impl GamePass {
         let (src, size, pic, area) = self.live();
         self.run_royale(quad, src, size, area);
         self.run_user(quad, src, size, pic, area);
-        self.update_caches(quad, self.shown(false), self.game, src, size, pic, area, false);
+        let effect = self.shown(false);
+        let (game, size) = self.own_lines(quad, effect, src, size, area);
+        self.update_caches(quad, effect, game, src, size, pic, area, false);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -962,8 +1044,20 @@ impl GamePass {
             }
             return;
         }
-        let readout = self.update_caches(quad, effect, self.game, src, size, pic, area, false);
-        self.draw_program(effect, false, self.game, quad, src, size, pic, area, readout);
+        let (game, size) = self.own_lines(quad, effect, src, size, area);
+        let readout = self.update_caches(quad, effect, game, src, size, pic, area, false);
+        unsafe { gl::BindTexture(gl::TEXTURE_2D, game) };
+        self.draw_program(effect, false, game, quad, src, size, pic, area, readout);
+    }
+
+    /// The game's texture as `effect` reads it, and its size: the console's own
+    /// lines for a shader with scanlines, whatever the game was drawn at.
+    fn own_lines(&self, quad: &Quad, effect: ScreenEffect, src: [f32; 4], size: (u32, u32), area: [f32; 4])
+                 -> (gl::types::GLuint, (u32, u32)) {
+        if !effect.scanlines() || self.fit == Fit::Canvas { return (self.game, size); }
+        // How high the whole picture is on screen, in its pixels.
+        let drawn = if self.any_lines && src[3] > 0.0 { area[3] * self.fbo_scale[1] / src[3] } else { 0.0 };
+        self.caches.borrow_mut().lines(quad, self.game, size, self.serial, drawn).unwrap_or((self.game, size))
     }
 
     /// The upscaled picture, made again when the frame changed.
@@ -993,7 +1087,7 @@ impl GamePass {
     }
 
     pub fn draw_still(&self, tex: gl::types::GLuint, quad: &Quad) {
-        let (src, size, pic, area) = (WHOLE_TEXTURE, (SRC_W, SRC_H), self.pic, self.area);
+        let (src, size, pic, area) = (WHOLE_TEXTURE, (SRC_W, SRC_H), self.pic, self.still_area());
         let effect = self.shown(true);
         let readout = self.update_caches(quad, effect, tex, src, size, pic, area, true);
         self.draw_program(effect, false, tex, quad, src, size, pic, area, readout);
@@ -1082,6 +1176,7 @@ impl Drop for GamePass {
         if let Some(user) = self.user.get_mut() { user.release(); }
         unsafe {
             gl::DeleteTextures(1, &self.game);
+            if self.copy_fbo != 0 { gl::DeleteFramebuffers(1, &self.copy_fbo); }
             gl::DeleteTextures(1, &self.paper);
             gl::DeleteTextures(1, &self.dot_bg);
             for program in self.programs.iter().flatten() {

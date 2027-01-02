@@ -37,10 +37,13 @@ internal object HackLabels {
 
     /** The hack a file is of: the longest key whose words stand together in
      *  its name. A hack whose title starts with Pokémon also needs the word
-     *  in the file name, so a game merely called Peach never wears one. */
-    fun keyOf(fileName: String, titles: Map<String, String>): String? {
+     *  in the file name, so a game merely called Peach never wears one,
+     *  unless the cart's header is a Pokémon game's ([pokemonHeader]): a hack
+     *  keeps its base game's header, so "Radical Red v4.1.gba" is found too
+     *  (Siham 2026-12-14). */
+    fun keyOf(fileName: String, titles: Map<String, String>, pokemonHeader: Boolean = false): String? {
         val have = words(fileName)
-        val pokemon = LETTERS.findAll(ascii(fileName)).any { it.value == "pokemon" }
+        val pokemon = pokemonHeader || LETTERS.findAll(ascii(fileName)).any { it.value == "pokemon" }
         var best: String? = null
         var bestLength = 0
         for ((key, title) in titles) {
@@ -53,6 +56,23 @@ internal object HackLabels {
             }
         }
         return best
+    }
+
+    /** The GBA game codes' first three letters of the Pokémon games hacks
+     *  are made from: Ruby, Sapphire, FireRed, LeafGreen, Emerald (and the
+     *  two hacks PokeDaisy knows by their own code), as slot-store's
+     *  pokedaisy.rs lists them. */
+    private val POKEMON_GBA_CODES = setOf("AXV", "AXP", "BPR", "BPG", "BPE", "MON", "PUV")
+
+    /** Whether a Game Boy family ROM's first bytes ([head], from 0) are a
+     *  Pokémon game's header: the GBA game code at 0xAC, the Game Boy title
+     *  at 0x134 ("POKEMON RED", "PM_CRYSTAL", "POKEMON-CG2"...). */
+    fun pokemonHeader(platform: String, head: ByteArray): Boolean = when (platform) {
+        Systems.GBA -> head.size >= 0xB0 &&
+            String(head, 0xAC, 3, Charsets.US_ASCII) in POKEMON_GBA_CODES
+        Systems.GB, Systems.GBC -> head.size >= 0x13F &&
+            String(head, 0x134, 11, Charsets.US_ASCII).let { it.startsWith("POKE") || it.startsWith("PM_") }
+        else -> false
     }
 
     /** A hack for this system may go on this cart: Game Boy and Game Boy

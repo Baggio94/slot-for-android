@@ -1,0 +1,51 @@
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index 22eee66..f7cffed 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -4791,11 +4791,25 @@ void retro_cheat_reset(void)
+ void retro_cheat_set(unsigned index, bool enabled, const char* codeLine)
+ {
+ 	char name[256];
+-	m64p_cheat_code mupenCode[256];
+-	int matchLength=0,partCount=0;
+-	uint32_t codeParts[256];
++	m64p_cheat_code *mupenCode;
++	int matchLength=0,partCount=0,maxParts=0;
++	uint32_t *codeParts;
+ 	int cursor;
+ 
++	/* A code of any length (slot.: the cheat base has codes of up to 364
++	 * parts, which overran the fixed 256-part arrays and crashed), each
++	 * part's text with room for its NUL. */
++	for (cursor=0;codeLine[cursor];cursor++)
++		maxParts++;
++	codeParts = (uint32_t*)malloc(sizeof(uint32_t) * (maxParts / 2 + 2));
++	mupenCode = (m64p_cheat_code*)malloc(sizeof(m64p_cheat_code) * (maxParts / 4 + 2));
++	if (!codeParts || !mupenCode)
++	{
++		free(codeParts);
++		free(mupenCode);
++		return;
++	}
++
+ 	//Generate a name
+ 	sprintf(name, "cheat_%u",index);
+ 
+@@ -4808,7 +4822,7 @@ void retro_cheat_set(unsigned index, bool enabled, const char* codeLine)
+       {
+          if (matchLength)
+          {
+-            char *codePartS = (char*)calloc(matchLength, sizeof(*codePartS));
++            char *codePartS = (char*)calloc(matchLength + 1, sizeof(*codePartS));
+ 
+             strncpy(codePartS,codeLine+cursor-matchLength,matchLength);
+             codePartS[matchLength]=0;
+@@ -4832,6 +4846,8 @@ void retro_cheat_set(unsigned index, bool enabled, const char* codeLine)
+ 	//Assign to mupenCode
+ 	cheat_add_new(&g_cheat_ctx, name,mupenCode,partCount/2);
+ 	cheat_set_enabled(&g_cheat_ctx, name, enabled);
++	free(codeParts);
++	free(mupenCode);
+ }
+ 
+ 

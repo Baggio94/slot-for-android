@@ -17,6 +17,23 @@ internal object RetroArchCompression {
         data.size >= 20 && marker.indices.all { data[it] == marker[it] } &&
         data[7] == 35.toByte()
 
+    fun isRzip(file: java.io.File): Boolean = head(file)?.let(::isRzip) == true
+
+    private fun head(file: java.io.File): ByteArray? = try {
+        ByteArray(20).also { java.io.DataInputStream(file.inputStream()).use { input -> input.readFully(it) } }
+    } catch (_: java.io.IOException) { null }
+
+    /** The state's size once out of its compression, from the file's head. */
+    fun fullSize(file: java.io.File): Long {
+        val head = head(file)?.takeIf(::isRzip) ?: return file.length()
+        return (0..7).fold(0L) { v, i -> v or ((head[12 + i].toLong() and 255L) shl (8 * i)) }
+    }
+
+    /** As RetroArch keeps it: a file the engine already compressed goes as
+     *  it is, once read back whole; one from before 3.5.0 is compressed. */
+    fun forRetroArch(stored: ByteArray): ByteArray =
+        if (isRzip(stored) && stored[6] == 1.toByte()) stored else encode(decode(stored))
+
     /** The chunks are independent: they are compressed and decompressed on
      *  several cores at once (beta18: a 33 MB PICO-8 state took 2.2 s to
      *  send to RetroArch and 0.75 s to read back on one). Same bytes as

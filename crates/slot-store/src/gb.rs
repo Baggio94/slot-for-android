@@ -8,6 +8,7 @@ const TITLE_LEN: usize = 11;
 const CGB_OFF: u64 = 0x143;
 
 const CODE_OFF: usize = 0x13f;
+const MAPPER_OFF: usize = 0x147;
 const DEST_OFF: usize = 0x14a;
 pub const HEADER_LEN: usize = 0x150;
 
@@ -17,6 +18,9 @@ pub struct Header {
     pub code: String,
     pub cgb: u8,
     pub japan: bool,
+    /// The cartridge type byte (0x147): the Camera's, a Rumble cart's. None
+    /// from an index made before slot. kept it.
+    pub mapper: Option<u8>,
 }
 
 impl Header {
@@ -37,6 +41,7 @@ impl Header {
             },
             cgb: bytes[CGB_OFF as usize],
             japan: bytes[DEST_OFF] == 0,
+            mapper: Some(bytes[MAPPER_OFF]),
         })
     }
 

@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-PIN = "5819380c2ffb0900219d700a382ee68c464ebb99"
+PIN = "6d362f608b1ea758062c8a0720f921946229ecf6"
 
 
 def apply_once(path: Path, anchor: str, replacement: str, marker: str) -> None:

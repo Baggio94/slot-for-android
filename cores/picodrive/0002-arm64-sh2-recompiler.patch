@@ -1,0 +1,18 @@
+diff --git a/jni/Android.mk b/jni/Android.mk
+index 95db209..3c8be4b 100644
+--- a/jni/Android.mk
++++ b/jni/Android.mk
+@@ -47,6 +47,13 @@ ifeq ($(TARGET_ARCH),arm)
+ #  asm_32xmemory := 1
+ endif
+ 
++# The SH2 recompiler on arm64 too (cpu/drc/emit_arm64.c), as
++# Makefile.libretro builds it for aarch64: the 32X's two SH2s are too slow
++# for most handhelds when interpreted.
++ifeq ($(TARGET_ARCH),arm64)
++  use_sh2drc   := 1
++endif
++
+ ifeq ($(TARGET_ARCH_ABI),armeabi)
+   CYCLONE_CONFIG := cyclone_config_armv4.h
+ endif

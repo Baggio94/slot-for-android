@@ -26,12 +26,15 @@ internal fun MainActivity.pollLaunch() {
         startAndroidGame(request)
         return
     }
-    if (request != null) {
-        raLaunchPending = true
-        raLaunchRequestedAt = SystemClock.elapsedRealtime()
-        raPendingGameNotice = null
-        loadGameFromSaf(request)
-    }
+    if (request != null) startLaunch(request)
+}
+
+/** A game's files are prepared, its saves come in, then the engine opens it. */
+internal fun MainActivity.startLaunch(uri: String) {
+    raLaunchPending = true
+    raLaunchRequestedAt = SystemClock.elapsedRealtime()
+    raPendingGameNotice = null
+    loadGameFromSaf(uri)
 }
 
 internal fun MainActivity.loadGameFromSaf(rawUri: String) {
@@ -80,6 +83,12 @@ internal fun MainActivity.loadGameFromSaf(rawUri: String) {
             // opened again to learn its type (3.2 perf): its type was
             // noted beside the cache the first time.
             val romDir = File(cacheDir, "rom-cache")
+            // The file replaced since its copy, under the same name (a hack's
+            // new version, issue #186): its copy is made again.
+            val sourceExt = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+            val stamp = if (splore) null else RomCacheStamp.of(this@loadGameFromSaf, source)
+            if (RomCacheStamp.dropStale(romDir, GameKeys.digest(rawUri), sourceExt, stamp))
+                SlotLog.i(TAG, "ROM changed on the card: copied again")
             val zipNote = File(romDir, GameKeys.digest(rawUri) + ".type")
             val noted = if (!splore && !neoGeoSet && RomSource.isContainer(name)) try {
                 zipNote.takeIf { it.isFile }?.readText()?.trim()?.takeIf {
@@ -145,16 +154,30 @@ internal fun MainActivity.loadGameFromSaf(rawUri: String) {
                             }
                         }
                     } ?: error("Cannot read this ROM")
+                    RomCacheStamp.write(dir, digest, sourceExt, stamp)
                     check(temp.renameTo(target)) { "Cannot cache ROM" }
                 } finally { temp.delete() }
             }
             RomWarmCache.launching.compareAndSet(rawUri, null)
             RomWarmCache.played(target)
+            // An arcade game reads its parent's and its board's ZIPs too, a
+            // Neo Geo version its original's.
+            if (neoGeoSet) {
+                ArcadeParts.prepare(this@loadGameFromSaf, dir, nativeArcadeParts(rawUri))
+                ArcadeSounds.prepare(this@loadGameFromSaf, Uri.parse(rawUri), ArcadeSets.setOf(name),
+                    getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(MainActivity.BIOS_ROOT, null)?.let(Uri::parse))
+            }
             step = "saves"
             val romReadyAt = SystemClock.elapsedRealtime()
             val savedCore = nativeCoreForUri(rawUri)
             // The native pick when it runs this system, else its default core.
             val core = Systems.coreFolder(savedCore, ext)
+            // HD textures to download (3.5.0): asked before the saves are
+            // read, as a slot. folder made here may bring some.
+            if (Systems.platformFor(ext) == Systems.N64 && !offerTextures(target, core, name, rawUri)) {
+                nativeGameError(rawUri, "quiet:HD textures choice cancelled")
+                return@execute
+            }
             val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val storage = SlotBuildBehavior.storagePolicy(
                 packageName,
@@ -196,6 +219,31 @@ internal fun MainActivity.loadGameFromSaf(rawUri: String) {
                 })
                 return@execute
             }
+            // What the core reads beside its saves: once, before it opens.
+            fun handBeside() {
+                awaitBios(ext)
+                // The N64's HD texture pack, read where it is (3.6.0): on the
+                // two cores whose GLideN64 looks in the system folder's cache.
+                if (Systems.platformFor(ext) == Systems.N64 && core != "ParaLLEl N64") {
+                    N64Textures.link(this@loadGameFromSaf, target, File(filesDir, "BIOS"))
+                } else N64Textures.close(File(filesDir, "BIOS"))
+                // The Transfer Pak's Game Boy cart (3.6.0), for the N64 games that read one.
+                if (Systems.platformFor(ext) == Systems.N64) N64TransferPak.plug(this@loadGameFromSaf, target)
+                // A Super Nintendo hack's CD soundtrack (MSU-1): Snes9x plays it.
+                Soundtrack.hand(this@loadGameFromSaf, source, target,
+                    reads = Systems.platformFor(ext) == Systems.SNES && core == Systems.coreFolder("snes9x", ext))
+            }
+            // A frontend's game opens while the folder is still being read,
+            // when nothing but the folder can change what it starts from.
+            val beside = if (FrontendLaunch.launching.get() && slotFolder.launchFilesPending() &&
+                !RommSaves.enabled(this) && opensAhead(shared, ext, core)) {
+                handBeside()
+                nativeSetNextResumeMode(-1)
+                // The Transfer Pak's save belongs to another game, which may
+                // still be coming in.
+                !N64TransferPak.plugged(target) && aheadGame.ask(rawUri, target.absolutePath,
+                    listOf(shared.saveLocal, shared.rtcLocal) + shared.companions.map { it.second })
+            } else false
             val folderWaitAt = SystemClock.elapsedRealtime()
             val targetMs = folderWaitAt - romReadyAt
             // Only this game's saves, states, cheats and settings are
@@ -214,6 +262,10 @@ internal fun MainActivity.loadGameFromSaf(rawUri: String) {
             (SystemClock.elapsedRealtime() - folderWaitAt).takeIf { it > 20 }?.let {
                 SlotLog.i(TAG, "Slot launch waited ${it}ms for the slot. folder")
             }
+            // The folder brought nothing for it, but its launch has a question
+            // to ask or a save to change: opened again after that.
+            if (beside && !opensAhead(shared, ext, core)) aheadGame.letGo()
+            val openAlready = aheadGame.settle()
             val importAt = SystemClock.elapsedRealtime()
             if (!settleDeletedOutside(shared)) {
                 nativeGameError(rawUri, "quiet:Deleted save choice cancelled")
@@ -287,6 +339,7 @@ internal fun MainActivity.loadGameFromSaf(rawUri: String) {
             // in first. Never stops the game.
             // Not while this game's save is still going up: it's the newest.
             val rommStartAt = SystemClock.elapsedRealtime()
+            awaitResend(rommKey(shared))
             if (rommBusy.containsKey(rommKey(shared))) {
                 SlotLog.i(TAG, "RomM: ${shared.stem}'s save is still being sent; launching with it")
             } else {
@@ -328,6 +381,7 @@ internal fun MainActivity.loadGameFromSaf(rawUri: String) {
                 }
             }
             val rommMs = SystemClock.elapsedRealtime() - rommStartAt
+            if (!openAlready) handBeside()
             step = "core"
             // Share Saves never silently chooses an old same-core state
             // over freshly imported cross-core SRAM. A direct same-core
@@ -411,12 +465,30 @@ internal fun MainActivity.loadGameFromSaf(rawUri: String) {
                 "RomM=${rommMs}ms, rest=${readyAt - rommStartAt - rommMs}ms")
             nativeSetNextResumeMode(resumeChoice)
             nativeGameReady(rawUri, target.absolutePath)
+            if (FrontendLaunch.launching.getAndSet(false)) fetchFrontendLabel(rawUri)
             if (ext == "gba") prefs.edit().putString("last_gba_core_$digest", core).apply()
         } catch (error: Exception) {
             SlotLog.e(TAG, "Could not prepare ROM ($step)", error)
             nativeGameError(rawUri, "$step: " + (error.message ?: "Cannot open ROM"))
         } finally {
+            // Not started: the engine closes what was open ahead.
+            aheadGame.settle()
             RomWarmCache.launching.compareAndSet(rawUri, null)
         }
     }
+}
+
+/** Whether nothing but the slot. folder can change what this game starts
+ *  from: no question to ask, no save to take in or set aside. */
+private fun MainActivity.opensAhead(shared: RetroArchStorage.Target, ext: String, core: String): Boolean {
+    if (shared.shareGbaSaves && ext == "gba") {
+        // The other core played it last: its launch asks which state.
+        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val last = prefs.getString("last_gba_core_${shared.romIdentity}", null)
+        if (last != core) return false
+    }
+    return RetroArchStorage.opensAsItIs(filesDir, shared, RetroArchStorage.ownExportUnchanged(this, shared)) &&
+        slotFolder.twoSavesFor(shared) == null &&
+        SaveDeletes.forGame(slotFolder.gonePaths(), shared.core, shared.stem, shared.romIdentity,
+            shared.isGba && shared.shareGbaSaves, shared.saveCore).isEmpty()
 }

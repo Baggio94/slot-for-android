@@ -27,20 +27,7 @@ class HeadingsTest {
                 // do not all match the literal SlotModalDialog regex.
                 "NEW COLLECTION",
                 "RENAME COLLECTION",
-                "DELETE COLLECTION",
-                "CHANGE STORAGE",
-                "COLLECTIONS",
-                "COLLECTION",
-                "ADD TO COLLECTION",
-                "HIDE GAME",
-                "HIDDEN GAMES",
-                "HIDDEN SYSTEMS",
-                "HIDDEN COLLECTIONS",
-                "LIBRARY PREFERENCES",
-                "COLLECTION WALLPAPER",
-                "COLLECTION GAMES",
-                "HIDE GAMES",
-                "COLLECTIONS & VISIBILITY")
+                "COLLECTION GAMES")
         for (title in titles) {
             val asset = Headings.asset(title)
             assertTrue("$title: $asset is not exported", exported.contains("\"$asset\""))

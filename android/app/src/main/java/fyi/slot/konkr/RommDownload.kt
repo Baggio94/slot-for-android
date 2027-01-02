@@ -120,3 +120,43 @@ internal fun Romm.copy(input: InputStream, out: OutputStream, total: Long, progr
         progress(done, total)
     }
 }
+
+/** How many files a ZIP holds, from the last bytes of it, -1 when they are
+ *  no ZIP's end. */
+internal fun Romm.filesInZip(tail: ByteArray): Int {
+    for (at in tail.size - 22 downTo 0) {
+        if (tail[at] == 0x50.toByte() && tail[at + 1] == 0x4b.toByte() && tail[at + 2] == 5.toByte() && tail[at + 3] == 6.toByte())
+            return (tail[at + 10].toInt() and 0xff) or ((tail[at + 11].toInt() and 0xff) shl 8)
+    }
+    return -1
+}
+
+/** Whether a version's ZIP leaves its shared files to its original's:
+ *  [own], the files only it has, [files], those it holds. */
+internal fun Romm.leavesFilesOut(own: Int, files: Int): Boolean = own > 0 && files in 1..own
+
+/** The game of the server's an arcade or Neo Geo version just saved also
+ *  reads: its original's, when its own ZIP leaves the files they share out.
+ *  Null when it holds everything or the server hasn't it. */
+internal fun Romm.originalOf(context: Context, game: Game, saved: Uri, all: Collection<Game>): Game? {
+    val (original, own) = when (game.platform) {
+        Systems.ARCADE -> {
+            val entry = ArcadeSets.all(context)[ArcadeSets.setOf(game.file)] ?: return null
+            (if (entry.clone) entry.needs else return null) to entry.own
+        }
+        Systems.NEOGEO -> (NeoGeoSets.needs(context, game.file).firstOrNull() ?: return null) to
+            NeoGeoSets.ownFiles(context, game.file)
+        else -> return null
+    }
+    if (own == 0) return null
+    val files = context.contentResolver.openFileDescriptor(saved, "r")?.use { file ->
+        java.io.FileInputStream(file.fileDescriptor).channel.use { channel ->
+            val tail = java.nio.ByteBuffer.allocate(minOf(channel.size(), 22L + 0xffff).toInt())
+            channel.position(channel.size() - tail.capacity())
+            while (tail.hasRemaining() && channel.read(tail) >= 0) Unit
+            filesInZip(tail.array())
+        }
+    } ?: return null
+    if (!leavesFilesOut(own, files)) return null
+    return all.firstOrNull { it.platform == game.platform && it.file.equals("$original.zip", ignoreCase = true) }
+}

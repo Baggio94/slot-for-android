@@ -16,11 +16,18 @@ pub enum Design {
     GenesisClassic, Genesis, MegaDrive,
     // 3.2: the Neo Geo, the Master System, the PC Engine and TurboGrafx-16.
     NeoGeo, MasterSystem, PcEngine, TurboGrafx,
+    // 3.5: the Nintendo 64, and the 32X, which his pack has not: slot.'s own
+    // in the style of his Sega ones (tools/watomsk-overlays/n64-32x.sh).
+    N64, Sega32x,
+    // 3.5: his arcade ones (tools/watomsk-overlays/arcade.sh).
+    ArcadeClassics, Cps1, Cps2, Cps3,
 }
 
 /// The screen shape a side frame was drawn for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum Shape { ThreeTwo, FourThree, SixteenNine }
+pub enum Shape { ThreeTwo, FourThree, SixteenNine,
+    /// Around the picture of a screen on its side (3:4), on any panel.
+    Upright }
 
 impl Shape {
     pub fn aspect(self) -> f32 {
@@ -28,6 +35,7 @@ impl Shape {
             Shape::ThreeTwo => 1.5,
             Shape::FourThree => 4.0 / 3.0,
             Shape::SixteenNine => 16.0 / 9.0,
+            Shape::Upright => 1.0,
         }
     }
 }
@@ -45,6 +53,22 @@ macro_rules! files {
 }
 
 files!(
+        "arcade-16x9",
+        "arcade-3x2",
+        "arcade-band",
+        "arcade-upright",
+        "cps1-16x9",
+        "cps1-3x2",
+        "cps1-band",
+        "cps1-upright",
+        "cps2-16x9",
+        "cps2-3x2",
+        "cps2-band",
+        "cps2-upright",
+        "cps3-16x9",
+        "cps3-3x2",
+        "cps3-band",
+        "cps3-upright",
         "gb-16x9",
         "gb-3x2",
         "gb-4x3",
@@ -80,6 +104,9 @@ files!(
         "neogeo-16x9",
         "neogeo-3x2",
         "neogeo-band",
+        "n64-16x9",
+        "n64-3x2",
+        "n64-band",
         "nes-16x9",
         "nes-3x2",
         "nes-band",
@@ -89,6 +116,9 @@ files!(
         "pce-16x9",
         "pce-3x2",
         "pce-band",
+        "sega32x-16x9",
+        "sega32x-3x2",
+        "sega32x-band",
         "snes-16x9",
         "snes-3x2",
         "snes-band",
@@ -116,6 +146,8 @@ fn key(design: Design) -> &'static str {
         SnesGrayLogoAlt => "snes-graylogo-alt",
         GenesisClassic => "genesis-classic", Genesis => "genesis", MegaDrive => "megadrive",
         NeoGeo => "neogeo", MasterSystem => "mastersystem", PcEngine => "pce", TurboGrafx => "tg16",
+        N64 => "n64", Sega32x => "sega32x",
+        ArcadeClassics => "arcade", Cps1 => "cps1", Cps2 => "cps2", Cps3 => "cps3",
     }
 }
 
@@ -129,6 +161,7 @@ fn part(shape: Shape) -> &'static str {
         Shape::ThreeTwo => "3x2",
         Shape::FourThree => "4x3",
         Shape::SixteenNine => "16x9",
+        Shape::Upright => "upright",
     }
 }
 
@@ -151,8 +184,9 @@ pub fn nearest_shape(design: Design, panel: (u32, u32)) -> Shape {
 }
 
 /// The window's shape in the side frames: the system's own picture.
-fn window_aspect(design: Design) -> f32 {
+fn window_aspect(design: Design, shape: Shape) -> f32 {
     use Design::*;
+    if shape == Shape::Upright { return 3.0 / 4.0; }
     match design {
         Gb | Pocket | Color => 10.0 / 9.0,
         GbaClassic | Gba | GbaSp | GbaAlt => 1.5,
@@ -186,7 +220,7 @@ impl Side {
 pub fn side(design: Design, shape: Shape) -> Option<Side> {
     let bytes = bytes(design, part(shape))?;
     let (rgba, w, h) = crate::art::decode_png_bytes(bytes)?;
-    let ww = (h as f32 * window_aspect(design)).round();
+    let ww = (h as f32 * window_aspect(design, shape)).round();
     let x0 = ((w as f32 - ww) / 2.0).floor();
     Some(Side { rgba, size: (w, h), window: [x0, 0.0, x0 + ww, h as f32] })
 }
@@ -217,20 +251,25 @@ pub fn has_band(design: Design) -> bool {
 mod tests {
     use super::*;
 
-    const ALL: [Design; 20] = [
+    const ALL: [Design; 26] = [
         Design::Gb, Design::Pocket, Design::Color,
         Design::GbaClassic, Design::Gba, Design::GbaSp, Design::GbaAlt,
         Design::Nes, Design::NesGrayLogo,
         Design::Snes, Design::SnesAlt, Design::SnesGrayLogo, Design::SnesGrayLogoAlt,
         Design::GenesisClassic, Design::Genesis, Design::MegaDrive,
         Design::NeoGeo, Design::MasterSystem, Design::PcEngine, Design::TurboGrafx,
+        Design::N64, Design::Sega32x,
+        Design::ArcadeClassics, Design::Cps1, Design::Cps2, Design::Cps3,
     ];
 
     #[test]
     fn every_design_has_its_frames() {
         for design in ALL {
             {
-                for &shape in shapes(design) {
+                let upright = matches!(design, Design::ArcadeClassics | Design::Cps1 | Design::Cps2 | Design::Cps3)
+                    .then_some(Shape::Upright);
+                assert_eq!(side(design, Shape::Upright).is_some(), upright.is_some(), "{design:?}");
+                for &shape in shapes(design).iter().chain(&upright) {
                     let side = side(design, shape).expect("side frame decodes");
                     let [x0, y0, x1, y1] = side.window;
                     let (w, h) = side.size;

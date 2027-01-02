@@ -36,6 +36,21 @@ Images come from [ScreenScraper](https://www.screenscraper.fr/) (CC BY-NC-SA 4.0
 and CRCs from [libretro-database](https://github.com/libretro/libretro-database) (CC BY-SA 4.0).
 A published set carries both attributions.
 
+## The arcade's marquees
+
+An arcade game is indexed by set name, an original only: a clone wears its original's marquee.
+Its label is the cabinet's sign (`marquee`). Where ScreenScraper only has its generic
+`screenmarquee` (the name on a blue background, a maker's or an emulator's logo beside it), the
+image is changed: cut on the game's name (`harvest.sign_only`), as the app does for one it asks
+ScreenScraper for itself. The first set came from a trial run through `arcade_signs.py` (the
+workflow's `arcade_trial`), with each game's logo for Cart Studio's Logo Only.
+
+## Labels added by hand
+
+`import_manual.py` adds the labels of `manual-labels/manifest.json` after every harvest. An entry
+with `"type": "support-strip"` is the strip label of a cart with a motor (Pokémon Pinball): it is
+kept beside the dump's square `support-texture`, and slot. shows the one its cart's shape wants.
+
 ## ROM hacks and cleaned labels
 
 - `import_hacks.py` adds the labels listed in `hack-labels/manifest.json`, each source with its

@@ -9,7 +9,6 @@ struct RawIndicators {
     challenges: [u32; 6],
     progress_id: u32,
     progress: [u8; 32],
-    valid: u32,
 }
 
 unsafe extern "C" {
@@ -52,6 +51,11 @@ pub(crate) struct Runtime {
     indicators: RawIndicators,
     progress: Option<(u32, String, Instant)>,
 }
+
+// The rcheevos runtime has no thread affinity: it is only ever used by one
+// thread at a time, behind the Mutex the worker shares with the libretro
+// thread for a game evaluated in place (lib.rs InPlace).
+unsafe impl Send for Runtime {}
 
 impl Runtime {
     pub fn new() -> Option<Self> {
@@ -155,18 +159,31 @@ impl Runtime {
     }
 
     pub fn frame(&mut self, ram: &[u8], valid: &[usize; 3], console: u32) -> &[u32] {
-        const GBA_SIZE: usize = 0x58000;
-        assert!(ram.len() >= GBA_SIZE + crate::COVERAGE_SIZE);
+        // The snapshot (RAM_SIZE bytes: the GBA's 0x58000, the 32X's
+        // 0x60000, a CPS-3 game's 0x80000), then the coverage map, as core.rs splits them.
+        assert!(ram.len() >= crate::RAM_SIZE + crate::COVERAGE_SIZE);
         assert!(crate::supported_console(console));
+        assert!(!crate::evaluated_in_place(console));
         if console == 5 {
             assert!(valid[0] <= 0x8000 && valid[1] <= 0x40000 && valid[2] <= 0x10000);
         }
+        self.run(ram.as_ptr(), valid, ram[crate::RAM_SIZE..].as_ptr(), console)
+    }
+
+    /// One frame of a console evaluated in place: `ram` is the core's own
+    /// memory (the N64's whole RDRAM), every byte of it valid, no coverage.
+    pub fn frame_in_place(&mut self, ram: &[u8], console: u32) -> &[u32] {
+        assert!(crate::evaluated_in_place(console));
+        self.run(ram.as_ptr(), &[ram.len(), 0, 0], std::ptr::null(), console)
+    }
+
+    fn run(&mut self, ram: *const u8, valid: &[usize; 3], coverage: *const u8, console: u32) -> &[u32] {
         let count = unsafe {
             slot_ra_frame(
                 self.ptr.as_ptr(),
-                ram.as_ptr(),
+                ram,
                 valid.as_ptr(),
-                ram[GBA_SIZE..].as_ptr(),
+                coverage,
                 console,
                 self.earned.as_mut_ptr(),
                 self.earned.len(),
@@ -175,9 +192,7 @@ impl Runtime {
                 &mut self.indicators,
             )
         };
-        if self.indicators.valid == 0 {
-            self.clear_indicators();
-        } else if self.indicators.progress_id != 0 {
+        if self.indicators.progress_id != 0 {
             let end = self.indicators.progress.iter().position(|&b| b == 0).unwrap_or(32);
             if let Ok(value) = std::str::from_utf8(&self.indicators.progress[..end]) {
                 if !value.is_empty() {

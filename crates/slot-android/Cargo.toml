@@ -22,6 +22,8 @@ slot-power = { path = "../slot-power" }
 slot-ui = { path = "../slot-ui" }
 slot-retro = { path = "../slot-retro" }
 slot-achievements = { path = "../slot-achievements" }
+# PokeDaisy's song recorder, looked up in its core (Fast Forward Sound: Steady).
+libloading.workspace = true
 png = { workspace = true }
 lz4_flex = { workspace = true }
 

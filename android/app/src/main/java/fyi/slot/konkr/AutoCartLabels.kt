@@ -70,8 +70,9 @@ internal object AutoCartLabels {
     private fun artworkTitle(rom: CartStudioCatalog.Rom): String =
         ArtNames.stem(rom.filename.ifBlank { rom.title })
 
-    private fun ownArtwork(context: Context, rom: CartStudioCatalog.Rom, crc: String,
+    private fun ownArtwork(context: Context, rom: CartStudioCatalog.Rom, print: CartStudioCatalog.Fingerprint,
                            shouldContinue: () -> Boolean): OwnArtwork? {
+        val crc = print.hex
         val tried = HashSet<ArtIdentity>()
         fun scan(platform: String, dump: String): OwnArtwork? {
             if (!shouldContinue()) return null
@@ -84,7 +85,8 @@ internal object AutoCartLabels {
         if (alternate != null) scan(alternate, crc)?.let { return it }
         // A ROM hack's own label, found by its file name, before the label
         // of the game it was made from (3.2.0).
-        hackArtwork(context, rom, shouldContinue)?.let { return it }
+        hackArtwork(context, rom, HackLabels.pokemonHeader(rom.platform, print.head), shouldContinue)
+            ?.let { return it }
         if (alternate != null) {
             val title = artworkTitle(rom)
             for ((platform, name) in GbFamilyArtwork.names(rom.platform, title)) {
@@ -112,18 +114,19 @@ internal object AutoCartLabels {
         return null
     }
 
-    private fun hackArtwork(context: Context, rom: CartStudioCatalog.Rom,
+    private fun hackArtwork(context: Context, rom: CartStudioCatalog.Rom, pokemonHeader: Boolean,
                             shouldContinue: () -> Boolean): OwnArtwork? {
         if (!shouldContinue()) return null
-        val (key, entry) = SlotArtSet.hackLabel(context, rom.platform, rom.filename.ifBlank { rom.title })
+        val (key, entry) = SlotArtSet.hackLabel(context, rom.platform, rom.filename.ifBlank { rom.title },
+            pokemonHeader)
             ?: return null
         val png = SlotArtSet.file(context, entry)?.let(SlotArtSet::toPng) ?: return null
         return OwnArtwork(ArtIdentity(rom.platform, "hack:$key"), png)
     }
 
-    private fun ownScan(context: Context, rom: CartStudioCatalog.Rom, crc: String,
+    private fun ownScan(context: Context, rom: CartStudioCatalog.Rom, print: CartStudioCatalog.Fingerprint,
                         shouldContinue: () -> Boolean): ByteArray? =
-        ownArtwork(context, rom, crc, shouldContinue)?.bytes
+        ownArtwork(context, rom, print, shouldContinue)?.bytes
 
     /** Whether our own set holds a label scan for this dump. */
     private fun ownHas(context: Context, platform: String, dump: String): Boolean =
@@ -165,7 +168,7 @@ internal object AutoCartLabels {
                         ?: CartStudioCatalog.identify(context, rom)
                     val shelves = listOfNotNull(rom.platform, GbFamilyArtwork.other(rom.platform))
                     val bytes = if (!ownOnly && rom in ownMisses && SlotArtSet.hasFreshIndexes(context, shelves)) null
-                    else ownScan(context, rom, crc.hex, shouldContinue).also {
+                    else ownScan(context, rom, crc, shouldContinue).also {
                         if (ownOnly && it == null && shouldContinue() && SlotArtSet.hasFreshIndexes(context, shelves)) ownMisses.add(rom)
                     }
                     true to bytes
@@ -181,7 +184,7 @@ internal object AutoCartLabels {
      *  start (beta38). After a week, a newer art set may have them. */
     private const val MISS_TTL_MS = PortableArtwork.MISS_TTL_MS
     private val ownMisses = java.util.concurrent.ConcurrentHashMap.newKeySet<CartStudioCatalog.Rom>()
-    fun resetForRefresh() { retry.resetAll(); ownMisses.clear() }
+    fun resetForRefresh() { retry.resetAll(); ownMisses.clear(); stripsAsked.clear() }
     fun clearOwnPass() { ownMisses.clear() }
     private var missesLoaded = false
 
@@ -210,20 +213,51 @@ internal object AutoCartLabels {
             PortableArtwork.gbMiss(rom.size, rom.modified, System.currentTimeMillis()))
     }
 
+    /** Rumble carts already asked for their strip, by label size. */
+    private val stripsAsked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** The strip or logo of the Rumble carts that wear their automatic label
+     *  (StripLabels): a label the player chose stays as it is. */
+    private fun strips(context: Context, games: List<CartStudioCatalog.Rom>, shouldContinue: () -> Boolean,
+                       onSaved: (String) -> Unit) {
+        for (rom in games) {
+            if (!rom.rumble) continue
+            if (!shouldContinue()) return
+            val label = CartLabelPaths.file(context.filesDir, rom.uri)
+            if (!label.isFile || StripLabels.file(context.filesDir, label).isFile) continue
+            val ask = StripLabels.name(label.nameWithoutExtension, label.length())
+            if (ask in stripsAsked) continue
+            try {
+                val crc = CartStudioCatalog.cached(context, rom) ?: CartStudioCatalog.identify(context, rom)
+                val own = ownArtwork(context, rom, crc, shouldContinue)
+                if (!shouldContinue()) return
+                stripsAsked.add(ask)
+                val automatic = own?.let { cropPhysicalCartLabel(it.bytes, rom.platform) } ?: continue
+                if (!StripLabels.samePicture(automatic, label.readBytes())) continue
+                val strip = StripLabels.source(context, own.identity.platform, own.identity.crc, own.bytes) ?: continue
+                StripLabels.save(context.filesDir, label.nameWithoutExtension, label.length(), strip)
+                onSaved(rom.uri)
+            } catch (error: Exception) {
+                SlotLog.w(TAG, "Strip label deferred for ${rom.title.take(80)}", error)
+            }
+        }
+    }
+
     /** Returns true if more bounded foreground work is pending, including retries. */
     fun fill(context: Context, shouldContinue: () -> Boolean, onSaved: (String) -> Unit,
-             ownOnly: Boolean = false): Boolean {
+             ownOnly: Boolean = false, only: String? = null): Boolean {
         if (!shouldContinue()) return false
         batchDelayMs = NEXT_BATCH_MS
         // The official GB/GBC/GBA art only: HomeCartLabels fetches the NES,
         // Super Nintendo and Mega Drive labels from ScreenScraper.
         val games = ArtworkPriority.order(CartStudioCatalog.games(context)
-            .filter { it.platform !in Systems.HOME_PLATFORMS }, ArtworkPriority.focus(context),
-            { it.uri }, { it.platform }, { it.title })
+            .filter { it.platform !in Systems.HOME_PLATFORMS && (only == null || it.uri == only) },
+            ArtworkPriority.focus(context), { it.uri }, { it.platform }, { it.title })
         if (games.isEmpty()) {
             SlotLog.i(TAG, "Deferred: cached ROM library not ready (zero indexed games)")
             return false
         }
+        strips(context, games, shouldContinue, onSaved)
         rememberedMisses(context, games)
         val nowWall = System.currentTimeMillis()
         val since = PortableArtwork.refreshEpoch(context)
@@ -285,7 +319,7 @@ internal object AutoCartLabels {
                 // By CRC and by name in our own set first, then by the
                 // No-Intro list's name for a dump we don't know.
                 var bytes: ByteArray? = if (early?.first == true) early.second else try {
-                    ownScan(context, rom, crc.hex, shouldContinue)
+                    ownScan(context, rom, crc, shouldContinue)
                 } catch (error: Exception) {
                     SlotLog.w(TAG, "Own art set lookup failed", error)
                     outcome = "NETWORK_ERROR"
@@ -389,6 +423,7 @@ internal object AutoCartLabels {
             }
         }
         } finally { pre.values.forEach { it.cancel(true) } }
+        strips(context, games, shouldContinue, onSaved)
         try { CartStudioCatalog.flush(context) }
         catch (error: Exception) { SlotLog.w(TAG, "Could not persist cartridge checksums", error) }
 
@@ -407,7 +442,7 @@ internal object AutoCartLabels {
     internal fun studioArt(context: Context, rom: CartStudioCatalog.Rom): Pair<ByteArray?, ByteArray?> {
         val crc = CartStudioCatalog.cached(context, rom) ?: CartStudioCatalog.identify(context, rom)
         if (GbFamilyArtwork.other(rom.platform) != null) {
-            val own = try { ownArtwork(context, rom, crc.hex) { true } }
+            val own = try { ownArtwork(context, rom, crc) { true } }
                 catch (error: Exception) {
                     SlotLog.w(TAG, "Own artwork lookup failed for Cart Studio", error); null
                 }
@@ -428,6 +463,16 @@ internal object AutoCartLabels {
             }
             val real = bytes?.takeIf { it.size >= 8 && it.copyOfRange(0, 8).contentEquals(pngSignature) }
                 ?.let { cropPhysicalCartLabel(it, rom.platform) }
+            // The real label on a Rumble cart, whichever game it is given to.
+            if (real != null) try {
+                val hit = identity ?: ArtIdentity(rom.platform, crc.hex)
+                StripLabels.source(context, hit.platform, hit.crc, bytes)?.let {
+                    StripLabels.save(context.filesDir,
+                        CartLabelPaths.file(context.filesDir, rom.uri).nameWithoutExtension, real.size.toLong(), it)
+                }
+            } catch (error: Exception) {
+                SlotLog.w(TAG, "Strip label unavailable for Cart Studio", error)
+            }
             val logo = try {
                 listOfNotNull(identity, ArtIdentity(rom.platform, crc.hex)).distinct()
                     .firstNotNullOfOrNull { hit ->

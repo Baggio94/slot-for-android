@@ -1,0 +1,119 @@
+slot. for Android: slot.'s Fast Forward Sound row, for PokeDaisy too.
+A new option, pokedaisy_ff_music (steady, sped_up or off; auto, the
+default, keeps the settings file's FF MUSIC): one row in slot. for every
+core, never two that disagree. pd_ffm_known, exported like the recorder,
+tells whether a game's music can be steady without recording any of it:
+slot. asks for its mGBA and gpSP games too, whose songs this recorder makes.
+diff --git a/libretro/pd_ffmusic.c b/libretro/pd_ffmusic.c
+index 8723f1e..2278923 100644
+--- a/libretro/pd_ffmusic.c
++++ b/libretro/pd_ffmusic.c
+@@ -1002,6 +1002,15 @@ static struct pd_ffm* open_session(const void* rom, size_t size, int rate, const
+     return f;
+ }
+ 
++int pd_ffm_known(const void* rom, size_t size, const char* sha1) {
++    if (!rom || size < 0x200) return 0;
++    if (((const uint8_t*) rom)[0xB2] != 0x96) return pd_ffm_gb_tables(sha1) != NULL; // not a GBA header
++    struct songs songs;
++    const bool known = locate(rom, size, &songs);
++    free(songs.list);
++    return known;
++}
++
+ void pd_ffm_close(struct pd_ffm* f) {
+     if (!f) return;
+     f->stop = 1;
+diff --git a/libretro/pd_ffmusic.h b/libretro/pd_ffmusic.h
+index 084ec7f..0fad608 100644
+--- a/libretro/pd_ffmusic.h
++++ b/libretro/pd_ffmusic.h
+@@ -34,6 +34,9 @@ PD_FFM_API void pd_ffm_request(struct pd_ffm* f, uint32_t header);
+ /* Its clip: 1 there (its file is whole), 0 still coming, -1 never (not in the song table, ends by itself, or kept
+  * getting interrupted): SPED-UP then. */
+ PD_FFM_API int pd_ffm_state(struct pd_ffm* f, uint32_t header);
++/* slot.: whether STEADY can play this ROM's music at all, without recording any: a GBA game's sound engine is one it
++ * knows, a Game Boy cart ([sha1], lowercase hex) is one of pd_ffm_gb_tables'. */
++PD_FFM_API int pd_ffm_known(const void* rom, size_t size, const char* sha1);
+ /* For tests: the header of the song table's song [id] (M4aSongs' ids), 0 if none. */
+ uint32_t pd_ffm_header_of(struct pd_ffm* f, int id);
+ 
+diff --git a/libretro/pd_libretro.c b/libretro/pd_libretro.c
+index 94c955d..6697e58 100644
+--- a/libretro/pd_libretro.c
++++ b/libretro/pd_libretro.c
+@@ -101,7 +101,7 @@ static const unsigned retroId[NKEYS] = {
+     RETRO_DEVICE_ID_JOYPAD_L2,    RETRO_DEVICE_ID_JOYPAD_R2,   RETRO_DEVICE_ID_JOYPAD_SELECT, RETRO_DEVICE_ID_JOYPAD_L3};
+ 
+ /* ---- the options this layer adds to mGBA's ---- */
+-#define PD_OPTION_COUNT 5
++#define PD_OPTION_COUNT 6
+ static const struct retro_core_option_v2_definition pdOptions[PD_OPTION_COUNT] = {
+     {"pokedaisy_canvas", "Companion canvas", NULL, "The frame size the core reports: the game sits in it at a whole scale, the companion fills it. auto = 320x240.", NULL, NULL,
+      {{"auto", NULL}, {"320x240", NULL}, {"341x256", NULL}, {"400x300", NULL}, {"427x240", NULL}, {NULL, NULL}}, "auto"},
+@@ -115,6 +115,9 @@ static const struct retro_core_option_v2_definition pdOptions[PD_OPTION_COUNT] =
+      * black (pk_wide_dark_sides). */
+     {"pokedaisy_intro", "Intro", NULL, "Before the game's map or a battle: original (the game's own frame) or expand (EXPAND's canvas, plain sides).", NULL, NULL,
+      {{"expand", NULL}, {"original", NULL}, {NULL, NULL}}, "expand"},
++    /* slot.: slot.'s own Fast Forward Sound row, over FF MUSIC in the settings file. */
++    {"pokedaisy_ff_music", "Fast-forward music", NULL, "steady (each song at its own speed), sped_up, off, or auto (the core's own FF MUSIC setting).", NULL, NULL,
++     {{"auto", NULL}, {"steady", NULL}, {"sped_up", NULL}, {"off", NULL}, {NULL, NULL}}, "auto"},
+     /* slot.: mGBA's own colour correction (libretro/mgba's), which mGBA 0.10.5's libretro port lacks. */
+     {"mgba_color_correction", "Color Correction", NULL, "The GBA's or the GBC's screen colours on the game's picture.", NULL, NULL,
+      {{"OFF", NULL}, {"GBA", NULL}, {"GBC", NULL}, {"Auto", NULL}, {NULL, NULL}}, "OFF"},
+@@ -893,7 +896,11 @@ static void apply_aspect_option(void);
+ /* Asked again whenever the frontend says an option changed, and once after the settings file is read. */
+ static void cc_read_option(void);
+ static bool introExpand = true; // slot.: pokedaisy_intro is expand (its default)
++/* slot.: pokedaisy_ff_music, else (-1) the settings file's FF MUSIC: 0 STEADY, 1 SPED-UP, 2 OFF. */
++static int ffMusicOption = -1;
+ static void read_options(void) {
++  const char *music = pd_option("pokedaisy_ff_music");
++  ffMusicOption = !music ? -1 : !strcmp(music, "steady") ? 0 : !strcmp(music, "sped_up") ? 1 : !strcmp(music, "off") ? 2 : -1;
+   const char *intro = pd_option("pokedaisy_intro");
+   introExpand = !intro || strcmp(intro, "original") != 0;
+   apply_aspect_option();
+@@ -3821,6 +3828,9 @@ static bool audioQuiet;
+ /* Fast-forward as the frontend runs it: the companion's FF row and chip show it (held or toggled). */
+ static bool ffShown;
+ 
++static int ff_music(void) {
++  return ffMusicOption >= 0 ? ffMusicOption : settings.ffMusicOff ? 2 : settings.ffMusicSteady ? 0 : 1;
++}
+ /* FF MUSIC STEADY (pd_ffmusic.h): the song the game plays, recorded alone on a private mGBA session of the ROM as it's
+  * heard, then played at its real speed under fast-forward from where the song is by now (the app's FfMusicPlayer). The
+  * recorder lives in the mGBA core; the armGBA core finds it beside itself at run time. Only where the frontend takes the
+@@ -3939,7 +3949,7 @@ static int steady_read_gb(void *ctx, uint32_t addr, void *out, int n) { // the G
+ /* Each frame: the song the game plays, what its clip says, and whether FF plays it now. [ff] the frontend fast-forwards
+  * at [runs] game frames a refresh. */
+ static void steady_tick(bool ff, double runs) {
+-  const bool wanted = settings.ffMusicSteady && !settings.ffMusicOff && host.ffSteadySupported && (PD_BE_IS_GBA() || gbMusic);
++  const bool wanted = ff_music() == 0 && host.ffSteadySupported && (PD_BE_IS_GBA() || gbMusic);
+   if (!wanted) {
+     if (ffm || steadyOn)
+       steady_stop();
+@@ -3988,7 +3998,7 @@ static void steady_tick(bool ff, double runs) {
+   steadyRuns = runs >= 1 ? runs : 1;
+   steady_realtime(play);
+   // Waiting for a clip that's coming: silence through FF, as the app (never the song sped up halfway).
+-  audioQuiet = ff && (settings.ffMusicOff || (songKey && songState == 0 && !play));
++  audioQuiet = ff && (ff_music() == 2 || (songKey && songState == 0 && !play));
+ }
+ /* What the frontend hears comes from the game, the clip or silence, and armGBA's sound sits on a constant level of its own:
+  * each change of source starts from the last sample heard and eases off over about 10 ms, so FF's start and end don't
+@@ -7722,7 +7732,7 @@ RETRO_API void retro_run(void) {
+       ff = false;
+     rewinding = got && th.mode == RETRO_THROTTLE_REWINDING;
+   }
+-  audioQuiet = ff && settings.ffMusicOff;
++  audioQuiet = ff && ff_music() == 2;
+   {
+     struct retro_system_av_info av;
+     retro_get_system_av_info(&av);
+diff --git a/libretro/retro.map b/libretro/retro.map
+index 563b275..fef4ed4 100644
+--- a/libretro/retro.map
++++ b/libretro/retro.map
+@@ -1 +1 @@
+-{ global: retro_*; pd_ffm_open*; pd_ffm_close*; pd_ffm_request*; pd_ffm_state*; local: *; };
++{ global: retro_*; pd_ffm_open*; pd_ffm_close*; pd_ffm_request*; pd_ffm_state*; pd_ffm_known; local: *; };

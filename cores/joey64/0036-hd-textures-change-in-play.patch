@@ -1,0 +1,101 @@
+diff --git a/GLideN64/src/DisplayWindow.cpp b/GLideN64/src/DisplayWindow.cpp
+index c817af3..d538bc8 100644
+--- a/GLideN64/src/DisplayWindow.cpp
++++ b/GLideN64/src/DisplayWindow.cpp
+@@ -132,6 +132,14 @@ void DisplayWindow::setWindowSize(u32 _width, u32 _height)
+ 	}
+ }
+ 
++/* slot.: every buffer made again, at the same size too. */
++void DisplayWindow::remake(u32 _width, u32 _height)
++{
++	m_resizeWidth = _width;
++	m_resizeHeight = _height;
++	m_bResizeWindow = true;
++}
++
+ bool DisplayWindow::resizeWindow()
+ {
+ 	if (!m_bResizeWindow)
+diff --git a/GLideN64/src/DisplayWindow.h b/GLideN64/src/DisplayWindow.h
+index 2f02013..6b0da55 100644
+--- a/GLideN64/src/DisplayWindow.h
++++ b/GLideN64/src/DisplayWindow.h
+@@ -21,6 +21,7 @@ public:
+ 	bool resizeWindow();
+ 	void closeWindow();
+ 	void setWindowSize(u32 _width, u32 _height);
++	void remake(u32 _width, u32 _height);
+ 	void setCaptureScreen(const char * const _strDirectory);
+ 	void setToggleFullscreen() { m_bToggleFullscreen = true; }
+ 	void readScreen(void **_pDest, long *_pWidth, long *_pHeight);
+diff --git a/custom/GLideN64/mupenplus/Config_mupenplus.cpp b/custom/GLideN64/mupenplus/Config_mupenplus.cpp
+index 140d061..ed58329 100644
+--- a/custom/GLideN64/mupenplus/Config_mupenplus.cpp
++++ b/custom/GLideN64/mupenplus/Config_mupenplus.cpp
+@@ -150,7 +150,20 @@ extern "C" void gliden64_picture_shape(uint32_t factorBefore)
+ 	if (config.frameBufferEmulation.nativeResFactor == factorBefore)
+ 		config.frameBufferEmulation.nativeResFactor = EnableNativeResFactor;
+ 	wideShapeChange(AspectRatio != Config::a43);
+-	dwnd().setWindowSize(get_retro_screen_width(), get_retro_screen_height());
++	dwnd().remake(get_retro_screen_width(), get_retro_screen_height());
++}
++
++/* slot.: HD Textures turned on or off in play (libretro.c). The buffers and
++ * textures made again at the next refresh open the pack, or close it
++ * (TextureFilterHandler's optionsChanged). */
++extern "C" void gliden64_hd_textures(void)
++{
++	config.textureFilter.txHiresEnable = txHiresEnable;
++	config.textureFilter.txSaveCache = EnableTextureCache;
++	config.textureFilter.txCacheCompression = EnableTxCacheCompression;
++	config.textureFilter.txHiresTextureFileStorage = EnableEnhancedHighResStorage;
++	config.textureFilter.txHresAltCRC = EnableHiResAltCRC;
++	dwnd().remake(get_retro_screen_width(), get_retro_screen_height());
+ }
+ 
+ extern "C" void Config_LoadConfig()
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index b92ba29..a8744ca 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -1148,6 +1148,31 @@ static void read_picture_shape(void)
+  * (wide_shape_geometry). */
+ void gliden64_picture_shape(uint32_t factorBefore); /* custom/GLideN64/mupenplus/Config_mupenplus.cpp */
+ static float picture_shape_told;
++/* slot.: HD Textures turned on or off while the game runs: GLideN64 opens
++ * the pack, or closes it, at its next refresh. */
++void gliden64_hd_textures(void);
++
++static bool option_on(const char *key)
++{
++    struct retro_variable var = { key, NULL };
++    return environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && strcmp(var.value, "False");
++}
++
++static void hd_textures_in_play(void)
++{
++    const uint32_t hires = option_on(CORE_NAME "-txHiresEnable");
++
++    if (!emu_initialized || current_rdp_type != RDP_PLUGIN_GLIDEN64 || EnableThreadedRenderer
++            || hires == txHiresEnable)
++        return;
++    txHiresEnable = hires;
++    EnableTextureCache = option_on(CORE_NAME "-EnableTextureCache");
++    EnableTxCacheCompression = option_on(CORE_NAME "-txCacheCompression");
++    EnableEnhancedHighResStorage = option_on(CORE_NAME "-EnableEnhancedHighResStorage");
++    EnableHiResAltCRC = option_on(CORE_NAME "-EnableHiResAltCRC");
++    gliden64_hd_textures();
++}
++
+ static void picture_shape_in_play(void)
+ {
+     const uint32_t width = retro_screen_width, height = retro_screen_height;
+@@ -1748,6 +1773,7 @@ static void update_variables(bool startup)
+     {
+        read_cpu_speed();
+        picture_shape_in_play();
++       hd_textures_in_play();
+     }
+ 
+ #ifdef HAVE_PARALLEL_RDP

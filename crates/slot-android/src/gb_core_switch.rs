@@ -60,7 +60,8 @@ pub fn gambatte_twb64(name: &str) -> Option<&'static str> {
 /// The other core whose battery file holds the same SRAM: mGBA and
 /// Gambatte for GB/GBC, FCEUmm and Nestopia for NES, Snes9x and bsnes for
 /// SNES, Genesis Plus GX and PicoDrive for a Mega Drive cart's battery SRAM
-/// (see md_shares_sram and carry_md). PokeDaisy keeps its battery in mGBA's
+/// (see md_shares_sram and carry_md); the Nintendo 64 has three
+/// (battery_source). PokeDaisy keeps its battery in mGBA's
 /// own file (battery_core), so it shares as mGBA does.
 fn other_core(which: Core, platform: Platform) -> Option<Core> {
     let which = battery_core(which);
@@ -69,6 +70,21 @@ fn other_core(which: Core, platform: Platform) -> Option<Core> {
     }
     let first = Core::primary_for(platform);
     Some(if which == first { Core::alternate_for(platform) } else { first })
+}
+
+/// The core this one takes a newer battery from: the only other one, or on
+/// the Nintendo 64, whose three cores write the same file (EEPROM,
+/// Controller Paks, SRAM, then Flash), the one that saved last.
+fn battery_source(saves: &Path, stem: &str, which: Core, platform: Platform) -> Option<Core> {
+    if platform != Platform::N64 { return other_core(which, platform); }
+    [Core::Mupen64PlusNext, Core::ParallelN64, Core::Joey64].into_iter()
+        .filter(|core| *core != which)
+        .filter_map(|core| {
+            let file = std::fs::metadata(saves.join(core.text()).join(format!("{stem}.srm"))).ok()?;
+            (file.len() > 0).then_some((file.modified().ok()?, core))
+        })
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, core)| core)
 }
 
 /// The core whose folder holds this core's in-game save: mGBA's for
@@ -90,6 +106,12 @@ pub fn battery_changed_hands(save: &Path, which: Core) -> bool {
 
 pub fn mark_battery_holder(save: &Path, which: Core) -> std::io::Result<()> {
     atomic_write(&holder_path(save), format!("{} {}\n", which.as_str(), modified_stamp(save)).as_bytes())
+}
+
+/// Whether this core is the last mark_battery_holder named for this save.
+pub fn last_ran(save: &Path, which: Core) -> bool {
+    std::fs::read_to_string(holder_path(save))
+        .is_ok_and(|text| text.split_whitespace().next() == Some(which.as_str()))
 }
 
 fn holder_path(save: &Path) -> PathBuf {
@@ -145,7 +167,7 @@ pub fn carry_first_battery(saves: &Path, stem: &str, which: Core, platform: Plat
 pub fn carry_battery_for(saves: &Path, stem: &str, which: Core, platform: Platform,
                          rom: Option<&Path>) -> std::io::Result<bool>
 {
-    let Some(other) = other_core(which, platform) else { return Ok(false) };
+    let Some(other) = battery_source(saves, stem, which, platform) else { return Ok(false) };
     let which = battery_core(which);
     if platform == Platform::Md {
         let header = match rom {
@@ -549,6 +571,38 @@ mod tests {
             Platform::Md, Some(&rom)).unwrap());
         assert!(!carry_battery(d.path(), "Phantasy Star IV", Core::GenesisPlusGx, Platform::Md).unwrap(),
             "without its ROM a Mega Drive cart never shares");
+    }
+
+    #[test]
+    fn a_nintendo_64_save_follows_the_player_on_its_three_cores() {
+        let d = tempfile::tempdir().unwrap();
+        let file = |core: Core| d.path().join(core.text()).join("Mario.srm");
+        let save = |core: Core, byte: u8, at: u64| {
+            let path = file(core);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, vec![byte; 0x48800]).unwrap();
+            std::fs::File::options().write(true).open(&path).unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(at)).unwrap();
+        };
+        let carry = |core: Core| carry_battery(d.path(), "Mario", core, Platform::N64).unwrap();
+        let first = |core: Core| std::fs::read(file(core)).unwrap()[0];
+        assert!(!carry(Core::Mupen64PlusNext), "nothing saved yet");
+        // Saved on Joey64 last: both others find it.
+        save(Core::ParallelN64, 1, 100);
+        save(Core::Joey64, 2, 200);
+        assert!(carry(Core::Mupen64PlusNext));
+        assert_eq!(first(Core::Mupen64PlusNext), 2, "the newest of the two");
+        assert!(carry(Core::ParallelN64));
+        assert_eq!(first(Core::ParallelN64), 2);
+        assert!(!carry(Core::Joey64), "the same save");
+        // Then on ParaLLEl N64: Joey64 finds it, over Mupen64Plus-Next's older one.
+        save(Core::Joey64, 2, 200);
+        save(Core::Mupen64PlusNext, 2, 300);
+        save(Core::ParallelN64, 3, 400);
+        assert!(carry(Core::Joey64));
+        assert_eq!(first(Core::Joey64), 3);
+        assert!(!carry(Core::ParallelN64), "its own save is never older than its copy");
+        assert_eq!(first(Core::ParallelN64), 3);
     }
 
     #[test]

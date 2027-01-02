@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use slot_store::{Cart, Platform};
 
-pub const MAX_COLLECTIONS: usize = 12;
+pub const MAX_COLLECTIONS: usize = 24;
 const SHARED: &str = "Config/library-organizer.json";
 const LOCAL: &str = "library-organizer-local.json";
 const SCOPES: &str = "library-organizer-scopes.json";
@@ -74,6 +74,24 @@ fn write<T: Serialize>(root: &Path, path: &str, data: &T) -> io::Result<()> {
     if bytes.len() > 8 * 1024 * 1024 { return Err(io::Error::other("Organizer file too large")); }
     slot_store::atomic_write(&path, &bytes)
 }
+/// A place from 0 to MAX_COLLECTIONS - 1 for each collection: one written by
+/// hand or by a script (to follow ES-DE's, #189) may have a place past the
+/// last one, or another's. Each keeps its own where it can, the others take
+/// the free ones. Those left without any stay in the file, out of sight.
+fn seat(collections: &mut [Collection]) {
+    let mut ids = HashSet::new();
+    let mut taken = HashSet::new();
+    let mut waiting = Vec::new();
+    for (at, c) in collections.iter().enumerate() {
+        if c.id.is_empty() || c.name.trim().is_empty() || !ids.insert(c.id.clone()) { continue; }
+        if c.slot >= MAX_COLLECTIONS || !taken.insert(c.slot) { waiting.push(at); }
+    }
+    let mut free = (0..MAX_COLLECTIONS).filter(|slot| !taken.contains(slot));
+    for at in waiting {
+        collections[at].slot = free.next().unwrap_or(collections[at].slot.max(MAX_COLLECTIONS));
+    }
+}
+
 fn effective(shared: &Data, local: &Data, scopes: &Scopes) -> Data {
     let mut result = Data {
         collections: if scopes.collections { shared.collections.clone() } else { local.collections.clone() },
@@ -82,6 +100,7 @@ fn effective(shared: &Data, local: &Data, scopes: &Scopes) -> Data {
         hidden_collections: if scopes.hidden_collections { shared.hidden_collections.clone() } else { local.hidden_collections.clone() },
         system_order: if scopes.hidden_systems { shared.system_order.clone() } else { local.system_order.clone() },
     };
+    seat(&mut result.collections);
     let mut ids = HashSet::new();
     let mut slots = HashSet::new();
     result.collections.retain(|c| c.slot < MAX_COLLECTIONS && !c.id.is_empty()
@@ -96,8 +115,15 @@ pub fn load(root: Option<&Path>) -> Data {
     let Some(root) = root else { return Data::default() };
     // A corrupt scope file does not prevent boot. Mutations below, however,
     // fail rather than overwrite any unreadable preference or collection.
-    effective(&read(root, SHARED).unwrap_or_default(), &read(root, LOCAL).unwrap_or_default(),
-        &read(root, SCOPES).unwrap_or_default())
+    let (shared, local): (Data, Data) = (read(root, SHARED).unwrap_or_default(), read(root, LOCAL).unwrap_or_default());
+    let scopes: Scopes = read(root, SCOPES).unwrap_or_default();
+    let data = effective(&shared, &local, &scopes);
+    let kept = if scopes.collections { &shared } else { &local }.collections.len();
+    if kept > data.collections.len() {
+        crate::log_warn(&format!("Organizer: {} collections of {kept} not shown ({MAX_COLLECTIONS} at most, each with a name and an id of its own)",
+            kept - data.collections.len()));
+    }
+    data
 }
 
 /// Unlike a filename-only key, a path relative to the selected ROM root
@@ -238,12 +264,12 @@ impl Collection {
 
 /// slot.'s own order of the systems (Siham 2026-12-10), the shelves' and
 /// Settings > Systems': each maker's newest first, Nintendo's Game Boys and
-/// home consoles, Sega's, SNK's, NEC's, then Atari, Bandai, the Pokemon
+/// home consoles, Sega's, SNK's, the arcade, NEC's, then Atari, Bandai, the Pokemon
 /// mini, PICO-8, Android.
 pub const DEFAULT_SYSTEMS: [Platform; Platform::ALL.len()] = [
-    Platform::Gba, Platform::Gbc, Platform::Gb, Platform::Snes, Platform::Nes,
-    Platform::Md, Platform::Sms, Platform::Gg, Platform::Ngp, Platform::NeoGeo,
-    Platform::Pce, Platform::Lynx, Platform::Ws, Platform::Pokemini, Platform::Pico8,
+    Platform::Gba, Platform::Gbc, Platform::Gb, Platform::N64, Platform::Snes, Platform::Nes,
+    Platform::Sega32x, Platform::Md, Platform::Sms, Platform::Gg, Platform::Ngp, Platform::NeoGeo,
+    Platform::Arcade, Platform::Pce, Platform::Lynx, Platform::Ws, Platform::Pokemini, Platform::Pico8,
     Platform::Android,
 ];
 
@@ -280,7 +306,7 @@ fn copy_category(to: &mut Data, from: &Data, category: &str) -> io::Result<()> {
 
 /// `from`'s list added to `to`'s: hidden ones together; collections
 /// together, one of the same id or name taking the other's games too, the
-/// rest in free places while there are places (12 at most).
+/// rest in free places while there are places (MAX_COLLECTIONS at most).
 fn combine_category(to: &mut Data, from: &Data, category: &str) -> io::Result<()> {
     match category {
         "collections" => {
@@ -358,6 +384,15 @@ fn mutate(shared: &mut Data, local: &mut Data, scopes: &mut Scopes, cmd: &Value)
             let keys = game_keys(cmd, true)?;
             let data = if scopes.hidden_games { shared } else { local };
             for key in keys { set(&mut data.hidden_games, &key, enabled); }
+        }
+        // Every hidden game and system shown again at once: the way back
+        // when everything is hidden and no cart is left to hold SELECT on
+        // (Reddit, 2026-12-18).
+        "show_all" => {
+            let games = if scopes.hidden_games { &mut *shared } else { &mut *local };
+            games.hidden_games.clear();
+            let systems = if scopes.hidden_systems { &mut *shared } else { &mut *local };
+            systems.hidden_systems.clear();
         }
         "hide_system" => {
             let key = field(cmd, "key")?;
@@ -470,6 +505,9 @@ pub fn request(root: &Path, raw: &str) -> io::Result<Value> {
     let mut shared: Data = read(root, SHARED)?;
     let mut local: Data = read(root, LOCAL)?;
     let mut scopes: Scopes = read(root, SCOPES)?;
+    // The places the shelves show, so that a new one takes none of them.
+    seat(&mut shared.collections);
+    seat(&mut local.collections);
     let before = (shared.clone(), local.clone(), scopes.clone());
     let action=field(&cmd,"action")?;
     let favorites_changed=if action=="favorite_games" {
@@ -489,7 +527,6 @@ pub fn request(root: &Path, raw: &str) -> io::Result<Value> {
     let mut result = json!({"data": view, "scopes": scopes,
         "changed": shared_changed || local_changed || scope_changed || favorites_changed, "sharedChanged": shared_changed || favorites_changed});
     if cmd.get("catalog").and_then(Value::as_bool) == Some(true) {
-        result["wallpapers"]=json!(crate::wallpaper::list(root));
         let library = crate::library::LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
         let games: Vec<Value> = library.entries.iter().flat_map(|e| e.iter()).filter_map(|entry| {
             let platform = Platform::parse(&entry.platform)?;
@@ -499,8 +536,6 @@ pub fn request(root: &Path, raw: &str) -> io::Result<Value> {
                 "systemName": platform.name()}))
         }).collect();
         result["games"] = json!(games);
-        result["systems"] = json!(Platform::ALL.iter().map(|p|
-            json!({"key": p.dir_name().to_ascii_lowercase(), "name": p.name()})).collect::<Vec<_>>());
     }
     Ok(result)
 }
@@ -525,6 +560,20 @@ mod tests {
         mutate(&mut shared,&mut local,&mut scopes,&json!({"action":"hide_game","key":"gba/emerald.gba","enabled":false})).unwrap();
         assert!(effective(&shared,&local,&scopes).hidden_games.is_empty());
         assert_eq!(shared.collections[0].games.len(),1);
+    }
+    #[test]
+    fn everything_hidden_comes_back_at_once() {
+        let (mut shared, mut local, mut scopes) = (Data::default(), Data::default(), Scopes::default());
+        let mut apply = |cmd: Value| mutate(&mut shared, &mut local, &mut scopes, &cmd).unwrap();
+        apply(json!({"action":"create","id":"one","name":"Pokemon","key":"gba/emerald.gba"}));
+        apply(json!({"action":"hide_game","key":"gba/emerald.gba"}));
+        apply(json!({"action":"hide_system","key":"gb"}));
+        apply(json!({"action":"show_all"}));
+        drop(apply);
+        let now = effective(&shared, &local, &scopes);
+        assert!(now.hidden_games.is_empty() && now.hidden_systems.is_empty());
+        // Collections are not touched.
+        assert!(shared.collections[0].games.contains("gba/emerald.gba"));
     }
     #[test]
     fn portable_identity_and_visibility_preserve_duplicate_filenames() {
@@ -617,6 +666,45 @@ mod tests {
         // A new, still empty collection is kept: only taking out the last game deletes.
         mutate(&mut shared,&mut local,&mut scopes,&json!({"action":"create","id":"b","name":"B"})).unwrap();
         assert_eq!(shared.collections.len(),1);
+    }
+    #[test]
+    fn twenty_four_collections_fit_and_the_next_one_says_so() {
+        let (mut shared, mut local, mut scopes) = (Data::default(), Data::default(), Scopes::default());
+        let mut create = |n: usize| mutate(&mut shared, &mut local, &mut scopes,
+            &json!({"action":"create","id":format!("c{n}"),"name":format!("Genre {n}"),"key":"gb/a.gb"}));
+        for n in 0..24 { create(n).unwrap(); }
+        assert!(create(24).unwrap_err().to_string().contains("limit"));
+        let view = effective(&shared, &local, &scopes);
+        assert_eq!((view.collections.len(), view.racks(&[]).len()), (24, 24));
+        assert_eq!(view.collection(23).unwrap().name, "Genre 23");
+    }
+    #[test]
+    fn collections_written_by_hand_past_the_last_place_or_twice_on_one_still_show() {
+        let root = std::env::temp_dir().join(format!("slot-organizer-seats-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Config")).unwrap();
+        let file = root.join("Config/library-organizer.json");
+        let written = json!({"collections":[
+            {"id":"far","slot":40,"name":"Far","games":["gb/a.gb"]},
+            {"id":"one","slot":0,"name":"One"}, {"id":"two","slot":0,"name":"Two"}, {"id":"three","slot":2,"name":"Three"}]});
+        std::fs::write(&file, written.to_string()).unwrap();
+        let places = |data: &Data| data.collections.iter().map(|c| (c.name.clone(), c.slot)).collect::<Vec<_>>();
+        let shown = [("Far".to_owned(), 1), ("One".into(), 0), ("Two".into(), 3), ("Three".into(), 2)];
+        assert_eq!(places(&load(Some(&root))), shown);
+        // Looking changes nothing in the file; a new one takes none of their places.
+        request(&root, r#"{"action":"snapshot"}"#).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), written.to_string());
+        request(&root, r#"{"action":"create","id":"new","name":"New"}"#).unwrap();
+        let after = places(&load(Some(&root)));
+        assert_eq!(after[..4], shown);
+        assert_eq!(after[4], ("New".to_owned(), 4));
+        // Past 24, the rest stays in the file, whatever is changed.
+        let many: Vec<Value> = (0..30).map(|n| json!({"id":format!("c{n}"),"slot":n,"name":format!("N{n}")})).collect();
+        std::fs::write(&file, json!({"collections":many}).to_string()).unwrap();
+        request(&root, r#"{"action":"rename","id":"c0","name":"First"}"#).unwrap();
+        assert_eq!(load(Some(&root)).collections.len(), 24);
+        let kept: Data = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!((kept.collections.len(), kept.collections[29].slot), (30, 29));
+        std::fs::remove_dir_all(&root).unwrap();
     }
     #[test]
     fn reorder_and_rename_keep_slots_and_memberships() {

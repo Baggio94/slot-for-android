@@ -6,7 +6,7 @@ pub mod fit_overlay;
 pub mod watomsk;
 pub mod own_overlay;
 mod native_assets;
-pub use native_assets::{native_png, native_rgba, native_w, native_h, refit_band, refit_console_mouth, seal_slot_front, slot_mouth_width, NATIVE_W, NATIVE_H};
+pub use native_assets::{native_png, native_rgba, native_w, native_h, refit_band, refit_console_mouth, seal_slot_front, solid_slot_housing, slot_mouth_width, NATIVE_W, NATIVE_H};
 pub use art::cover;
 pub use art::decode_png_bytes as decode_png;
 mod backdrop;
@@ -30,9 +30,11 @@ mod home;
 mod home_art;
 mod home_material;
 pub mod logo_label;
+pub mod handheld;
 mod hud;
 mod icon;
 mod link_art;
+pub mod marquee;
 mod net_switch;
 pub mod link_hardware;
 mod plate;
@@ -45,6 +47,7 @@ mod shelf;
 mod shell;
 mod silhouette;
 mod slot_chrome;
+mod special;
 mod sticker;
 pub mod text;
 pub mod menu_style;
@@ -59,7 +62,7 @@ pub use backdrop::{bezel_face, blur_background, blur_background_native, default_
 pub use barcode::{code39, CODE39_NARROW, CODE39_WIDE};
 pub use battery::{battery_low, draw_gauge, draw_status_gauge, low_battery_badge, status_gauge_width, BADGE_H, BADGE_W, BOLT_PX, GAUGE_H, GAUGE_W, LOW_PERCENT, LOW_RED, VERY_LOW_PERCENT, WALL};
 pub use board::{
-    board_at, board_face, board_face_three, three_chips, three_pak_chip_face, ThreeChips, pak_chip_face, home_chip_face, home_mould_chip_face, board_layout_body, lid_rest_body, picker_span_body, shelf_cart_body, board_layout, board_toward, BoardLayout, board_from, board_zoom, chip_face, chip_shadow_face, grown, lid_at,
+    board_at, board_face, board_face_three, three_chips, three_pak_chip_face, ThreeChips, pak_chip_face, home_chip_face, home_mould_chip_face, board_layout_body, lid_rest_body, picker_span_body, body_chip_face, shelf_cart_body, board_layout, board_toward, BoardLayout, board_from, board_zoom, chip_face, chip_shadow_face, grown, lid_at,
     lid_from, lid_rest, lid_toward, lift_of, on_board, padded, pak_marking_face, picker_span, rom_marking, rom_marking_face, shelf_cart, shelf_cart_at, shelf_cart_for,
     slide_of, socket_face, Placed, BOARD_H, BOARD_W, board_x, BOARD_Y, CHIP_H, CHIP_TIP, CHIP_U,
     CHIP_V, CHIP_W, HOP_LIFT, LID_TURN, ROM_H, ROM_W, ROM_X, ROM_Y, SHADOW_H, SHADOW_W,
@@ -67,12 +70,12 @@ pub use board::{
 };
 pub use cart::{
     bare_face, hand_reveal, label_well, HandReveal,
-    cart_box, cart_box_for, shelf_box_for, generated_label_art, handwritten_label_art, label_art_from_rgba, logo_label_art, body_box, body_of, body_seated_box, platform_body, seated_box_for, home_cart_shadow, Body, cart_face, cart_face_with, cart_face_with_material, clear_cart_faces, lid_face, cart_interior, cart_backing, is_clear, cart_shadow, clean_label, gb_cart_shadow, gb_label_panel,
+    cart_box, cart_box_for, shelf_box_for, generated_label_art, handwritten_label_art, label_art_from_rgba, label_art_with_beside, logo_label_art, body_box, body_of, body_seated_box, platform_body, seated_box_for, home_cart_shadow, special_cart_shadow, seated_reach, Body, cart_face, cart_face_with, cart_face_with_material, clear_cart_faces, lid_face, cart_interior, cart_backing, is_clear, cart_shadow, clean_label, gb_cart_shadow, gb_label_panel,
     gb_shell_of, label_colour, label_panel, label_rect, label_size, label_tags, label_text, seated_box,
     CartFace, CART_H, CART_W, GB_CART_H, GB_CART_W, GB_LABEL_H, GB_LABEL_W, GB_LABEL_X, GB_LABEL_Y,
     LABEL_H, LABEL_W, LABEL_X, LABEL_Y,
 };
-pub use home::{board_cores, cart_opens, home_mould_of, home_shell, is_test_cart, title_key, HomeMould, TEST_CART_SCHEME, HOME_CART_W};
+pub use home::{board_cores, three_cores, cart_opens, home_mould_of, home_shell, is_test_cart, title_key, HomeMould, TEST_CART_SCHEME, HOME_CART_W};
 pub use clock::{clock_label, date_time_text, hhmm, set_clock_hint_face, ClockPicker, Field};
 pub use density::Face;
 pub use drop_shadow::{soft_shadow, soft_shadow_of, DropShadow, SoftShadow};
@@ -101,7 +104,7 @@ pub use polaroids::{
 };
 pub use power_menu::{menu_face, PowerChoice, MENU_PAD};
 pub use quick_menu::{
-    quick_value_width, quick_value_width_within, quick_face_width, quick_value_face_within,
+    beside_title_scale, value_from, value_from_at_rest, value_shrink, words_travel, quick_value_width, quick_value_width_within, quick_face_width, quick_value_face_within,
     quick_caret_face, quick_caret_mid, quick_label_face, quick_legend_faces, quick_value_face, QuickMenu,
     QuickMenuFaces, QuickRow, QuickValue, QUICK_EDGE, QUICK_PITCH, QUICK_SPLIT, QUICK_TOP,
 };
@@ -113,6 +116,7 @@ pub use shell::{
     shell_presets, system_swatches, table_keys, Finish, Shell, Swatch, DEFAULT_SHELL, FUN_SWATCHES, DMG_SHELL, DUAL_MODE_SHELL,
     GB_CLEAR_SHELL,
 };
+pub use special::{beside_label, gb_outline_from_header, special_of, Special};
 pub use silhouette::{gb_silhouette, silhouette, GbShell};
 pub use net_switch::{
     net_switch_face, NetPart, NET_ICON, NET_ICON_X, NET_ICON_Y, NET_KNOB_H, NET_KNOB_W, NET_KNOB_X,
@@ -120,16 +124,16 @@ pub use net_switch::{
 };
 pub use slot_chrome::{
     draw_empty_slot, draw_empty_slot_closed, draw_empty_slot_with, draw_slot_name, draw_slot_title, draw_slot_title_scrolled, slot_title_travel, shelf_feedback_y, shelf_feedback_gap, draw_platform_name, ease, edge, housing, opening, recess,
-    set_theme, CloserKind, SlotChrome, SlotCloser,
+    melt_above_bar, set_theme, CloserKind, SlotChrome, SlotCloser,
     ALERT_PX, LIP_H, MOUTH_H, MOUTH_W,
 };
 pub use sticker::{
-    draw_sticker, head_rows, sticker_face, sticker_face_handheld, sticker_face_handheld_w, sticker_face_konkr, sticker_lines, StickerFields, COPYRIGHT, CREDITS, DC,
+    draw_sticker, head_rows, sticker_face, sticker_face_handheld, sticker_face_konkr, sticker_lines, StickerFields, COPYRIGHT, CREDITS, DC,
     HOME, ORIGIN, STICKER_H, STICKER_MIN_W, STICKER_W,
 };
 pub use button_art::{key_art, BUTTON_H};
 pub use hold_ring::{hold_ring_face, HOLD_RING};
 pub use ra_card::{ra_card_face, ra_card_width, ra_card_motion, ra_line_alpha, ra_dots, ra_dot_face, ra_dot_alpha, ra_indicator_badge, ra_progress_face, RA_SPACING, RA_INDICATOR, RA_PROGRESS_MS, RaCard, RaBadge, RaSync,
     RA_BADGE, RA_BAR, RA_CARD_H, RA_PHASE_MS, RA_HOLD_MS, RA_TOTAL_MS, RA_FOLD_MS, RA_LINE_TOTAL_MS};
-pub use task_pill::{task_pill_face, task_pill_success_face, feedback_pill_face, hidden_badge_face, shelf_feedback_mix, FeedbackGlyph, FeedbackTone, TASK_PILL_H, FEEDBACK_PILL_H, FEEDBACK_TEXT_PX};
-pub use toast::{shader_toast_face, toast_box, toast_face, toast_rect, Toast};
+pub use task_pill::{task_pill_face, task_pill_success_face, feedback_pill_face, message_fits, message_pill_face, hidden_badge_face, shelf_feedback_mix, FeedbackGlyph, FeedbackTone, TASK_PILL_H, FEEDBACK_PILL_H, FEEDBACK_TEXT_PX};
+pub use toast::{shader_toast_face, toast_box, toast_face, toast_rect, toast_rect_in, Toast};

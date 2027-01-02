@@ -65,7 +65,7 @@ impl GameSession {
         if self.runahead_rollback_failed { return Err("Unsafe Run-Ahead state; Link blocked".into()); }
         self.game_link = Some(crate::link::gb_netlink::GameLink::begin(
             self.core.as_mut(), role, host, transport));
-        if !self.cheats.is_empty() { self.apply_cheats(); }
+        if self.has_codes() { self.apply_cheats(); }
         self.runahead_video.clear();
         self.preempt.clear();
         self.rewind_frames = 0;
@@ -89,30 +89,41 @@ impl GameSession {
         if self.runahead_rollback_failed { return Err("Unsafe Run-Ahead state; Link blocked".into()); }
         // Both sides keep a durable copy of their own progress first.
         self.save_for_eject(true)?;
+        let battery = self.core_kind.battery_outside_state();
         let own = match role {
             Role::Host => None,
-            Role::Join => Some(self.core.serialize().map_err(|e| e.to_string())?),
+            Role::Join => Some(crate::link::battery::capture(self.core.as_mut(), battery)
+                .map_err(|e| e.to_string())?),
         };
         // Both consoles run with the same options from Host's state on. A
         // core takes them at its next frame: one runs now (Host's own game,
         // or Join's, already kept above), so the state Host sends is made
         // with them, and Join loads it with them (Genesis Plus GX keeps its
         // FM chip in the state as the chip it is).
-        if shared != own_options {
+        self.core.set_netplay_states(true);
+        if shared != own_options || self.machine_chosen() {
             for (key, value) in &shared { self.set_core_option(key, value); }
+            // Two arcade machines alike, as they came.
+            self.set_machine_switches(false);
             self.core.run_frame(ButtonMask(0));
         }
-        let link = LinkPlay::begin(self.core.as_mut(), role, LinkKind::Cable, transport)?
+        let link = LinkPlay::begin_with(self.core.as_mut(), role, LinkKind::Cable, transport, battery)
+            .inspect_err(|_| self.core.set_netplay_states(false))?
             .without_bios_check()
-            .with_home_lan_policy()
+            .with_home_lan_policy();
+        let link = if self.core_kind.n64() {
+            // The N64 waits for the other's input at each frame (its 16.8
+            // MB state can't roll back), its sticks beside its buttons on
+            // the TCP link (link/sticks.rs), never on the UDP fast lane.
+            link.with_sticks().with_balance()
+        } else {
             // Always on since 3.3.0 (Siham 2026-12-06): run ahead of the
             // other player's input and correct, as RetroArch's netplay.
-            .with_rollback(true)
-            .with_fast_lane()
-            .with_balance();
+            link.with_rollback(true).with_fast_lane().with_balance()
+        };
         self.link = Some(link);
         self.home_netplay = Some(HomeNetplay { own, own_options, shared_options: shared });
-        if !self.cheats.is_empty() { self.apply_cheats(); }
+        if self.has_codes() { self.apply_cheats(); }
         self.runahead_video.clear();
         self.preempt.clear();
         self.rewind_frames = 0;
@@ -126,6 +137,12 @@ impl GameSession {
     }
 
     pub fn home_netplay(&self) -> bool { self.home_netplay.is_some() }
+
+    /// Join on a home console: this is Host's game, and their own comes back
+    /// when the session ends.
+    pub fn plays_hosts_game(&self) -> bool {
+        self.home_netplay.as_ref().is_some_and(|net| net.own.is_some())
+    }
 
     /// A home console game whose port 2 is the other console's right now.
     pub fn port2_is_remote(&self) -> bool { self.second_player && self.in_multiplayer() }
@@ -208,6 +225,7 @@ impl GameSession {
         self.ensure_pokemon_flash(battery.as_deref(), "before Link")?;
         let bytes = self.core.serialize().map_err(|e| e.to_string())?;
         crate::link::storage::validate_solo_snapshot(&bytes)?;
+        // As the core gave it: promote_solo compares the file with it.
         atomic_write(&self.state, &bytes).map_err(|e| format!("Cannot preserve solo state: {e}"))?;
         if let Some(data) = battery {
             atomic_write(&self.save, &data).map_err(|e| format!("Cannot preserve solo SRAM: {e}"))?;
@@ -235,6 +253,14 @@ impl GameSession {
             return Err(format!("Pokémon FLASH1M invalid {stage}; solo save protected"));
         }
         Ok(())
+    }
+
+    /// A Pokémon game its player has never saved in: it can't be linked
+    /// (ensure_pokemon_flash), and saving once in the game is all it needs.
+    pub fn needs_a_first_save_to_link(&self) -> bool {
+        self.core_kind == Core::Mgba && self.mgba_flash_runahead_guard
+            && self.core.save_ram_verified().is_ok_and(|ram|
+                pokemon_flash_never_saved(ram.as_deref().unwrap_or_default()))
     }
 
     pub fn prepare_solo_rejoin(&mut self) -> Result<SoloRejoin, String> {
@@ -390,15 +416,19 @@ impl GameSession {
             link.end(self.core.as_mut());
         }
         if let Some(net) = self.home_netplay.take() {
+            self.core.set_netplay_states(false);
             // The player's own options back. Join's game comes back after a
             // frame with them, so its state loads as it was made (Host's
             // game takes them at its next frame, as any change in game).
-            if net.own_options != net.shared_options {
+            if net.own_options != net.shared_options || self.machine_chosen() {
                 for (key, value) in &net.own_options { self.set_core_option(key, value); }
+                self.set_machine_switches(true);
                 if net.own.is_some() { self.core.run_frame(ButtonMask(0)); }
             }
             if let Some(own) = net.own {
-                if let Err(error) = self.core.unserialize(&own) {
+                // Its own battery too, where the core's state leaves it out.
+                let battery = self.core_kind.battery_outside_state();
+                if let Err(error) = crate::link::battery::restore(self.core.as_mut(), &own, battery) {
                     // The core still holds Host's game: it must never reach
                     // Join's battery, state or RetroArch files. Stop it as an
                     // ended Link: no frame runs and nothing is saved until the
@@ -410,7 +440,7 @@ impl GameSession {
                 }
             }
         }
-        if !self.cheats.is_empty() { self.apply_cheats(); }
+        if self.has_codes() { self.apply_cheats(); }
         self.runahead_video.clear();
         self.preempt.clear();
         self.rewind_frames = 0;

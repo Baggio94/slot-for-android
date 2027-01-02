@@ -177,7 +177,20 @@ internal fun MainActivity.openBiosFolderPicker(initial: Uri? = null) {
     }
 }
 
-/** Runs sequentially with ROM materialization, never on the UI/GL thread. */
+/** The BIOS asked for until now are in slot., for a game whose system has some. */
+internal fun MainActivity.awaitBios(ext: String) {
+    if (!BiosLibrary.mayRead(ext)) return
+    importBiosToCome()
+    biosLoader.submit {}.get()
+}
+
+/** The BIOS folder's reading put off as slot. started for a game that reads
+ *  none: both read the same storage, which gave the game's saves later. */
+internal fun MainActivity.importBiosToCome() {
+    biosToCome.getAndSet(null)?.let { importBiosFolder(it, persistSelection = false) }
+}
+
+/** One at a time, never on the UI/GL thread; launches wait for it (awaitBios). */
 internal fun MainActivity.importBiosFolder(uri: Uri, persistSelection: Boolean, quietRetries: Int = 3, manualRefresh: Boolean = false) {
     // The BIOS folder's card is out (beta41): the staged copy is used,
     // nothing is read, no retries filling the log.
@@ -186,10 +199,13 @@ internal fun MainActivity.importBiosFolder(uri: Uri, persistSelection: Boolean, 
         if (manualRefresh) manualBiosFailed.set(true)
         return
     }
-    gameLoader.execute {
+    biosLoader.execute {
+        val notes = mutableListOf<BiosLibrary.Note>()
         try {
-            val imported = BiosLibrary.importFrom(this, uri, allowEmpty = !persistSelection)
+            val imported = BiosLibrary.importFrom(this, uri, allowEmpty = !persistSelection, notes,
+                again = persistSelection || manualRefresh)
             SlotLog.i(TAG, "BIOS imported (${imported.size}): ${imported.joinToString()}")
+            val said = biosNote(notes, always = persistSelection || manualRefresh)
             // PICO-8 staged: its shelf and Splore show now, not at the
             // next start (Siham 2026-11-28). The same carts: nothing moves.
             if ("PICO-8" in imported) nativeTouchLibrary()
@@ -201,9 +217,11 @@ internal fun MainActivity.importBiosFolder(uri: Uri, persistSelection: Boolean, 
             if (persistSelection) runOnUiThread {
                 if (!isDestroyed) {
                     TaskPill.confirm("BIOS READY")
-                    SlotToast.makeText(this, "BIOS ready. Used from your next game.",
+                    SlotToast.makeText(this, said ?: "BIOS ready. Used from your next game.",
                         Toast.LENGTH_LONG).show()
                 }
+            } else if (said != null) runOnUiThread {
+                if (!isDestroyed) SlotToast.makeText(this, said, Toast.LENGTH_LONG).show()
             }
         } catch (error: Exception) {
             SlotLog.e(TAG, "BIOS folder import failed", error)
@@ -223,12 +241,25 @@ internal fun MainActivity.importBiosFolder(uri: Uri, persistSelection: Boolean, 
                         }, 5_000L)
                     }
                 } else {
-                    SlotToast.makeText(this, "Couldn't import BIOS. Check the folder.",
+                    SlotToast.makeText(this,
+                        BiosLibrary.sentence(notes) ?: "Couldn't import BIOS. Check the folder.",
                         Toast.LENGTH_LONG).show()
                 }
             }
         }
     }
+}
+
+/** What to say of the BIOS folder's bad files: each time the player asked
+ *  for it to be read, else once for each file. */
+private fun MainActivity.biosNote(notes: List<BiosLibrary.Note>, always: Boolean): String? {
+    for (note in notes) SlotLog.w(TAG, "BIOS ${note.name}: " +
+        if (note.used) "used, but no known dump" else "not a BIOS, not used")
+    val prefs = getSharedPreferences("bios-notes", Context.MODE_PRIVATE)
+    val told = prefs.getStringSet("told", emptySet()).orEmpty()
+    val marks = notes.map { "${it.name}:${it.mark}" }.toSet()
+    if (marks != told) prefs.edit().putStringSet("told", marks).apply()
+    return BiosLibrary.sentence(if (always) notes else notes.filter { "${it.name}:${it.mark}" !in told })
 }
 
 /** Where the folder picker starts: the first of [names] found at the top of
@@ -511,7 +542,7 @@ internal fun MainActivity.scanFolder(uri: Uri, quiet: Boolean = false, shown: Bo
         try {
             val previous = cachedLibraryGames(uri)
             val result = RomLibrary.scan(this, uri, previous, progress,
-                shouldContinue = { !isDestroyed && scanSerial.get() == serial })
+                shouldContinue = { FrontendLaunch.makeWay(); !isDestroyed && scanSerial.get() == serial })
             if (scanSerial.get() != serial) return@execute
             // A bounded/incomplete SAF scan is not evidence that a ROM
             // was removed: RomLibrary kept every earlier cart. What it
@@ -596,6 +627,7 @@ internal fun MainActivity.scanFolder(uri: Uri, quiet: Boolean = false, shown: Bo
             runOnUiThread {
                 if (scansRunning.decrementAndGet() == 0 && !isDestroyed) {
                     addAfterScan?.let { addAfterScan = null; addDownloadedGames(it) }
+                    frontendLooked()
                 }
             }
         }
@@ -664,6 +696,13 @@ internal fun MainActivity.refreshLibraryAfterDownloads() {
     if (contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }) {
         scanFolder(uri, quiet = true, shown = true)
     }
+}
+
+/** Whether the library has a game of this system and file name. */
+internal fun MainActivity.hasGame(platform: String, file: String): Boolean {
+    val root = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(ROM_ROOT, null)?.let(Uri::parse) ?: return false
+    val index = pendingLibraryIndex?.takeIf { it.root == root }?.json ?: cachedLibraryGames(root) ?: return false
+    return RomLibrary.indexEntries(index).any { it.platform == platform && it.filename.equals(file, ignoreCase = true) }
 }
 
 /** Games RomM saved: only they are read and added to their shelves,

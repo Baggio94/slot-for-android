@@ -1,0 +1,24 @@
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index f7cffed..4c05237 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -3800,7 +3800,18 @@ void update_variables(bool startup)
+       var.value = NULL;
+       if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+       {
+-         if (!strcmp(var.value, "enabled")) {
++         int shape_w = 0, shape_h = 0;
++         /* slot.: a picture of any shape, the 3D drawn wider ("adjusted
++          * 720:480") or the game's own picture stretched ("stretched
++          * 640:360"). */
++         if (sscanf(var.value, "%*s %d:%d", &shape_w, &shape_h) == 2
++               && shape_w > 0 && shape_h > 0) {
++            screen_width = shape_w;
++            screen_height = shape_h;
++            screen_aspect_ratio = (float)shape_w / shape_h;
++            AspectRatio = var.value[0] == 'a' ? 3 /* Aspect::aAdjust */ : 0 /* Aspect::aStretch */;
++         }
++         else if (!strcmp(var.value, "enabled")) {
+             screen_aspect_ratio = 16.0 / 9.0;
+             screen_width = screen_height * screen_aspect_ratio;
+             AspectRatio = 3; // Aspect::aAdjust

@@ -15,10 +15,12 @@ mod share;
 mod ra;
 mod romm_server;
 mod apps;
+mod textures;
 
 // The input queue, shared by the files that queue a key or a request.
 use input::push;
 pub(super) use game::EXTERNAL_BEGIN;
+pub(super) use ra::RA_WORK;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use frame::exercise_session_graphics_recovery;
 pub(super) fn jstring_of(env: &mut JNIEnv<'_>, text: &str) -> jstring {
@@ -69,6 +71,33 @@ mod tests {
             }
         }
         out
+    }
+
+    /// Kotlin draws a paused menu at rest less often until PAUSE_QUIET
+    /// goes: every way a key comes in must say it.
+    #[test]
+    fn any_key_wakes_a_paused_menu_at_rest() {
+        use super::super::{Ordering, LAST_INPUT_AT, PAUSE_QUIET};
+        use std::ptr::null_mut;
+        let keys: [fn(); 2] = [
+            || super::input::Java_fyi_slot_konkr_MainActivity_nativeKey(null_mut(), null_mut(), 0, 0),
+            || super::input::Java_fyi_slot_konkr_MainActivity_nativePadKey(null_mut(), null_mut(), 0, 0, 0, 0),
+        ];
+        for key in keys {
+            PAUSE_QUIET.store(true, Ordering::Release);
+            LAST_INPUT_AT.store(0, Ordering::Release);
+            key();
+            assert!(!PAUSE_QUIET.load(Ordering::Acquire));
+            assert!(LAST_INPUT_AT.load(Ordering::Acquire) > 0);
+            // The frame being drawn when the key came still counted it as rest.
+            super::super::publish_pause_rest(true);
+            assert!(!PAUSE_QUIET.load(Ordering::Acquire));
+        }
+        LAST_INPUT_AT.store(super::super::uptime_ms() - 1_000, Ordering::Release);
+        super::super::publish_pause_rest(true);
+        assert!(PAUSE_QUIET.load(Ordering::Acquire));
+        super::super::publish_pause_rest(false);
+        assert!(!PAUSE_QUIET.load(Ordering::Acquire));
     }
 
     #[test]

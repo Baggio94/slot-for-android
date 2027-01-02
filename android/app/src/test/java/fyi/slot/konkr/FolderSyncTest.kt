@@ -10,7 +10,7 @@ import java.nio.file.Files
 /** The slot. folder's two-way copy (slot. 2.5), on plain folders. */
 class FolderSyncTest {
     /** A folder side without the travel filter, like a card. */
-    private class Card(val root: File) : FolderSync.Side {
+    private open class Card(val root: File) : FolderSync.Side {
         override fun list(): Map<String, FolderSync.Meta> = root.walkTopDown().filter { it.isFile }
             .associate { it.relativeTo(root).path.replace('\\', '/') to FolderSync.Meta(it.length(), it.lastModified()) }
         override fun read(path: String) = File(root, path).readBytes()
@@ -89,7 +89,7 @@ class FolderSyncTest {
                 }
             }
             val report = FolderSync.sync(side, Card(folder), FolderSync.Base(), FolderSync.Start.FOLDER_WINS,
-                copyProgress = { _, _ -> }, parallelArtwork = true)
+                copyProgress = { _, _ -> }, parallel = true)
             assertTrue(report.failures.toString(), report.failures.isEmpty())
             assertEquals(1, report.parallelArtworkMatches)
             assertEquals(1, backup.count)
@@ -124,7 +124,7 @@ class FolderSyncTest {
         } finally { mine.deleteRecursively(); folder.deleteRecursively() }
     }
 
-    @Test fun parallelArtworkComparisonChecksBytesAndKeepsOriginalMergeRules() {
+    @Test fun parallelComparisonChecksBytesAndKeepsOriginalMergeRules() {
         val (mine, folder) = dirs()
         put(mine, "Labels/unchanged.png", "same")
         put(folder, "Labels/unchanged.png", "same")
@@ -139,7 +139,7 @@ class FolderSyncTest {
         val progress = mutableListOf<Pair<Int, Int>>()
         val report = FolderSync.sync(FolderSync.PrivateSide(mine), Card(folder), base,
             FolderSync.Start.FOLDER_WINS, copyProgress = { done, total -> progress.add(done to total) },
-            parallelArtwork = true)
+            parallel = true)
         assertTrue(report.failures.toString(), report.failures.isEmpty())
         assertEquals(1, report.parallelArtworkMatches)
         assertEquals(2, report.toPrivate)
@@ -149,6 +149,89 @@ class FolderSyncTest {
         assertEquals("local", File(folder, "Labels/local.png").readText())
         assertEquals(FolderSync.sha1("same".toByteArray()), base.entries.getValue("Labels/unchanged.png").sha1)
         assertEquals(4 to 4, progress.last())
+        mine.deleteRecursively(); folder.deleteRecursively()
+    }
+
+    /** Ten new saves, one the folder has too, and labels. */
+    private fun library(mine: File, folder: File) {
+        for (i in 0 until 10) put(mine, "Saves/mGBA/Game $i.srm", "save $i")
+        for (i in 0 until 40) put(mine, "Labels/$i.png", "label $i")
+        put(mine, "Saves/mGBA/Both.srm", "older", 1_000_000L)
+        put(folder, "Saves/mGBA/Both.srm", "newer", 2_000_000L)
+    }
+
+    @Test fun theFirstCopyWritesNewFilesFourAtATimeAndKeepsWhatIsThere() {
+        val (mine, folder) = dirs()
+        library(mine, folder)
+        val now = java.util.concurrent.atomic.AtomicInteger()
+        val most = java.util.concurrent.atomic.AtomicInteger()
+        val together = java.util.Collections.synchronizedSet(HashSet<String>())
+        val made = HashSet<String>()
+        val card = object : Card(folder) {
+            override fun makeFolders(paths: Collection<String>) { made.addAll(paths) }
+            override fun writeNew(path: String, bytes: ByteArray): FolderSync.Meta {
+                together.add(path)
+                most.accumulateAndGet(now.incrementAndGet(), ::maxOf)
+                Thread.sleep(5)
+                return write(path, bytes).also { now.decrementAndGet() }
+            }
+        }
+        val base = FolderSync.Base()
+        val progress = mutableListOf<Int>()
+        val report = FolderSync.sync(FolderSync.PrivateSide(mine), card, base, FolderSync.Start.MERGE,
+            copyProgress = { done, _ -> progress.add(done) }, parallel = true)
+        assertTrue(report.failures.toString(), report.failures.isEmpty())
+        assertEquals(50 to 1, report.toFolder to report.toPrivate)
+        assertEquals("four at a time", 4, most.get())
+        assertEquals("their folders were there first", made, together)
+        assertFalse("a save the folder has goes alone", "Saves/mGBA/Both.srm" in together)
+        assertEquals("newer", File(mine, "Saves/mGBA/Both.srm").readText())
+        for (i in 0 until 10) assertEquals("save $i", File(folder, "Saves/mGBA/Game $i.srm").readText())
+        assertEquals((0..51).toList(), progress)
+        // Nothing left to do for the next copy: it knows each of them.
+        val again = FolderSync.sync(FolderSync.PrivateSide(mine), Card(folder), base)
+        assertEquals(0 to 0, again.toFolder to again.toPrivate)
+        assertEquals(51, base.entries.size)
+        mine.deleteRecursively(); folder.deleteRecursively()
+    }
+
+    @Test fun theGameAfterTheFirstCopyDoesNotReadTheWholeFolderAgain() {
+        val (mine, folder) = dirs()
+        library(mine, folder)
+        // As Android's provider: the date known while writing isn't the file's once closed.
+        val card = object : Card(folder) {
+            override fun writeNew(path: String, bytes: ByteArray): FolderSync.Meta =
+                write(path, bytes).let { it.copy(modified = it.modified - 40) }
+        }
+        val base = FolderSync.Base()
+        FolderSync.sync(FolderSync.PrivateSide(mine), card, base, FolderSync.Start.MERGE,
+            copyProgress = { _, _ -> }, parallel = true)
+        val read = ArrayList<String>()
+        val inbound = ArrayList<Int>()
+        FolderSync.sync(FolderSync.PrivateSide(mine), object : Card(folder) {
+            override fun read(path: String): ByteArray { read.add(path); return super.read(path) }
+        }, base, progress = { _, all -> inbound.add(all) })
+        assertEquals(emptyList<String>(), read)
+        assertEquals("nothing to sync", setOf(0), inbound.toSet())
+        mine.deleteRecursively(); folder.deleteRecursively()
+    }
+
+    @Test fun aSaveThatCouldNotBeWrittenWithTheOthersIsTriedAgainThenSaid() {
+        val (mine, folder) = dirs()
+        library(mine, folder)
+        val card = object : Card(folder) {
+            override fun writeNew(path: String, bytes: ByteArray): FolderSync.Meta =
+                if (path.endsWith("3.srm")) throw java.io.IOException("busy") else write(path, bytes)
+            override fun write(path: String, bytes: ByteArray): FolderSync.Meta =
+                if (path == "Labels/7.png") throw java.io.IOException("EIO") else super.write(path, bytes)
+        }
+        val base = FolderSync.Base()
+        val report = FolderSync.sync(FolderSync.PrivateSide(mine), card, base, FolderSync.Start.MERGE,
+            copyProgress = { _, _ -> }, parallel = true)
+        assertEquals("save 3", File(folder, "Saves/mGBA/Game 3.srm").readText())
+        assertEquals("only the one that can't be written", 1, report.failures.size)
+        assertTrue(report.failures.single().startsWith("Labels/7.png"))
+        assertFalse("never taken for copied", "Labels/7.png" in base.entries)
         mine.deleteRecursively(); folder.deleteRecursively()
     }
 
@@ -285,6 +368,73 @@ class FolderSyncTest {
             .wants("Saves/mGBA/Mario Kart.srm"))
     }
 
+    private val digest = "0aaa88d999f510faed8dbf7d4f0b532b8b793e3636c5ab7c20215cfa3658fc73"
+    private val other = "09b7f4a6f2de0eff3057cda434109b04b196d38cca6067e7362a56e95c543712"
+
+    /** Each launch waited for the listing of 97 folders (Retroid Pocket Nova
+     *  2026-12-31): the game's own few come first, the others after. */
+    @Test fun aGameWaitsOnlyForTheFoldersItsFilesMayBeIn() {
+        val game = FolderSync.GameFiles.of("gba/zelda.gba", setOf(digest))!!
+        val its = FolderSync.Scope.launchOf(game)
+        val others = FolderSync.Scope.launchBut(game)
+        val mine = listOf("Saves/mGBA/Zelda.srm", "Saves/gpSP/Zelda.srm", "Saves/$digest.mgba.state",
+            "Saves/Resume/$digest.mgba.state", "Saves/ManualLinks/x.json", "States/mGBA/Zelda.state",
+            "States/MGBA/Zelda.state", "States/GBA/pokedaisy/$digest/1.state", "CustomCheats/GBA/Zelda.cht",
+            "GameEmulation/f00d.mgba.json", "Cheats/zelda.cht", "States/A folder of the player's/Zelda.state")
+        val not = listOf("Saves/Snes9x/Mario.srm", "States/Genesis Plus GX/Sonic.state", "States/SNES/bsnes/$other/1.state",
+            "States/genesis plus gx/Sonic.state", "CustomCheats/MD/Sonic.cht", "States/GBA/pokedaisy/$other/1.state")
+        for (path in mine + not) {
+            assertEquals(path, path in mine, its.includes(path))
+            assertEquals("in one pass, and one only: $path", path in not, others.includes(path))
+        }
+        for (dir in listOf("Saves", "States", "Saves/Resume", "States/GBA/pokedaisy/$digest")) assertTrue(dir, its.descends(dir))
+        for (dir in listOf("Labels", "States/Snes9x", "States/GBA/pokedaisy/$other")) assertFalse(dir, its.descends(dir))
+        assertFalse(its.includes("Labels/zelda.png") || others.includes("Labels/zelda.png"))
+        // The Transfer Pak reads a Game Boy game's save.
+        val stadium = FolderSync.Scope.launchOf(FolderSync.GameFiles.of("n64/stadium.z64", setOf(digest))!!)
+        assertTrue(stadium.includes("Saves/Gambatte/Red.srm") && stadium.includes("Saves/Joey64/Stadium.srm"))
+        assertFalse(stadium.includes("Saves/Snes9x/Mario.srm"))
+        // No library key: the whole folder, as for a game slot. doesn't know.
+        assertEquals(null, FolderSync.GameFiles.of("content://a/b.gba", setOf(digest)))
+        assertTrue(game.has(FolderSync.Priority(setOf("Zelda", digest))))
+        assertFalse("another game asked for waits on", game.has(FolderSync.Priority(setOf("Mario", other))))
+    }
+
+    @Test fun theTwoPassesOfALaunchCopyWhatOneDid() {
+        val paths = listOf("Saves/mGBA/Zelda.srm", "Saves/Snes9x/Mario.srm", "Saves/$digest.mgba.state",
+            "States/SNES/bsnes/$other/1.state", "GameEmulation/f00d.json")
+        fun play(scopes: List<FolderSync.Scope>): List<String> {
+            val (mine, card) = dirs()
+            try {
+                val base = FolderSync.Base()
+                for (path in paths) put(mine, path, "1")
+                put(mine, "Saves/mGBA/Gone.srm", "g"); put(mine, "Saves/Snes9x/Gone.srm", "g")
+                FolderSync.sync(FolderSync.PrivateSide(mine), Card(card), base, scope = FolderSync.Scope.LAUNCH)
+                // Another handheld played both games, a save was removed on
+                // each side, and one changed on both.
+                put(card, "Saves/mGBA/Zelda.srm", "22", 9_000_000L)
+                put(card, "Saves/Snes9x/Mario.srm", "22", 9_000_000L)
+                File(card, "Saves/mGBA/Gone.srm").delete(); File(mine, "Saves/Snes9x/Gone.srm").delete()
+                put(mine, "GameEmulation/f00d.json", "333", 8_000_000L); put(card, "GameEmulation/f00d.json", "4444", 9_000_000L)
+                val tombs = HashMap<String, FolderSync.Tomb>()
+                var gone: Set<String> = emptySet()
+                for (scope in scopes) {
+                    val report = FolderSync.sync(FolderSync.PrivateSide(mine), Card(card), base, scope = scope, tombs = tombs)
+                    assertTrue(report.failures.toString(), report.failures.isEmpty())
+                    gone = FolderSync.goneAfter(gone, report.gone, scope)
+                }
+                assertEquals("held back for the player's answer, whatever pass met it", setOf("Saves/mGBA/Gone.srm"), gone)
+                return listOf(mine, card).flatMap { root ->
+                    root.walkTopDown().filter { it.isFile && !it.path.contains("Conflicts") }
+                        .map { it.relativeTo(root).path + "=" + it.readText() }.sorted().toList()
+                } + base.entries.keys.sorted() + tombs.keys.sorted()
+            } finally { mine.deleteRecursively(); card.deleteRecursively() }
+        }
+        val game = FolderSync.GameFiles.of("gba/zelda.gba", setOf(digest))!!
+        assertEquals(play(listOf(FolderSync.Scope.LAUNCH)),
+            play(listOf(FolderSync.Scope.launchOf(game), FolderSync.Scope.launchBut(game))))
+    }
+
     @Test fun theFirstCopyTakesWhatTravelsAndNoSecrets() {
         val (mine, card) = dirs()
         put(mine, "Saves/mGBA/Emerald.srm", "save")
@@ -366,6 +516,26 @@ class FolderSyncTest {
         assertEquals("here", File(card, "Saves/mGBA/Emerald.srm").readText())
         val kept = File(card, "Conflicts/Saves/mGBA").listFiles()!!.single()
         assertEquals("there", kept.readText())
+    }
+
+    @Test fun gamesLaunchedOneAfterTheOtherFromAFrontendLeaveNoCopiesOfTheRecentList() {
+        // Its "quit and launch" closes slot. before the copy is noted: the
+        // list then differs on both sides at the next start.
+        val (mine, card) = dirs()
+        put(mine, "konkr-recents.json", "[]")
+        val base = FolderSync.Base()
+        FolderSync.sync(FolderSync.PrivateSide(mine), Card(card), base, FolderSync.Start.MERGE)
+        put(mine, "konkr-recents.json", "[b]", 3_000_000L)
+        put(card, "konkr-recents.json", "[a]", 2_000_000L)
+        val report = FolderSync.sync(FolderSync.PrivateSide(mine), Card(card), base)
+        assertEquals("the newest list", "[b]", File(card, "konkr-recents.json").readText())
+        assertEquals(0, report.conflicts)
+        assertFalse(File(card, "Conflicts").exists())
+        // The favourites are the player's own: the other list is kept.
+        put(mine, "konkr-favorites.json", "[x]", 3_000_000L)
+        put(card, "konkr-favorites.json", "[y]", 2_000_000L)
+        FolderSync.sync(FolderSync.PrivateSide(mine), Card(card), base)
+        assertEquals("[y]", File(card, "Conflicts").listFiles()!!.single().readText())
     }
 
     @Test fun aPolaroidDeletedInSlotGoesFromTheFolderButOneDeletedByHandComesBack() {
@@ -556,6 +726,54 @@ class FolderSyncTest {
         assertEquals(0, report.removed)
     }
 
+    /** 42 MB of recordings for one PokeDaisy game went to the folder and
+     *  to the other handhelds; its settings and saves are the player's. */
+    @Test fun fastForwardSongsStayOnTheHandheld() {
+        val (mine, card) = dirs()
+        val song = "Saves/PokeDaisy/pokedaisy/ffmusic/a3fdccb1/song_09176c0.pdfm"
+        put(mine, song, "song")
+        put(mine, "Saves/PokeDaisy/pokedaisy/settings.ini", "settings")
+        put(mine, "Saves/PokeDaisy/Emerald.srm", "save")
+        put(card, song, "song")
+        FolderSync.sync(FolderSync.PrivateSide(mine), Card(card), FolderSync.Base(), FolderSync.Start.MERGE)
+        assertFalse("the folder's room is given back", File(card, song).exists())
+        assertTrue("the handheld keeps its songs", File(mine, song).isFile)
+        assertTrue(File(card, "Saves/PokeDaisy/pokedaisy/settings.ini").isFile)
+        assertTrue(File(card, "Saves/PokeDaisy/Emerald.srm").isFile)
+    }
+
+    /** As on the card, what must go is only found where the listing went.
+     *  The 42 MB of songs stayed there for good: the pass that clears
+     *  never looked among the saves (since 3.1.0). */
+    @Test fun oldFilesLeaveTheFolderOnAnOrdinaryDay() {
+        val (mine, card) = dirs()
+        val seen = ArrayList<String>()
+        val side = object : Card(card) {
+            private val stale = ArrayList<File>()
+            override fun list(scope: FolderSync.Scope): Map<String, FolderSync.Meta> {
+                fun walk(dir: File, prefix: String) {
+                    for (file in dir.listFiles().orEmpty()) {
+                        val path = prefix + file.name
+                        if (file.isDirectory && path in FolderSync.UNWALKED_DIRS) stale += file
+                        else if (file.isDirectory && scope.descends(path)) { seen += path; walk(file, "$path/") }
+                    }
+                }
+                stale.clear(); walk(card, "")
+                return super.list(scope)
+            }
+            override fun dropStale(): Int = stale.count { it.deleteRecursively() }
+        }
+        for (dir in FolderSync.UNWALKED_DIRS) put(card, "$dir/old.bin", "old")
+        put(card, "Saves/PokeDaisy/Emerald.srm", "save")
+        put(card, "Saves/mGBA/Emerald.srm", "save")
+        put(card, "States/mGBA/Emerald.state", "state")
+        val report = FolderSync.sync(FolderSync.PrivateSide(mine), side, FolderSync.Base(), scope = FolderSync.Scope.REST)
+        assertEquals(FolderSync.UNWALKED_DIRS.size, report.stale)
+        for (dir in FolderSync.UNWALKED_DIRS) assertFalse(dir, File(card, dir).exists())
+        assertTrue(File(card, "Saves/PokeDaisy/Emerald.srm").isFile)
+        assertFalse("the saves aren't listed again", "Saves/mGBA" in seen || "States" in seen)
+    }
+
     @Test fun aGamesFilesComeInBeforeTheLabels() {
         val (mine, card) = dirs()
         put(card, "Labels/GBA/Emerald.png", "label")
@@ -654,5 +872,46 @@ class FolderSyncTest {
         assertFalse(looks.includes("Labels/x.png"))
         assertFalse(looks.includes("Config/shader-trying.txt"))
         assertFalse(looks.descends("States"))
+    }
+
+    /** A frontend's game waited for this handheld's files to be read, then for
+     *  the folder's (Retroid Pocket Nova 2026-12-31): both at once now. */
+    @Test fun aGameWaitsForBothSidesReadAtOnce() {
+        val (mine, card) = dirs()
+        put(mine, "Saves/mGBA/Emerald.srm", "new")
+        val folderRead = java.util.concurrent.CountDownLatch(1)
+        val ownRead = java.util.concurrent.CountDownLatch(1)
+        var together = true
+        val own = object : FolderSync.PrivateSide(mine) {
+            override fun list(scope: FolderSync.Scope): Map<String, FolderSync.Meta> {
+                ownRead.countDown()
+                together = folderRead.await(5, java.util.concurrent.TimeUnit.SECONDS) && together
+                return super.list(scope)
+            }
+        }
+        val folder = object : Card(card) {
+            override fun list(scope: FolderSync.Scope): Map<String, FolderSync.Meta> {
+                folderRead.countDown()
+                together = ownRead.await(5, java.util.concurrent.TimeUnit.SECONDS) && together
+                return super.list(scope)
+            }
+        }
+        FolderSync.sync(own, folder, FolderSync.Base())
+        assertTrue("both sides read at once", together)
+        assertEquals("new", File(card, "Saves/mGBA/Emerald.srm").readText())
+    }
+
+    /** This handheld's files can't be read: nothing is written nor deleted in
+     *  the folder. */
+    @Test fun anUnreadableHandheldChangesNothingInTheFolder() {
+        val (mine, card) = dirs()
+        put(card, "Saves/mGBA/Emerald.srm", "folder's")
+        val own = object : FolderSync.PrivateSide(mine) {
+            override fun list(scope: FolderSync.Scope): Map<String, FolderSync.Meta> = throw java.io.IOException("unreadable")
+        }
+        val failed = try { FolderSync.sync(own, Card(card), FolderSync.Base()); false }
+            catch (error: java.io.IOException) { error.message == "unreadable" }
+        assertTrue(failed)
+        assertEquals("folder's", File(card, "Saves/mGBA/Emerald.srm").readText())
     }
 }

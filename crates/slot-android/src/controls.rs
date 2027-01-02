@@ -36,6 +36,47 @@ pub const BUTTONS: [(&str, i32); 18] = [
     ("C", 98), ("Z", 101),
 ];
 
+/// A stick's eight directions, as a controller's keys: the left stick's up,
+/// down, left and right, then the right one's. Android has no key for them:
+/// slot. reads the sticks itself (runtime/controls_ui.rs pad_sticks).
+pub const STICKS: [&str; 8] = [
+    "LS Up", "LS Down", "LS Left", "LS Right",
+    "RS Up", "RS Down", "RS Left", "RS Right",
+];
+/// The key code of the first of them, past every one of Android's.
+pub const STICK_CODE: i32 = 1001;
+/// The right stick's up among STICKS.
+pub const RIGHT_STICK: u8 = 4;
+
+/// Which of STICKS a key code is.
+pub fn stick_way(code: i32) -> Option<u8> {
+    (STICK_CODE..STICK_CODE + STICKS.len() as i32).contains(&code).then(|| (code - STICK_CODE) as u8)
+}
+
+/// The directions two sticks (left x, y, right x, y; down and right are
+/// plus) are pushed in, a bit each as STICKS: past half way, and until they
+/// are back under 40 %, so a stick held at the edge doesn't tap.
+pub fn stick_ways(axes: [i32; 4], before: u8) -> u8 {
+    const PUSHED: i32 = 16_384;
+    const BACK: i32 = 13_107;
+    let [x, y, rx, ry] = axes;
+    [-y, y, -x, x, -ry, ry, -rx, rx].into_iter().enumerate().fold(0, |ways, (way, push)| {
+        let least = if before & 1 << way != 0 { BACK } else { PUSHED };
+        if push >= least { ways | 1 << way } else { ways }
+    })
+}
+
+/// The sticks without those of their directions (a bit each, as STICKS)
+/// that play something else.
+pub fn without_ways<T: Copy + Default + PartialOrd>(axes: [T; 4], ways: u8) -> [T; 4] {
+    let [x, y, rx, ry] = axes;
+    let rest = |axis: T, minus: u8, plus: u8| {
+        let gone = if axis < T::default() { minus } else { plus };
+        if ways & 1 << gone != 0 { T::default() } else { axis }
+    };
+    [rest(x, 2, 3), rest(y, 0, 1), rest(rx, 6, 7), rest(ry, 4, 5)]
+}
+
 /// slot.'s own menus can't be used without these (BUTTONS' Up, Down, A): A
 /// selects, Up and Down move. They always keep a key, or a cleared A locks
 /// the player out of the very page that would give it back: Clear refuses
@@ -86,9 +127,14 @@ impl Pad {
 
     /// Bind `code` to `button`. A key already bound elsewhere swaps with it,
     /// so no key ever does two things. False, changing nothing, when the key
-    /// is an essential button's and `button` has none to give it in return.
+    /// is an essential button's and `button` has none to give it in return,
+    /// or when an essential button would be left on a stick: Android's own
+    /// pages (slot.'s dialogs) only know keys.
     pub fn map(&mut self, button: usize, code: i32) -> bool {
         let old = self.bind(button);
+        let stick = |code: i32| stick_way(code).is_some();
+        if Self::essential(button) && stick(code)
+            || old.is_some_and(stick) && self.button_for(code).is_some_and(Self::essential) { return false; }
         if let Some(other) = self.button_for(code).filter(|&other| other != button) {
             if old.is_none() && Self::essential(other) { return false; }
             self.set(other, old);
@@ -124,6 +170,12 @@ impl Pad {
         changed
     }
 
+    /// The stick directions (a bit each, as STICKS) that play a button of
+    /// slot.'s by themselves.
+    pub fn stick_keys(&self) -> u8 {
+        self.binds.values().filter_map(|&code| stick_way(code)).fold(0, |ways, way| ways | 1 << way)
+    }
+
     pub fn is_default(&self) -> bool { self.binds.is_empty() && !self.stick_off }
 
     pub fn reset(&mut self) {
@@ -138,6 +190,9 @@ pub struct Device {
     pub id: i32,
     pub name: String,
     pub fp: String,
+    /// Android's own descriptor, for the handheld's own controls too.
+    #[serde(default)]
+    pub own: String,
     /// Android says it has L3 and R3.
     #[serde(default)]
     pub sticks: bool,
@@ -180,10 +235,16 @@ pub struct Controls {
     /// The controllers that sent C or Z once: they have them, whatever
     /// Android says.
     pub cz_pads: BTreeSet<String>,
+    /// The controllers whose right stick was pushed once: it plays the
+    /// N64's C buttons, and R2 is Fast Forward there too.
+    pub right_sticks: BTreeSet<String>,
     /// The handheld's own controls are a six-button pad (Device::six_buttons):
     /// the Mega Drive's six play by name. Android's word now, never saved.
     #[serde(skip)]
     pub builtin_six: bool,
+    /// The panel of the arcade game being played.
+    #[serde(skip)]
+    pub panel: Panel,
 }
 
 impl Default for Controls {
@@ -191,8 +252,8 @@ impl Default for Controls {
         Self {
             ports: [BUILTIN.to_owned(), String::new()], pads: BTreeMap::new(),
             systems: BTreeMap::new(), games: BTreeMap::new(), hotkeys: Hotkeys::default(),
-            builtin_sticks: false, menu_swap_ab: false, cz_pads: BTreeSet::new(),
-            builtin_six: false,
+            builtin_sticks: false, menu_swap_ab: false, cz_pads: BTreeSet::new(), right_sticks: BTreeSet::new(),
+            builtin_six: false, panel: Panel::default(),
         }
     }
 }
@@ -213,6 +274,23 @@ impl Controls {
         self.ports.get(port).map(String::as_str).filter(|fp| !fp.is_empty())
     }
 
+    /// The port `fp` plays on now. While Port 1's controller is off
+    /// (`port1_here`: it is connected), the handheld's own controls play
+    /// there: the handheld is never left without a player 1. The choice in
+    /// Settings > Controls stays, for when that controller comes back.
+    pub fn playing_port(&self, fp: &str, port1_here: bool) -> Option<usize> {
+        if fp == BUILTIN && !port1_here { Some(0) } else { self.port_of(fp) }
+    }
+
+    /// Who plays on `port` now (playing_port), "" for nobody.
+    pub fn playing_on(&self, port: usize, port1_here: bool) -> &str {
+        match self.on_port(port).unwrap_or("") {
+            _ if port == 0 && !port1_here => BUILTIN,
+            BUILTIN if !port1_here => "",
+            fp => fp,
+        }
+    }
+
     pub fn pad(&self, fp: &str) -> Pad {
         self.pads.get(fp).cloned().unwrap_or_default()
     }
@@ -223,11 +301,13 @@ impl Controls {
 
     /// What a controller key is to slot.: one of BUTTONS' codes, MODE for the
     /// slot. button, or nothing. A stick direction is the D-pad's unless the
-    /// stick is off, whatever the D-pad keys are bound to.
+    /// stick is off or that way has a button of its own, whatever the D-pad
+    /// keys are bound to.
     pub fn slot_code(&self, fp: &str, code: i32, stick: bool) -> Option<i32> {
         let pad = self.pads.get(fp);
         if stick {
-            let off = pad.is_some_and(|p| p.stick_off);
+            let off = pad.is_some_and(|p| p.stick_off
+                || (19..=22).contains(&code) && p.stick_keys() & 1 << (code - 19) != 0);
             return (!off && (19..=22).contains(&code)).then_some(code);
         }
         if code == MODE { return Some(MODE); }
@@ -268,6 +348,28 @@ impl Controls {
         }
         self.ports[1] = fp.to_owned();
         self.know(fp);
+        true
+    }
+
+    /// The handheld's own controls, met under their descriptor before slot.
+    /// knew them (the Odin 3's, until 3.5.0): the port they had, their keys
+    /// and what was learned of them are the handheld's. True when any was.
+    pub fn adopt_own(&mut self, was: &str) -> bool {
+        if was.is_empty() || was == BUILTIN { return false; }
+        let port = self.port_of(was);
+        let pad = self.pads.remove(was);
+        let (cz, right) = (self.cz_pads.remove(was), self.right_sticks.remove(was));
+        if port.is_none() && pad.is_none() && !cz && !right { return false; }
+        if let Some(port) = port {
+            for other in &mut self.ports { if other == BUILTIN { other.clear(); } }
+            self.ports[port] = BUILTIN.to_owned();
+            if self.ports[0].is_empty() { self.ports.swap(0, 1); }
+        }
+        if let Some(pad) = pad.filter(|pad| !pad.is_default()) {
+            if self.pad(BUILTIN).is_default() { self.pads.insert(BUILTIN.to_owned(), Pad { name: String::new(), ..pad }); }
+        }
+        if cz { self.cz_pads.insert(BUILTIN.to_owned()); }
+        if right { self.right_sticks.insert(BUILTIN.to_owned()); }
         true
     }
 
@@ -335,8 +437,18 @@ impl Controls {
     }
 }
 
+/// Up, down, left and right, the D-pad's keys and bits in their order.
+const WAYS: [&str; 4] = ["Up", "Down", "Left", "Right"];
+
+/// key_name on a controller whose only direction is its D-pad's (`stickless`):
+/// Up there, D-Pad Up beside a stick.
+pub fn key_name_on(code: i32, stickless: bool) -> String {
+    match code { 19..=22 if stickless => WAYS[(code - 19) as usize].into(), _ => key_name(code) }
+}
+
 /// The name shown for a key of a controller.
 pub fn key_name(code: i32) -> String {
+    if let Some(way) = stick_way(code) { return STICKS[way as usize].into(); }
     match code {
         19 => "D-Pad Up".into(), 20 => "D-Pad Down".into(),
         21 => "D-Pad Left".into(), 22 => "D-Pad Right".into(),
@@ -361,6 +473,8 @@ pub enum Sink {
     Slot(i32),
     /// The second player's buttons in a NES, SNES or Mega Drive game.
     Port2(i32),
+    /// The N64's third (0) or fourth (1) player's buttons.
+    Player34(usize, i32),
     /// Consumed (a Map or Detect), or ignored.
     Nowhere,
 }
@@ -522,6 +636,10 @@ pub mod bit {
     /// only where Controls maps it to them (Mega Drive C and Z).
     pub const C: u16 = 1 << 12;
     pub const Z: u16 = 1 << 13;
+    /// L2 and R2, only in an arcade game whose panel has a use for them
+    /// (runtime n64_trigger): elsewhere they are Rewind and Fast Forward.
+    pub const L2: u16 = 1 << 14;
+    pub const R2: u16 = 1 << 15;
 }
 
 /// The name of one of slot.'s buttons, by its bit; "None" for no button.
@@ -531,7 +649,49 @@ pub fn slot_button_name(slot: u16) -> &'static str {
         bit::A => "A", bit::B => "B", bit::X => "X", bit::Y => "Y",
         bit::L => "L1", bit::R => "R1", bit::SELECT => "SELECT", bit::START => "START",
         bit::C => "C", bit::Z => "Z",
+        bit::L2 => "L2", bit::R2 => "R2",
         _ => "None",
+    }
+}
+
+/// What plays a console button: one of slot.'s buttons (its bit, 0 for
+/// none) or a stick's direction (one of STICKS).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source { Button(u16), Stick(u8) }
+
+impl From<u16> for Source {
+    fn from(slot: u16) -> Self { Source::Button(slot) }
+}
+
+/// What the direction of the D-pad `slot` is called on a controller with a
+/// stick: D-Pad Up, or D-Pad / LS Up where the left stick plays it too
+/// (`left`, a bit each as STICKS). None for any other button.
+pub fn dpad_name(slot: u16, left: u8) -> Option<&'static str> {
+    const ALONE: [&str; 4] = ["D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right"];
+    const BOTH: [&str; 4] = ["D-Pad / LS Up", "D-Pad / LS Down", "D-Pad / LS Left", "D-Pad / LS Right"];
+    let way = [bit::UP, bit::DOWN, bit::LEFT, bit::RIGHT].iter().position(|&up| up == slot)?;
+    Some(if left & 1 << way != 0 { BOTH[way] } else { ALONE[way] })
+}
+
+/// The name a console's button is shown by. Its own, but for the N64's
+/// directions: that pad has a stick beside its D-pad, and the row D-Pad says
+/// which of the two they are.
+pub fn row_name(system: &str, index: usize, own_dpad: bool) -> &'static str {
+    const STICK: [&str; 4] = ["Stick Up", "Stick Down", "Stick Left", "Stick Right"];
+    const CROSS: [&str; 4] = ["D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right"];
+    match index {
+        0..=3 if system == "n64" => if own_dpad { CROSS[index] } else { STICK[index] },
+        _ => console_buttons(system)[index].name,
+    }
+}
+
+/// The name of what plays a console button. The N64's Z is on L2, whose
+/// key slot. gives the game as its C (runtime n64_trigger).
+pub fn source_name(system: &str, source: Source) -> &'static str {
+    match source {
+        Source::Button(bit::C) if system == "n64" => "L2",
+        Source::Button(slot) => slot_button_name(slot),
+        Source::Stick(way) => STICKS.get(way as usize).copied().unwrap_or("None"),
     }
 }
 
@@ -614,6 +774,27 @@ const PICO8: [ConsoleButton; 7] = [DPAD[0], DPAD[1], DPAD[2], DPAD[3],
 const NEOGEO: [ConsoleButton; 10] = [DPAD[0], DPAD[1], DPAD[2], DPAD[3],
     cb("A", bit::B), cb("B", bit::A), cb("C", bit::Y), cb("D", bit::X),
     cb("Coin", bit::SELECT), cb("START", bit::START)];
+/// FinalBurn Neo reads an arcade panel as RetroArch's classic pad does:
+/// buttons 1 to 4 from B, A, Y and X, 5 and 6 from R1 and L1, the coin from
+/// SELECT, a racing game's pedals from R2 and L2. A Street Fighter's punches
+/// are its top row (Y, X, L1), its kicks the bottom one (B, A, R1).
+const ARCADE: [ConsoleButton; 14] = [DPAD[0], DPAD[1], DPAD[2], DPAD[3],
+    cb("1", bit::B), cb("2", bit::A), cb("3", bit::Y), cb("4", bit::X),
+    cb("5", bit::R), cb("6", bit::L),
+    cb_on("Gas", bit::Z, bit::R2), cb_on("Brake", bit::C, bit::L2),
+    cb("Coin", bit::SELECT), cb("START", bit::START)];
+
+/// How an arcade game's buttons sit, for a six-button handheld.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Panel {
+    /// Punches over kicks, already on the core's top and bottom rows.
+    #[default]
+    Fighter,
+    /// Four buttons or fewer, in a row.
+    Row,
+    /// Five or six: 1, 2, 3 over 4, 5, 6.
+    Six,
+}
 /// Beetle PCE Fast and Beetle PCE read the PC Engine pad as RetroArch
 /// does: I from A, II from B, Run from START.
 const PCE: [ConsoleButton; 8] = [DPAD[0], DPAD[1], DPAD[2], DPAD[3],
@@ -625,27 +806,77 @@ const PCE6: [ConsoleButton; 12] = [DPAD[0], DPAD[1], DPAD[2], DPAD[3],
     cb("V", bit::L), cb("VI", bit::R), cb("SELECT", bit::SELECT), cb("Run", bit::START)];
 /// The PC Engine's controls with the 6-button pad.
 pub const PCE6_SYSTEM: &str = "pce6";
+/// Mupen64Plus-Next reads the N64 pad as RetroArch does: A from B, B from
+/// Y, Z from L2 (slot.'s C: L2 plays it, game/n64.rs), L and R from L1
+/// and R1. The D-pad moves the stick, or is the N64's own (game/n64.rs
+/// Dpad); R2 held makes A, Y, B and X the C buttons. The core reads those
+/// from the right stick, so they have no bit: Resolved::c has them.
+const N64: [ConsoleButton; 14] = [DPAD[0], DPAD[1], DPAD[2], DPAD[3],
+    cb("A", bit::B), cb("B", bit::Y), cb("Z", bit::C),
+    cb("L", bit::L), cb("R", bit::R), cb("START", bit::START),
+    cb("C Up", 0), cb("C Down", 0), cb("C Left", 0), cb("C Right", 0)];
+
+/// Which C button (up, down, left, right) a button of the N64's is.
+pub fn n64_c(system: &str, index: usize) -> Option<usize> {
+    if system == "n64" { index.checked_sub(10).filter(|&c| c < 4) } else { None }
+}
+
+/// What plays a C button on a controller without a right stick.
+pub fn n64_c_held(c: usize) -> &'static str { ["R2 + X", "R2 + B", "R2 + Y", "R2 + A"][c.min(3)] }
 
 /// A six-button pad's own button for a console button, where it differs
-/// from the four-button default.
-pub fn six_button_slot(system: &str, name: &str) -> Option<u16> {
+/// from the four-button default: the pad's top row is X, Y, Z, its bottom
+/// one A, B, C.
+pub fn six_button_slot(system: &str, name: &str, panel: Panel) -> Option<u16> {
+    if system == "arcade" {
+        // The core reads 1 to 6 from B, A, Y, X, R1 and L1 (see ARCADE).
+        let slots = match panel {
+            Panel::Fighter => [bit::A, bit::B, bit::X, bit::Y, bit::C, bit::Z],
+            Panel::Row => [bit::A, bit::B, bit::C, bit::X, bit::Y, bit::Z],
+            Panel::Six => [bit::X, bit::Y, bit::Z, bit::A, bit::B, bit::C],
+        };
+        let button = name.parse::<usize>().ok()?;
+        return slots.get(button.checked_sub(1)?).copied();
+    }
     match (system, name) {
-        ("md", "A") => Some(bit::A),
-        ("md", "B") => Some(bit::B),
-        ("md", "C") => Some(bit::C),
-        ("md", "X") => Some(bit::X),
-        ("md", "Y") => Some(bit::Y),
-        ("md", "Z") => Some(bit::Z),
+        // The Neo Geo's A, B and C in a row, D above A.
+        ("neogeo", "A") | ("ngp", "A") => Some(bit::A),
+        ("neogeo", "B") | ("ngp", "B") => Some(bit::B),
+        ("neogeo", "C") => Some(bit::C),
+        ("neogeo", "D") => Some(bit::X),
+        // The PC Engine's II is left of its I. The Avenue Pad 6 has IV, V
+        // and VI over III, II and I.
+        ("pce", "II") => Some(bit::A),
+        ("pce", "I") => Some(bit::B),
+        ("pce6", "III") => Some(bit::A),
+        ("pce6", "II") => Some(bit::B),
+        ("pce6", "I") => Some(bit::C),
+        ("pce6", "IV") => Some(bit::X),
+        ("pce6", "V") => Some(bit::Y),
+        ("pce6", "VI") => Some(bit::Z),
+        ("md" | "32x", "A") => Some(bit::A),
+        ("md" | "32x", "B") => Some(bit::B),
+        ("md" | "32x", "C") => Some(bit::C),
+        ("md" | "32x", "X") => Some(bit::X),
+        ("md" | "32x", "Y") => Some(bit::Y),
+        ("md" | "32x", "Z") => Some(bit::Z),
         ("sms" | "gg", "1") => Some(bit::A),
         ("sms" | "gg", "2") => Some(bit::B),
         _ => None,
     }
 }
 
+/// A system whose own buttons are on a six-button handheld's C or Z: its
+/// Controls have no C / Z row there.
+pub fn six_buttons_play_cz(system: &str) -> bool {
+    console_buttons(system).iter().any(|button|
+        six_button_slot(system, button.name, Panel::default()).is_some_and(|slot| slot & (bit::C | bit::Z) != 0))
+}
+
 /// Systems, by the names slot. files their controls under.
 #[cfg(test)]
-pub const SYSTEMS: [&str; 17] = ["gba", "gbc", "gb", "nes", "snes", "md", "sms", "gg", "ngp", "ws", "wsv",
-    "lynx", "pokemini", "pico8", "neogeo", "pce", "pce6"];
+pub const SYSTEMS: [&str; 20] = ["gba", "gbc", "gb", "nes", "snes", "md", "sms", "gg", "ngp", "ws", "wsv",
+    "lynx", "pokemini", "pico8", "neogeo", "pce", "pce6", "32x", "n64", "arcade"];
 
 /// Controls of a WonderSwan game made to be held upright.
 pub const WS_UPRIGHT_SYSTEM: &str = "wsv";
@@ -654,7 +885,8 @@ pub fn console_buttons(system: &str) -> &'static [ConsoleButton] {
     match system {
         "gba" => &GBA,
         "snes" => &SNES,
-        "md" => &MD,
+        // The 32X plays with the Mega Drive's pad (3.5.0).
+        "md" | "32x" => &MD,
         "sms" => &SMS,
         "gg" => &GG,
         "ngp" => &NGP,
@@ -664,8 +896,10 @@ pub fn console_buttons(system: &str) -> &'static [ConsoleButton] {
         "pokemini" => &POKEMINI,
         "pico8" => &PICO8,
         "neogeo" => &NEOGEO,
+        "arcade" => &ARCADE,
         "pce" => &PCE,
         "pce6" => &PCE6,
+        "n64" => &N64,
         _ => &TWO_BUTTONS,
     }
 }
@@ -682,9 +916,11 @@ pub fn role_label(system: &str, label: &'static str) -> &'static str {
     }
 }
 
-/// Only NES, SNES, Mega Drive, Master System, Neo Geo and PC Engine take a
-/// second player.
-pub fn takes_port2(system: &str) -> bool { matches!(system, "nes" | "snes" | "md" | "sms" | "neogeo" | "pce" | "pce6") }
+/// Only NES, SNES, Mega Drive, 32X, Master System, Neo Geo, PC Engine,
+/// N64 and the arcade take a second player.
+pub fn takes_port2(system: &str) -> bool {
+    matches!(system, "nes" | "snes" | "md" | "32x" | "sms" | "neogeo" | "pce" | "pce6" | "n64" | "arcade")
+}
 
 /// What X and Y do on a console without them (Game Boys, NES).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -713,12 +949,40 @@ impl XyRole {
     }
 }
 
+/// What the handheld's A and X do in an N64 game, whose A and B are on B
+/// and Y: nothing until a page chooses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AxRole {
+    #[default]
+    Off,
+    /// A is turbo A, X turbo B.
+    TurboAB,
+    /// A is a second A, X a second B.
+    AB,
+    /// A is C right, X C up, as they are while R2 is held.
+    CButtons,
+}
+
+impl AxRole {
+    pub const ALL: [AxRole; 4] = [AxRole::Off, AxRole::TurboAB, AxRole::AB, AxRole::CButtons];
+    pub fn label(self) -> &'static str {
+        match self {
+            AxRole::Off => "None", AxRole::TurboAB => "Turbo A / B",
+            AxRole::AB => "A / B", AxRole::CButtons => "C Right / Up",
+        }
+    }
+}
+
 /// What L1 and R1 do on a console without them (Game Boy, Color, NES),
 /// and C and Z on one without them (every one but the Mega Drive). The
 /// first half is L1's (C's), the second R1's (Z's), except Load / Save:
 /// C saves and Z loads (see `cz_label`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ShoulderRole { ScreenSize, States, TurboAB, AB, Palette, Shader, Off }
+pub enum ShoulderRole { ScreenSize, States, TurboAB, AB, Palette, Shader, Off,
+    /// C is a second R, Z a second L: a SNES pad's six buttons on the face
+    /// (the SNES and the GBA, whose L1 and R1 are the game's).
+    LR,
+}
 
 impl ShoulderRole {
     pub fn label(self) -> &'static str {
@@ -730,6 +994,7 @@ impl ShoulderRole {
             ShoulderRole::Palette => "Palette - / +",
             ShoulderRole::Shader => "Shader - / +",
             ShoulderRole::Off => "None",
+            ShoulderRole::LR => "L / R",
         }
     }
 
@@ -738,6 +1003,7 @@ impl ShoulderRole {
     pub fn cz_label(self) -> &'static str {
         match self {
             ShoulderRole::States => "Save / Load",
+            ShoulderRole::LR => "R / L",
             other => other.label(),
         }
     }
@@ -745,6 +1011,10 @@ impl ShoulderRole {
     /// slot.'s own shortcuts are Port 1's: the second player only gets buttons.
     pub fn choices(system: &str, port: usize) -> &'static [ShoulderRole] {
         use ShoulderRole::*;
+        if matches!(system, "snes" | "gba") {
+            return if port > 0 { &[TurboAB, AB, LR, Off] }
+                else { &[ScreenSize, States, TurboAB, AB, LR, Shader, Off] };
+        }
         if port > 0 { return &[TurboAB, AB, Off]; }
         if system == "gb" { &[ScreenSize, States, TurboAB, AB, Palette, Shader, Off] }
         else { &[ScreenSize, States, TurboAB, AB, Shader, Off] }
@@ -758,8 +1028,9 @@ pub fn spare_xy(system: &str) -> bool {
 pub fn spare_shoulders(system: &str) -> bool {
     matches!(system, "gb" | "gbc" | "nes" | "sms" | "gg" | "ngp" | "neogeo" | "pce" | "pico8")
 }
-/// C / Z row: every system but the Mega Drive, whose pad has them.
-pub fn spare_cz(system: &str) -> bool { system != "md" }
+/// C / Z row: every system but the Mega Drive and the 32X, whose pad has
+/// them, and the N64, whose Z trigger and C buttons take them.
+pub fn spare_cz(system: &str) -> bool { !matches!(system, "md" | "32x" | "n64") }
 
 /// One port's choices at one level. Only what was changed there is kept.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -767,14 +1038,42 @@ pub fn spare_cz(system: &str) -> bool { system != "md" }
 pub struct PortLayout {
     /// Console button name -> slot.'s button bit; 0 = none.
     pub binds: BTreeMap<String, u16>,
+    /// Console button name -> the stick direction playing it (its code,
+    /// STICK_CODE on), before `binds`. Apart from them, and only where one
+    /// was chosen: the slot. folder takes this file to handhelds whose
+    /// slot. knows no such code (3.4.0), which would lose the whole file.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sticks: BTreeMap<String, i32>,
     pub xy: Option<XyRole>,
     pub shoulders: Option<ShoulderRole>,
     pub cz: Option<ShoulderRole>,
+    /// The N64's D-Pad row (3.5.0): the N64's own D-pad, or its stick.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own_dpad: Option<bool>,
+    /// The N64's A / X row (3.5.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ax: Option<AxRole>,
 }
 
 impl PortLayout {
+    /// What this level chose for a console button, if anything.
+    fn source(&self, name: &str) -> Option<Source> {
+        self.sticks.get(name).and_then(|&code| stick_way(code)).map(Source::Stick)
+            .or_else(|| self.binds.get(name).copied().map(Source::Button))
+    }
+
+    fn put(&mut self, name: &str, source: Source) {
+        self.sticks.remove(name);
+        self.binds.remove(name);
+        match source {
+            Source::Button(slot) => { self.binds.insert(name.to_owned(), slot); }
+            Source::Stick(way) => { self.sticks.insert(name.to_owned(), STICK_CODE + i32::from(way)); }
+        }
+    }
+
     fn is_empty(&self) -> bool {
-        self.binds.is_empty() && self.xy.is_none() && self.shoulders.is_none() && self.cz.is_none()
+        self.binds.is_empty() && self.sticks.is_empty() && self.xy.is_none() && self.shoulders.is_none() && self.cz.is_none()
+            && self.own_dpad.is_none() && self.ax.is_none()
     }
 }
 
@@ -801,12 +1100,23 @@ impl Scope {
 pub struct Resolved {
     /// (slot.'s button bit, console button's core bit) for every bound button.
     pub pairs: Vec<(u16, u16)>,
+    /// (a stick's direction, console button's core bit) for every button a
+    /// stick plays.
+    pub sticks: Vec<(u8, u16)>,
+    /// The N64's C buttons up, down, left and right where Controls chose
+    /// what plays them: elsewhere the right stick, or R2 held.
+    pub c: [Option<Source>; 4],
     /// None where X and Y are console buttons, or play one.
     pub xy: Option<XyRole>,
     /// None where L1 and R1 are console buttons, or play one.
     pub shoulders: Option<ShoulderRole>,
     /// None where C and Z are console buttons, or play one.
     pub cz: Option<ShoulderRole>,
+    /// The N64's: the D-pad plays its own D-pad, or its stick. None until a
+    /// page chooses: its own beside a stick, the stick where there is none.
+    pub own_dpad: Option<bool>,
+    /// The N64's: what A and X do where they play none of its buttons.
+    pub ax: AxRole,
 }
 
 impl Resolved {
@@ -821,8 +1131,17 @@ impl Resolved {
             if slot & bit::Y != 0 { out |= bit::L; }
             if slot & bit::X != 0 { out |= bit::R; }
         }
+        if self.cz == Some(ShoulderRole::LR) {
+            if slot & bit::C != 0 { out |= bit::R; }
+            if slot & bit::Z != 0 { out |= bit::L; }
+        }
         // Original slot. turbo: on for three frames, off for three.
         let turbo_on = (frame / 3) % 2 == 0;
+        // The N64's A and B are the core's B and Y.
+        if self.ax == AxRole::AB || (self.ax == AxRole::TurboAB && turbo_on) {
+            if slot & bit::A != 0 { out |= bit::B; }
+            if slot & bit::X != 0 { out |= bit::Y; }
+        }
         let mut second = |held: u16, a: u16, b: u16, turbo: bool| {
             if turbo && !turbo_on { return; }
             if slot & held & a != 0 { out |= bit::A; }
@@ -844,6 +1163,45 @@ impl Resolved {
             _ => {}
         }
         out
+    }
+
+    /// The core's buttons the sticks' directions `ways` (a bit each) press.
+    pub fn apply_sticks(&self, ways: u8) -> u16 {
+        self.sticks.iter().filter(|(way, _)| ways & 1 << way != 0).fold(0, |out, (_, core)| out | core)
+    }
+
+    /// The directions of the sticks that play a button here: the D-pad, the
+    /// N64's stick and its C buttons no longer have them.
+    pub fn stick_ways(&self) -> u8 {
+        let c = self.c.iter().filter_map(|source| match source { Some(Source::Stick(way)) => Some(*way), _ => None });
+        self.sticks.iter().map(|(way, _)| *way).chain(c).fold(0, |ways, way| ways | 1 << way)
+    }
+
+    /// The N64's C buttons Controls gave a button or a stick's direction,
+    /// a bit each (up, down, left, right).
+    pub fn c_chosen(&self) -> u8 {
+        self.c.iter().enumerate().fold(0, |c, (i, source)| c | u8::from(source.is_some()) << i)
+    }
+
+    /// Those held now.
+    pub fn c_held(&self, slot: u16, ways: u8) -> u8 {
+        self.c.iter().enumerate().fold(0, |held, (i, source)| held | u8::from(match source {
+            Some(Source::Button(button)) => slot & button != 0,
+            Some(Source::Stick(way)) => ways & 1 << way != 0,
+            None => false,
+        }) << i)
+    }
+
+    /// One of the console's buttons is on slot.'s `button`.
+    pub fn plays(&self, button: u16) -> bool {
+        self.pairs.iter().any(|&(slot, _)| slot & button != 0)
+            || self.c.iter().any(|source| matches!(source, Some(Source::Button(slot)) if slot & button != 0))
+    }
+
+    /// The N64's C buttons A and X press by themselves: (C right, C up).
+    pub fn c_right_up(&self, slot: u16) -> (bool, bool) {
+        let plays = self.ax == AxRole::CButtons;
+        (plays && slot & bit::A != 0, plays && slot & bit::X != 0)
     }
 }
 
@@ -878,15 +1236,26 @@ impl Controls {
         levels
     }
 
-    /// The slot. button playing console button `index`, and whether this
-    /// very level chose it.
+    /// source, where a slot. button plays it (0: none does).
+    #[cfg(test)]
     pub fn bind(&self, scope: &Scope, port: usize, index: usize) -> (u16, bool) {
+        match self.source(scope, port, index) {
+            (Source::Button(slot), own) => (slot, own),
+            (Source::Stick(_), own) => (0, own),
+        }
+    }
+
+    /// What plays console button `index`, and whether this very level chose
+    /// it. The right stick plays the N64's C buttons until a page says so.
+    pub fn source(&self, scope: &Scope, port: usize, index: usize) -> (Source, bool) {
         let button = console_buttons(scope.system())[index];
-        let own = self.layout(scope).and_then(|l| l.ports[port].binds.get(button.name)).copied();
-        if let Some(slot) = own { return (slot, true); }
-        let below = self.levels(scope, port).into_iter()
-            .find_map(|level| level.binds.get(button.name).copied());
-        (below.unwrap_or_else(|| self.default_slot(scope.system(), port, button)), false)
+        let own = self.layout(scope).and_then(|l| l.ports[port].source(button.name));
+        if let Some(source) = own { return (source, true); }
+        let below = self.levels(scope, port).into_iter().find_map(|level| level.source(button.name));
+        (below.unwrap_or_else(|| match n64_c(scope.system(), index) {
+            Some(c) => Source::Stick(RIGHT_STICK + c as u8),
+            None => Source::Button(self.default_slot(scope.system(), port, button)),
+        }), false)
     }
 
     /// A port played with the handheld's own six-button controls.
@@ -898,29 +1267,35 @@ impl Controls {
     /// with the handheld's own six-button controls, the Mega Drive's six
     /// face buttons are the ones of the same name, and the Master System's
     /// and Game Gear's 1 and 2 are A and B, the first two of the bottom row
-    /// (Reddit, Siham 2026-12-11). Four-button controls keep RetroArch's.
+    /// (Reddit, Siham 2026-12-11); the arcade's follow the game's panel.
+    /// Four-button controls keep RetroArch's.
     fn default_slot(&self, system: &str, port: usize, button: ConsoleButton) -> u16 {
         if !self.six_button_port(port) { return button.slot; }
-        six_button_slot(system, button.name).unwrap_or(button.slot)
+        six_button_slot(system, button.name, self.panel).unwrap_or(button.slot)
     }
 
-    /// Console button `index` <- slot.'s button `slot`. A console button
-    /// already played by `slot` takes this one's old button: no slot.
-    /// button plays two console buttons.
-    pub fn map_console(&mut self, scope: &Scope, port: usize, index: usize, slot: u16) {
+    /// Console button `index` <- one of slot.'s buttons or a stick's
+    /// direction. A console button it already plays takes this one's old
+    /// one: nothing plays two console buttons.
+    pub fn map_console(&mut self, scope: &Scope, port: usize, index: usize, source: impl Into<Source>) {
+        let source = source.into();
         let buttons = console_buttons(scope.system());
-        let (old, _) = self.bind(scope, port, index);
+        let (mut old, _) = self.source(scope, port, index);
+        // The N64's C buttons are on the right stick, or on R2 held where
+        // there is none: a button taking their place gives no stick back.
+        let chosen = self.levels(scope, port).iter().any(|level| level.source(buttons[index].name).is_some());
+        if matches!((old, source), (Source::Stick(_), Source::Button(_))) && !chosen { old = Source::Button(0); }
         let other = (0..buttons.len())
-            .find(|&i| i != index && self.bind(scope, port, i).0 == slot);
+            .find(|&i| i != index && self.source(scope, port, i).0 == source);
         let layout = &mut self.layout_mut(scope).ports[port];
-        if let Some(other) = other { layout.binds.insert(buttons[other].name.to_owned(), old); }
-        layout.binds.insert(buttons[index].name.to_owned(), slot);
+        if let Some(other) = other { layout.put(buttons[other].name, old); }
+        layout.put(buttons[index].name, source);
         self.tidy();
     }
 
     pub fn clear_console(&mut self, scope: &Scope, port: usize, index: usize) {
         let name = console_buttons(scope.system())[index].name;
-        self.layout_mut(scope).ports[port].binds.insert(name.to_owned(), 0);
+        self.layout_mut(scope).ports[port].put(name, Source::Button(0));
         self.tidy();
     }
 
@@ -942,13 +1317,23 @@ impl Controls {
         (if fits { role } else { default }, false)
     }
 
-    /// C / Z: L1 / R1's choices, but None until a page chooses.
+    /// The N64's D-Pad: (its own D-pad, chosen here). None until a page
+    /// chooses (Resolved::own_dpad).
+    pub fn own_dpad(&self, scope: &Scope, port: usize) -> (Option<bool>, bool) {
+        if let Some(own) = self.layout(scope).and_then(|l| l.ports[port].own_dpad) { return (Some(own), true); }
+        (self.levels(scope, port).into_iter().find_map(|level| level.own_dpad), false)
+    }
+
+    /// C / Z: L1 / R1's choices, but None until a page chooses; on a
+    /// six-button handheld a SNES game's R and L, beside L1 and R1.
     pub fn cz(&self, scope: &Scope, port: usize) -> (ShoulderRole, bool) {
         if let Some(role) = self.layout(scope).and_then(|l| l.ports[port].cz) { return (role, true); }
         let below = self.levels(scope, port).into_iter().find_map(|level| level.cz);
-        let role = below.unwrap_or(ShoulderRole::Off);
+        let default = if scope.system() == "snes" && self.six_button_port(port) { ShoulderRole::LR }
+            else { ShoulderRole::Off };
+        let role = below.unwrap_or(default);
         let fits = ShoulderRole::choices(scope.system(), port).contains(&role);
-        (if fits { role } else { ShoulderRole::Off }, false)
+        (if fits { role } else { default }, false)
     }
 
     pub fn cycle_cz(&mut self, scope: &Scope, port: usize, right: bool) {
@@ -975,6 +1360,29 @@ impl Controls {
         let at = all.iter().position(|r| *r == now).unwrap_or(0);
         let next = all[if right { (at + 1) % all.len() } else { (at + all.len() - 1) % all.len() }];
         self.layout_mut(scope).ports[port].shoulders = Some(next);
+        self.tidy();
+    }
+
+    /// `stick`: the port's controller has one.
+    pub fn toggle_dpad(&mut self, scope: &Scope, port: usize, stick: bool) {
+        let now = self.own_dpad(scope, port).0.unwrap_or(stick);
+        self.layout_mut(scope).ports[port].own_dpad = Some(!now);
+        self.tidy();
+    }
+
+    /// The N64's A / X at this level: (role, chosen here).
+    pub fn ax(&self, scope: &Scope, port: usize) -> (AxRole, bool) {
+        if let Some(role) = self.layout(scope).and_then(|l| l.ports[port].ax) { return (role, true); }
+        let below = self.levels(scope, port).into_iter().find_map(|level| level.ax);
+        (below.unwrap_or_default(), false)
+    }
+
+    pub fn cycle_ax(&mut self, scope: &Scope, port: usize, right: bool) {
+        let (now, _) = self.ax(scope, port);
+        let all = AxRole::ALL;
+        let at = all.iter().position(|r| *r == now).unwrap_or(0);
+        let next = all[if right { (at + 1) % all.len() } else { (at + all.len() - 1) % all.len() }];
+        self.layout_mut(scope).ports[port].ax = Some(next);
         self.tidy();
     }
 
@@ -1005,11 +1413,19 @@ impl Controls {
             None => Scope::System(system),
         };
         let buttons = console_buttons(system);
-        let pairs: Vec<(u16, u16)> = (0..buttons.len())
-            .map(|i| (self.bind(&scope, port, i).0, buttons[i].core))
-            .filter(|&(slot, _)| slot != 0)
-            .collect();
-        let used = |b: u16| pairs.iter().any(|&(slot, _)| slot & b != 0);
+        let (mut pairs, mut sticks, mut c) = (Vec::new(), Vec::new(), [None; 4]);
+        for (i, button) in buttons.iter().enumerate() {
+            match (self.source(&scope, port, i).0, n64_c(system, i)) {
+                // Its own direction is no choice: the right stick plays it
+                // as far as it is pushed, and so does R2 held.
+                (source, Some(at)) => c[at] = Some(source).filter(|s| *s != Source::Stick(RIGHT_STICK + at as u8)),
+                (Source::Button(0), None) => {}
+                (Source::Button(slot), None) => pairs.push((slot, button.core)),
+                (Source::Stick(way), None) => sticks.push((way, button.core)),
+            }
+        }
+        let used = |b: u16| pairs.iter().any(|&(slot, _)| slot & b != 0)
+            || c.iter().any(|source| matches!(source, Some(Source::Button(slot)) if slot & b != 0));
         let xy = (spare_xy(system) && !used(bit::X | bit::Y))
             .then(|| self.xy(&scope, port, default_xy).0);
         let shoulders = (spare_shoulders(system) && !used(bit::L | bit::R))
@@ -1017,13 +1433,25 @@ impl Controls {
         let cz = (spare_cz(system) && !used(bit::C | bit::Z))
             .then(|| self.cz(&scope, port).0)
             .filter(|role| *role != ShoulderRole::Off);
-        Resolved { pairs, xy, shoulders, cz }
+        let own_dpad = if system == "n64" { self.own_dpad(&scope, port).0 } else { None };
+        let ax = if system == "n64" && !used(bit::A | bit::X) { self.ax(&scope, port).0 }
+            else { AxRole::Off };
+        Resolved { pairs, sticks, c, xy, shoulders, cz, own_dpad, ax }
     }
 }
 
 /// A row of a system's (or a game's) Port page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LayoutRow { Button(usize), Xy, Cz, Shoulders, Reset }
+pub enum LayoutRow {
+    Button(usize), Xy, Cz, Shoulders,
+    /// The handheld's A and X, spare in an N64 game.
+    Ax,
+    Dpad,
+    /// An N64 game's Touch Control: a finger on the picture plays Port 1's
+    /// stick or D-pad.
+    Touch,
+    Reset,
+}
 
 /// `six_buttons`: a controller with C and Z is connected.
 pub fn layout_rows(system: &str, six_buttons: bool) -> Vec<LayoutRow> {
@@ -1031,6 +1459,7 @@ pub fn layout_rows(system: &str, six_buttons: bool) -> Vec<LayoutRow> {
     if spare_xy(system) { rows.push(LayoutRow::Xy); }
     if six_buttons && spare_cz(system) { rows.push(LayoutRow::Cz); }
     if spare_shoulders(system) { rows.push(LayoutRow::Shoulders); }
+    if system == "n64" { rows.extend([LayoutRow::Dpad, LayoutRow::Ax]); }
     rows.push(LayoutRow::Reset);
     rows
 }
@@ -1145,11 +1574,13 @@ impl Default for Hotkeys {
     fn default() -> Self { Self { button: 109, binds: BTreeMap::new(), sticks: true } }
 }
 
-/// A key's name in a hotkey: slot.'s own button names.
-pub fn hotkey_key_name(key: i32) -> &'static str {
+/// A key's name in a hotkey: slot.'s own button names, the D-pad's as the
+/// Controls call them on a handheld with sticks.
+pub fn hotkey_key_name(key: i32, sticks: bool) -> &'static str {
     match key {
         MODE => "slot.",
-        19 => "Up", 20 => "Down", 21 => "Left", 22 => "Right",
+        19..=22 if sticks => ["D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right"][(key - 19) as usize],
+        19..=22 => WAYS[(key - 19) as usize],
         _ => BUTTONS.iter().find(|(_, code)| *code == key).map_or("?", |(name, _)| name),
     }
 }
@@ -1271,10 +1702,10 @@ impl Hotkeys {
         self.button = all[if right { (at + 1) % all.len() } else { (at + all.len() - 1) % all.len() }];
     }
 
-    pub fn button_name(&self) -> &'static str { hotkey_key_name(self.hotkey_button()) }
+    pub fn button_name(&self) -> &'static str { hotkey_key_name(self.hotkey_button(), self.sticks) }
 
     fn combo_text(&self, combo: Combo) -> String {
-        let key = hotkey_key_name(combo.key);
+        let key = hotkey_key_name(combo.key, self.sticks);
         if combo.modifier { format!("{} + {key}", self.button_name()) } else { key.to_owned() }
     }
 
@@ -1287,6 +1718,13 @@ impl Hotkeys {
             return if action.held() { format!("{text} (hold)") } else { text };
         }
         self.combo(action).map_or_else(|| "None".into(), |c| self.combo_text(c))
+    }
+
+    /// Fast Forward for a controller without a right stick, whose R2 holds
+    /// the N64's C buttons (runtime/controls_ui.rs n64_trigger).
+    pub fn n64_fast_forward(&self) -> String {
+        format!("{}, N64: {}", self.label(Action::FastForward),
+            self.combo_text(Combo { modifier: true, key: 105 }))
     }
 }
 
@@ -1396,7 +1834,7 @@ mod tests {
     #[test]
     fn only_the_six_button_retroid_pocket_classic_has_its_own_c_and_z() {
         let pad = |fp: &str, vp: &str, cz: bool| Device { id: 1, name: "Retroid Pocket Controller".into(),
-            fp: fp.into(), sticks: true, cz, vp: vp.into() };
+            own: String::new(), fp: fp.into(), sticks: true, cz, vp: vp.into() };
         // The 4-button one says it has C and Z: not believed (Siham 2026-12-11).
         assert!(!pad(BUILTIN, "2022:3001", true).six_buttons());
         assert!(pad(BUILTIN, "2022:3002", true).six_buttons());
@@ -1432,6 +1870,61 @@ mod tests {
         assert_eq!(controls.bind(&md, 0, index("md", "A")), (bit::B, true));
         // NES and the rest keep theirs.
         assert_eq!(controls.bind(&Scope::System("nes"), 0, 4), (console_buttons("nes")[4].slot, false));
+    }
+
+    /// What the core reads for each of the six face buttons, bottom row
+    /// (A, B, C) then top row (X, Y, Z), on a six-button handheld.
+    fn six_faces(system: &'static str, panel: Panel) -> [u16; 6] {
+        let controls = Controls { builtin_six: true, panel, ..Controls::default() };
+        let resolved = controls.resolve(system, None, 0, XyRole::Off);
+        [bit::A, bit::B, bit::C, bit::X, bit::Y, bit::Z].map(|face| resolved.apply(face, 0))
+    }
+
+    #[test]
+    fn a_street_fighter_has_its_punches_over_its_kicks_on_a_six_button_handheld() {
+        // FinalBurn Neo: punches on Y, X, L1, kicks on B, A, R1.
+        assert_eq!(six_faces("arcade", Panel::Fighter), [bit::B, bit::A, bit::R, bit::Y, bit::X, bit::L]);
+        // Three buttons are A, B and C, as on the cabinet.
+        assert_eq!(six_faces("arcade", Panel::Row)[..4], [bit::B, bit::A, bit::Y, bit::X]);
+        // 1, 2, 3 over 4, 5, 6 (FinalBurn Neo reads 5 from R1, 6 from L1).
+        assert_eq!(six_faces("arcade", Panel::Six), [bit::X, bit::R, bit::L, bit::B, bit::A, bit::Y]);
+    }
+
+    #[test]
+    fn every_console_with_a_row_of_buttons_has_it_on_a_six_button_handheld() {
+        let row = |system| six_faces(system, Panel::default());
+        // The Neo Geo's A, B, C from the core's B, A, Y; D from its X.
+        assert_eq!(row("neogeo")[..4], [bit::B, bit::A, bit::Y, bit::X]);
+        assert_eq!(row("ngp")[..2], [bit::B, bit::A], "A left of B");
+        assert_eq!(row("pce")[..2], [bit::B, bit::A], "II left of I");
+        // The Avenue Pad 6: III, II, I under IV, V, VI.
+        assert_eq!(row("pce6"), [bit::Y, bit::B, bit::A, bit::X, bit::L, bit::R]);
+        // The SNES's L and R beside its four, L1 and R1 still theirs.
+        assert_eq!(row("snes"), [bit::A, bit::B, bit::R, bit::X, bit::Y, bit::L]);
+        let snes = Controls { builtin_six: true, ..Controls::default() }.resolve("snes", None, 0, XyRole::Off);
+        assert_eq!(snes.apply(bit::L | bit::R, 0), bit::L | bit::R);
+        // Four buttons: as before.
+        for system in SYSTEMS.into_iter().filter(|s| *s != "n64") {
+            let four = Controls::default().resolve(system, None, 0, XyRole::Off);
+            assert_eq!(four.apply(bit::C | bit::Z, 0), 0, "{system}");
+            for (from, to) in &four.pairs {
+                assert!(from == to || matches!(system, "ws" | "arcade"), "{system}");
+            }
+        }
+        assert!(six_buttons_play_cz("arcade") && six_buttons_play_cz("neogeo") && six_buttons_play_cz("pce6"));
+        assert!(!six_buttons_play_cz("snes") && !six_buttons_play_cz("nes") && !six_buttons_play_cz("ngp"));
+    }
+
+    #[test]
+    fn an_arcade_racing_game_has_its_pedals_on_l2_and_r2() {
+        let arcade = Controls::default().resolve("arcade", None, 0, XyRole::Off);
+        // libretro's L2 and R2.
+        assert_eq!(arcade.apply(bit::R2, 0), 1 << 13);
+        assert_eq!(arcade.apply(bit::L2, 0), 1 << 12);
+        assert_eq!((slot_button_name(bit::L2), slot_button_name(bit::R2)), ("L2", "R2"));
+        for system in SYSTEMS.into_iter().filter(|s| *s != "arcade") {
+            assert_eq!(Controls::default().resolve(system, None, 0, XyRole::Off).apply(bit::L2 | bit::R2, 0), 0, "{system}");
+        }
     }
 
     #[test]
@@ -1476,10 +1969,15 @@ mod tests {
     #[test]
     fn c_and_z_play_nothing_unless_controls_map_them() {
         let controls = Controls::default();
-        for system in SYSTEMS {
+        for system in SYSTEMS.into_iter().filter(|s| *s != "n64") {
             let resolved = controls.resolve(system, None, 0, XyRole::BA);
             assert_eq!(resolved.apply(bit::C | bit::Z, 0), 0, "{system}");
         }
+        // The N64's Z trigger is slot.'s C (L2 plays it); Z (R2) holds the
+        // C buttons before Controls and never reaches the core.
+        let n64 = controls.resolve("n64", None, 0, XyRole::BA);
+        assert_eq!(n64.apply(bit::C | bit::Z, 0), bit::C);
+        assert_eq!(n64.apply(bit::B | bit::Y, 0), bit::B | bit::Y, "N64 A and B");
     }
 
     #[test]
@@ -1601,6 +2099,24 @@ mod tests {
     }
 
     #[test]
+    fn the_handheld_plays_while_port_ones_controller_is_off() {
+        let mut controls = Controls::default();
+        controls.assign(1, PAD);
+        controls.assign(0, PAD);
+        assert_eq!(controls.playing_port(BUILTIN, true), Some(1), "two players");
+        assert_eq!(controls.playing_port(PAD, true), Some(0));
+        // The controller is switched off: the handheld plays the game alone.
+        assert_eq!(controls.playing_port(BUILTIN, false), Some(0));
+        assert_eq!(controls.playing_on(0, false), BUILTIN);
+        assert_eq!(controls.playing_on(1, false), "");
+        // The handheld on no port at all too.
+        controls.cycle(1, true, &[BUILTIN.into()]);
+        assert_eq!(controls.port_of(BUILTIN), None);
+        assert_eq!(controls.playing_port(BUILTIN, false), Some(0));
+        assert_eq!(controls.on_port(0), Some(PAD), "its port waits for it");
+    }
+
+    #[test]
     fn the_first_bluetooth_controller_takes_a_free_port_two() {
         let mut controls = Controls::default();
         assert!(!controls.claim_free_port(BUILTIN));
@@ -1681,7 +2197,7 @@ mod tests {
     #[test]
     fn names_are_remembered_only_for_controllers_slot_keeps() {
         let mut controls = Controls::default();
-        let device = Device { id: 9, name: "8BitDo SN30 Pro".into(), fp: PAD.into(), sticks: true, cz: false, vp: String::new() };
+        let device = Device { id: 9, name: "8BitDo SN30 Pro".into(), fp: PAD.into(), own: String::new(), sticks: true, cz: false, vp: String::new() };
         assert!(!controls.remember(&device), "a controller on no port leaves no trace");
         controls.assign(1, PAD);
         assert!(controls.remember(&device));
@@ -1723,6 +2239,22 @@ mod tests {
         assert_eq!(listen.seconds_left(5_001), 5);
         assert_eq!(listen.seconds_left(9_999), 1);
         assert_eq!(listen.seconds_left(12_000), 1);
+    }
+
+    #[test]
+    fn a_direction_says_whether_it_is_the_d_pads_or_a_sticks() {
+        assert_eq!(key_name_on(19, true), "Up", "nothing else to mistake it for");
+        assert_eq!(key_name_on(22, false), "D-Pad Right");
+        assert_eq!(key_name_on(96, true), "A");
+        assert_eq!(dpad_name(bit::UP, 0b1111), Some("D-Pad / LS Up"));
+        assert_eq!(dpad_name(bit::RIGHT, 0b0111), Some("D-Pad Right"), "LS Right plays something else");
+        assert_eq!(dpad_name(bit::A, 0b1111), None);
+        assert_eq!(row_name("snes", 0, false), "Up");
+        assert_eq!(row_name("n64", 0, false), "Stick Up");
+        assert_eq!(row_name("n64", 3, true), "D-Pad Right");
+        assert_eq!(row_name("n64", 10, true), "C Up");
+        let bigger = |sticks| Hotkeys { sticks, ..Hotkeys::default() }.label(Action::Bigger);
+        assert_eq!([bigger(true), bigger(false)], ["SELECT + D-Pad Up", "SELECT + Up"]);
     }
 
     #[test]
@@ -1864,7 +2396,198 @@ mod tests {
             .all(|r| !matches!(r, LayoutRow::Xy | LayoutRow::Cz | LayoutRow::Shoulders)));
         assert!(layout_rows("gba", false).contains(&LayoutRow::Xy));
         assert!(!layout_rows("gba", false).contains(&LayoutRow::Shoulders));
-        assert!(takes_port2("nes") && !takes_port2("gbc"));
+        assert!(takes_port2("nes") && takes_port2("n64") && !takes_port2("gbc"));
+    }
+
+    #[test]
+    fn an_odin_3s_own_controls_keep_their_port_and_keys() {
+        let odin = "0a1b2c";
+        let mut controls = Controls::default();
+        controls.assign(0, odin);
+        controls.pad_mut(odin).map(4, 97);
+        controls.right_sticks.insert(odin.into());
+        assert!(controls.adopt_own(odin));
+        assert_eq!(controls.ports, [BUILTIN.to_owned(), String::new()]);
+        assert_eq!(controls.pad(BUILTIN).bind(4), Some(97), "A stays on the key it had");
+        assert!(controls.right_sticks.contains(BUILTIN) && !controls.pads.contains_key(odin));
+        assert!(!controls.adopt_own(odin), "only once");
+        // Port 2, as a controller slot. had never met: the handheld plays Port 1.
+        let mut controls = Controls::default();
+        assert!(controls.claim_free_port(odin) && controls.adopt_own(odin));
+        assert_eq!(controls.ports, [BUILTIN.to_owned(), String::new()]);
+        // A Bluetooth controller on Port 1 keeps it.
+        let mut controls = Controls::default();
+        controls.ports = ["bt".into(), odin.into()];
+        assert!(controls.adopt_own(odin));
+        assert_eq!(controls.ports, ["bt".to_owned(), BUILTIN.to_owned()]);
+        assert!(!Controls::default().adopt_own("bt"), "nothing known of it");
+    }
+
+    #[test]
+    fn a_and_x_do_what_an_n64_games_controls_say() {
+        let mario = Scope::Game { system: "n64", game: "mario".into() };
+        let played = |c: &Controls| c.resolve("n64", Some("mario"), 0, XyRole::TurboAB);
+        let mut controls = Controls::default();
+        assert_eq!(played(&controls).apply(bit::A | bit::X, 0), 0, "nothing until chosen");
+        assert_eq!(controls.ax(&mario, 0), (AxRole::Off, false));
+        // Turbo A / B: on for three frames, off for three.
+        controls.cycle_ax(&mario, 0, true);
+        assert_eq!(controls.ax(&mario, 0), (AxRole::TurboAB, true));
+        assert_eq!(played(&controls).apply(bit::A, 0), bit::B, "the N64's A");
+        assert_eq!(played(&controls).apply(bit::X, 0), bit::Y, "the N64's B");
+        assert_eq!(played(&controls).apply(bit::A | bit::X, 3), 0);
+        // A / B: held.
+        controls.cycle_ax(&mario, 0, true);
+        assert_eq!(played(&controls).apply(bit::A | bit::X, 3), bit::B | bit::Y);
+        assert_eq!(played(&controls).c_right_up(bit::A | bit::X), (false, false));
+        // C buttons: no A nor B.
+        controls.cycle_ax(&mario, 0, true);
+        assert_eq!(played(&controls).apply(bit::A | bit::X, 0), 0);
+        assert_eq!(played(&controls).c_right_up(bit::A), (true, false));
+        assert_eq!(played(&controls).c_right_up(bit::X), (false, true));
+        let kept: Controls = serde_json::from_str(&serde_json::to_string(&controls).unwrap()).unwrap();
+        assert_eq!(kept, controls);
+        // One of the console's buttons on A: A and X are that game's again.
+        controls.map_console(&mario, 0, 4, bit::A);
+        assert_eq!(played(&controls).c_right_up(bit::A | bit::X), (false, false));
+        assert_eq!(played(&controls).apply(bit::A, 0), bit::B);
+        controls.reset_layout(&mario, 0);
+        assert_eq!(controls.ax(&mario, 0), (AxRole::Off, false), "Reset to Default");
+        // The whole system's, but no other console's.
+        controls.cycle_ax(&Scope::System("n64"), 0, false);
+        assert_eq!(controls.ax(&mario, 0), (AxRole::CButtons, false));
+        assert!(!layout_rows("snes", false).contains(&LayoutRow::Ax));
+    }
+
+    #[test]
+    fn the_n64_d_pad_plays_the_stick_until_its_controls_say_otherwise() {
+        let rows = layout_rows("n64", false);
+        assert_eq!(&rows[rows.len() - 3..], &[LayoutRow::Dpad, LayoutRow::Ax, LayoutRow::Reset]);
+        assert!(!layout_rows("snes", false).contains(&LayoutRow::Dpad));
+        let own = |c: &Controls, game| c.resolve("n64", game, 0, XyRole::BA).own_dpad;
+        let mut controls = Controls::default();
+        assert_eq!(own(&controls, None), None, "as its controller has a stick or not");
+        // One game's (Kirby 64), then the whole system's.
+        let kirby = Scope::Game { system: "n64", game: "kirby".into() };
+        controls.toggle_dpad(&kirby, 0, false);
+        assert_eq!((own(&controls, Some("kirby")), own(&controls, Some("mario"))), (Some(true), None));
+        controls.reset_game("kirby");
+        controls.toggle_dpad(&Scope::System("n64"), 0, false);
+        assert_eq!(own(&controls, Some("mario")), Some(true));
+        let kept: Controls = serde_json::from_str(&serde_json::to_string(&controls).unwrap()).unwrap();
+        assert_eq!(kept, controls);
+        controls.reset_layout(&Scope::System("n64"), 0);
+        assert_eq!(own(&controls, None), None, "Reset to Default");
+        // Beside a stick the D-pad is the N64's own: Left / Right gives it
+        // the stick's work.
+        controls.toggle_dpad(&kirby, 0, true);
+        assert_eq!(own(&controls, Some("kirby")), Some(false));
+    }
+
+    #[test]
+    fn a_sticks_direction_plays_any_button_of_any_system() {
+        let up = Source::Stick(RIGHT_STICK);
+        for system in SYSTEMS {
+            for (i, button) in console_buttons(system).iter().enumerate().filter(|(i, _)| n64_c(system, *i).is_none()) {
+                let mut controls = Controls::default();
+                let scope = Scope::System(system);
+                controls.map_console(&scope, 0, i, up);
+                assert_eq!(controls.source(&scope, 0, i), (up, true));
+                let played = controls.resolve(system, Some("game"), 0, XyRole::Off);
+                assert_eq!(played.apply_sticks(1 << RIGHT_STICK), button.core, "{system} {}", button.name);
+                assert_eq!(played.apply_sticks(!(1 << RIGHT_STICK)), 0, "no other direction does");
+                let kept: Controls = serde_json::from_str(&serde_json::to_string(&controls).unwrap()).unwrap();
+                assert_eq!(kept, controls);
+                controls.clear_console(&scope, 0, i);
+                assert_eq!(controls.source(&scope, 0, i), (Source::Button(0), true));
+            }
+        }
+        let names: Vec<_> = (0..8).map(|way| source_name("gba", Source::Stick(way))).collect();
+        assert_eq!(names, STICKS);
+        assert_eq!(key_name(STICK_CODE + 7), "RS Right");
+    }
+
+    #[test]
+    fn a_games_stick_direction_wins_over_the_systems_button_and_swaps() {
+        let mut controls = Controls::default();
+        let (a, b) = (4, 5);
+        controls.map_console(&NES, 0, a, bit::X);
+        controls.map_console(&game(), 0, a, Source::Stick(5));
+        assert_eq!(controls.source(&game(), 0, a), (Source::Stick(5), true));
+        assert_eq!(controls.source(&NES, 0, a), (Source::Button(bit::X), true), "the other games keep theirs");
+        // B takes that direction: A gets B's button.
+        controls.map_console(&game(), 0, b, Source::Stick(5));
+        assert_eq!((controls.source(&game(), 0, a).0, controls.source(&game(), 0, b).0),
+            (Source::Button(bit::B), Source::Stick(5)));
+    }
+
+    #[test]
+    fn an_older_slot_still_reads_the_controls_with_a_stick_in_them() {
+        // 3.4.0's button map: numbers up to 65535, or the file is lost.
+        #[derive(Deserialize)]
+        struct Old { systems: BTreeMap<String, OldLayout> }
+        #[derive(Deserialize)]
+        struct OldLayout { ports: [OldPort; 2] }
+        #[derive(Deserialize)]
+        struct OldPort { binds: BTreeMap<String, u16> }
+        let mut controls = Controls::default();
+        controls.map_console(&NES, 0, 4, Source::Stick(6));
+        controls.map_console(&NES, 0, 5, bit::L);
+        let old: Old = serde_json::from_str(&serde_json::to_string(&controls).unwrap()).unwrap();
+        assert_eq!(old.systems["nes"].ports[0].binds, BTreeMap::from([("B".to_owned(), bit::L)]));
+    }
+
+    #[test]
+    fn a_stick_direction_given_a_key_of_slot_is_no_longer_the_d_pad() {
+        let mut controls = Controls::default();
+        let l1 = 8;
+        assert!(controls.pad_mut(PAD).map(l1, STICK_CODE + 3));
+        assert_eq!(controls.slot_code(PAD, STICK_CODE + 3, false), Some(102), "LS Right is L1");
+        assert_eq!(controls.slot_code(PAD, 22, true), None, "and not Right too");
+        assert_eq!(controls.slot_code(PAD, 21, true), Some(21), "LS Left still is");
+        assert_eq!(controls.slot_code(PAD, STICK_CODE + 4, false), None);
+        // slot.'s dialogs only know keys: A, Up and Down keep one.
+        assert!(!controls.pad_mut(PAD).map(4, STICK_CODE + 4));
+        assert!(!controls.pad_mut(PAD).map(l1, 96), "nor by a swap");
+        assert_eq!(controls.pad(PAD).bind(4), Some(96));
+    }
+
+    #[test]
+    fn a_stick_presses_past_half_way_and_lets_go_a_little_before() {
+        assert_eq!(stick_ways([0, -16_000, 0, 0], 0), 0);
+        assert_eq!(stick_ways([0, -20_000, 0, 0], 0), 1, "LS Up");
+        assert_eq!(stick_ways([0, -14_000, 0, 0], 1), 1, "held on its way back");
+        assert_eq!(stick_ways([0, -12_000, 0, 0], 1), 0);
+        assert_eq!(stick_ways([20_000, 20_000, -20_000, 20_000], 0), 0b0110_1010, "diagonals");
+        assert_eq!(without_ways([5, -6, 7, 8], 0b1000_0001), [5, 0, 0, 8]);
+    }
+
+    #[test]
+    fn the_n64s_c_buttons_go_where_its_controls_say() {
+        let mario = Scope::Game { system: "n64", game: "mario".into() };
+        let played = |c: &Controls| c.resolve("n64", Some("mario"), 0, XyRole::Off);
+        let mut controls = Controls::default();
+        let names: Vec<_> = (10..14).map(|i| (console_buttons("n64")[i].name,
+            source_name("n64", controls.source(&mario, 0, i).0))).collect();
+        assert_eq!(names, [("C Up", "RS Up"), ("C Down", "RS Down"), ("C Left", "RS Left"), ("C Right", "RS Right")]);
+        assert_eq!(source_name("n64", controls.source(&mario, 0, 6).0), "L2", "Z is on L2");
+        assert_eq!((played(&controls).c_chosen(), played(&controls).stick_ways()), (0, 0), "as before until chosen");
+        controls.map_console(&mario, 0, 10, bit::X);
+        controls.map_console(&mario, 0, 13, Source::Stick(3));
+        let layout = played(&controls);
+        assert_eq!(layout.c_held(bit::X, 0), 0b0001);
+        assert_eq!(layout.c_held(0, 1 << 3), 0b1000);
+        assert_eq!(layout.apply(bit::X, 0), 0, "none of its other buttons");
+        // Two directions swapped.
+        controls.reset_game("mario");
+        controls.map_console(&mario, 0, 10, Source::Stick(RIGHT_STICK + 1));
+        assert_eq!(controls.source(&mario, 0, 11).0, Source::Stick(RIGHT_STICK), "C Down on the stick's up");
+        // A button's place taken gives no stick back to a pad without one.
+        controls.reset_game("mario");
+        controls.map_console(&mario, 0, 10, bit::C);
+        assert_eq!(controls.source(&mario, 0, 6).0, Source::Button(0));
+        controls.clear_console(&mario, 0, 11);
+        assert_eq!((played(&controls).c_chosen(), played(&controls).c_held(u16::MAX, u8::MAX)), (0b0011, 0b0001));
     }
 
     #[test]
@@ -1894,7 +2617,7 @@ mod tests {
             controls.cycle_cz(&snes, 0, true);
             seen.push(controls.cz(&snes, 0).0);
         }
-        assert_eq!(seen, [ScreenSize, States, TurboAB, AB, Shader, Off]);
+        assert_eq!(seen, [ScreenSize, States, TurboAB, AB, LR, Shader, Off]);
         let gb = Scope::System("gb");
         controls.cycle_cz(&gb, 0, false);
         controls.cycle_cz(&gb, 0, false);
@@ -1942,6 +2665,7 @@ mod tests {
         assert_eq!(hk.action_for(false, 96, false), None, "A alone is the game's");
         assert_eq!(hk.label(Action::SaveState), "SELECT + R1");
         assert_eq!(hk.label(Action::FastForward), "R2 (hold)");
+        assert_eq!(hk.n64_fast_forward(), "R2 (hold), N64: SELECT + R2");
         assert_eq!(hk.label(Action::Multiplayer), "SELECT + slot.");
         assert_eq!(hk.label(Action::SunDown), "L3 or SELECT + L2");
     }

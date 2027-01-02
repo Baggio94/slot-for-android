@@ -8,10 +8,36 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeKey(
     key: i32,
     pressed: u8,
 ) {
-    INPUT
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .push_back(Input::Key(key, pressed != 0));
+    push(Input::Key(key, pressed != 0));
+}
+
+/// A controller's sticks, -32767..32767 (left x, y, right x, y), for the
+/// N64's analog stick and C buttons (3.6.0) of the player on its port, and
+/// for the directions Controls made buttons.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSticks(
+    _env: *mut c_void,
+    _activity: *mut c_void,
+    device: i32,
+    left_x: i32,
+    left_y: i32,
+    right_x: i32,
+    right_y: i32,
+) {
+    /// The directions pushed at the last call.
+    static WAYS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    let axes = [left_x, left_y, right_x, right_y];
+    let before = WAYS.load(Ordering::Relaxed);
+    let now = crate::controls::stick_ways(axes, before);
+    let sticks = Input::Sticks { device, axes };
+    // One more direction, or one less, may be a button: a menu at rest
+    // answers it at once. A stick on its way is no key.
+    if now != before {
+        WAYS.store(now, Ordering::Relaxed);
+        push(sticks);
+    } else {
+        INPUT.lock().unwrap_or_else(|poison| poison.into_inner()).push_back(sticks);
+    }
 }
 
 /// A Retroid's centre key pressed twice (Android's Home) during a game.
@@ -20,10 +46,7 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeRetroidHome(
     _env: *mut c_void,
     _activity: *mut c_void,
 ) {
-    INPUT
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .push_back(Input::RetroidHome);
+    push(Input::RetroidHome);
 }
 
 #[unsafe(no_mangle)]
@@ -31,9 +54,44 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeResetInput(
     _env: *mut c_void,
     _activity: *mut c_void,
 ) {
+    // A stick held when the input is reset (slot. leaving the screen)
+    // must not stay pushed.
+    crate::game::clear_sticks();
     let mut input = INPUT.lock().unwrap_or_else(|poison| poison.into_inner());
-    input.clear();
-    input.push_back(Input::Reset);
+    forget_presses(&mut input);
+}
+
+/// What the player was pressing goes; what Android found meanwhile stays: a
+/// game ready to start just as slot. left the screen was never heard of, its
+/// cart in the slot for good and every other game waiting behind it (Nova
+/// 2026-12-30).
+fn forget_presses(input: &mut VecDeque<Input>) {
+    input.retain(|waiting| !matches!(waiting, Input::Key(..) | Input::PadKey { .. }
+        | Input::Touch(..) | Input::Sticks { .. } | Input::SlotButtonReleased { .. }
+        | Input::RetroidHome | Input::Exit | Input::Suspend | Input::Reset
+        | Input::LidCover(..) | Input::LidStep));
+    input.push_front(Input::Reset);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_game_ready_as_slot_leaves_the_screen_still_starts() {
+        let mut input = VecDeque::from([
+            Input::Key(96, true),
+            Input::GameReady { uri: "content://a".into(), path: "/a".into() },
+            Input::Touch(0, 0.5, 0.5, 1),
+            Input::GameError { uri: "content://b".into(), message: "quiet:".into() },
+            Input::Exit,
+        ]);
+        forget_presses(&mut input);
+        assert!(matches!(input.pop_front(), Some(Input::Reset)), "the held buttons are let go first");
+        assert!(matches!(input.pop_front(), Some(Input::GameReady { .. })));
+        assert!(matches!(input.pop_front(), Some(Input::GameError { .. })));
+        assert!(input.is_empty(), "nothing the player pressed is played later");
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -82,7 +140,11 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSensorEvent(
     }
 }
 
+/// A key, a finger or a button: a menu at rest draws every frame again
+/// (pause_rests).
 pub(super) fn push(input: Input) {
+    LAST_INPUT_AT.store(uptime_ms(), Ordering::Release);
+    PAUSE_QUIET.store(false, Ordering::Release);
     INPUT.lock().unwrap_or_else(|e| e.into_inner()).push_back(input);
 }
 
@@ -99,8 +161,7 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativePadKey(
     _env: *mut c_void, _activity: *mut c_void,
     device: i32, key: i32, pressed: u8, stick: u8,
 ) {
-    INPUT.lock().unwrap_or_else(|poison| poison.into_inner())
-        .push_back(Input::PadKey { device, code: key, pressed: pressed != 0, stick: stick != 0 });
+    push(Input::PadKey { device, code: key, pressed: pressed != 0, stick: stick != 0 });
 }
 
 /// A controller key as slot.'s menus read it (Settings > Controls), for

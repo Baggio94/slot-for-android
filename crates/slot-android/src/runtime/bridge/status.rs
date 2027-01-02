@@ -68,6 +68,8 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeTryShelfToast(
     if words.trim().is_empty() { return 0; }
     let Ok(mut request) = SHELF_TOAST_REQUEST.try_lock() else { return 0; };
     *request = Some((words, long != 0, Instant::now()));
+    // A paused menu at rest draws again at once to show it.
+    PAUSE_QUIET.store(false, Ordering::Release);
     1
 }
 

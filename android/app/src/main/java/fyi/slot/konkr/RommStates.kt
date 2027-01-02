@@ -75,6 +75,7 @@ internal object RommStates {
         temp.writeText(JSONObject().put("rom", record.romId).put("state", record.stateId)
             .put("stamp", record.serverStamp).put("sha1", record.sha1).toString(), Charsets.UTF_8)
         if (!temp.renameTo(file)) temp.delete()
+        RommUnsent.arrived(file)
     }
 
     /** The state's name on the server, as RetroArch names it. */
@@ -228,6 +229,11 @@ internal object RommStates {
             seen(serverSha)
             return Outcome(null)
         }
+        // What this handheld sent and the server never confirmed.
+        if (plan == Plan.ASK && RommUnsent.isOurs(recordFile(context, target), serverSha)) {
+            seen(serverSha)
+            return Outcome(null)
+        }
         if (plan == Plan.ASK && ask() == Choice.KEEP_HANDHELD) {
             // The server's state, kept aside; ours goes up after the game.
             aside(context, target, "romm").writeBytes(raw)
@@ -294,13 +300,20 @@ internal object RommStates {
     }
 
     /** After Save & Eject: sends a changed resume state and screenshot.
-     *  Only an actually completed upload calls [onUploaded]. */
+     *  Only an actually completed upload calls [onUploaded].
+     *  [again], [onFailed]: see [RommUnsent.send]. */
     fun afterSave(context: Context, target: RetroArchStorage.Target,
+                  again: Boolean = false, onFailed: (Exception) -> Unit = {},
                   onUploaded: () -> Unit = {}): String? {
         if (!enabled(context) || !Romm.signedIn(context)) return null
         val platform = RommSaves.platformOf(target) ?: return null
         val export = RetroArchStorage.autoStateExport(context, target)
-        val raw = export.takeIf { it.isFile && it.length() > 0 }?.readBytes() ?: return null
+        val raw = try {
+            export.takeIf { it.isFile && it.length() > 0 }?.readBytes()?.let(RetroArchCompression::decode) ?: return null
+        } catch (error: Exception) {
+            SlotLog.w(TAG, "RomM: ${target.stem}'s state unreadable; not sent", error)
+            return null
+        }
         val localSha = RommSaves.sha1(raw)
         return try {
             val kept = record(context, target)
@@ -311,18 +324,31 @@ internal object RommStates {
             }
             val romId = kept?.romId?.takeIf { it > 0 } ?: Romm.romIdFor(context, platform, target.stem) ?: return null
             val unchecked = uncheckedFile(context, target)
-            if (unchecked.isFile) {
+            if (unchecked.isFile || again) {
                 // The launch didn't reach the server: send only over what
                 // slot. last saw there; else the next launch asks.
                 val server = newest(Romm.states(context, romId), target)
-                if (server != null && (kept == null || server.updatedAt != kept.serverStamp)) {
+                val changed = server != null && (kept == null || server.updatedAt != kept.serverStamp)
+                var there = ""
+                val over = RommUnsent.over(changed, localSha,
+                    { RommUnsent.isOurs(recordFile(context, target), it) }) {
+                    there = RommSaves.sha1(RetroArchCompression.decode(Romm.downloadState(context, server!!)))
+                    there
+                }
+                if (over == RommUnsent.Over.ASK) {
                     SlotLog.i(TAG, "RomM: the server's state of ${target.stem} changed while slot. couldn't " +
                         "check it; not sent, the next launch asks")
+                    return null
+                }
+                if (changed) keep(context, target, Record(romId, server.id, server.updatedAt, there))
+                if (over == RommUnsent.Over.THERE) {
+                    unchecked.delete()
                     return null
                 }
                 unchecked.delete()
             }
             val picture = File(export.path + ".png").takeIf { it.isFile && it.length() in 1..2_000_000 }?.readBytes()
+            RommUnsent.sending(recordFile(context, target), localSha)
             val sent = Romm.uploadState(context, romId, RetroArchStorage.coreLower(target.core), fileName(target),
                 RetroArchCompression.encode(raw), picture)
             keep(context, target, Record(romId, sent.id, sent.updatedAt, localSha))
@@ -331,16 +357,22 @@ internal object RommStates {
             onUploaded()
             null
         } catch (error: Romm.SignedOut) {
+            onFailed(error)
             "Signed out of RomM: this state wasn't sent."
         } catch (error: Exception) {
             SlotLog.w(TAG, "RomM state upload skipped", error)
-            TaskPill.problem("STATE NOT SENT")
+            if (!again) TaskPill.problem("STATE NOT SENT")
             when {
                 error.message?.contains("can't keep states") == true && error.message?.contains("server") == true ->
                     once(context, "This RomM server can't keep states.")
                 error.message?.contains("can't keep states") == true ->
                     once(context, "This RomM account can't keep states.")
-                else -> null
+                else -> {
+                    // It goes again later, over what slot. last saw there.
+                    try { uncheckedFile(context, target).apply { parentFile?.mkdirs() }.writeText("1") } catch (_: Exception) {}
+                    onFailed(error)
+                    null
+                }
             }
         }
     }

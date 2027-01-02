@@ -17,7 +17,7 @@ fn pixel(face: &CartFace, x: f32, y: f32) -> [u8; 4] {
 fn receivers_are_permanent_openings_in_the_top_of_every_native_bar() {
     for scale in [1., 4. / 3., 2., 3.] {
         density::with_scale(scale, || {
-            for family in (0..7).chain([11]) {
+            for family in (0..7).chain([11, 18]) {
                 for theme in 0..3 {
                     for &wireless in if family == 6 {
                         &[false, true][..]
@@ -87,7 +87,7 @@ fn seated_metal_keeps_its_original_colour_beyond_the_small_contact_shadow() {
 #[test]
 fn both_casings_stop_at_the_shoulder_and_keep_distinct_role_finishes() {
     density::with_scale(4. / 3., || {
-        for family in (0..7).chain([11]) {
+        for family in (0..7).chain([11, 18]) {
             for wireless in [false, true] {
                 let key = Hardware::new(family, 0, wireless);
                 let art = hardware_art(key);
@@ -102,6 +102,55 @@ fn both_casings_stop_at_the_shoulder_and_keep_distinct_role_finishes() {
                     }
                 }
             }
+        }
+    });
+}
+
+#[test]
+fn n64_shows_two_controller_ports_and_32x_keeps_the_mega_drive_pair() {
+    use slot_store::{Cart, Platform};
+
+    let family = |platform| {
+        slot_ui::bitmaps::console_slot_family(&Cart {
+            platform,
+            stem: String::new(),
+            rom: Default::default(),
+            label: None,
+            title: String::new(),
+            code: String::new(),
+            shell: None,
+            battery: false,
+        })
+    };
+    assert_eq!(family(Platform::N64), 18);
+    assert_eq!(family(Platform::Sega32x), 3);
+    assert_eq!(family(Platform::Md), family(Platform::Sega32x));
+    density::with_scale(3., || {
+        for theme in 0..3 {
+            for platform in [Platform::N64, Platform::Sega32x] {
+                // A stale GBA wireless preference must not replace the two sockets.
+                let key = Hardware::new(family(platform), theme, true);
+                assert!(key.dual());
+                assert!(!key.wireless);
+                assert_eq!((key.offset(false), key.offset(true)), (-62., 62.));
+                assert_eq!(key.dark_ink(), theme == 2);
+                assert_eq!((key.shoulder(), key.travel_offset()), (218., 35.5));
+            }
+            let art = hardware_art(Hardware::new(family(Platform::N64), theme, false));
+            assert_eq!(art.socket.texels(), (300, 54));
+            assert_eq!(art.nose.texels(), (360, 732));
+            let centre = art.front.w as f32 / 2.;
+            assert_eq!(pixel(&art.front, centre, 4.)[3], 255);
+            for dx in [-62., 62.] {
+                assert_eq!(pixel(&art.front, centre + dx, 4.)[3], 0);
+                assert_eq!(pixel(&art.front, centre + dx, 14.)[3], 255);
+            }
+            // Three dark contacts, a clear lip at the centre, an opaque shank.
+            for x in [40.8, 50., 59.2] {
+                assert!(pixel(&art.socket, x, 5.)[0] < 60);
+                assert_eq!(pixel(&art.rim, x, 5.)[3], 0);
+            }
+            assert_eq!(pixel(&art.nose, 60., 222.)[3], 255);
         }
     });
 }

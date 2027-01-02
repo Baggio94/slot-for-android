@@ -1,0 +1,403 @@
+slot. for Android: steady music in other games than Pokemon.
+FF MUSIC's recorder knew a game's sound engine by code that held the length
+of one call, the same in a few Pokemon builds only. It now takes that code
+wherever the call goes and whichever registers it uses, beside the engine's
+own SoundMain; it handles a ROM with two engines, runs SoundMain itself for a
+game that did so in its main loop (stopped while recording), and finds the
+music in the player with the most tracks when the first one has an effect.
+The other players are stopped before a song is recorded, or the last one,
+when it had another player, went on under it and was taken for it.
+A song is recorded more than twice as fast: the picture nobody sees isn't
+drawn, and the stopped main loop sleeps until the next interrupt.
+diff --git a/libretro/pd_ffmusic.c b/libretro/pd_ffmusic.c
+index 2278923..03ce819 100644
+--- a/libretro/pd_ffmusic.c
++++ b/libretro/pd_ffmusic.c
+@@ -18,6 +18,7 @@
+ #include <mgba-util/vfs.h>
+ #include <mgba/internal/arm/arm.h>
+ #include <mgba/internal/arm/isa-inlines.h>
++#include <mgba/internal/gba/gba.h>
+ #include <mgba/internal/gb/gb.h>
+ #include <mgba/internal/gb/io.h>
+ #include <mgba/internal/sm83/sm83.h>
+@@ -72,6 +73,7 @@ struct sig {
+     int tableLdr, altLdr, viaCall;
+     uint32_t headerXor;
+     const char* callee;
++    bool wantsMain; // slot.: only beside a SoundMain
+ };
+ static const struct sig SIGS[] = {
+     { "00b581b00004000c6946........00990968........01b001bc0047", 4, -1, 10, 0, "0004400b..4a" },
+@@ -85,8 +87,15 @@ static const struct sig SIGS[] = {
+     { "00b50004..4a..49400b401883885900c918890089180a680168802000064140101c", 6, -1, -1, 0x80000000u, "" },
+     { "000410b5040c002810d1..4a..4891884b005b189b00c058..4b416b994202d11168........10bc01bc0047"
+       "........00280dd0..4ae400131999884b005b18", 0x0A, -1, -1, 0, "" },
++    // slot.: the second one, wherever MPlayStart is and whichever registers it took: most games' (Advance Wars, Golden Sun,
++    // Castlevania: Aria of Sorrow, The Minish Cap). Metroid Fusion's own engine has it too, but no SoundMain.
++    { "00b50004..4...49400b4018..88..00..188900..180a680168101c..f...f.", 6, -1, -1, 0, "", true },
+ };
+ 
++/* slot.: SoundMain, 2 bytes in: the engine's own code, the same in every game. A game runs it in the VBlank interrupt (the
++ * Pokemon games) or in its main loop (most others), which park() stops. */
++#define SOUND_MAIN "0068..4a03689a4200d0704701330360f0b5"
++
+ static uint16_t u16(const uint8_t* b, size_t i) { return (uint16_t) (b[i] | b[i + 1] << 8); }
+ static uint32_t u32(const uint8_t* b, size_t i) {
+     return (uint32_t) b[i] | (uint32_t) b[i + 1] << 8 | (uint32_t) b[i + 2] << 16 | (uint32_t) b[i + 3] << 24;
+@@ -103,10 +112,10 @@ static bool match_at(const uint8_t* rom, size_t size, size_t at, const char* p)
+     }
+     return true;
+ }
+-static long find_pattern(const uint8_t* rom, size_t size, const char* p) {
++static long find_from(const uint8_t* rom, size_t size, const char* p, size_t from) {
+     size_t n = strlen(p) / 2;
+     int first = hexv(p[0]) << 4 | hexv(p[1]); // every signature starts with a whole byte
+-    for (size_t i = 0; i + n <= size; i += 2)
++    for (size_t i = from; i + n <= size; i += 2)
+         if (rom[i] == first && match_at(rom, size, i, p)) return (long) i;
+     return -1;
+ }
+@@ -133,10 +142,21 @@ static bool literal(const uint8_t* rom, size_t size, long fn, int off, uint32_t*
+ struct song {
+     uint32_t header; // ROM offset
+     int id;
++    int engine; // slot.: which of songs.engines has it
++};
++
++/* slot.: a sound engine in the ROM. Some games have two (a second program for a console without a cartridge): the song
++ * asked for tells which one plays. */
++#define MAX_ENGINES 4
++struct engine {
++    uint32_t numStart;
++    uint32_t soundMain; // SOUND_MAIN's address, 0 if not found
+ };
+ 
+ struct songs {
+-    uint32_t numStart, table, spin;
++    struct engine engines[MAX_ENGINES];
++    int engineCount;
++    uint32_t spin;
+     struct song* list; // sorted by header
+     int count;
+ };
+@@ -146,39 +166,47 @@ static int by_header(const void* a, const void* b) {
+     return x < y ? -1 : x > y;
+ }
+ 
+-static bool locate(const uint8_t* rom, size_t size, struct songs* out) {
+-    memset(out, 0, sizeof *out);
+-    long at = -1;
+-    const struct sig* s = NULL;
+-    for (size_t i = 0; i < sizeof SIGS / sizeof *SIGS && at < 0; i++) {
+-        long f = find_pattern(rom, size, SIGS[i].pattern);
+-        if (f >= 0 && (SIGS[i].viaCall < 0 || callee_of(rom, size, f, &SIGS[i]) >= 0)) {
+-            at = f;
+-            s = &SIGS[i];
+-        }
+-    }
+-    if (at < 0) return false;
++/* slot.: the songs of the engine whose m4aSongNumStart is at [at], added to [out]. */
++static bool add_engine(const uint8_t* rom, size_t size, const struct sig* s, long at, struct songs* out) {
+     uint32_t table;
++    if (s->viaCall >= 0 && callee_of(rom, size, at, s) < 0) return false;
+     if (!literal(rom, size, s->viaCall < 0 ? at : callee_of(rom, size, at, s), s->tableLdr, &table)) return false;
+     if (table < ROM_BASE || table - ROM_BASE >= size) return false;
++    // Its SoundMain is the last one before it: the engine's code goes in one piece.
++    uint32_t soundMain = 0;
++    for (long m = 0; (m = find_from(rom, (size_t) at, SOUND_MAIN, (size_t) m)) >= 0; m += 2)
++        if (m >= 2 && rom[m - 1] == 0x48) soundMain = ROM_BASE + (uint32_t) m - 2;
++    if (!soundMain && s->wantsMain) return false;
+     size_t t = table - ROM_BASE;
+-    out->list = calloc(2 * MAX_SONGS, sizeof *out->list);
+-    if (!out->list) return false;
+-    int n = 0;
++    struct song* list = realloc(out->list, (size_t) (out->count + 2 * MAX_SONGS) * sizeof *list);
++    if (!list) return false;
++    out->list = list;
++    int n = 0, which = out->engineCount;
+     for (; n < MAX_SONGS && t + n * 8 + 8 <= size; n++) {
+         uint32_t header = u32(rom, t + n * 8) ^ s->headerXor;
+         if (header < ROM_BASE || header - ROM_BASE >= size) break;
+-        out->list[out->count++] = (struct song) { header - ROM_BASE, n };
++        out->list[out->count++] = (struct song) { header - ROM_BASE, n, which };
+     }
++    if (!n) return false;
+     uint32_t alt;
+     if (s->altLdr >= 0 && literal(rom, size, at, s->altLdr, &alt) && alt >= ROM_BASE) {
+         size_t e = alt - ROM_BASE;
+         for (int k = 0; e + 12 <= size && k < MAX_SONGS; k++, e += 12) {
+             uint32_t num = u32(rom, e), header = u32(rom, e + 4);
+             if (num == 0xFFFFFFFFu || num > 0xFFFF || header < ROM_BASE || header - ROM_BASE >= size) break;
+-            out->list[out->count++] = (struct song) { header - ROM_BASE, (int) num | ALT };
++            out->list[out->count++] = (struct song) { header - ROM_BASE, (int) num | ALT, which };
+         }
+     }
++    out->engines[out->engineCount++] = (struct engine) { ROM_BASE + (uint32_t) at, soundMain }; // even: pk_call runs it as Thumb
++    return true;
++}
++
++static bool locate(const uint8_t* rom, size_t size, struct songs* out) {
++    memset(out, 0, sizeof *out);
++    for (size_t i = 0; i < sizeof SIGS / sizeof *SIGS && !out->engineCount; i++)
++        for (long at = 0; out->engineCount < MAX_ENGINES && (at = find_from(rom, size, SIGS[i].pattern, (size_t) at)) >= 0; at += 2)
++            add_engine(rom, size, &SIGS[i], at, out);
++    if (!out->engineCount) return false;
+     // A header listed twice keeps its first id (the main table's, as M4aSongs' map does): a stable sort.
+     for (int i = 1; i < out->count; i++) {
+         struct song v = out->list[i];
+@@ -194,23 +222,22 @@ static bool locate(const uint8_t* rom, size_t size, struct songs* out) {
+             out->spin = ROM_BASE + (uint32_t) i;
+             break;
+         }
+-    out->numStart = ROM_BASE + (uint32_t) at; // even: pk_call runs it as Thumb
+-    out->table = table;
+-    return n > 0;
++    return true;
+ }
+ 
+-static int song_id(const struct songs* s, uint32_t header) {
++/* The song whose header this is, or NULL. */
++static const struct song* song_of(const struct songs* s, uint32_t header) {
+     int lo = 0, hi = s->count - 1;
+     while (lo <= hi) {
+         int mid = (lo + hi) / 2;
+         if (s->list[mid].header == header) {
+             while (mid > 0 && s->list[mid - 1].header == header) mid--;
+-            return s->list[mid].id;
++            return &s->list[mid];
+         }
+         if (s->list[mid].header < header) lo = mid + 1;
+         else hi = mid - 1;
+     }
+-    return -1;
++    return NULL;
+ }
+ 
+ /* ---- the render session ---- */
+@@ -236,6 +263,8 @@ struct pd_ffm {
+     // the render thread's own
+     struct mCore* core;
+     bool parked; // its main loop on the ROM's `b .`
++    bool byItself;  // slot.: the parked game's interrupts still run its sound engine
++    uint32_t drive; // slot.: else its SoundMain, which frame() runs instead of the game's main loop (drive_sound); or 0
+     struct VFile* vf;
+     struct pk_gb_audio gbAudio; // a Game Boy game's sound (zeroed for a GBA one)
+     color_t* video;
+@@ -283,8 +312,13 @@ static bool session_open(struct pd_ffm* f) {
+     // volume, which clips. Neither may be in a recording: FF crackled while 1x didn't.
+     if (pk_gb_audio_attach(&f->gbAudio, core, f->rate)) core->opts.volume = ((struct GB*) core->board)->audio.masterVolume = PK_GB_VOLUME;
+     core->reset(core);
++    if (!f->gb) { // slot.: nobody sees its picture, which took most of a recording's time
++        struct GBA* gba = core->board;
++        gba->video.frameskip = gba->video.frameskipCounter = INT32_MAX;
++    }
+     f->core = core;
+     f->parked = false;
++    f->drive = 0;
+     return true;
+ }
+ 
+@@ -299,9 +333,32 @@ static void session_close(struct pd_ffm* f) {
+     f->video = NULL;
+ }
+ 
++/* slot.: the sound engine's turn of a frame, for a parked game that ran it in its main loop: once the VBlank interrupt is
++ * over, as there (it moves the engine on to the part of its buffer to fill). */
++static void drive_sound(struct pd_ffm* f) {
++    static const uint32_t none[4];
++    for (int i = 0; i < 200; i++) f->core->step(f->core);
++    if (pk_call_to_park(f->core, f->songs.spin)) pk_call(f->core, f->drive, none, NULL);
++}
++
++/* Whether the parked game's interrupts still run its sound engine. */
++static bool sound_runs(struct pd_ffm* f) {
++    struct mCore* core = f->core;
++    const struct ARMCore* cpu = (const struct ARMCore*) core->cpu;
++    uint32_t until = (uint32_t) core->frameCounter(core) + 4;
++    for (int i = 0; i < 4000000 && (int32_t) (until - (uint32_t) core->frameCounter(core)) > 0; i++) {
++        if (cpu->executionMode == MODE_THUMB)
++            for (int e = 0; e < f->songs.engineCount; e++)
++                if ((uint32_t) cpu->gprs[ARM_PC] - WORD_SIZE_THUMB == f->songs.engines[e].soundMain) return true;
++        core->step(core);
++    }
++    return false;
++}
++
+ /* One frame; its sound appended at buf[*pos] (stereo frames), up to [cap]. Returns the frames it made. */
+ static int frame(struct pd_ffm* f, int16_t* out, size_t cap) {
+     struct mCore* core = f->core;
++    if (f->drive) drive_sound(f);
+     core->runFrame(core);
+     if (f->gbAudio.left) {
+         int got = out && cap ? pk_gb_audio_read(&f->gbAudio, out, cap > 0x4000 ? 0x4000 : (int) cap) : 0;
+@@ -352,6 +409,9 @@ static bool park(struct pd_ffm* f) {
+             _ARMSetMode(cpu, MODE_THUMB);
+             ThumbWritePC(cpu);
+             f->parked = true;
++            struct GBA* gba = core->board; // slot.: the `b .` sleeps until the next interrupt, instead of being run
++            gba->idleLoop = f->songs.spin & ~1u;
++            gba->idleOptimization = IDLE_LOOP_REMOVE;
+             return true;
+         }
+         core->step(core);
+@@ -359,12 +419,40 @@ static bool park(struct pd_ffm* f) {
+     return false;
+ }
+ 
+-static bool force_song(struct pd_ffm* f, int id) {
++static int ram(uint32_t a) { return (a >= 0x02000000u && a < 0x02040000u) || (a >= 0x03000000u && a < 0x03008000u); }
++
++/* slot.: every player stopped and every note cut. A song's m4aSongNumStart ends the one its own player had, but a game can
++ * have its music on several players (Super Mario Advance's title and levels): the last song went on under the next. */
++#define PLAYER_STATUS 0x04u
++#define PLAYER_NEXT 0x3Cu
++#define PLAYER_PAUSED 0x80000000u
++#define SOUND_CGB_CHANNELS 0x1Cu
++#define SOUND_CHANNELS 0x50u
++#define CHANNEL_SIZE 0x40u
++static void quiet_players(struct pd_ffm* f) {
++    static const uint32_t envelopes[] = { 0x04000062u, 0x04000068u, 0x04000070u, 0x04000078u };
++    struct mCore* core = f->core;
++    uint32_t info = core->busRead32(core, 0x03007FF0u);
++    if (!f->parked || !ram(info)) return;
++    uint32_t player = core->busRead32(core, info + 0x24u);
++    for (int n = 0; ram(player) && n < 32; n++, player = core->busRead32(core, player + PLAYER_NEXT))
++        core->busWrite32(core, player + PLAYER_STATUS, PLAYER_PAUSED);
++    for (uint32_t c = 0; c < 12; c++) core->busWrite8(core, info + SOUND_CHANNELS + c * CHANNEL_SIZE, 0);
++    uint32_t cgb = core->busRead32(core, info + SOUND_CGB_CHANNELS);
++    for (uint32_t c = 0; c < 4; c++) {
++        if (ram(cgb)) core->busWrite8(core, cgb + c * CHANNEL_SIZE, 0);
++        core->busWrite16(core, envelopes[c], 0);
++    }
++}
++
++static bool force_song(struct pd_ffm* f, const struct song* song) {
++    const int id = song->id;
+     const uint32_t args[4] = { (uint32_t) (id & 0xFFFF), (id & ALT) ? 1u : 0u, 0, 0 };
+     // Off the interrupt handler the frame may have ended in, as pk_sound_renderer.c.
+     if (f->parked && !pk_call_to_park(f->core, f->songs.spin)) return false;
++    quiet_players(f);
+     for (int i = 0; i < SAFE_CALL_FRAMES; i++) {
+-        if (pk_call(f->core, f->songs.numStart & ~1u, args, NULL)) return true;
++        if (pk_call(f->core, f->songs.engines[song->engine].numStart, args, NULL)) return true;
+         frame(f, NULL, 0);
+     }
+     return false;
+@@ -384,7 +472,6 @@ struct loopwatch {
+ #define PATTERN_STACK 0x44u
+ #define GOTO_SCAN 128
+ 
+-static int ram(uint32_t a) { return (a >= 0x02000000u && a < 0x02040000u) || (a >= 0x03000000u && a < 0x03008000u); }
+ static int in_rom(uint32_t a, size_t size) { return a >= ROM_BASE && a - ROM_BASE < size; }
+ 
+ static uint32_t main_pos(struct pd_ffm* f, struct loopwatch* w) {
+@@ -803,16 +890,17 @@ static int record_gb(struct pd_ffm* f, uint32_t key) {
+ }
+ 
+ /* FfMusicRenderer.record: the song alone from its first note until its loop is seen (or CAPTURE_SECONDS), cut. */
+-static int record(struct pd_ffm* f, int id) {
++static int record(struct pd_ffm* f, const struct song* song) {
++    const int id = song->id;
++    if (!f->byItself) f->drive = f->songs.engines[song->engine].soundMain;
+     for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
+-        if (!force_song(f, id)) return REC_ENDED;
++        if (!force_song(f, song)) return REC_ENDED;
+         uint32_t key = 0;
+-        for (int i = 0; i < START_FRAMES && !key; i++) {
++        for (int i = 0; i < START_FRAMES && key != song->header; i++) {
+             frame(f, NULL, 0);
+             key = core_key(f->core);
+         }
+-        if (!key) return REC_ENDED;
+-        if (clip_there(f, key)) return REC_CACHED;
++        if (key != song->header) return REC_ENDED; // slot.: another player's song isn't this one
+         struct loopwatch w = { NULL, 0, -1, -1, -1, -1 };
+         uint32_t* history = malloc(sizeof(uint32_t) * (WATCHDOG_FRAMES + 1));
+         if (!history) return REC_FAILED;
+@@ -871,6 +959,7 @@ static void run(struct pd_ffm* f) {
+         for (int i = 0; i < BOOT_FRAMES && !f->stop; i++) frame(f, NULL, 0);
+         for (int i = BOOT_FRAMES; i < MAX_BOOT_FRAMES && !f->stop && !core_key(f->core); i++) frame(f, NULL, 0);
+         if (!park(f)) fprintf(stderr, "FF music: couldn't park the render session\n");
++        f->byItself = !f->parked || sound_runs(f);
+     }
+     while (!f->stop) {
+         uint32_t key = 0;
+@@ -896,11 +985,12 @@ static void run(struct pd_ffm* f) {
+             }
+             continue;
+         }
+-        int id = song_id(&f->songs, key);
+-        int r = id < 0 ? REC_ENDED : record(f, id);
++        const struct song* song = song_of(&f->songs, key);
++        int r = song ? record(f, song) : REC_ENDED;
++        if (r == REC_CACHED && !clip_there(f, key)) r = REC_FAILED; // slot.: never an ask without an answer
+         if (r == REC_ENDED || r == REC_FAILED) {
+-            if (id >= 0)
+-                fprintf(stderr, "FF music: song %d %s - played sped up\n", id & 0xFFFF,
++            if (song)
++                fprintf(stderr, "FF music: song %d %s - played sped up\n", song->id & 0xFFFF,
+                         r == REC_ENDED ? "ends by itself or didn't start" : "kept getting interrupted");
+             never(f, key);
+         }
+@@ -1056,6 +1146,6 @@ int pd_ffm_state(struct pd_ffm* f, uint32_t header) {
+     for (int i = 0; i < f->nevers; i++)
+         if (f->never[i] == header) r = -1;
+     lock_off(&f->lock);
+-    if (!r && (f->gb ? (header >> 24) != 0x0F : song_id(&f->songs, header) < 0)) r = -1;
++    if (!r && (f->gb ? (header >> 24) != 0x0F : !song_of(&f->songs, header))) r = -1;
+     return r;
+ }
+diff --git a/libretro/pd_ffmusic_common.c b/libretro/pd_ffmusic_common.c
+index eb02cfb..4ed0b71 100644
+--- a/libretro/pd_ffmusic_common.c
++++ b/libretro/pd_ffmusic_common.c
+@@ -12,8 +12,10 @@
+ #define SOUND_INFO_PTR 0x03007FF0u
+ #define MUSIC_PLAYER_HEAD 0x24u
+ #define STATUS 0x04u
++#define TRACK_COUNT 0x08u
+ #define NEXT 0x3Cu
+-#define MAX_PLAYERS 12
++#define MAX_PLAYERS 32 /* slot.: 12 in the Pokemon games, up to 32 in others */
++#define MUSIC_TRACKS 3 /* slot. */
+ 
+ static int in_ram(uint32_t a) { return (a >= 0x02000000u && a < 0x02040000u) || (a >= 0x03000000u && a < 0x03008000u); }
+ 
+@@ -24,17 +26,32 @@ static int rd32(pd_ffm_read_fn read, void* ctx, uint32_t addr, uint32_t* v) {
+     return 1;
+ }
+ 
+-/* The BGM player's MusicPlayerInfo, or 0. */
++/* slot.: the tracks of the song a player plays, 0 if it plays none. */
++static int playing(pd_ffm_read_fn read, void* ctx, uint32_t player) {
++    uint32_t status, header, tracks;
++    if (!rd32(read, ctx, player + STATUS, &status) || !(status & 0xFFFF)) return 0;
++    if (!rd32(read, ctx, player, &header) || header < 0x08000000u || header >= 0x0A000000u) return 0;
++    return rd32(read, ctx, player + TRACK_COUNT, &tracks) ? (int) (tracks & 0xFF) : 0;
++}
++
++/* The BGM player's MusicPlayerInfo, or 0. slot.: a game that doesn't open it first has its music in the player with the
++ * most tracks, while the first one has a sound effect or nothing. */
+ uint32_t pd_ffm_bgm_player(pd_ffm_read_fn read, void* ctx) {
+-    uint32_t info, p, bgm = 0;
++    uint32_t info, p, first = 0, fullest = 0;
++    int most = MUSIC_TRACKS - 1;
+     if (!rd32(read, ctx, SOUND_INFO_PTR, &info) || !in_ram(info)) return 0;
+     if (!rd32(read, ctx, info + MUSIC_PLAYER_HEAD, &p)) return 0;
+     for (int n = 0; p; ) {
+         if (!in_ram(p) || ++n > MAX_PLAYERS) return 0;
+-        bgm = p;
++        first = p;
++        int tracks = playing(read, ctx, p);
++        if (tracks > most || (fullest && tracks == most)) {
++            fullest = p;
++            most = tracks;
++        }
+         if (!rd32(read, ctx, p + NEXT, &p)) return 0;
+     }
+-    return bgm;
++    return first && fullest && playing(read, ctx, first) < MUSIC_TRACKS ? fullest : first;
+ }
+ 
+ uint32_t pd_ffm_live_key(pd_ffm_read_fn read, void* ctx) {

@@ -1,0 +1,291 @@
+diff --git a/mupen64plus-core/src/device/r4300/fpu.h b/mupen64plus-core/src/device/r4300/fpu.h
+index 6d17553..078c2b3 100644
+--- a/mupen64plus-core/src/device/r4300/fpu.h
++++ b/mupen64plus-core/src/device/r4300/fpu.h
+@@ -752,12 +752,6 @@ M64P_FPU_INLINE void c_un_d(uint32_t* fcr31, const double* source, const double*
+ {
+     fpu_reset_cause(fcr31);
+ 
+-    if (isnan(*source) || isnan(*target))
+-    { 
+-        (*fcr31) &= ~FCR31_CMP_BIT;
+-        return;
+-    }
+-
+     *fcr31 = (isnan(*source) || isnan(*target))
+         ? (*fcr31 |  FCR31_CMP_BIT)
+         : (*fcr31 & ~FCR31_CMP_BIT);
+diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.c b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.c
+index 9c81491..0643f0e 100644
+--- a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.c
++++ b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.c
+@@ -3962,8 +3962,8 @@ static void fcomp_assemble(int i,struct regstat *i_regs)
+     return;
+   }
+ 
+-  if((source[i]&0x3e)==0x38) {
+-    // sf/ngle - these should throw exceptions for NaNs
++  if((source[i]&0x3f)==0x38) {
++    // sf - this should throw an exception for NaNs
+     emit_andimm(fs,~0x800000,fs);
+     return;
+   }
+@@ -3976,7 +3976,7 @@ static void fcomp_assemble(int i,struct regstat *i_regs)
+     emit_andimm(fs,~0x800000,fs);
+     emit_orimm(fs,0x800000,temp);
+     emit_fcmps(30,31);
+-    if((source[i]&0x3f)==0x31) emit_csel_vs(temp,fs,fs); // c_un_s
++    if((source[i]&0x3f)==0x31||(source[i]&0x3f)==0x39) emit_csel_vs(temp,fs,fs); // c_un_s, c_ngle_s
+     if((source[i]&0x3f)==0x32) emit_csel_eq(temp,fs,fs); // c_eq_s
+     if((source[i]&0x3f)==0x33) {emit_csel_eq(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ueq_s
+     if((source[i]&0x3f)==0x34) emit_csel_cc(temp,fs,fs); // c_olt_s
+@@ -3984,11 +3984,11 @@ static void fcomp_assemble(int i,struct regstat *i_regs)
+     if((source[i]&0x3f)==0x36) emit_csel_ls(temp,fs,fs); // c_ole_s
+     if((source[i]&0x3f)==0x37) {emit_csel_ls(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ule_s
+     if((source[i]&0x3f)==0x3a) emit_csel_eq(temp,fs,fs); // c_seq_s
+-    if((source[i]&0x3f)==0x3b) emit_csel_eq(temp,fs,fs); // c_ngl_s
++    if((source[i]&0x3f)==0x3b) {emit_csel_eq(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ngl_s (true for NaNs)
+     if((source[i]&0x3f)==0x3c) emit_csel_cc(temp,fs,fs); // c_lt_s
+-    if((source[i]&0x3f)==0x3d) emit_csel_cc(temp,fs,fs); // c_nge_s
++    if((source[i]&0x3f)==0x3d) {emit_csel_cc(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_nge_s (true for NaNs)
+     if((source[i]&0x3f)==0x3e) emit_csel_ls(temp,fs,fs); // c_le_s
+-    if((source[i]&0x3f)==0x3f) emit_csel_ls(temp,fs,fs); // c_ngt_s
++    if((source[i]&0x3f)==0x3f) {emit_csel_ls(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ngt_s (true for NaNs)
+     return;
+   }
+   if(opcode2[i]==0x11) {
+@@ -3999,7 +3999,7 @@ static void fcomp_assemble(int i,struct regstat *i_regs)
+     emit_andimm(fs,~0x800000,fs);
+     emit_orimm(fs,0x800000,temp);
+     emit_fcmpd(30,31);
+-    if((source[i]&0x3f)==0x31) emit_csel_vs(temp,fs,fs); // c_un_d
++    if((source[i]&0x3f)==0x31||(source[i]&0x3f)==0x39) emit_csel_vs(temp,fs,fs); // c_un_d, c_ngle_d
+     if((source[i]&0x3f)==0x32) emit_csel_eq(temp,fs,fs); // c_eq_d
+     if((source[i]&0x3f)==0x33) {emit_csel_eq(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ueq_d
+     if((source[i]&0x3f)==0x34) emit_csel_cc(temp,fs,fs); // c_olt_d
+@@ -4007,11 +4007,11 @@ static void fcomp_assemble(int i,struct regstat *i_regs)
+     if((source[i]&0x3f)==0x36) emit_csel_ls(temp,fs,fs); // c_ole_d
+     if((source[i]&0x3f)==0x37) {emit_csel_ls(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ule_d
+     if((source[i]&0x3f)==0x3a) emit_csel_eq(temp,fs,fs); // c_seq_d
+-    if((source[i]&0x3f)==0x3b) emit_csel_eq(temp,fs,fs); // c_ngl_d
++    if((source[i]&0x3f)==0x3b) {emit_csel_eq(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ngl_d (true for NaNs)
+     if((source[i]&0x3f)==0x3c) emit_csel_cc(temp,fs,fs); // c_lt_d
+-    if((source[i]&0x3f)==0x3d) emit_csel_cc(temp,fs,fs); // c_nge_d
++    if((source[i]&0x3f)==0x3d) {emit_csel_cc(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_nge_d (true for NaNs)
+     if((source[i]&0x3f)==0x3e) emit_csel_ls(temp,fs,fs); // c_le_d
+-    if((source[i]&0x3f)==0x3f) emit_csel_ls(temp,fs,fs); // c_ngt_d
++    if((source[i]&0x3f)==0x3f) {emit_csel_ls(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ngt_d (true for NaNs)
+     return;
+   }
+ #endif
+diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
+index 3cb5767..fd8ab9f 100644
+--- a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
++++ b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
+@@ -950,8 +950,9 @@ static void unneeded_registers(int istart,int iend,int r)
+         //bu=1;
+         //branch_unneeded_reg[i]=b;
+         //branch_unneeded_reg_upper[i]=bu;
+-            // Branch delay slot
+-            tdep=(~uu>>rt1[i+1])&1;
++            // Branch delay slot (on the taken path: what the target needs of its result, not what the fall-through does;
++            // a value whose upper half only the target reads lost it. ctr64 0831afba, found by its CPU fuzz test)
++            tdep=(~bu>>rt1[i+1])&1;
+             b|=(1LL<<rt1[i+1])|(1LL<<rt2[i+1]);
+             bu|=(1LL<<rt1[i+1])|(1LL<<rt2[i+1]);
+             b&=~((1LL<<rs1[i+1])|(1LL<<rs2[i+1]));
+diff --git a/mupen64plus-core/src/device/rcp/rsp/rsp_core.c b/mupen64plus-core/src/device/rcp/rsp/rsp_core.c
+index 68af52d..bba92cd 100644
+--- a/mupen64plus-core/src/device/rcp/rsp/rsp_core.c
++++ b/mupen64plus-core/src/device/rcp/rsp/rsp_core.c
+@@ -39,6 +39,16 @@
+ #include "api/callbacks.h"
+ #include "mupen64plus-next_common.h" /* enum rsp_plugin_type (rsp_interrupt_event) */
+ 
++/* How much of a row at dramaddr is inside the 8 MB of RDRAM. Past it an SP DMA reads zeros and writes nothing, as the PI
++ * and SI DMAs here do; it wrapped to the start of memory (libdragon's IPL3 clears memory with zeros it reads from past
++ * 8 MB). After parallel-n64 0a7bf964. */
++static unsigned int sp_dma_inside(unsigned int dramaddr, unsigned int length)
++{
++    if (dramaddr >= 0x800000)
++        return 0;
++    return length < 0x800000 - dramaddr ? length : 0x800000 - dramaddr;
++}
++
+ static void do_sp_dma(struct rsp_core* sp, const struct sp_dma* dma)
+ {
+     unsigned int i,j;
+@@ -57,23 +67,23 @@ static void do_sp_dma(struct rsp_core* sp, const struct sp_dma* dma)
+ 
+     if (dma->dir == SP_DMA_READ)
+     {
+-        if (rdram_dma_guard) rdram_dma_guard(dramaddr, count * (length + skip));
++        if (rdram_dma_guard && dramaddr < 0x800000) rdram_dma_guard(dramaddr, sp_dma_inside(dramaddr, count * (length + skip)));
+         for(j=0; j<count; j++) {
++            const unsigned int inside = sp_dma_inside(dramaddr, length);
+             /* Smart sync: a row that misses what the RDP drew goes through the second mapping, no wait. */
+             unsigned char *row = dram;
+-            if (((dramaddr & 0x7fffff) + length) <= 0x800000) {
+-                void *alias = rdp_smart_alias_base(dramaddr & 0x7fffff, length, 1);
++            if (inside == length) {
++                void *alias = rdp_smart_alias_base(dramaddr, length, 1);
+                 if (alias)
+                     row = (unsigned char*)alias;
+             }
+-            for(i=0; i<length; i++) {
+-                row[(dramaddr^S8) & 0x7fffff] = spmem[(memaddr^S8) & 0xfff];
+-                memaddr++;
+-                dramaddr++;
+-            }
++            for(i=0; i<inside; i++)
++                row[(dramaddr + i)^S8] = spmem[((memaddr + i)^S8) & 0xfff];
++            memaddr += length;
++            dramaddr += length;
+             if (dramaddr <= 0x800000)
+                 post_framebuffer_write(&sp->dp->fb, dramaddr - length, length);
+-            dramaddr+=skip;
++            dramaddr = (dramaddr + skip) & 0xfffff8;
+         }
+ 
+         sp->regs[SP_MEM_ADDR_REG] = memaddr & 0xfff;
+@@ -83,27 +93,28 @@ static void do_sp_dma(struct rsp_core* sp, const struct sp_dma* dma)
+     else
+     {
+         /* Dev (N64_AGUARD_READ): drawn bytes still to land wait for their stamp before the copy. */
+-        if (rdram_read_guard) {
++        if (rdram_read_guard && dramaddr < 0x800000) {
+             rdram_dma_guard_src = 1;
+-            rdram_read_guard(dramaddr, count * (length + skip));
++            rdram_read_guard(dramaddr, sp_dma_inside(dramaddr, count * (length + skip)));
+             rdram_dma_guard_src = 0;
+         }
+         for(j=0; j<count; j++) {
++            const unsigned int inside = sp_dma_inside(dramaddr, length);
+             if (dramaddr < 0x800000)
+                 pre_framebuffer_read(&sp->dp->fb, dramaddr);
+ 
+             unsigned char *row = dram;
+-            if (((dramaddr & 0x7fffff) + length) <= 0x800000) {
+-                void *alias = rdp_smart_alias_base(dramaddr & 0x7fffff, length, 0);
++            if (inside == length) {
++                void *alias = rdp_smart_alias_base(dramaddr, length, 0);
+                 if (alias)
+                     row = (unsigned char*)alias;
+             }
+-            for(i=0; i<length; i++) {
+-                spmem[(memaddr^S8) & 0xfff] = row[(dramaddr^S8) & 0x7fffff];
+-                memaddr++;
+-                dramaddr++;
+-            }
+-            dramaddr+=skip;
++            for(i=0; i<inside; i++)
++                spmem[((memaddr + i)^S8) & 0xfff] = row[(dramaddr + i)^S8];
++            for(; i<length; i++)
++                spmem[((memaddr + i)^S8) & 0xfff] = 0;
++            memaddr += length;
++            dramaddr = (dramaddr + length + skip) & 0xfffff8;
+         }
+ 
+         sp->regs[SP_MEM_ADDR_REG] = memaddr & 0xfff;
+diff --git a/mupen64plus-rsp-armlet/src/hle/hle_core.c b/mupen64plus-rsp-armlet/src/hle/hle_core.c
+index 841dafc..d71b949 100644
+--- a/mupen64plus-rsp-armlet/src/hle/hle_core.c
++++ b/mupen64plus-rsp-armlet/src/hle/hle_core.c
+@@ -364,7 +364,7 @@ void hle_dma_read(struct hle_task *t, unsigned mem_addr, unsigned dram_addr, uin
+         uint32_t cache = (mem_addr & 0x1fff) & ~3u, dram = (dram_addr & 0xffffff) & ~7u;
+         if ((cache & 0xfff) + length > 0x1000)
+             length = 0x1000 - (cache & 0xfff);
+-        if (length && (dram & 0x7ffffc) + length <= 0x800000) {
++        if (length && (dram & 0xfffffc) + length <= 0x800000) {
+             memcpy(t->dmem + (cache >> 2), ram_for(t->rdram, dram & 0x7ffffc, length, 0) + (dram & 0x7ffffc), length);
+             *t->cr[0] = cache + length;
+             *t->cr[1] = dram + length + skip;
+@@ -390,7 +390,7 @@ void hle_dma_write(struct hle_task *t, unsigned mem_addr, unsigned dram_addr, ui
+         uint32_t cache = (mem_addr & 0x1fff) & ~3u, dram = (dram_addr & 0xffffff) & ~7u;
+         if ((cache & 0xfff) + length > 0x1000)
+             length = 0x1000 - (cache & 0xfff);
+-        if (length && (dram & 0x7ffffc) + length <= 0x800000) {
++        if (length && (dram & 0xfffffc) + length <= 0x800000) {
+             hle_rdram_write(t, dram & 0x7ffffc, &t->dmem[cache >> 2], length);
+             *t->cr[0] = cache + length;
+             *t->cr[1] = dram + length + skip;
+diff --git a/mupen64plus-rsp-paraLLEl/rsp/cp0.cpp b/mupen64plus-rsp-paraLLEl/rsp/cp0.cpp
+index d860080..a22fd82 100644
+--- a/mupen64plus-rsp-paraLLEl/rsp/cp0.cpp
++++ b/mupen64plus-rsp-paraLLEl/rsp/cp0.cpp
+@@ -253,7 +253,8 @@ extern "C"
+ 		if (rdram_read_guard)
+ 		{
+ 			rdram_dma_guard_src = 1;
+-			rdram_read_guard(source & 0x7FFFFC, (count + 1) * (length + skip));
++			if (source < 0x800000)
++				rdram_read_guard(source, (count + 1) * (length + skip));
+ 			rdram_dma_guard_src = 0;
+ 		}
+ #endif
+@@ -261,7 +262,7 @@ extern "C"
+ 		do
+ 		{
+ 			const uint32_t dest_start = dest & 0x1FFC;
+-			const uint32_t source_start = source & 0x7FFFFC;
++			const uint32_t source_start = source & 0xFFFFFC;
+ 			if (rsp->fast_dma && (dest_start & 0xfff) + length <= 0x1000 && source_start + length <= 0x800000)
+ 			{
+ 				// The row neither wraps in RDRAM nor straddles DMEM / IMEM: plain copy.
+@@ -285,9 +286,10 @@ extern "C"
+ 			unsigned j = 0;
+ 			do
+ 			{
+-				uint32_t source_addr = (source + j) & 0x7FFFFC;
++				uint32_t source_addr = (source + j) & 0xFFFFFC;
+ 				uint32_t dest_addr = (dest + j) & 0x1FFC;
+-				uint32_t word = rsp->rdram[source_addr >> 2];
++				// Past the 8 MB of RDRAM: zeros (it wrapped to the start of memory; parallel-n64 0a7bf964).
++				uint32_t word = source_addr < 0x800000 ? rsp->rdram[source_addr >> 2] : 0;
+ 
+ 				if ((dest_addr & 0x1000) && rsp->fast_dma)
+ 					changed |= copy_to_imem(rsp, dest_addr & 0xfff, &word, 4); // a row that wraps (N64_RSP_BJIT=1)
+@@ -377,12 +379,12 @@ extern "C"
+ 		// Dev (low-end, 2026-12-08): N64_RDP_ASYNC_GUARD_RSP=0 leaves the microcode's DMA out of the guard (as before the
+ 		// 0.2.14 release audit), to measure what this hook costs async Mali (Banjo / OoT 26-57% slower than 0.2.13).
+ 		static const int rsp_guard = !(getenv("N64_RDP_ASYNC_GUARD_RSP") && getenv("N64_RDP_ASYNC_GUARD_RSP")[0] == '0');
+-		if (rdram_dma_guard && rsp_guard)
++		if (rdram_dma_guard && rsp_guard && dest < 0x800000)
+ 		{
+ 			// 1: one run of bytes, all written; 2: the range holds skip gaps the DMA doesn't write (N64_AGUARD_FORWARD
+ 			// forwards only whole runs: a gap may hold drawn bytes still to come back).
+-			rdram_dma_guard_src = skip == 0 ? 1 : 2;
+-			rdram_dma_guard(dest & 0x7FFFFC, (count + 1) * (length + skip));
++			rdram_dma_guard_src = skip == 0 && dest + (count + 1) * length <= 0x800000 ? 1 : 2;
++			rdram_dma_guard(dest, (count + 1) * (length + skip));
+ 			rdram_dma_guard_src = 0;
+ 		}
+ 
+@@ -390,7 +392,7 @@ extern "C"
+ 		do
+ 		{
+ 			const uint32_t source_start = source & 0x1FFC;
+-			const uint32_t dest_start = dest & 0x7FFFFC;
++			const uint32_t dest_start = dest & 0xFFFFFC;
+ 			if (rsp->fast_dma && (source_start & 0xfff) + length <= 0x1000 && dest_start + length <= 0x800000)
+ 			{
+ 				// From beebono's fork (N64_RSP_BJIT=1 only): one memcpy per row.
+@@ -409,14 +411,15 @@ extern "C"
+ 			do
+ 			{
+ 				uint32_t source_addr = (source + j) & 0x1FFC;
+-				uint32_t dest_addr = (dest + j) & 0x7FFFFC;
++				uint32_t dest_addr = (dest + j) & 0xFFFFFC;
+ 
++				j += 4;
++				if (dest_addr >= 0x800000)
++					continue; // past RDRAM: nothing is written
+ 				NAT_DMA_ROW_BEFORE(dest_addr, 4);
+ 				rsp->rdram[dest_addr >> 2] =
+ 				    (source_addr & 0x1000) ? rsp->imem[(source_addr & 0xfff) >> 2] : rsp->dmem[source_addr >> 2];
+ 				NAT_DMA_ROW_AFTER(dest_addr, 4);
+-
+-				j += 4;
+ 			} while (j < length);
+ 
+ 			source += length;

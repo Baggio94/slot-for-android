@@ -39,13 +39,19 @@ impl GameSession {
         Ok(())
     }
 
+    /// Whether the core has codes to be handed: cheats or built-in ones.
+    pub(super) fn has_codes(&self) -> bool {
+        !self.cheats.is_empty() || !self.built_in_codes.is_empty()
+    }
+
     /// Hand the cheats to the core (and Run-Ahead's copy): none while
     /// another console plays along, or the two would drift apart.
     pub(super) fn apply_cheats(&mut self) {
         let codes: Vec<String> = if self.cheat_file.is_none() || self.in_multiplayer() {
             Vec::new()
         } else {
-            self.cheats.iter().map(|cheat| cheat.code.clone()).collect()
+            self.cheats.iter().map(|cheat| cheat.code.clone())
+                .chain(self.built_in_codes.iter().cloned()).collect()
         };
         self.core.set_cheats(&codes);
         if let Some(copy) = self.runahead_secondary.as_mut() { copy.set_cheats(&codes); }
@@ -53,11 +59,96 @@ impl GameSession {
         self.preempt.clear();
     }
 
+    /// The arcade machine's own settings, for the Machine page: none during
+    /// Multiplayer, where both machines are as they came.
+    pub fn machine_switches(&self) -> Vec<crate::machine::Switch> {
+        if self.cheat_file.is_none() || self.in_multiplayer() { return Vec::new(); }
+        crate::machine::switches(self.core.dip_switches())
+    }
+
+    /// The value a switch is on.
+    pub fn machine_value<'a>(&'a self, switch: &'a crate::machine::Switch) -> &'a str {
+        self.machine.get(&switch.key).filter(|value| switch.values.contains(value)).unwrap_or(&switch.factory)
+    }
+
+    /// One switch a step along. The machine reads it at once or, for many
+    /// games, only as it starts (restart_machine).
+    pub fn step_machine(&mut self, switch: &crate::machine::Switch, right: bool) -> Result<(), String> {
+        let value = switch.next(self.machine_value(switch), right).to_owned();
+        let mut machine = self.machine.clone();
+        if value == switch.factory { machine.remove(&switch.key); }
+        else { machine.insert(switch.key.clone(), value.clone()); }
+        crate::machine::save(&self.machine_file, &machine)?;
+        self.machine = machine;
+        self.machine_changed = true;
+        self.set_core_option(&switch.key, &value);
+        self.runahead_video.clear();
+        self.preempt.clear();
+        Ok(())
+    }
+
+    /// Whether a switch is not as the machine came.
+    pub fn machine_chosen(&self) -> bool { !self.machine.is_empty() }
+
+    /// Whether the machine may still play with the settings of its start.
+    pub fn machine_changed(&self) -> bool { self.machine_changed }
+
+    /// Every switch as the machine came.
+    pub fn reset_machine_settings(&mut self) -> Result<(), String> {
+        if self.machine.is_empty() { return Ok(()); }
+        crate::machine::save(&self.machine_file, &Default::default())?;
+        self.set_machine_switches(false);
+        self.machine.clear();
+        self.machine_changed = true;
+        Ok(())
+    }
+
+    /// Set the switches the player changed: to their choice, or back to the
+    /// factory's (two machines playing together must be the same).
+    pub(super) fn set_machine_switches(&mut self, chosen: bool) {
+        for (key, _, values) in self.core.dip_switches() {
+            let Some(own) = self.machine.get(&key).cloned() else { continue };
+            let value = if chosen { Some(own) } else { values.into_iter().next() };
+            if let Some(value) = value { self.set_core_option(&key, &value); }
+        }
+    }
+
+    /// The machine's Reset button, to play with its new settings. The moment
+    /// left can be had back as after a loaded state (undo_manual).
+    pub fn restart_machine(&mut self) -> Result<(), String> {
+        if self.in_multiplayer() { return Err("Not during Multiplayer".into()); }
+        if self.runahead_rollback_failed { return Err("Run-Ahead state unsafe; restart from disk".into()); }
+        let prior = self.core.serialize().map_err(|e| e.to_string())?;
+        self.flush_periodic_battery();
+        self.runahead_video.clear();
+        self.preempt.clear();
+        self.core.reset();
+        self.machine_changed = false;
+        self.jumped = true;
+        self.pending_undo = Some((Instant::now(), PendingUndo::Loaded { prior }));
+        Ok(())
+    }
+
     /// The second local player's buttons for the next frames. Ignored by
     /// Game Boy games and during Multiplayer, where port 2 is the other
     /// console's.
     pub fn set_port2(&mut self, buttons: u16) {
         self.port2 = if self.second_player { buttons } else { 0 };
+        for (player, ways) in self.stick_ways.iter_mut().enumerate() {
+            *ways = super::n64::port_ways(player, *ways);
+        }
+    }
+
+    /// A stick's direction (controls::STICKS) that plays one of this game's
+    /// buttons for `player`: no longer the D-pad's.
+    pub fn stick_plays(&self, player: usize, way: u8) -> bool {
+        self.layouts[player.min(1)].as_ref().is_some_and(|layout| layout.stick_ways() & 1 << way != 0)
+    }
+
+    /// A player's sticks without their directions that play buttons.
+    pub(super) fn free_sticks(&self, player: usize) -> [i16; 4] {
+        let taken = self.layouts[player.min(1)].as_ref().map_or(0, |layout| layout.stick_ways());
+        crate::controls::without_ways(super::n64::port_sticks(player), taken)
     }
 
     /// Both ports' Controls, resolved by the runtime for this game.
@@ -92,28 +183,79 @@ impl GameSession {
     }
 
     pub(super) fn pad_mapped(&self, port: usize, buttons: ButtonMask, turbo: bool, frame: u32) -> ButtonMask {
+        self.pad_pushed(port, buttons, self.stick_ways[port], turbo, frame)
+    }
+
+    /// [pad_mapped] for sticks pushed in the directions `ways`.
+    fn pad_pushed(&self, port: usize, buttons: ButtonMask, ways: u8, turbo: bool, frame: u32) -> ButtonMask {
         match &self.layouts[port] {
-            Some(layout) => ButtonMask(layout.apply(buttons.0, frame)),
+            Some(layout) => ButtonMask(layout.apply(buttons.0, frame) | layout.apply_sticks(ways)),
             // Without Controls the core gets slot.'s buttons as they are,
             // but never C or Z: their bits are L2 and R2 to a core.
             None => pad_buttons(self.full_pad,
-                ButtonMask(buttons.0 & !(crate::controls::bit::C | crate::controls::bit::Z)),
+                ButtonMask(buttons.0 & !{ use crate::controls::bit::*; C | Z | L2 | R2 }),
                 turbo, frame),
         }
     }
 
+    /// An N64 player's buttons and sticks (game/n64.rs) for the next frame,
+    /// with its port's Controls: players 3 and 4 have Port 2's.
+    pub(super) fn n64_player(&mut self, player: usize, held: u16, sticks: [i16; 4], turbo: bool) -> (u16, [i16; 4]) {
+        let (port, ways) = (player.min(1), self.stick_ways[player]);
+        let pad = super::n64::Pad::new(self.layouts[port].as_ref(), held, ways);
+        let mapped = self.pad_pushed(port, ButtonMask(pad.buttons), ways, turbo, self.frame_count);
+        pad.play(mapped.0, sticks, &mut self.n64_dpads[player])
+    }
+
     /// Port 2 as the core gets it on `frame`: turbo and X/Y like port 1.
     pub(super) fn port2_at(&self, turbo: bool, frame: u32) -> ButtonMask {
-        if !self.second_player || self.in_multiplayer() || self.port2 == 0 {
+        if !self.second_player || self.in_multiplayer() || self.port2 == 0 && self.stick_ways[1] == 0 {
             return ButtonMask::default();
         }
         self.pad(1, ButtonMask(self.port2), turbo, frame)
     }
 
+    /// The N64's second player (3.6.0): their C buttons and stick as port
+    /// 1's (game/n64.rs), from their own controller's buttons and sticks.
+    pub(super) fn n64_port2(&mut self, turbo: bool) -> ButtonMask {
+        if !self.second_player || self.in_multiplayer() {
+            self.core.set_analog(1, [0; 4]);
+            return ButtonMask::default();
+        }
+        let (core, axes) = self.n64_player(1, self.port2, super::n64::port_sticks(1), turbo);
+        self.core.set_analog(1, axes);
+        ButtonMask(core)
+    }
+
+    /// The N64's third and fourth players (3.6.0), as its second: Port 2's
+    /// Controls, their own sticks. None during Multiplayer.
+    pub(super) fn n64_ports34(&mut self, turbo: bool) {
+        let local = self.second_player && !self.in_multiplayer();
+        let mut masks = [ButtonMask::default(); 2];
+        for (player, mask) in masks.iter_mut().enumerate() {
+            if !local { self.core.set_analog(2 + player, [0; 4]); continue; }
+            let (core, axes) = self.n64_player(2 + player, self.ports34[player],
+                super::n64::port_sticks(2 + player), turbo);
+            self.core.set_analog(2 + player, axes);
+            *mask = ButtonMask(core);
+        }
+        self.core.set_ports34(masks);
+    }
+
+    /// The N64's third and fourth local players' buttons for the next
+    /// frames (runtime/more_players.rs).
+    pub fn set_ports34(&mut self, buttons: [u16; 2]) {
+        self.ports34 = if self.second_player && self.core_kind.n64() { buttons } else { [0; 2] };
+    }
+
     /// Both ports, as Preemptive Frames compares them.
-    pub(super) fn both_ports(&self, buttons: u16) -> u32 {
-        let port2 = if self.second_player && !self.in_multiplayer() { self.port2 } else { 0 };
-        u32::from(buttons) | u32::from(port2) << 16
+    pub(super) fn both_ports(&self, buttons: u16) -> u64 {
+        let two = self.second_player && !self.in_multiplayer();
+        // The sticks' directions that play buttons are buttons.
+        let ways = |player: usize| u64::from(self.stick_ways[player]
+            & self.layouts[player].as_ref().map_or(0, |layout| layout.stick_ways()));
+        let port2 = if two { u64::from(self.port2) | ways(1) << 16 } else { 0 };
+        u64::from(buttons) | ways(0) << 16 | port2 << 32
     }
 
     pub fn can_change_gb_palette(&self) -> bool {
@@ -131,7 +273,10 @@ impl GameSession {
 
     /// The 3.0 systems' own options changed in game: the core takes them
     /// at its next frame, without restarting.
-    pub fn apply_core_extras(&mut self, extras: crate::settings::CoreExtras, platform: Platform) {
+    pub fn apply_core_extras(&mut self, mut extras: crate::settings::CoreExtras, platform: Platform) {
+        // An N64 opened for Multiplayer keeps the options both consoles share.
+        extras.n64_netplay = self.n64_netplay;
+        extras.speed = self.speed;
         // Two consoles playing: what both must share stays shared, the
         // player's choice comes when the session ends.
         let core = self.core_kind;
@@ -143,6 +288,62 @@ impl GameSession {
         for (key, value) in shared.unwrap_or(extras).options(platform, self.core_kind) {
             self.set_core_option(key, value);
         }
+        if !self.core_kind.n64() { return; }
+        // The options above are a 4:3 game's: Widescreen's, then 60 FPS's
+        // CPU speed (Overclock leaves it the say).
+        for (key, value) in super::n64::wide_options(self.core_kind, self.n64_wide_now(), extras.n64_resolution(),
+            crate::runtime::panel_size()) {
+            self.set_core_option(key, &value);
+        }
+        if self.n64_sixty_on {
+            for (key, value) in super::n64::SIXTY_FPS_SPEED { self.set_core_option(key, value); }
+        }
+    }
+
+    /// How the N64 game is shown wider than 4:3 now.
+    fn n64_wide_now(&self) -> slot_store::n64::Widescreen {
+        if self.n64_wide { self.n64_known } else { slot_store::n64::Widescreen::None }
+    }
+
+    /// The N64's Widescreen, Resolution, HD Textures and 60 FPS as Settings have them now,
+    /// for the running game: slot.'s codes, then the core's options, which it
+    /// takes at its next frame. False in Multiplayer, or when it isn't one.
+    pub fn apply_n64_picture(&mut self, extras: crate::settings::CoreExtras) -> bool {
+        if !self.core_kind.n64() || self.n64_netplay || self.cheat_file.is_none()
+            || self.in_multiplayer() { return false; }
+        let panel = crate::runtime::panel_size();
+        self.n64_wide = extras.n64_widescreen && self.n64_known != slot_store::n64::Widescreen::None
+            && crate::video_mode::widescreen_offered(panel);
+        let wide = self.n64_wide_now();
+        self.n64_wide_hint = super::n64::own_mode(wide);
+        let sixty = self.n64_sixty_fps.filter(|_| extras.n64_sixty_fps);
+        if self.n64_sixty_on && sixty.is_none() {
+            // Its CPU speed goes with it; Overclock's comes back below.
+            for (key, _) in super::n64::SIXTY_FPS_SPEED { self.set_core_option(key, "0"); }
+        }
+        self.n64_sixty_on = sixty.is_some();
+        let codes = super::n64::own_codes(super::n64::wide_code(wide, panel).as_deref(), self.n64_wide_while, sixty);
+        if codes != self.built_in_codes {
+            self.built_in_codes = codes;
+            self.apply_cheats();
+        }
+        let fill = super::n64::screen_fill(wide, panel);
+        let (shape, stretched) = fill.unwrap_or((0.0, false));
+        self.core.set_screen_fill(shape, stretched);
+        if let Some(spec) = self.runahead_secondary_spec.as_mut() { spec.screen_fill = fill; }
+        if let Some(copy) = self.runahead_secondary.as_mut() { copy.set_screen_fill(shape, stretched); }
+        self.apply_core_extras(extras, Platform::N64);
+        if let Some(pack) = self.n64_texture_pack.filter(|_| extras.n64_textures != self.n64_textures_on) {
+            self.n64_textures_on = extras.n64_textures;
+            if extras.n64_textures {
+                for (key, value) in super::n64::texture_options(pack) { self.set_core_option(key, value); }
+            } else {
+                self.set_core_option("mupen64plus-txHiresEnable", "False");
+            }
+        }
+        super::log_launch_timing(&format!("N64 in play: Widescreen {}, 60 FPS {}, Resolution {}, HD Textures {}",
+            self.n64_wide, self.n64_sixty_on, extras.n64_resolution(), self.n64_textures_on));
+        true
     }
 
     /// Live option change on the real core, mirrored to the second-instance
@@ -256,6 +457,10 @@ impl GameSession {
         self.slot_blending
     }
 
+    /// Whether a state was loaded (or undone) since the last picture: Frame
+    /// Blending then starts afresh. True once.
+    pub fn take_jump(&mut self) -> bool { std::mem::take(&mut self.jumped) }
+
     pub fn set_colour_correction(&mut self, enabled: bool) {
         let (key, value) = match self.core_kind {
             Core::Mgba | Core::PokeDaisy => ("mgba_color_correction",
@@ -268,6 +473,26 @@ impl GameSession {
             _ => return,
         };
         self.set_core_option(key, value);
+    }
+
+    /// Crop Black Bars, on the last frame too: Run-Ahead's picture is its
+    /// second instance's, or the core's own last frame.
+    pub fn set_auto_crop(&mut self, on: bool) {
+        self.core.set_auto_crop(on);
+        if let Some(spec) = self.runahead_secondary_spec.as_mut() { spec.auto_crop = Some(on); }
+        if let Some(copy) = self.runahead_secondary.as_mut() { copy.set_auto_crop(on); }
+        if !self.runahead_video.is_empty() { self.keep_runahead_picture(); }
+    }
+
+    /// The black bands around the picture shown, cut or not.
+    pub fn black_bars(&self) -> [u32; 4] {
+        self.runahead_secondary.as_ref().filter(|_| !self.runahead_video.is_empty())
+            .map_or_else(|| self.core.black_bars(), |copy| copy.black_bars())
+    }
+
+    /// The game leaves bands Crop Black Bars would cut.
+    pub fn leaves_black_bars(&self) -> bool {
+        slot_retro::auto_crop::worth_cutting(self.black_bars(), self.picture().whole)
     }
 
     pub fn solar(&self) -> bool { self.solar.is_some() }

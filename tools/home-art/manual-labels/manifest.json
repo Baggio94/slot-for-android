@@ -151,5 +151,35 @@
     "image": "GBC/C8C7B456.png",
     "sha1": "e38cb17c14e7753ccd433263dd1a3f78d21207b4",
     "source": "Community contribution"
+  },
+  {
+    "platform": "GBC",
+    "crc32": "39C432A4",
+    "name": "Pokemon Pinball (Europe) (En,Fr,De,Es,It) (Rumble Version) (SGB Enhanced) (GB Compatible)",
+    "type": "support-strip",
+    "region": "eu",
+    "image": "GBC/strips/39C432A4.png",
+    "sha1": "aa49264d104c29bb452f2719eccbc098927d14c4",
+    "source": "Community contribution"
+  },
+  {
+    "platform": "GBC",
+    "crc32": "03CE8D9A",
+    "name": "Pokemon Pinball (USA, Australia) (Rumble Version) (SGB Enhanced) (GB Compatible)",
+    "type": "support-strip",
+    "region": "eu",
+    "image": "GBC/strips/39C432A4.png",
+    "sha1": "aa49264d104c29bb452f2719eccbc098927d14c4",
+    "source": "Community contribution"
+  },
+  {
+    "platform": "GBC",
+    "crc32": "13C70DE9",
+    "name": "Pokemon Pinball (Japan) (Rumble Version) (SGB Enhanced) (GB Compatible)",
+    "type": "support-strip",
+    "region": "eu",
+    "image": "GBC/strips/39C432A4.png",
+    "sha1": "aa49264d104c29bb452f2719eccbc098927d14c4",
+    "source": "Community contribution"
   }
 ]

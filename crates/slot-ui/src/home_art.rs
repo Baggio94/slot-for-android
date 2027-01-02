@@ -26,6 +26,9 @@ pub enum HomeSystem {
     NeoGeo,
     Pce,
     Android,
+    Sega32x,
+    N64,
+    Arcade,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
@@ -69,6 +72,14 @@ pub enum HomeMould {
     /// slot.'s Android cart (tools/android-mould, 3.5.0): the game's icon
     /// and its name on a band under it, in a translucent shell.
     Android,
+    /// The Sega 32X cart (3.5.0): one core, PicoDrive, soldered on its
+    /// board, so it never opens.
+    Sega32x,
+    /// The Nintendo 64 cart (3.6.0).
+    N64,
+    /// The arcade cart (3.5.0): its label is the cabinet's marquee, lit on
+    /// the chosen cart (`marquee`). One core, so it never opens.
+    Arcade,
 }
 
 /// A mould's art and where things sit on it, in its logical pixels.
@@ -76,8 +87,9 @@ pub(crate) struct MouldArt {
     pub h: u32,
     /// The label well: x, y, w, h.
     pub label: (u32, u32, u32, u32),
-    /// The two big-chip footprints (left, top, w, h): the cores' sockets.
-    pub footprints: [(f32, f32, f32, f32); 2],
+    /// The big-chip footprints (left, top, w, h): the cores' sockets, two
+    /// (three on the N64's board).
+    pub footprints: &'static [(f32, f32, f32, f32)],
     /// The small chip the game's title is printed on.
     pub title: (f32, f32, f32, f32),
     /// The plain shell's colour when nothing names another.
@@ -112,7 +124,7 @@ macro_rules! art {
         MouldArt {
             h: $h,
             label: $label,
-            footprints: $fp,
+            footprints: &$fp,
             title: $title,
             colour: $colour,
             neutral: include_bytes!(concat!("../../../assets/home/", $name, "_neutral.png")),
@@ -146,7 +158,7 @@ macro_rules! art {
 }
 
 // Printed by nes-megadrive/export_app.py.
-static ARTS: [MouldArt; 27] = [
+static ARTS: [MouldArt; 30] = [
     art!("nes", 352, (126, 0, 145, 239),
         [(40.6, 234.6, 101.0, 46.5), (170.4, 234.6, 101.0, 46.5)],
         (166.3, 103.6, 121.6, 39.5), [126, 126, 128], None),
@@ -285,11 +297,37 @@ static ARTS: [MouldArt; 27] = [
         None,
         None,
         Some(include_bytes!("../../../assets/home/android_opacity.png")), true),
+    // The Sega 32X cart, from Siham's kit (its label well's corners are
+    // rounded, 7 on top, 13 below: cart::label_frame). PicoDrive is its
+    // only core, drawn on the board itself; the title chip at the top.
+    art!("sega32x", 208, (53, 27, 206, 123),
+        [(0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0)],
+        (152.0, 34.0, 110.0, 30.0), [18, 18, 19],
+        None,
+        Some(include_bytes!("../../../assets/home/sega32x_silhouette.png")),
+        Some(include_bytes!("../../../assets/home/sega32x_opacity.png")), true),
+    // The Nintendo 64 cart, from Siham's kit (its label's top is an arch:
+    // cart::label_frame). Its board's three footprints (U1-U3): Mupen64Plus-
+    // Next, ParaLLEl N64 and Joey64.
+    art!("n64", 200, (88, 22, 138, 158),
+        [(30.0, 86.0, 80.0, 46.0), (116.0, 86.0, 80.0, 46.0), (202.0, 86.0, 80.0, 46.0)],
+        (168.0, 48.0, 112.0, 24.0), [164, 159, 165],
+        None,
+        Some(include_bytes!("../../../assets/home/n64_silhouette.png")),
+        Some(include_bytes!("../../../assets/home/n64_opacity.png")), false),
+    // The arcade cart, from Siham's kit, its board drawn as the others'
+    // (tools/pak-board/arcade.py), FinalBurn Neo soldered on it.
+    art!("arcade", 180, (11, 52, 290, 82),
+        [(0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0)],
+        (112.0, 17.0, 96.0, 20.0), [48, 49, 54],
+        Some(include_bytes!("../../../assets/home/arcade_decal.png")),
+        Some(include_bytes!("../../../assets/home/arcade_silhouette.png")),
+        Some(include_bytes!("../../../assets/home/arcade_opacity.png")), true),
 ];
 
 
 impl HomeMould {
-    pub const ALL: [HomeMould; 27] = [
+    pub const ALL: [HomeMould; 30] = [
         HomeMould::Nes,
         HomeMould::Famicom,
         HomeMould::FamicomNamco,
@@ -317,6 +355,9 @@ impl HomeMould {
         HomeMould::NeoGeo,
         HomeMould::Pce,
         HomeMould::Android,
+        HomeMould::Sega32x,
+        HomeMould::N64,
+        HomeMould::Arcade,
     ];
 
     pub fn index(self) -> usize {
@@ -356,6 +397,9 @@ impl HomeMould {
             HomeMould::NeoGeo => HomeSystem::NeoGeo,
             HomeMould::Pce => HomeSystem::Pce,
             HomeMould::Android => HomeSystem::Android,
+            HomeMould::Sega32x => HomeSystem::Sega32x,
+            HomeMould::N64 => HomeSystem::N64,
+            HomeMould::Arcade => HomeSystem::Arcade,
         }
     }
 
@@ -365,7 +409,8 @@ impl HomeMould {
             | HomeSystem::MasterSystem | HomeSystem::GameGear
             | HomeSystem::NeoGeoPocket | HomeSystem::WonderSwan
             | HomeSystem::Lynx | HomeSystem::PokemonMini | HomeSystem::Pico8
-            | HomeSystem::NeoGeo | HomeSystem::Pce | HomeSystem::Android)
+            | HomeSystem::NeoGeo | HomeSystem::Pce | HomeSystem::Android | HomeSystem::Sega32x
+            | HomeSystem::N64 | HomeSystem::Arcade)
     }
 
     /// The shell a system's carts get when nothing picks another.
@@ -384,6 +429,9 @@ impl HomeMould {
             HomeSystem::NeoGeo => HomeMould::NeoGeo,
             HomeSystem::Pce => HomeMould::Pce,
             HomeSystem::Android => HomeMould::Android,
+            HomeSystem::Sega32x => HomeMould::Sega32x,
+            HomeSystem::N64 => HomeMould::N64,
+            HomeSystem::Arcade => HomeMould::Arcade,
         }
     }
 
@@ -417,6 +465,9 @@ impl HomeMould {
             HomeMould::NeoGeo => "neogeo",
             HomeMould::Pce => "pce",
             HomeMould::Android => "android",
+            HomeMould::Sega32x => "sega32x",
+            HomeMould::N64 => "n64",
+            HomeMould::Arcade => "arcade",
         }
     }
 
@@ -623,6 +674,13 @@ pub fn home_pick(system: HomeSystem, stem: &str, region: &str, maker: &str) -> (
             };
             let (colour, glitter) = own_shell(mould, &key, usa).unwrap_or((mould.art().colour, false));
             (mould, colour, glitter)
+        }
+        // Coloured N64 carts were sold in the US and Europe; Japan's
+        // stayed grey (Siham 2026-12-14).
+        HomeSystem::N64 if !japan_only => {
+            let (colour, glitter) = own_shell(HomeMould::N64, &key, usa)
+                .unwrap_or((HomeMould::N64.art().colour, false));
+            (HomeMould::N64, colour, glitter)
         }
         _ => {
             let mould = HomeMould::default_of(system);

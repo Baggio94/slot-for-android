@@ -1,0 +1,9 @@
+Core patches taken from NX Redux
+https://github.com/nx-redux/nx-handheld (workspace/all/cores/patches)
+https://github.com/nx-redux/nx-mobile (cores/patches)
+
+NX Redux is licensed under the GNU GPL v3.0. Each patch keeps its own header
+and is distributed under the license of the core it modifies.
+
+cores/fbneo/reject-other-size-states.patch   FB Neo (src/license.txt): refuse states of another size
+cores/gambatte/netlink-answer.patch      Gambatte (GPL-2.0): the other console answered at once (idea of gambatte/002)

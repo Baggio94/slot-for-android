@@ -60,6 +60,30 @@ internal fun RetroArchStorage.goneFromRetroArch(context: Context, target: Target
     return out
 }
 
+/**
+ * PUT IT BACK: what is gone from the RetroArch folders is written there
+ * again. slot. may have nothing to write (a save state that came through
+ * the slot. folder has no RetroArch copy yet): it plays its own, and the
+ * next Save & Eject writes it. Asked once, never at every launch.
+ */
+internal fun RetroArchStorage.putBackInRetroArch(context: Context, target: Target, kinds: Set<SaveDeletes.Kind>) {
+    forgetGone(context.filesDir, target.saveCore, target.saveName, target.core, target.stem, kinds)
+    exportAfterSave(context, target).forEach { SlotLog.w(TAG, "Put back: $it") }
+    for (kind in kinds) {
+        val (core, name) = if (kind == SaveDeletes.Kind.SAVE) target.saveCore to target.saveName
+            else target.core to target.stem + ".state.auto"
+        val back = syncPrint(context.filesDir, core, name).isFile
+        SlotLog.i(TAG, "Put back $core/$name: " + if (back) "done" else "at the next Save & Eject")
+    }
+}
+
+/** Without its print, a missing file is one slot. has not written yet. */
+internal fun RetroArchStorage.forgetGone(files: File, saveCore: String, saveName: String, core: String, stem: String,
+                                         kinds: Set<SaveDeletes.Kind>) {
+    if (SaveDeletes.Kind.SAVE in kinds) syncPrint(files, saveCore, saveName).delete()
+    if (SaveDeletes.Kind.STATE in kinds) syncPrint(files, core, "$stem.state.auto").delete()
+}
+
 /** A RetroArch file to delete once its folder answers again. */
 internal fun RetroArchStorage.pendingMark(files: File, core: String, name: String) = File(files, "SaveDeletes/$core/$name")
 

@@ -50,6 +50,12 @@ impl ScreenEffect {
     pub fn mode(self) -> f32 {
         self as u8 as f32
     }
+
+    /// Draws a television's scanlines, one per line of the game.
+    pub fn scanlines(self) -> bool {
+        matches!(self, Self::ZfastCrt | Self::CrtPi | Self::CrtGdvMiniUltra | Self::CrtGeomDeluxe
+            | Self::Fakelottes | Self::CrtAperture | Self::CrtEasymode | Self::CrtHyllian | Self::CrtRoyale)
+    }
 }
 
 /// Matt Akins' Pixel Transparency / Sunlight Shimmer, drawn over the

@@ -79,6 +79,24 @@ internal object SlotToast {
         }
     }
 
+    enum class Place { SLOT, WAIT, ANDROID }
+
+    /** Whether slot. is on its way back in front: an Android page over it
+     *  closed ([started]), or gave its [answered] result, which Android 12
+     *  hands over while slot. is still stopped. */
+    fun returning(resumed: Boolean, started: Boolean, answered: Boolean): Boolean =
+        !resumed && (started || answered)
+
+    /** Where a message goes: slot.'s own place as soon as it is in front
+     *  again, Android's toast when another window stays over it.
+     *  [returning]: slot. is on its way back from an Android page. */
+    fun place(resumed: Boolean, returning: Boolean, playing: Boolean, focused: Boolean, tries: Int): Place = when {
+        playing -> Place.ANDROID
+        resumed && focused -> Place.SLOT
+        tries < 30 && (resumed || returning) -> Place.WAIT
+        else -> Place.ANDROID
+    }
+
     /** The message last shown over a game, by Android. */
     @Volatile private var overGame: Toast? = null
     @Volatile private var overGameAt = 0L

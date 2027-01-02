@@ -9,7 +9,7 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) first: it says where things are.
 - To build the app itself:
   - the Android NDK and `cargo-ndk`;
   - JDK 17 and Gradle 8.7;
-  - Android SDK 35 (the app needs Android 12, SDK 31, or newer).
+  - Android SDK 35 (the app needs Android 11, SDK 30, or newer).
 
 ## Tests
 
@@ -74,5 +74,7 @@ Nothing in the repository may contain a game, a BIOS, or a PICO-8 file: the play
 - `slot-relay`: the Internet Multiplayer relay.
 - `home-art`: the label art set.
 - `emulation-lab` and `retroarch-parity`: capture tools.
+- `n64-textures`: the tests of `scripts/pack-n64-textures.py`, which prepares an
+  N64 HD texture pack for slot.'s downloads.
 - `slot-bench.sh`: frame times on a handheld.
 - Each other tool is described in its own folder.

@@ -1,0 +1,150 @@
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index 3c76a0b..9f87e29 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -914,6 +914,26 @@ void update_controllers()
+     }
+ }
+ 
++/* slot.: the CPU's speed, read again while the game runs (main.c takes it at
++ * the next frame), so 60 FPS and Overclock need no restart. */
++static void read_cpu_speed(void)
++{
++    struct retro_variable var;
++
++    var.key = CORE_NAME "-CountPerOp";
++    var.value = NULL;
++    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
++       CountPerOp = atoi(var.value);
++
++    var.key = CORE_NAME "-CountPerOpDenomPot";
++    var.value = NULL;
++    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
++       CountPerOpDenomPot = atoi(var.value);
++
++    if (EnableFullspeed)
++       CountPerOp = 1; // Force CountPerOp == 1
++}
++
+ static void update_variables(bool startup)
+ {
+     struct retro_variable var;
+@@ -1462,23 +1482,10 @@ static void update_variables(bool startup)
+        }
+ #endif // HAVE_THR_AL
+ 
+-       var.key = CORE_NAME "-CountPerOp";
+-       var.value = NULL;
+-       if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+-       {
+-          CountPerOp = atoi(var.value);
+-       }
+-       
+-       var.key = CORE_NAME "-CountPerOpDenomPot";
+-       var.value = NULL;
+-       if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+-       {
+-          CountPerOpDenomPot = atoi(var.value);
+-       }
++       read_cpu_speed();
+ 
+        if(EnableFullspeed)
+        {
+-          CountPerOp = 1; // Force CountPerOp == 1
+           if(current_rdp_type == RDP_PLUGIN_GLIDEN64 && !EnableFBEmulation)
+              EnableFrameDuping = 1;
+        }
+@@ -1547,6 +1554,9 @@ static void update_variables(bool startup)
+        }
+     }
+ 
++    if (!startup)
++       read_cpu_speed();
++
+ #ifdef HAVE_PARALLEL_RDP
+     if (current_rdp_type == RDP_PLUGIN_PARALLEL)
+     {
+diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
+index dc3375a..8ac10b7 100644
+--- a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
++++ b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
+@@ -3018,6 +3018,21 @@ void invalidate_cached_code_new_dynarec(struct r4300_core* r4300, uint32_t addre
+     }
+ }
+ 
++/* slot.: the CPU counts at another speed from now on (CountPerOp changed in
++ * play). The recompiler writes that speed into each block, and an invalidated
++ * block comes back as it was when its MIPS code is unchanged (jump_dirty), so
++ * those go too. The block that was running ends on its own code, still in the
++ * cache, as after a cheat. */
++void new_dynarec_translate_again(void)
++{
++  int n;
++  invalidate_all_pages();
++  for(n=0;n<65536;n++)
++    hash_table[n][0]=hash_table[n][1]=NULL;
++  for(n=0;n<4096;n++) ll_clear(jump_dirty+n);
++  memset(restore_candidate,0,sizeof(restore_candidate));
++}
++
+ // If a code block was found to be unmodified (bit was set in
+ // restore_candidate) and it remains unmodified (bit is clear
+ // in invalid_code) then move the entries for that 4K page from
+diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.h b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.h
+index 44310d7..3926f4b 100644
+--- a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.h
++++ b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.h
+@@ -93,6 +93,7 @@ extern unsigned int stop_after_jal;
+ extern unsigned int using_tlb;
+ 
+ void invalidate_cached_code_new_dynarec(struct r4300_core* r4300, uint32_t address, size_t size);
++void new_dynarec_translate_again(void);
+ void new_dynarec_init(void);
+ void new_dyna_start(void);
+ void new_dynarec_cleanup(void);
+diff --git a/mupen64plus-core/src/main/main.c b/mupen64plus-core/src/main/main.c
+index 620f4ce..6a405c4 100644
+--- a/mupen64plus-core/src/main/main.c
++++ b/mupen64plus-core/src/main/main.c
+@@ -814,6 +814,33 @@ static void pause_loop(void)
+ 
+ /* called on vertical interrupt.
+  * Allow the core to perform various things */
++/* slot.: CountPerOp and its denominator, changed while the game runs, count
++ * from this frame on; chosen as main_run does. Players who share a game keep
++ * the speed they agreed on. */
++static void apply_cpu_speed(void)
++{
++    struct r4300_core* r4300 = &g_dev.r4300;
++    uint32_t per_op = CountPerOp;
++    uint32_t pot = CountPerOpDenomPot;
++
++    if (netplay_is_init())
++        return;
++    if (per_op == 0)
++        per_op = ROM_SETTINGS.countperop;
++    if (pot > 20)
++        pot = 20;
++    if (per_op == 0 || (per_op == r4300->cp0.count_per_op && pot == r4300->cp0.count_per_op_denom_pot))
++        return;
++
++    r4300->cp0.count_per_op = per_op;
++    r4300->cp0.count_per_op_denom_pot = pot;
++#ifdef NEW_DYNAREC
++    if (r4300->emumode == EMUMODE_DYNAREC)
++        new_dynarec_translate_again();
++#endif
++    DebugMessage(M64MSG_INFO, "CPU speed changed in play: %u / 2^%u", per_op, pot);
++}
++
+ void new_vi(void)
+ {
+ #if defined(PROFILE)
+@@ -827,6 +854,7 @@ void new_vi(void)
+ 
+     netplay_check_sync(&g_dev.r4300.cp0);
+     retro_return();
++    apply_cpu_speed();
+ }
+ 
+ static void main_switch_pak(int control_id)

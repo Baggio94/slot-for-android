@@ -14,6 +14,10 @@ const BOX_W_OF: f32 = 920.0 / 1280.0;
 const BOX_H_OF: f32 = 423.0 / 640.0;
 const TALL_TOP_OF: f32 = 70.0 / 640.0;
 const MID_ROW_OF: f32 = 320.0 / 640.0;
+/// An arcade cart's glass is wide and low: its logo is larger there, and in
+/// the middle whatever its shape (the preview Siham chose, 2026-12-31).
+const SIGN_W_OF: f32 = 0.92;
+const SIGN_H_OF: f32 = 0.85;
 /// Bounds ignore the faint fringe some rips carry around a logo.
 const ALPHA_EDGE: u8 = 16;
 
@@ -97,7 +101,7 @@ pub fn dominant_hue(rgba: &[u8]) -> Option<f32> {
 }
 
 /// The visible part of a logo as (x0, y0, x1, y1), far edges exclusive.
-fn trim(rgba: &[u8], w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
+pub(crate) fn trim(rgba: &[u8], w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
     let mut b: Option<(u32, u32, u32, u32)> = None;
     for y in 0..h {
         for x in 0..w {
@@ -113,8 +117,9 @@ fn trim(rgba: &[u8], w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
     b
 }
 
-/// The logo on the ground at `tw` x `th`, opaque RGBA.
-pub fn compose(logo: &[u8], w: u32, h: u32, tw: u32, th: u32, deep: [u8; 3], pale: [u8; 3]) -> Vec<u8> {
+/// The logo on the ground at `tw` x `th`, opaque RGBA. `sign`: behind an
+/// arcade cart's glass.
+pub fn compose(logo: &[u8], w: u32, h: u32, tw: u32, th: u32, deep: [u8; 3], pale: [u8; 3], sign: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity((tw * th * 4) as usize);
     for y in 0..th {
         for x in 0..tw {
@@ -135,13 +140,14 @@ pub fn compose(logo: &[u8], w: u32, h: u32, tw: u32, th: u32, deep: [u8; 3], pal
         let row = ((y * w + x0) * 4) as usize;
         part.extend_from_slice(&logo[row..row + (cw * 4) as usize]);
     }
-    let by_w = BOX_W_OF * tw as f32 / cw as f32;
-    let by_h = BOX_H_OF * th as f32 / ch as f32;
+    let (box_w, box_h) = if sign { (SIGN_W_OF, SIGN_H_OF) } else { (BOX_W_OF, BOX_H_OF) };
+    let by_w = box_w * tw as f32 / cw as f32;
+    let by_h = box_h * th as f32 / ch as f32;
     let scale = by_w.min(by_h);
     let (sw, sh) = (((cw as f32 * scale).round() as u32).max(1), ((ch as f32 * scale).round() as u32).max(1));
     let scaled = crate::native_assets::resample(&part, cw, ch, sw, sh);
     let left = ((tw as f32 - sw as f32) / 2.0).round() as i64;
-    let top = if by_h <= by_w {
+    let top = if by_h <= by_w && !sign {
         (TALL_TOP_OF * th as f32).round() as i64
     } else {
         (MID_ROW_OF * th as f32 - sh as f32 / 2.0).round() as i64
@@ -193,12 +199,35 @@ mod tests {
                 logo[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
             }
         }
-        let out = compose(&logo, w, h, 320, 165, [10, 20, 30], [200, 210, 220]);
+        let out = compose(&logo, w, h, 320, 165, [10, 20, 30], [200, 210, 220], false);
         assert_eq!(out.len(), 320 * 165 * 4);
         assert_eq!(&out[0..3], &[10, 20, 30], "the deep corner");
         let mid = ((82 * 320 + 160) * 4) as usize;
         assert_eq!(&out[mid..mid + 3], &[255, 255, 255], "the logo in the middle");
         assert!(out.chunks_exact(4).all(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn an_arcade_logo_is_larger_and_in_the_middle_of_its_glass() {
+        // Where the logo shows, on a glass of the arcade's shape: left, top, right, bottom.
+        let shown = |w: u32, h: u32, sign: bool| {
+            let logo = [255u8; 4].repeat((w * h) as usize);
+            let out = compose(&logo, w, h, 870, 246, [10, 20, 30], [40, 50, 60], sign);
+            let ink: Vec<(u32, u32)> = (0..870 * 246u32).filter(|i| out[(i * 4) as usize] > 200).map(|i| (i % 870, i / 870)).collect();
+            let xs = ink.iter().map(|p| p.0);
+            let ys = ink.iter().map(|p| p.1);
+            (xs.clone().min().unwrap(), ys.clone().min().unwrap(), xs.max().unwrap() + 1, ys.max().unwrap() + 1)
+        };
+        // Tall (Warriors of Fate), usual (Street Fighter II), wide (Out Run), a strip.
+        for (w, h) in [(373, 280), (400, 225), (400, 110), (600, 60)] {
+            let (x0, y0, x1, y1) = shown(w, h, true);
+            assert!(x0.abs_diff(870 - x1) <= 1 && y0.abs_diff(246 - y1) <= 1, "{w}x{h}: in the middle, {x0} {y0} {x1} {y1}");
+            assert!(x0 >= 30 && y0 >= 15, "{w}x{h}: whole, off the frame");
+            let before = shown(w, h, false);
+            assert!((x1 - x0) as f32 > (before.2 - before.0) as f32 * 1.2, "{w}x{h}: larger");
+        }
+        // The other systems' labels keep theirs, a little above the middle.
+        assert_eq!(shown(373, 280, false).1, 27);
     }
 
     #[test]

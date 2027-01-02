@@ -23,7 +23,7 @@ class BiosFromRommTest {
 
     @Test fun allRecognizedSystemsAreEligibleForAutomaticRommBios() {
         val supported = setOf(Systems.GB, Systems.GBC, Systems.GBA, Systems.LYNX,
-            Systems.GG, Systems.SMS, Systems.MD, Systems.POKEMINI, Systems.NEOGEO)
+            Systems.GG, Systems.SMS, Systems.MD, Systems.POKEMINI, Systems.NEOGEO, Systems.N64, Systems.ARCADE)
         assertEquals(supported, BiosLibrary.ROMM_AUTO_PLATFORMS)
         for (system in supported) {
             assertEquals(BiosLibrary.namesFor(system), BiosLibrary.automaticNamesFor(system))
@@ -39,6 +39,22 @@ class BiosFromRommTest {
         assertEquals(setOf("bios_e.sms", "bios_j.sms", "bios.gg"),
             BiosLibrary.missingNames(platforms) { it in installed })
         assertTrue(BiosLibrary.missingNames(platforms) { true }.isEmpty())
+    }
+
+    @Test fun aBadDumpIsSaidInOneSentence() {
+        // The right size, and nothing of the console's.
+        assertTrue(BiosLibrary.unknownDump("gba_bios.bin", ByteArray(16_384)))
+        assertTrue(BiosLibrary.unknownDump("bios.min", ByteArray(4_096)))
+        // Too many good versions: never said of these.
+        assertFalse(BiosLibrary.unknownDump("bios_U.sms", ByteArray(8_192)))
+        assertFalse(BiosLibrary.unknownDump("neogeo.zip", ByteArray(64)))
+        val refused = BiosLibrary.Note("gba_bios.bin", false, "a")
+        val unknown = BiosLibrary.Note("lynxboot.img", true, "b")
+        assertEquals("gba_bios.bin isn't a GBA BIOS: not used.",
+            BiosLibrary.sentence(listOf(unknown, refused)))
+        assertEquals("lynxboot.img isn't a known Lynx BIOS dump. Replace it if games don't start.",
+            BiosLibrary.sentence(listOf(unknown)))
+        assertEquals(null, BiosLibrary.sentence(emptyList()))
     }
 
     @Test fun theNewSystemsBiosAreCheckedToo() {

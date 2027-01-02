@@ -101,7 +101,9 @@ internal class SlotUpdater(private val context: Context, private val notify: (In
     private fun version() = context.packageManager.getPackageInfo(
         context.packageName, 0).versionName.orEmpty()
 
-    fun enabled(): Boolean = prefs.getBoolean("enabled", true)
+    // The beta beside the stable app (build type beta) can't be updated by
+    // a release: Android takes it for another app.
+    fun enabled(): Boolean = prefs.getBoolean("enabled", !context.packageName.endsWith(".beta"))
     fun toggle(): Boolean {
         val value = !enabled()
         prefs.edit().putBoolean("enabled", value).apply()

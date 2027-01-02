@@ -111,6 +111,12 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeCarouselQuiet(
     u8::from(CAROUSEL_QUIET.load(Ordering::Acquire))
 }
 
+/// A paused game's menu where nothing moves (runtime::PAUSE_QUIET).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativePauseQuiet(
+    _env: *mut c_void, _activity: *mut c_void,
+) -> jboolean { jboolean::from(PAUSE_QUIET.load(Ordering::Acquire)) }
+
 /// Bitmask: bit0 carousel idle, bit1 Wi-Fi, bit2 Bluetooth,
 /// bit3 integrations. Never query the GL-only Engine from the UI thread.
 #[unsafe(no_mangle)]
@@ -146,6 +152,17 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeTwinUri(
         .and_then(|uri| crate::library::twin_of(&uri.to_string_lossy()))
         .unwrap_or_default();
     env.new_string(twin).map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+/// The other ZIPs an arcade game reads (library::arcade_parts): ArcadeParts.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeArcadeParts(
+    mut env: JNIEnv<'_>, _this: JObject<'_>, uri: JString<'_>,
+) -> jni::sys::jstring {
+    let parts = env.get_string(&uri).ok()
+        .map(|uri| crate::library::arcade_parts(&uri.to_string_lossy()))
+        .unwrap_or_default();
+    env.new_string(parts).map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
 #[unsafe(no_mangle)]

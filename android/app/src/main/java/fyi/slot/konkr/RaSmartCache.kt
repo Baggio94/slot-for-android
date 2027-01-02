@@ -25,9 +25,14 @@ internal object RaSmartCache {
     /** RetroAchievements' Lynx id. */
     private const val LYNX_CONSOLE = 13
 
-    /** [lynxHeaderless]: hashed by 3.0-rc2 or later, a Lynx cart without its header. */
+    /** RetroAchievements' Nintendo 64 id. */
+    private const val N64_CONSOLE = 2
+
+    /** [lynxHeaderless]: hashed by 3.0-rc2 or later, a Lynx cart without its header.
+     *  [n64Ordered]: hashed by 3.5.0 or later, an N64 cart in its native order. */
     internal data class Fingerprint(val size: Long, val modified: Long, val md5: String,
-                                    val lynxHeaderless: Boolean = true)
+                                    val lynxHeaderless: Boolean = true,
+                                    val n64Ordered: Boolean = true)
 
     internal fun canReuse(cached: Fingerprint?, size: Long, modified: Long): Boolean =
         cached != null && size > 0 && modified > 0 &&
@@ -76,6 +81,49 @@ internal object RaSmartCache {
         return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
     private const val NEO_HEADER = 4096
+
+    /** A Nintendo 64 cart's RetroAchievements hash (rcheevos rc_hash_n64): in
+     *  its native big-endian order (a .v64 swapped back in pairs, a .n64 in
+     *  words; a .z64 or a 64DD .ndd as it is), the first 64 MiB of it. */
+    internal fun n64Hash(input: java.io.InputStream): String {
+        val digest = MessageDigest.getInstance("MD5") // RA's ROM identity, not for security
+        val buffer = ByteArray(64 * 1024)
+        var order = -1
+        var total = 0L
+        while (total < N64_HASHED_BYTES) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            // Whole buffers, so a swap never straddles two reads.
+            var filled = 0
+            while (filled < buffer.size) {
+                val n = input.read(buffer, filled, buffer.size - filled)
+                if (n < 0) break
+                filled += n
+            }
+            if (filled == 0) break
+            filled = minOf(filled.toLong(), N64_HASHED_BYTES - total).toInt()
+            if (order < 0) order = when (buffer[0].toInt() and 0xff) {
+                0x80, 0xE8, 0x22 -> 0
+                0x37 -> 2
+                0x40 -> 4
+                else -> throw IllegalArgumentException("Not a Nintendo 64 ROM")
+            }
+            var i = 0
+            while (i + order <= filled && order > 0) {
+                if (order == 2) {
+                    val a = buffer[i]; buffer[i] = buffer[i + 1]; buffer[i + 1] = a
+                } else {
+                    val a = buffer[i]; buffer[i] = buffer[i + 3]; buffer[i + 3] = a
+                    val b = buffer[i + 1]; buffer[i + 1] = buffer[i + 2]; buffer[i + 2] = b
+                }
+                i += order
+            }
+            digest.update(buffer, 0, filled)
+            total += filled
+        }
+        require(total > 0) { "Not a Nintendo 64 ROM" }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+    private const val N64_HASHED_BYTES = 64L * 1024 * 1024
     private const val NEO_HASHED_BYTES = 64L * 1024 * 1024
 
     private fun hashRom(context: Context, uri: Uri, filename: String, console: Int): String {
@@ -84,6 +132,11 @@ internal object RaSmartCache {
                 ?: error("Cannot open ROM through Android SAF")
         }
         if (console == ARCADE_CONSOLE) return arcadeHash(filename) ?: error("Not an arcade set")
+        if (console == N64_CONSOLE) {
+            return context.contentResolver.openInputStream(uri)?.use { source ->
+                RomSource.useRom(source, filename) { input, _ -> n64Hash(input) }
+            } ?: error("Cannot open ROM through Android SAF")
+        }
         val digest = MessageDigest.getInstance("MD5") // RA's ROM identity, not for security
         // RetroAchievements hashes NES carts without their iNES header and Super
         // Nintendo carts without a 512-byte copier header, as the native rcheevos
@@ -144,7 +197,7 @@ internal object RaSmartCache {
                 if (!uri.startsWith("content://")) continue
                 result[uri] = Fingerprint(item.optLong("size", -1),
                     item.optLong("modified", -1), item.optString("md5"),
-                    item.optBoolean("lynx_v2", false))
+                    item.optBoolean("lynx_v2", false), item.optBoolean("n64_v2", false))
             }
             result
         } catch (_: Exception) {
@@ -157,7 +210,7 @@ internal object RaSmartCache {
         for ((uri, value) in entries) {
             array.put(JSONObject().put("uri", uri).put("size", value.size)
                 .put("modified", value.modified).put("md5", value.md5)
-                .put("lynx_v2", value.lynxHeaderless))
+                .put("lynx_v2", value.lynxHeaderless).put("n64_v2", value.n64Ordered))
         }
         val data = JSONObject().put("schema", SCHEMA).put("root", tree)
             .put("entries", array).toString().toByteArray(Charsets.UTF_8)
@@ -207,7 +260,8 @@ internal object RaSmartCache {
             try {
                 // 3.0-rc1 fingerprinted Lynx carts with their header: hash them again.
                 val hash = existing[uriText]?.takeIf {
-                    canReuse(it, size, modified) && (console != LYNX_CONSOLE || it.lynxHeaderless)
+                    canReuse(it, size, modified) && (console != LYNX_CONSOLE || it.lynxHeaderless) &&
+                        (console != N64_CONSOLE || it.n64Ordered)
                 }?.md5 ?: hashRom(context, Uri.parse(uriText),
                     item.optString("filename").ifBlank {
                         Uri.parse(uriText).lastPathSegment.orEmpty()

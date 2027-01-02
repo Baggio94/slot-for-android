@@ -381,3 +381,16 @@ fn a_cart_without_a_battery_shows_bare_pads_where_the_cell_sits() {
         .count();
     assert!(silver < 40, "a cart without a battery still shows the cell ({silver} silver pixels)");
 }
+
+#[test]
+fn an_opened_n64_cart_shows_its_back_shell_around_the_board() {
+    let grey = Cart { platform: Platform::N64, rom: "Games/N64/Mario Kart 64.z64".into(), ..cart("Mario Kart 64 (USA)", "") };
+    let gold = Cart { shell: slot_ui::home_shell(Platform::N64, "Donkey Kong 64 (USA)", "", ""), ..grey.clone() };
+    let (grey, gold) = (slot_ui::board_face_three(&grey), slot_ui::board_face_three(&gold));
+    // The rim, left of the board: plastic, in the cart's own colour.
+    let alpha = |face: &CartFace| face.rgba[((100 * face.w + 4) * 4 + 3) as usize];
+    assert_eq!((alpha(&grey), alpha(&gold)), (255, 255), "the wallpaper isn't seen through it");
+    assert!(!near(rgb(&grey, 4, 100), rgb(&gold, 4, 100)));
+    // The board is still seated in it.
+    assert!(near(rgb(&grey, 156, 142), rgb(&gold, 156, 142)));
+}

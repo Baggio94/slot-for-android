@@ -24,8 +24,8 @@ internal fun Romm.consoles(context: Context): List<Console> {
         val slug = p.optString("slug")
         val fsSlug = p.optString("fs_slug")
         val known = platformOf(slug) ?: platformOf(fsSlug)
-        val arcade = known == null && (isArcade(slug) || isArcade(fsSlug))
-        val platform = known ?: Systems.NEOGEO.takeIf { arcade } ?: return@mapNotNull null
+        val arcade = known == Systems.ARCADE || known == null && (isArcade(slug) || isArcade(fsSlug))
+        val platform = known ?: Systems.ARCADE.takeIf { arcade } ?: return@mapNotNull null
         if (p.optInt("rom_count", 1) == 0) return@mapNotNull null
         Console(p.optInt("id"), slug.ifBlank { fsSlug }, platform, arcade)
     }
@@ -46,14 +46,17 @@ internal fun Romm.games(context: Context, system: Console, counted: (Int) -> Uni
             "&limit=$PAGE&offset=$offset&order_by=name&order_dir=asc" +
             "&with_char_index=false&with_filter_values=false&with_rom_id_index=false" +
             "&with_provider_metadata=false") { reader -> readGamesPage(reader, system, read) }
-        // An arcade platform: only its Neo Geo sets. A Neo Geo set is
-        // named as on the shelf, by the dat's title.
-        if (system.platform == Systems.NEOGEO) {
+        // An arcade platform: the sets FinalBurn Neo plays, each on its
+        // shelf (the Neo Geo's or the arcade's), named as there.
+        if (system.platform == Systems.NEOGEO || system.arcade) {
+            val sets = ArcadeSets.all(context)
             for (game in read) {
-                if (system.arcade && !isNeoGeoSet(game.file) { NeoGeoSets.isSet(context, it) }) continue
-                val title = NeoGeoSets.title(context, game.file).ifEmpty { game.title }
-                games += Game(game.id, game.platform, game.slug, game.file, title, game.size, game.crc,
-                    game.regions, game.revision)
+                val neoGeo = !system.arcade || isNeoGeoSet(game.file) { NeoGeoSets.isSet(context, it) }
+                if (!neoGeo && !ArcadeSets.isGame(sets, game.file)) continue
+                val title = if (neoGeo) NeoGeoSets.title(context, game.file).ifEmpty { game.title }
+                    else ArcadeSets.shelfTitle(sets.getValue(ArcadeSets.setOf(game.file)))
+                games += Game(game.id, if (neoGeo) Systems.NEOGEO else Systems.ARCADE, game.slug, game.file, title,
+                    game.size, game.crc, game.regions, game.revision)
             }
         } else games += read
         read.clear()

@@ -36,7 +36,7 @@ import java.util.Locale
 internal object Romm {
     internal const val TAG = "SlotRomm"
     internal const val MAX_JSON = 32 * 1024 * 1024
-    /** An in-game save: a few hundred KB at most (GBA 128 KB, N64 none). */
+    /** An in-game save: a few hundred KB at most (GBA 128 KB, N64 290 KB). */
     internal const val MAX_SAVE = 4 * 1024 * 1024
     /** A BIOS from the server: a full neogeo.zip (every Universe BIOS) is
      *  more than a save's 4 MB; BiosLibrary takes up to 16 MB. */
@@ -56,7 +56,8 @@ internal object Romm {
     }
 
     /** A system of the server that slot. plays. [arcade]: RomM's Arcade
-     *  platform, whose Neo Geo sets are slot.'s Neo Geo games (3.2.1). */
+     *  platform, whose Neo Geo sets are slot.'s Neo Geo games (3.2.1), the
+     *  others FinalBurn Neo knows its arcade ones (3.5.0). */
     class Console(val id: Int, val slug: String, val platform: String, val arcade: Boolean = false)
 
     class Game(val id: Long, val platform: String, val slug: String, val file: String,
@@ -66,10 +67,9 @@ internal object Romm {
     /** RomM's platform slugs (IGDB's) for the six systems slot. plays. */
     internal fun platformOf(slug: String): String? = Systems.platformForRommSlug(slug)
 
-    /** RomM's arcade platforms (its Arcade slug, or a server folder named as
-     *  the arcade folders the scan knows): only their Neo Geo sets play here. */
-    internal fun isArcade(slug: String): Boolean =
-        slug.lowercase(Locale.ROOT) in RomLibrary.NEOGEO_ARCADE_DIRECTORIES
+    /** RomM's arcade platforms: its Arcade slug, or a server folder named as
+     *  the arcade folders the scan knows. */
+    internal fun isArcade(slug: String): Boolean = ArcadeSets.isFolder(slug)
 
     /** An arcade platform's game that is a Neo Geo set FinalBurn Neo knows,
      *  as an arcade folder on the handheld takes it (RomLibrary). */
@@ -89,6 +89,8 @@ internal object Romm {
         // A SuperGrafx game goes to its own folder, where the scan knows it
         // as one (Beetle PCE), whatever its file's extension.
         "supergrafx" -> listOf("supergrafx")
+        // A 64DD disk plays on ParaLLEl N64 alone.
+        "64dd", "n64dd" -> listOf("n64dd", "n64")
         else -> (Systems.row(platform) ?: Systems.row(Systems.MD))!!.folders
     }
 
@@ -506,7 +508,8 @@ internal object Romm {
 
     /** A Game Boy family game's header, as RomLibrary reads a local ROM's. */
     class Header(val code: String, val gbTitle: String, val gbCode: String,
-                 val gbJapan: Boolean, val gbCgbFlag: Int?)
+                 val gbJapan: Boolean, val gbCgbFlag: Int?,
+                 val gbMapper: Int = -1)
 
     internal const val HEADER_BYTES = 0x150
     /** A zip's first file is read from its start: enough for the header,

@@ -1,16 +1,113 @@
 //! A game: its launch, its end, the lid, sleep and the hand-over to other apps.
 use super::*;
 
-/// An external frontend requested a game by its stable Slot library ID.
+/// A frontend handed slot. a game (MainActivity.acceptFrontendLaunch): its
+/// address, its file name, a library key and the core it asks for. Gives the
+/// address of the ROM to copy meanwhile (frontend::rom_to_copy), else "".
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeExternalLaunchGame(
-    mut env: JNIEnv<'_>, _activity: JObject<'_>, game_id: JString<'_>,
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeFrontendLaunch(
+    mut env: JNIEnv<'_>, _activity: JObject<'_>,
+    uri: JString<'_>, name: JString<'_>, key: JString<'_>, core: JString<'_>, no_folder: jboolean,
+) -> jstring {
+    let mut text = |value: &JString<'_>| env.get_string(value).ok()
+        .map(|value| value.to_string_lossy().trim().chars().filter(|c| !c.is_control()).take(4096).collect::<String>())
+        .unwrap_or_default();
+    let ask = crate::runtime::frontend::FrontendAsk {
+        uri: text(&uri), name: text(&name), key: text(&key), core: text(&core),
+    };
+    let mut rom = None;
+    if !ask.uri.is_empty() || !ask.key.is_empty() {
+        crate::runtime::frontend::no_folder(no_folder != 0);
+        rom = {
+            let library = crate::library::LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+            library.entries.as_ref()
+                .and_then(|entries| crate::runtime::frontend::rom_to_copy(entries, &library.keys, &ask))
+        };
+        push(Input::FrontendLaunch(ask));
+    }
+    env.new_string(rom.unwrap_or_default()).map_or(std::ptr::null_mut(), |rom| rom.into_raw())
+}
+
+/// The game just handed over is being prepared (MainActivity.startLaunch):
+/// its cart won't ask for it (nativePollLaunchUri).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeLaunchEarly(
+    mut env: JNIEnv<'_>, _activity: JObject<'_>, uri: JString<'_>,
 ) {
-    let Ok(id) = env.get_string(&game_id) else { return };
-    let id = id.to_string_lossy().trim().to_owned();
-    if id.is_empty() || id.len() > 4096 || id.chars().any(char::is_control) { return; }
-    INPUT.lock().unwrap_or_else(|e| e.into_inner())
-        .push_back(Input::ExternalLaunchGame(id));
+    if let Ok(uri) = env.get_string(&uri) { crate::runtime::frontend::set_early(uri.to_string_lossy().into_owned()); }
+}
+
+/// Whether slot. is to go back to the frontend, read after each frame
+/// (MainActivity's renderer): the way back taken at once, not at the next
+/// 100 ms pulse.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeFrontendLeaveWaiting(
+    _env: *mut c_void, _activity: *mut c_void,
+) -> jni::sys::jboolean {
+    u8::from(crate::runtime::frontend::LEAVE.load(Ordering::Acquire))
+}
+
+/// Whether a frontend's game is going out, read after each frame: the
+/// frontend is uncovered behind slot. while its screen goes dark.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeFrontendGoing(
+    _env: *mut c_void, _activity: *mut c_void,
+) -> jni::sys::jboolean {
+    u8::from(crate::runtime::frontend::GOING.load(Ordering::Acquire))
+}
+
+/// Android's start screen is over slot., opened for a frontend's game, or it
+/// just went: the game's screen comes on after it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeStartScreen(
+    _env: *mut c_void, _activity: *mut c_void, up: jni::sys::jboolean,
+) {
+    crate::runtime::frontend::START_SCREEN.lock().unwrap_or_else(|e| e.into_inner()).set(up != 0);
+}
+
+/// A frontend's game isn't in the library (once: taken): 1 the ROM folder is
+/// to be read again, 2 the frontend's file itself, 0 nothing.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeTakeFrontendLook(
+    _env: *mut c_void, _activity: *mut c_void,
+) -> jint {
+    crate::runtime::frontend::take_look()
+}
+
+/// The frontend's file was read: its cart as the ROM folder's scan makes
+/// them, or "". `window`: slot. asks for the ROM folder.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeFrontendFile(
+    mut env: JNIEnv<'_>, _activity: JObject<'_>, cart: JString<'_>, window: jboolean,
+) {
+    let cart = env.get_string(&cart).ok().and_then(|cart| serde_json::from_str(&cart.to_string_lossy()).ok());
+    crate::runtime::frontend::file_read(cart, window != 0);
+}
+
+/// Back to the frontend, from the window asking for the ROM folder.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeFrontendWindowBack(
+    _env: *mut c_void, _activity: *mut c_void,
+) {
+    crate::runtime::frontend::window_back();
+}
+
+/// The ROM folder was read again, or chosen. `waiting`: the game is in it, for the
+/// shelves to take once no game plays.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeFrontendLooked(
+    _env: *mut c_void, _activity: *mut c_void, waiting: jboolean,
+) {
+    crate::runtime::frontend::looked(waiting != 0);
+}
+
+/// The frontend's game is ejected and saved: slot. goes back to the
+/// frontend (once: taken).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeTakeFrontendLeave(
+    _env: *mut c_void, _activity: *mut c_void,
+) -> jni::sys::jboolean {
+    u8::from(crate::runtime::frontend::LEAVE.swap(false, Ordering::AcqRel))
 }
 
 #[unsafe(no_mangle)]
@@ -121,6 +218,30 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetNextResumeMode(
         Ordering::Release);
 }
 
+/// The next game's soundtrack files, open: names, then descriptors, which
+/// are this side's to close.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSoundtrack(
+    mut env: JNIEnv<'_>, _this: JObject<'_>,
+    names: jni::objects::JObjectArray<'_>, fds: jni::objects::JIntArray<'_>,
+) {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let mut raw = vec![-1; env.get_array_length(&fds).unwrap_or(0).max(0) as usize];
+    let _ = env.get_int_array_region(&fds, 0, &mut raw);
+    // Owned at once: a name that can't be read still closes its file.
+    let files: Vec<std::fs::File> = raw.into_iter().filter(|fd| *fd >= 0)
+        .map(|fd| unsafe { OwnedFd::from_raw_fd(fd) }.into()).collect();
+    let mut companions = slot_retro::Companions::new();
+    for (index, file) in files.into_iter().enumerate() {
+        let Ok(name) = env.get_object_array_element(&names, index as jint) else { break };
+        let name = jni::objects::JString::from(name);
+        let text = env.get_string(&name).ok().map(String::from);
+        let _ = env.delete_local_ref(name);
+        if let Some(text) = text { companions.insert(text, std::sync::Arc::new(file)); }
+    }
+    slot_retro::set_companions(companions);
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativePollSaveFlush(
     env: JNIEnv<'_>, _this: JObject<'_>,
@@ -130,13 +251,6 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativePollSaveFlush(
         Some(s)=>s.into_raw(),
         None=>std::ptr::null_mut(),
     }
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativePollEjectSaveStatus(
-    _env: *mut c_void, _this: *mut c_void,
-) -> jint {
-    crate::game::poll_eject_save_result()
 }
 
 #[unsafe(no_mangle)]
@@ -257,6 +371,27 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeGameReady(
     }
 }
 
+/// The game may open now, before its slot. folder is read: nativeGameReady
+/// follows, or nativeLetGameGo first. False: it opens then, as ever.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeGameAhead(
+    mut env: JNIEnv<'_>, _this: JObject<'_>, uri: JString<'_>, path: JString<'_>,
+) -> jboolean {
+    let (Ok(uri), Ok(path)) = (env.get_string(&uri), env.get_string(&path)) else { return 0 };
+    if !crate::ahead::GAME.ask() { return 0; }
+    push(Input::GameAhead { uri: uri.to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned() });
+    1
+}
+
+/// Waits until the game opened ahead is closed, at most [ms]: its files are
+/// about to change. False when it is still open.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeLetGameGo(
+    _env: *mut c_void, _this: *mut c_void, ms: jint,
+) -> jboolean {
+    crate::ahead::GAME.let_go(Duration::from_millis(ms.max(0) as u64)).into()
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeGameError(
     mut env: JNIEnv<'_>, _this: JObject<'_>, uri: JString<'_>, message: JString<'_>,
@@ -270,9 +405,9 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeGameError(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeExitGame(
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeBackGesture(
     _env: *mut c_void, _this: *mut c_void,
-) { push(Input::Exit); }
+) { push(Input::BackGesture); }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeLidCover(
@@ -308,14 +443,6 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeRotateDelays<'a>(
     }
 }
 
-/// Settings > Interface > Flip Screen: the display is turned 180 degrees.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeScreenFlipped(
-    _env: *mut c_void, _this: *mut c_void,
-) -> jboolean {
-    SCREEN_FLIPPED.load(Ordering::Acquire) as jboolean
-}
-
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeLidStep(
     _env: *mut c_void, _this: *mut c_void,
@@ -338,4 +465,5 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeLaunchAsked(
     _env: *mut c_void, _this: *mut c_void, ms: i64,
 ) {
     crate::frame_watch::asked(ms.max(0) as u128);
+    crate::runtime::frontend::launch_asked(ms.max(0) as u64);
 }

@@ -26,6 +26,7 @@ internal fun MainActivity.updateSensors() {
         manager.registerListener(sensorListener, sensor, SensorManager.SENSOR_DELAY_GAME)
     }
     sensorsListening = wanted
+    holdScreenSide()
     SlotLog.i(TAG, "Sensors listening: $wanted")
 }
 
@@ -33,6 +34,7 @@ internal fun MainActivity.stopSensors() {
     if (sensorsListening == 0) return
     sensorManager?.unregisterListener(sensorListener)
     sensorsListening = 0
+    holdScreenSide()
 }
 
 internal fun MainActivity.stopRumble() {

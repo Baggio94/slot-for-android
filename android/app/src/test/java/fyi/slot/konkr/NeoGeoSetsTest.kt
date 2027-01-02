@@ -27,8 +27,21 @@ class NeoGeoSetsTest {
         assertEquals("kof98a", NeoGeoSets.setIn(sets, "King of Fighters 98 (kof98a) .neo"))
     }
 
+    @Test fun aVersionReadsItsOriginalsZipToo() {
+        assertEquals(listOf("kof98"), NeoGeoSets.needs(sets, "KOF98A.zip"))
+        assertEquals("kof98=content://b", ArcadeSets.parts(NeoGeoSets.needs(sets, "kof98a.zip"), "neogeo",
+            mapOf("kof98" to listOf(ArcadeSets.Zip("kof98", "content://a", "fbneo", 0), ArcadeSets.Zip("kof98", "content://b", "neogeo", -1)))))
+        // An original needs none, and a .neo holds its whole game.
+        assertEquals(emptyList<String>(), NeoGeoSets.needs(sets, "mslug.zip"))
+        assertEquals(emptyList<String>(), NeoGeoSets.needs(sets, "The King of Fighters '98 (kof98a).neo"))
+    }
+
     @Test fun anUnknownBracketKeepsTheWholeName() {
         assertEquals("metal slug (usa)", NeoGeoSets.setIn(sets, "Metal Slug (USA).neo"))
+        // Its label is Metal Slug's all the same.
+        assertEquals("mslug", NeoGeoSets.labelSet(sets, "Metal Slug (USA).neo"))
+        assertEquals("stakwin2", NeoGeoSets.labelSet(sets, "stakwin2.neo"))
+        assertEquals("unknown game", NeoGeoSets.labelSet(sets, "Unknown Game.neo"))
         assertEquals("game (nope)", NeoGeoSets.setIn(sets, "Game (nope).neo"))
     }
 

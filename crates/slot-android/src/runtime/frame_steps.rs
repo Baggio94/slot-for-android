@@ -63,13 +63,16 @@ impl Engine {
         // performance HUD. No display toggles or simulation timing changes.
         // The 1Hz snapshot is read on Android's existing 100ms UI heartbeat.
         if self.game.is_some() {
-            let show_fps = self.current_emulation().show_fps;
+            let shown = self.current_emulation();
+            let show_fps = shown.show_fps;
+            PERF_PLACE.store(crate::settings::stats_place(show_fps, shown.stats_corner), Ordering::Release);
             if show_fps {
                 PERF_ACTIVE.store(true, Ordering::Release);
             } else if PERF_ACTIVE.swap(false, Ordering::AcqRel) {
                 *PERF_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
             self.perf_rendered += 1;
+            self.stats.drawn();
             let span = self.perf_last.elapsed().as_secs_f64();
             if span >= 1.0 {
                 let emu = self.perf_emulated as f64 / span;
@@ -96,7 +99,8 @@ impl Engine {
                             f64::from(DISPLAY_REFRESH_MILLIHZ.load(Ordering::Acquire)) / 1000.0),
                         self.frame_delay.delay_ns() as f64 / 1e6,
                         if RA_SWAP_LOOP.load(Ordering::Acquire) { "swap" } else { "vsync" }));
-                if show_fps {
+                let line = self.stats.line(span, target);
+                if let Some(line) = line.filter(|_| show_fps) {
                     // Multiplayer: the input delay and, online, the round
                     // trip join the stats bar (no message over the game).
                     let link = self.game.as_ref().and_then(|g| g.link_net_status()).map(|(delay, rtt)| {
@@ -107,7 +111,7 @@ impl Engine {
                         }
                     }).unwrap_or_default();
                     *PERF_STATUS.lock().unwrap_or_else(|e|e.into_inner()) =
-                        Some(format!("EMU {emu:.1}/{target:.1} | DISPLAY {render:.1} | CATCHUP {catchup:.0}%{link}"));
+                        Some(format!("{line}{link}"));
                 }
                 self.perf_last = now;
                 self.perf_rendered = 0;
@@ -118,6 +122,7 @@ impl Engine {
                 self.perf_step_multi = 0;
             }
         } else {
+            self.stats.reset();
             self.perf_last = now;
             self.perf_rendered = 0;
             self.perf_emulated = 0;
@@ -248,6 +253,7 @@ impl Engine {
         // seated until 730ms (or until the core is ready, if later).
         // Use the hold to initialize mGBA/gpSP and restore SRAM/auto-state
         // instead of running this work only AFTER the insertion has ended.
+        self.step_ahead_game();
         if self.inserted && self.game.is_none() {
             // Read wall time, not accumulated clipped frame dt: a slow core
             // load must be hidden INSIDE the hold, not added after it.
@@ -282,7 +288,8 @@ impl Engine {
                 // the coming screen is made ready (3.2 perf).
                 self.ready_coming_screen();
             }
-            if inserted_for >= INSERT_S {
+            if inserted_for >= INSERT_S && !self.ahead_open
+                && self.pending_game.is_some() && frontend::start_screen_gone() {
                 if let Some(session) = self.pending_game.take() {
                     crate::game::log_launch_timing(&format!(
                         "Start CRT: {}ms since A (upstream target 730ms)",
@@ -292,10 +299,12 @@ impl Engine {
                     self.buttons = 0;
                     // RETROARCH resamples to 48kHz; open AudioTrack there once.
                     let ra_sync = !session.linked();
+                    AUDIO_RESERVE_MS.store(audio_reserve_ms(self.current_cart_platform()), Ordering::Release);
                     SAMPLE_RATE.store(if ra_sync { crate::ra_sync::OUTPUT_RATE }
                         else { session.sample_rate }, Ordering::Release);
                     self.ra_resampler.reset();
                     self.ra_sync_steps.reset();
+                    self.ff_sound_speed.forget();
                     let mut session = session;
                     // Said once the game is on screen, below.
                     let resume_refused = session.resume_refused();
@@ -330,6 +339,8 @@ impl Engine {
                     let reported = self.game.as_ref().map_or((0, 0), GameSession::frame_size);
                     crate::log_info(&format!("Screen size {:?} ({source}) for {platform:?}: core {}x{}, chosen for {}x{}, square {square}, panel {}x{}",
                         self.video_mode, reported.0, reported.1, frame.0, frame.1, panel_size().0, panel_size().1));
+                    // A second to draw its first picture (launch_shape).
+                    self.launch_shape = (reported != frame && Self::launch_shape_wrong(platform)).then_some((reported, frame, 60));
                     self.pokedaisy_view = view;
                     self.pokedaisy_intro = intro;
                     self.pokedaisy_menu = false;
@@ -364,15 +375,14 @@ impl Engine {
                         .filter(|(_, _, at)| at.elapsed() < Duration::from_secs(8))
                         .map(|(words, _, _)| words);
                     let cheats_on = self.game.as_ref().map_or(0, |game| game.cheats().len());
-                    if resume_refused {
-                        set_message("Incompatible save state — game started fresh.".into());
+                    let textures_on = self.game.as_ref().is_some_and(|game| game.n64_textures_on);
+                    let problem = if resume_refused {
+                        Some("Incompatible save state — game started fresh.".into())
                     } else if crate::cheats::take_dropped() {
-                        set_message("The game froze with its last cheats: they are off again.".into());
-                    } else if let Some(words) = waiting {
+                        Some("The game froze with its last cheats: they are off again.".into())
+                    } else { waiting };
+                    if let Some(words) = super::launch::launch_words(problem, cheats_on, textures_on, self.launch_tip.take()) {
                         set_message(words);
-                    } else if cheats_on > 0 {
-                        set_message(if cheats_on == 1 { "1 cheat on".into() }
-                            else { format!("{cheats_on} cheats on") });
                     }
                 }
             }
@@ -426,17 +436,18 @@ impl Engine {
                     }
                 }
             } else if self.shelves.iter().all(|s| s.carts.is_empty()) {
-                if self.library_has_games &&
-                    (!self.organization.hidden_games.is_empty() || !self.organization.hidden_systems.is_empty()) {
+                if self.everything_hidden() {
                     let (tex,w,h)=self.menu_textures[191];
                     commands.push(Draw::Tex {
                         x:(out_w() as f32 - w as f32 * 0.79)/2.0, y:74.0,
                         w:w as f32 * 0.79, h:h as f32 * 0.79, tex, alpha:1.0,
                     });
+                    // The Library has no Visibility page any more: SELECT
+                    // held here shows everything again (organizer_button).
+                    let (tex,w)=self.all_hidden_hint;
                     commands.push(Draw::Tex {
-                        x:(out_w() as f32 - self.shelf_status_start.1 as f32)/2.0, y:110.0,
-                        w:self.shelf_status_start.1 as f32, h:HINT_H as f32,
-                        tex:self.shelf_status_start.0, alpha:1.0,
+                        x:(out_w() as f32 - w as f32)/2.0, y:110.0,
+                        w:w as f32, h:HINT_H as f32, tex, alpha:1.0,
                     });
                 } else {
                 let (tex, w) = self.first_run_hint;

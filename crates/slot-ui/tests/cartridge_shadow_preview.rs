@@ -205,6 +205,7 @@ fn export_cartridge_shadow_comparison() {
                 Body::Gba => slot_ui::cart_shadow(),
                 Body::Gb(shell) => slot_ui::gb_cart_shadow(shell),
                 Body::Home(mould) => slot_ui::home_cart_shadow(mould),
+                Body::Special(mould) => slot_ui::special_cart_shadow(mould),
             };
             let (left,right,bottom) = base_bounds(&mask,rounded);
             let material = slot_ui::shell_for(cart).finish as u8;

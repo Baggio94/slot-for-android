@@ -1,0 +1,72 @@
+diff --git a/libretro-common/glsm/glsm.c b/libretro-common/glsm/glsm.c
+index b3e8c60..8e06f9d 100644
+--- a/libretro-common/glsm/glsm.c
++++ b/libretro-common/glsm/glsm.c
+@@ -267,7 +267,47 @@ struct retro_hw_render_callback hw_render;
+ static struct gl_cached_state gl_state;
+ 
+ static bool copy_image_support = 0;
+-static struct gl_program_uniforms program_uniforms[MAX_UNIFORMS][MAX_UNIFORMS];
++/* slot.: a row for each program, made with it. It was a table of 1024
++ * programs, and a driver that never gives a name twice (every game opened
++ * makes its own programs) went past its end after some games in a row.
++ * One value more in front, for location -1. */
++static struct gl_program_uniforms no_uniforms[1 + MAX_UNIFORMS];
++static struct gl_program_uniforms **program_uniforms = NULL;
++static GLuint program_uniforms_len = 0;
++
++static void program_uniforms_new(GLuint program)
++{
++   if (program >= program_uniforms_len)
++   {
++      GLuint i, len = (program / MAX_UNIFORMS + 1) * MAX_UNIFORMS;
++      struct gl_program_uniforms **rows = (struct gl_program_uniforms**)
++         realloc(program_uniforms, len * sizeof(*rows));
++      if (!rows)
++         abort();
++      for (i = program_uniforms_len; i < len; ++i)
++         rows[i] = no_uniforms + 1;
++      program_uniforms     = rows;
++      program_uniforms_len = len;
++   }
++   if (program_uniforms[program] == no_uniforms + 1)
++   {
++      struct gl_program_uniforms *row = (struct gl_program_uniforms*)
++         calloc(1 + MAX_UNIFORMS, sizeof(*row));
++      if (!row)
++         abort();
++      program_uniforms[program] = row + 1;
++   }
++   else
++      memset(program_uniforms[program] - 1, 0, (1 + MAX_UNIFORMS) * sizeof(struct gl_program_uniforms));
++}
++
++static void program_uniforms_free(GLuint program)
++{
++   if (program >= program_uniforms_len || program_uniforms[program] == no_uniforms + 1)
++      return;
++   free(program_uniforms[program] - 1);
++   program_uniforms[program] = no_uniforms + 1;
++}
+ static struct gl_framebuffers* framebuffers[MAX_FRAMEBUFFERS];
+ 
+ static GLenum active_texture;
+@@ -1666,9 +1706,7 @@ GLuint rglCreateProgram(void)
+    log_cb(RETRO_LOG_INFO, "glCreateProgram.\n");
+ #endif
+    GLuint temp = glCreateProgram();
+-   int i;
+-   for (i = 0; i < MAX_UNIFORMS; ++i)
+-      memset(&program_uniforms[temp][i], 0, sizeof(struct gl_program_uniforms));
++   program_uniforms_new(temp);
+    return temp;
+ }
+ 
+@@ -1895,6 +1933,7 @@ void rglDeleteProgram(GLuint program)
+ #endif
+    if (!resetting_context)
+       glDeleteProgram(program);
++   program_uniforms_free(program);
+ }
+ 
+ /*

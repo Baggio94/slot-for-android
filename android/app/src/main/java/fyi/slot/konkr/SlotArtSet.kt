@@ -73,9 +73,10 @@ internal object SlotArtSet {
     }
 
     /** The label of the ROM hack a Game Boy family file names (HackLabels),
-     *  with the hack's key, or null. */
+     *  with the hack's key, or null. [pokemonHeader]: HackLabels.keyOf's. */
     @Synchronized
-    fun hackLabel(context: Context, platform: String, fileName: String): Pair<String, Entry>? {
+    fun hackLabel(context: Context, platform: String, fileName: String,
+                  pokemonHeader: Boolean = false): Pair<String, Entry>? {
         if (platform !in setOf(Systems.GB, Systems.GBC, Systems.GBA) || fileName.isBlank()) return null
         val names = index(context, HACK_NAMES) ?: return null
         val systems = index(context, HACK_PLATFORMS) ?: return null
@@ -83,7 +84,7 @@ internal object SlotArtSet {
         for (key in names.keys()) {
             if (HackLabels.fits(platform, systems.optString(key))) titles[key] = names.optString(key)
         }
-        val key = HackLabels.keyOf(fileName, titles) ?: return null
+        val key = HackLabels.keyOf(fileName, titles, pokemonHeader) ?: return null
         val list = index(context, HACKS)?.optJSONArray(key) ?: return null
         val e = list.optJSONArray(0) ?: return null
         val file = e.optString(2)

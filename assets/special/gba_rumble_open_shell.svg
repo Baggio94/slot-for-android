@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 280" width="360" height="280">
+  <defs><linearGradient id="wallShade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity=".6"/><stop offset=".14" stop-color="#000" stop-opacity="0"/></linearGradient></defs>
+  <path d="M0 40 Q0 0 38 0 H322 Q360 0 360 40 V109 Q360 113 357 113 H347 V275 Q347 280 342 280 H18 Q13 280 13 275 V113 H3 Q0 113 0 109 Z" fill="#ff00ff"/>
+  <path transform="translate(180 140) scale(0.955 0.945) translate(-180 -140)" d="M0 40 Q0 0 38 0 H322 Q360 0 360 40 V109 Q360 113 357 113 H347 V275 Q347 280 342 280 H18 Q13 280 13 275 V113 H3 Q0 113 0 109 Z" fill="#800080"/>
+  <path transform="translate(180 140) scale(0.955 0.945) translate(-180 -140)" d="M0 40 Q0 0 38 0 H322 Q360 0 360 40 V109 Q360 113 357 113 H347 V275 Q347 280 342 280 H18 Q13 280 13 275 V113 H3 Q0 113 0 109 Z" fill="url(#wallShade)"/>
+  <circle cx="34" cy="52" r="14" fill="#400040"/>
+  <circle cx="34" cy="50" r="11.2" fill="#ff00ff" stroke="#400040" stroke-width="1.2"/>
+  <circle cx="34" cy="50" r="4.5" fill="#400040"/>
+  <circle cx="326" cy="52" r="14" fill="#400040"/>
+  <circle cx="326" cy="50" r="11.2" fill="#ff00ff" stroke="#400040" stroke-width="1.2"/>
+  <circle cx="326" cy="50" r="4.5" fill="#400040"/>
+  <rect x="14" y="166.5" width="15" height="15" rx="1.5" fill="#ff00ff" stroke="#400040" stroke-width="0.9"/>
+  <rect x="331" y="166.5" width="15" height="15" rx="1.5" fill="#ff00ff" stroke="#400040" stroke-width="0.9"/>
+</svg>

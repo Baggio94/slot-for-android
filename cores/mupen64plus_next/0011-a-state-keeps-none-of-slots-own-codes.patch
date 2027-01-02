@@ -1,0 +1,319 @@
+diff --git a/GLideN64/src/WideShape/WideShape.c b/GLideN64/src/WideShape/WideShape.c
+index 1b61ce1..960592a 100644
+--- a/GLideN64/src/WideShape/WideShape.c
++++ b/GLideN64/src/WideShape/WideShape.c
+@@ -22,6 +22,8 @@ static uint32_t s_origin;       /* the image shown */
+ static int s_next;              /* another one is shown since the last task */
+ static uint32_t s_width;        /* the width of the image shown behind that task */
+ 
++extern int g_cheat_flat_picture; /* the core's cheat.c: Widescreen's code waits */
++
+ static uint32_t rdramWord(void *rdram, uint32_t address)
+ {
+     return *(const uint32_t *)((const uint8_t *)rdram + (address & 0x7ffffc));
+@@ -60,6 +62,14 @@ void wideShapeTask(uint8_t *rdram, uint32_t ucodeData, uint32_t list, int readab
+     } else {
+         s_drawn = ws_task(&s_shape, rdramWord, rdram, 0, WS_NONE, 1);
+     }
++    /* GoldenEye's menus: a 3D page whose text is placed for 4:3. */
++    if (g_cheat_flat_picture) {
++        if (s_shape.have) {
++            struct ws_buf *image = ws_find(&s_shape, s_shape.fa);
++            image->wide = image->own = 0;
++        }
++        s_drawn = s_shape.last = s_shape.fwide = 0;
++    }
+ }
+ 
+ void wideShapeScanout(uint32_t origin, uint32_t width)
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index 0f21262..032c78e 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -2309,6 +2309,8 @@ void retro_cheat_set(unsigned index, bool enabled, const char* codeLine)
+     //Assign to mupenCode
+     cheat_add_new(&g_cheat_ctx, name, mupenCode, partCount / 2);
+     cheat_set_enabled(&g_cheat_ctx, name, enabled);
++    /* The two bits a frontend's own numbering never reaches: slot.'s own codes. */
++    cheat_set_own(&g_cheat_ctx, name, (enum cheat_own)(index >> 30 & 3));
+     free(codeParts);
+     free(mupenCode);
+ }
+diff --git a/mupen64plus-core/src/main/cheat.c b/mupen64plus-core/src/main/cheat.c
+index f5324df..05deadc 100644
+--- a/mupen64plus-core/src/main/cheat.c
++++ b/mupen64plus-core/src/main/cheat.c
+@@ -37,6 +37,7 @@
+ 
+ #include "api/callbacks.h"
+ #include "api/m64p_types.h"
++#include "device/memory/memory.h"
+ #include "device/r4300/r4300_core.h"
+ #include "device/rdram/rdram.h"
+ #include "osal/preproc.h"
+@@ -55,10 +56,14 @@ typedef struct cheat {
+     char *name;
+     int enabled;
+     int was_enabled;
++    enum cheat_own own;
+     struct list_head cheat_codes;
+     struct list_head list;
+ } cheat_t;
+ 
++/* A CHEAT_OWN_WHILE code waits: the picture is as the game has it, 4:3. */
++int g_cheat_flat_picture = 0;
++
+ /* private functions */
+ static uint16_t read_address_16bit(struct r4300_core* r4300, uint32_t address)
+ {
+@@ -149,6 +154,88 @@ static int execute_cheat(struct r4300_core* r4300, uint32_t address, uint32_t va
+     }
+ }
+ 
++/* 1 for a line that writes a byte, 2 for two, 0 for any other */
++static unsigned written_bytes(const cheat_code_t *code)
++{
++    switch (code->address & 0xFF000000)
++    {
++    case 0x80000000:
++    case 0xA0000000:
++        return 1;
++    case 0x81000000:
++    case 0xA1000000:
++        return 2;
++    default:
++        return 0;
++    }
++}
++
++/* What the line writes over, in the console's memory or in a state's copy of it */
++static uint8_t *written_place(uint8_t *dram, const cheat_code_t *code, unsigned bytes)
++{
++    uint32_t at = code->address & 0xFFFFFF;
++    return at + bytes > RDRAM_MAX_SIZE ? NULL : dram + (bytes == 2 ? (at & ~1u) ^ S16 : at ^ S8);
++}
++
++static uint32_t read_place(const uint8_t *place, unsigned bytes)
++{
++    uint16_t half;
++    if (bytes == 1)
++        return *place;
++    memcpy(&half, place, 2);
++    return half;
++}
++
++static int holds_code(const cheat_code_t *code, uint32_t now, unsigned bytes)
++{
++    return now == (code->value & (bytes == 2 ? 0xFFFF : 0xFF));
++}
++
++/* One of slot.'s own codes is about to be written. The values the game has
++ * there are followed, so the ones put back are its last: its data may come
++ * after the code's first write. A page where one line changed was loaded
++ * again, and a line there that already holds the code's value (often half of
++ * an instruction) is the game's own too. 0: the code waits for its first
++ * line's condition, and the game has its own values back meanwhile. */
++static int prepare_own(cheat_t *cheat, struct r4300_core* r4300)
++{
++    uint8_t loaded[RDRAM_MAX_SIZE >> 12];
++    cheat_code_t *code;
++    int pass, any = 0, waits = 0;
++
++    if (cheat->own == CHEAT_OWN_WHILE && !list_empty(&cheat->cheat_codes)) {
++        code = list_entry(cheat->cheat_codes.next, cheat_code_t, list);
++        waits = !execute_cheat(r4300, code->address, code->value, NULL);
++        g_cheat_flat_picture = waits;
++    }
++
++    for (pass = 0; pass < 3; pass++) {
++        if ((pass == 1 && !any) || (pass == 2 && !waits))
++            continue;
++        list_for_each_entry_t(code, &cheat->cheat_codes, cheat_code_t, list) {
++            unsigned bytes = written_bytes(code);
++            uint8_t *place = bytes ? written_place((uint8_t*)r4300->rdram->dram, code, bytes) : NULL;
++            uint32_t now, page = (code->address & 0xFFFFFF) >> 12;
++            if (place == NULL)
++                continue;
++            now = read_place(place, bytes);
++            if (!holds_code(code, now, bytes)) {
++                if (pass == 0) {
++                    code->old_value = now;
++                    if (!any)
++                        memset(loaded, 0, sizeof(loaded));
++                    any = loaded[page] = 1;
++                }
++            }
++            else if (pass == 1 && loaded[page])
++                code->old_value = now;
++            else if (pass == 2 && code->old_value != CHEAT_CODE_MAGIC_VALUE)
++                execute_cheat(r4300, code->address, code->old_value, NULL);
++        }
++    }
++    return !waits;
++}
++
+ static cheat_t *find_or_create_cheat(struct cheat_ctx* ctx, const char *name)
+ {
+     cheat_t *cheat;
+@@ -173,6 +260,7 @@ static cheat_t *find_or_create_cheat(struct cheat_ctx* ctx, const char *name)
+ 
+         cheat->enabled = 0;
+         cheat->was_enabled = 0;
++        cheat->own = CHEAT_PLAYERS;
+     }
+     else
+     {
+@@ -180,6 +268,7 @@ static cheat_t *find_or_create_cheat(struct cheat_ctx* ctx, const char *name)
+         cheat->name = strdup(name);
+         cheat->enabled = 0;
+         cheat->was_enabled = 0;
++        cheat->own = CHEAT_PLAYERS;
+         INIT_LIST_HEAD(&cheat->cheat_codes);
+         list_add_tail(&cheat->list, &ctx->active_cheats);
+     }
+@@ -203,7 +292,7 @@ void cheat_uninit(struct cheat_ctx* ctx)
+     ctx->mutex = NULL;
+ }
+ 
+-void cheat_apply_cheats(struct cheat_ctx* ctx, struct r4300_core* r4300, int entry)
++static void apply_cheats(struct cheat_ctx* ctx, struct r4300_core* r4300, int entry, int own_only)
+ {
+     cheat_t *cheat;
+     cheat_code_t *code;
+@@ -213,9 +302,13 @@ void cheat_apply_cheats(struct cheat_ctx* ctx, struct r4300_core* r4300, int ent
+         return;
+ 
+     list_for_each_entry_t(cheat, &ctx->active_cheats, cheat_t, list) {
++        if (own_only && cheat->own == CHEAT_PLAYERS)
++            continue;
+         if (cheat->enabled)
+         {
+             cheat->was_enabled = 1;
++            if (cheat->own != CHEAT_PLAYERS && entry == ENTRY_VI && !prepare_own(cheat, r4300))
++                continue;
+             switch(entry)
+             {
+             case ENTRY_BOOT:
+@@ -307,6 +400,11 @@ void cheat_apply_cheats(struct cheat_ctx* ctx, struct r4300_core* r4300, int ent
+ }
+ 
+ 
++void cheat_apply_cheats(struct cheat_ctx* ctx, struct r4300_core* r4300, int entry)
++{
++    apply_cheats(ctx, r4300, entry, 0);
++}
++
+ /* Puts back what the running cheats wrote over, the last write first. slot.
+  * switches one cheat off by resetting them all and setting the others again
+  * (retro_cheat_reset): their old values went with the list, and a value the
+@@ -335,6 +433,7 @@ void cheat_delete_all(struct cheat_ctx* ctx)
+     cheat_t *cheat, *safe_cheat;
+     cheat_code_t *code, *safe_code;
+ 
++    g_cheat_flat_picture = 0;
+     if (list_empty(&ctx->active_cheats))
+         return;
+ 
+@@ -368,6 +467,56 @@ int cheat_set_enabled(struct cheat_ctx* ctx, const char* name, int enabled)
+     return 0;
+ }
+ 
++/* This cheat is one of slot.'s own codes. */
++void cheat_set_own(struct cheat_ctx* ctx, const char* name, enum cheat_own own)
++{
++    cheat_t *cheat;
++
++    list_for_each_entry_t(cheat, &ctx->active_cheats, cheat_t, list) {
++        if (strcmp(name, cheat->name) == 0)
++            cheat->own = own;
++    }
++}
++
++/* A state holds the game as it is without slot.'s own codes: the values they
++ * wrote over go back in its copy of the console's memory. Else a state made
++ * with Widescreen on kept its camera with Widescreen off. */
++void cheat_clean_state(struct cheat_ctx* ctx, uint8_t* dram)
++{
++    struct list_head *at, *line;
++
++    if (ctx->active_cheats.prev == NULL)
++        return;
++
++    for (at = ctx->active_cheats.prev; at != &ctx->active_cheats; at = at->prev) {
++        cheat_t *cheat = list_entry(at, cheat_t, list);
++        if (cheat->own == CHEAT_PLAYERS || !cheat->enabled)
++            continue;
++        for (line = cheat->cheat_codes.prev; line != &cheat->cheat_codes; line = line->prev) {
++            cheat_code_t *code = list_entry(line, cheat_code_t, list);
++            unsigned bytes = written_bytes(code);
++            uint8_t *place = bytes ? written_place(dram, code, bytes) : NULL;
++            if (place == NULL || code->old_value == CHEAT_CODE_MAGIC_VALUE
++                || !holds_code(code, read_place(place, bytes), bytes))
++                continue;
++            if (bytes == 2) {
++                uint16_t half = (uint16_t)code->old_value;
++                memcpy(place, &half, 2);
++            } else {
++                *place = (uint8_t)code->old_value;
++            }
++        }
++    }
++}
++
++/* The state just loaded has none of them: they are written at once, not at
++ * the next picture. */
++void cheat_state_loaded(struct cheat_ctx* ctx, struct r4300_core* r4300)
++{
++    if (ctx->active_cheats.next != NULL)
++        apply_cheats(ctx, r4300, ENTRY_VI, 1);
++}
++
+ int cheat_add_new(struct cheat_ctx* ctx, const char* name, m64p_cheat_code* code_list, int num_codes)
+ {
+     cheat_t *cheat;
+diff --git a/mupen64plus-core/src/main/cheat.h b/mupen64plus-core/src/main/cheat.h
+index e21bd2a..590dc83 100644
+--- a/mupen64plus-core/src/main/cheat.h
++++ b/mupen64plus-core/src/main/cheat.h
+@@ -48,6 +48,13 @@ int cheat_add_new(struct cheat_ctx* ctx, const char* name, m64p_cheat_code* code
+ int cheat_set_enabled(struct cheat_ctx* ctx, const char* name, int enabled);
+ void cheat_restore_memory(struct cheat_ctx* ctx, struct r4300_core* r4300);
+ void cheat_delete_all(struct cheat_ctx* ctx);
++
++/* slot.'s own codes (Widescreen, 60 FPS), told apart from the player's */
++enum cheat_own { CHEAT_PLAYERS, CHEAT_OWN, CHEAT_OWN_WHILE };
++void cheat_set_own(struct cheat_ctx* ctx, const char* name, enum cheat_own own);
++void cheat_clean_state(struct cheat_ctx* ctx, uint8_t* dram);
++void cheat_state_loaded(struct cheat_ctx* ctx, struct r4300_core* r4300);
++extern int g_cheat_flat_picture;
+ int cheat_add_hacks(struct cheat_ctx* ctx, const char* rom_cheats);
+ 
+ #endif
+diff --git a/mupen64plus-core/src/main/savestates.c b/mupen64plus-core/src/main/savestates.c
+index fdee58f..179d817 100644
+--- a/mupen64plus-core/src/main/savestates.c
++++ b/mupen64plus-core/src/main/savestates.c
+@@ -42,6 +42,7 @@
+ #include "api/m64p_config.h"
+ #include "api/m64p_types.h"
+ #include "backends/api/storage_backend.h"
++#include "cheat.h"
+ #include "device/device.h"
+ #include "main/list.h"
+ #include "main/main.h"
+@@ -1053,6 +1054,7 @@ int savestates_load_m64p(struct device* dev, const void *data)
+ #ifndef __LIBRETRO__
+     main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "State loaded from: %s", namefrompath(filepath));
+ #endif
++    cheat_state_loaded(&g_cheat_ctx, &g_dev.r4300);
+     return 1;
+ }
+ 
+@@ -1843,6 +1845,7 @@ int savestates_save_m64p(const struct device* dev, void *data)
+     PUTDATA(curr, uint32_t, dev->dp.dps_regs[DPS_BUFTEST_DATA_REG]);
+ 
+     PUTARRAY(dev->rdram.dram, curr, uint32_t, RDRAM_MAX_SIZE/4);
++    cheat_clean_state(&g_cheat_ctx, (uint8_t*)curr - RDRAM_MAX_SIZE);
+     PUTARRAY(dev->sp.mem, curr, uint32_t, SP_MEM_SIZE/4);
+     PUTARRAY(dev->pif.ram, curr, uint8_t, PIF_RAM_SIZE);
+ 

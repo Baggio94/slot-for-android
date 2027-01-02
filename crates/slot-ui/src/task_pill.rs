@@ -15,6 +15,9 @@ pub const TASK_PILL_H: u32 = 20;
 /// smaller status style.
 pub const FEEDBACK_PILL_H: u32 = 26;
 pub const FEEDBACK_TEXT_PX: f32 = 15.0;
+const FEEDBACK_MIN_PX: f32 = 11.0;
+/// What a message's second line adds to its pill.
+const MESSAGE_LINE_H: u32 = 14;
 const RING: u32 = 12;
 const LEFT: u32 = 5;
 const GAP: u32 = 6;
@@ -236,9 +239,55 @@ pub fn hidden_badge_face(light: bool) -> UndoFace {
 pub fn feedback_pill_face(words: &str, max_w: u32, height: u32, tone: FeedbackTone, glyph: FeedbackGlyph) -> UndoFace {
     let Some(font) = text::label_font() else { return Canvas::new(1, height).into_undo() };
     let max_w = max_w.max(44);
-    let layout = text::fit(font, words, (max_w - 32) as f32, 1, FEEDBACK_TEXT_PX, 11.0);
-    let words_w = layout.lines.first().map_or(0.0, |line|
-        text::line_width(font, line, layout.px, layout.tracking)).ceil() as u32 + 2;
+    pill_of(font, &text::fit(font, words, (max_w - 32) as f32, 1, FEEDBACK_TEXT_PX, FEEDBACK_MIN_PX),
+        max_w, height, tone, glyph)
+}
+
+/// A message of the shelf or of a menu: one line, smaller when it is long,
+/// and a second line at that smaller size when it still doesn't fit (Siham
+/// 2026-12-28: on narrow screens the end of the longest was cut off).
+pub fn message_pill_face(words: &str, max_w: u32, tone: FeedbackTone, glyph: FeedbackGlyph) -> UndoFace {
+    let Some(font) = text::label_font() else { return Canvas::new(1, FEEDBACK_PILL_H).into_undo() };
+    let max_w = max_w.max(44);
+    let layout = message_layout(font, words, max_w);
+    let height = FEEDBACK_PILL_H + MESSAGE_LINE_H * (layout.lines.len().max(1) as u32 - 1);
+    pill_of(font, &layout, max_w, height, tone, glyph)
+}
+
+fn message_layout(font: &fontdue::Font, words: &str, max_w: u32) -> text::Layout {
+    let room = (max_w - 32) as f32;
+    let one = text::fit(font, words, room, 1, FEEDBACK_TEXT_PX, FEEDBACK_MIN_PX);
+    if holds(&one, words) { return one; }
+    let mut two = text::fit(font, words, room, 2, FEEDBACK_MIN_PX, FEEDBACK_MIN_PX);
+    // Longer still (a file's long name in it): it says so.
+    if !holds(&two, words) {
+        if let Some(last) = two.lines.last_mut() {
+            last.push('…');
+            while last.chars().count() > 1 && text::line_width(font, last, two.px, two.tracking) > room {
+                let mut kept: Vec<char> = last.chars().collect();
+                kept.remove(kept.len() - 2);
+                *last = kept.into_iter().collect();
+            }
+        }
+    }
+    two
+}
+
+/// Whether the lines hold all of `words`.
+fn holds(layout: &text::Layout, words: &str) -> bool {
+    let letters = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    letters(&layout.lines.concat()) == letters(&words.to_uppercase())
+}
+
+/// Whether a message is shown whole at this width.
+pub fn message_fits(words: &str, max_w: u32) -> bool {
+    text::label_font().is_none_or(|font| holds(&message_layout(font, words, max_w), words))
+}
+
+fn pill_of(font: &fontdue::Font, layout: &text::Layout, max_w: u32, height: u32,
+           tone: FeedbackTone, glyph: FeedbackGlyph) -> UndoFace {
+    let words_w = layout.lines.iter().map(|line|
+        text::line_width(font, line, layout.px, layout.tracking)).fold(0.0f32, f32::max).ceil() as u32 + 2;
     let w = (words_w + 30).clamp(height.max(44), max_w);
     let mut c = Canvas::new(w, height);
     let (ground, ink, opacity) = match tone {
@@ -246,18 +295,20 @@ pub fn feedback_pill_face(words: &str, max_w: u32, height: u32, tone: FeedbackTo
         FeedbackTone::ShelfLight => ([24, 26, 30], [31, 33, 37], 0.12),
         FeedbackTone::ShelfDark => ([255, 255, 255], [245, 242, 239], 0.10),
     };
-    let radius = c.th as f32 / 2.0;
+    // Rounded as a one-line pill, however many lines it holds.
+    let radius = c.th.min(density::px(FEEDBACK_PILL_H)) as f32 / 2.0;
     for y in 0..c.th {
         for x in 0..c.tw {
-            let fx = x as f32 + 0.5;
-            let distance = (fx - fx.clamp(radius, c.tw as f32 - radius)).hypot(y as f32 + 0.5 - radius);
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let distance = (fx - fx.clamp(radius, c.tw as f32 - radius))
+                .hypot(fy - fy.clamp(radius, c.th as f32 - radius));
             over(&mut c.rgba, c.tw, x, y, ground, (radius - distance + 0.5).clamp(0.0, 1.0) * opacity);
         }
     }
     draw_glyph(&mut c, glyph, 12.0, ink);
     // Straight alpha composite of text over the translucent ground.
     let mut cell = Canvas::new(w - 30, height);
-    cell.text(&layout, ink);
+    cell.text(layout, ink);
     let ox = density::px(23);
     for y in 0..cell.th.min(c.th) {
         for x in 0..cell.tw {

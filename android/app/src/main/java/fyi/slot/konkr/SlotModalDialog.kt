@@ -29,6 +29,8 @@ internal class SlotModalDialog(
     private val activity: Activity,
     title: String,
     message: String,
+    /** The line above the title, when it isn't a menu's path: a game's name. */
+    path: String? = null,
     private val onDismiss: () -> Unit = {},
 ) {
     private val isRaLogin = title.equals("RETROACHIEVEMENTS", ignoreCase = true)
@@ -215,7 +217,7 @@ internal class SlotModalDialog(
     private val legendKeys = mutableListOf<String>()
 
     init {
-        root.addView(SlotUi.menuHeader(activity, title),
+        root.addView(SlotUi.menuHeader(activity, title, path),
             LinearLayout.LayoutParams(-1, SlotUi.menuPixel(activity, 50)))
         root.addView(View(activity), LinearLayout.LayoutParams(-1,
             SlotUi.menuPixel(activity, if (isRaLogin) 9 else 19)))
@@ -223,10 +225,9 @@ internal class SlotModalDialog(
             val text = SlotUi.label(activity, message, 15f, SlotUi.menuMuted,
                 upper = false).apply {
                 setPadding(0, 0, 0, dp(14))
-                // Two lines at most in the RA sign-in (Siham 2026-11-15).
-                maxLines = if (isRaLogin) 2 else 5
             }
             messageText = text
+            scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> scroll.post(::fitMessage) }
             body.addView(text)
         }
         body.addView(errorText)
@@ -268,6 +269,9 @@ internal class SlotModalDialog(
                 // The compact 960x640 RA viewport still fits without scrolling.
                 if (isRaLogin) bottomMargin = SlotUi.menuPixel(activity, 7)
             })
+        // The fields come first: two lines above them in the RA sign-in
+        // (Siham 2026-11-15), five in the others.
+        messageText?.maxLines = if (isRaLogin) 2 else 5
         val field = SlotUi.field(activity, hint, password)
         if (isRaLogin) {
             // The box is 45 canvas pixels: Android's 48dp minimum and 10dp
@@ -355,9 +359,74 @@ internal class SlotModalDialog(
         fitLegend()
     }
 
+    /** A bar under the sentence, how far it is on the left, what is left
+     *  on the right (HD textures). */
+    fun addProgress() {
+        val gap = SlotUi.menuPixel(activity, 16)
+        val bar = ProgressBar(activity)
+        body.addView(bar, LinearLayout.LayoutParams(-1, SlotUi.menuPixel(activity, 9)).apply {
+            topMargin = SlotUi.menuPixel(activity, 6)
+        })
+        val line = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        val label = SlotUi.label(activity, "", 13f, SlotUi.menuInk)
+        val left = SlotUi.label(activity, "", 13f, SlotUi.menuMuted)
+        line.addView(label, LinearLayout.LayoutParams(0, -2, 1f))
+        line.addView(left)
+        body.addView(line, LinearLayout.LayoutParams(-1, -2).apply { topMargin = gap })
+        progress = Triple(bar, label, left)
+    }
+    private var progress: Triple<ProgressBar, TextView, TextView>? = null
+
+    fun setProgress(done: Float, label: String, left: String) {
+        val (bar, labelText, leftText) = progress ?: return
+        bar.done = done
+        if (labelText.text.toString() != label) labelText.text = label
+        if (leftText.text.toString() != left) leftText.text = left
+    }
+
+    /** The handheld doesn't sleep while this window waits for something. */
+    fun keepScreenOn() { root.keepScreenOn = true }
+
+    private class ProgressBar(context: Context) : View(context) {
+        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        var done = 0f
+            set(value) { if (field != value) { field = value; invalidate() } }
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val w = width.toFloat(); val h = height.toFloat()
+            paint.color = SlotUi.selected
+            canvas.drawRoundRect(0f, 0f, w, h, h / 2, h / 2, paint)
+            if (done <= 0f) return
+            paint.color = SlotUi.menuInk
+            // Never narrower than its round ends.
+            canvas.drawRoundRect(0f, 0f, (w * done).coerceIn(h, w), h, h / 2, h / 2, paint)
+        }
+    }
+
     /** The sentence under the title, for a form with several modes. */
     fun setMessage(message: String) {
         messageText?.text = message
+        scroll.post(::fitMessage)
+    }
+
+    /** A window without fields shows its whole sentence, in smaller letters
+     *  where they are what it takes: no key scrolls it, and on the Rotate's
+     *  square screen HD Textures ended at "They can slow some games down a". */
+    private fun fitMessage() {
+        val view = messageText ?: return
+        val width = view.width - view.paddingLeft - view.paddingRight
+        if (fields.isNotEmpty() || width <= 0) return
+        val error = if (errorText.visibility == View.VISIBLE) errorText.height else 0
+        fun pixels(sp: Float) = android.util.TypedValue.applyDimension(
+            android.util.TypedValue.COMPLEX_UNIT_SP, sp, activity.resources.displayMetrics)
+        val sp = messageSize(scroll.height - error) { size ->
+            val paint = android.text.TextPaint(view.paint).apply { textSize = pixels(size) }
+            android.text.StaticLayout.Builder.obtain(view.text, 0, view.text.length, paint, width)
+                .setIncludePad(false).setUseLineSpacingFromFallbacks(true)
+                .setBreakStrategy(view.breakStrategy)
+                .setHyphenationFrequency(view.hyphenationFrequency)
+                .build().height + view.paddingBottom
+        }
+        if (view.textSize != pixels(sp)) view.textSize = sp
     }
 
     /** Shows or hides a field with its label (a form's other mode). */
@@ -436,4 +505,11 @@ internal class SlotModalDialog(
     fun dismiss() = dialog.dismiss()
     fun isShowing(): Boolean = dialog.isShowing
     private fun dp(amount: Int) = SlotUi.dp(activity, amount)
+
+    companion object {
+        /** The largest letters, from the usual 15 down to 11, whose sentence
+         *  is no taller than [room]. */
+        fun messageSize(room: Int, heightAt: (Float) -> Int): Float =
+            listOf(15f, 14f, 13f, 12f).firstOrNull { heightAt(it) <= room } ?: 11f
+    }
 }

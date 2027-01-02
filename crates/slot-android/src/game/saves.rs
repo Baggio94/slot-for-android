@@ -3,6 +3,19 @@
 use super::*;
 
 impl GameSession {
+    /// The shape of the core's last frame as it is, its black bars cut or not.
+    fn thumbnail_aspect(&self) -> f32 {
+        slot_retro::auto_crop::shown_aspect(self.core.display_aspect(),
+            self.core.whole_video_size(), self.core.video_size())
+    }
+
+    /// Where a state's picture goes on screen for its game to be at `rect`.
+    pub fn state_picture_area(&self, rect: [f32; 4]) -> [f32; 4] {
+        let (w, h) = self.frame_size();
+        let aspect = self.thumbnail_aspect();
+        thumb::over_game(rect, if aspect > 0.0 { aspect } else { w.max(1) as f32 / h.max(1) as f32 })
+    }
+
     /// What the last checkpoint took, part by part (the eject's line).
     pub fn take_save_parts(&mut self) -> String { std::mem::take(&mut self.save_parts) }
 
@@ -36,6 +49,13 @@ impl GameSession {
     }
 
     pub(super) fn save_sram(&mut self) -> bool {
+        // A 64DD disk's save is the whole 70 MB disk (ParaLLEl N64, as in
+        // RetroArch): it is written when the game is put away or the
+        // handheld sleeps, never copied every 30 seconds while it plays.
+        if self.rom_path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ndd")) {
+            self.last_sram = Instant::now();
+            return false;
+        }
         if let Some(writer) = self.battery_writer.as_mut() {
             // Poll only every ~30 seconds; one pending snapshot maximum.
             // When disk is slow, skip this OPTIONAL generation, never wait
@@ -115,6 +135,8 @@ impl GameSession {
     /// the session (Save & Eject); none means the cartridge has no such file.
     /// The state in the layout of the RetroArch core that will load it.
     pub(super) fn for_retroarch(&self, state: Vec<u8>) -> Vec<u8> {
+        if self.core_kind != Core::Gambatte { return state; }
+        let state = crate::gambatte_state::before_december(&state).unwrap_or(state);
         if !self.gambatte_legacy_export { return state; }
         crate::gambatte_state::strip_sachen(&state).unwrap_or(state)
     }
@@ -194,6 +216,8 @@ impl GameSession {
         if self.runahead_rollback_failed {
             return Err("Run-Ahead rollback failed; exit without saving instead".into());
         }
+        // Android may stop the app after this one.
+        if !background { self.settle_manual_state(); }
         let battery_at = Instant::now();
         let battery = self.save_sram_checked()?;
         self.save_parts = format!("battery {}ms", battery_at.elapsed().as_millis());
@@ -210,6 +234,8 @@ impl GameSession {
             return Ok(battery);
         }
         let capture_at = Instant::now();
+        // Its picture, before the core runs on to save.
+        self.core.settle_video();
         let data = match self.core.serialize() {
             // A core with nothing to keep (a game that failed to load sits
             // on its error page) leaves the older state as it was, and the
@@ -224,8 +250,7 @@ impl GameSession {
         // Its picture beside it, for Sync States with RomM (3.0): what the
         // state shows in RomM. Only with the sync on; never fails the save.
         let syncing = crate::runtime::ROMM_STATES.load(std::sync::atomic::Ordering::Acquire) == 2;
-        let png = syncing.then(|| thumb::png_fit(self.core.video_xrgb8888(), self.core.video_size(),
-            self.core.display_aspect())).flatten();
+        let shown = syncing.then(|| (self.core.video_xrgb8888().to_vec(), self.core.video_size(), self.thumbnail_aspect()));
         let mut picture = self.retroarch_export.clone().into_os_string();
         picture.push(".png");
         let picture = PathBuf::from(picture);
@@ -236,9 +261,11 @@ impl GameSession {
         let (state, export) = (self.state.clone(), self.retroarch_export.clone());
         let state_path = self.state.clone();
         let write = move || -> Result<(), String> {
-            atomic_write(&state, &data).map_err(|e| format!("Auto state write: {e}"))?;
-            atomic_write(&export, &container).map_err(|e| format!("RetroArch state export: {e}"))?;
-            if let Some(png) = png {
+            // Compressed on the storage (3.5.0): a PICO-8 state was 33 MB, in
+            // slot.'s files and again in the slot. folder.
+            atomic_write(&state, &pack_state(&data)).map_err(|e| format!("Auto state write: {e}"))?;
+            atomic_write(&export, &pack_state(&container)).map_err(|e| format!("RetroArch state export: {e}"))?;
+            if let Some(png) = shown.and_then(|(pixels, size, aspect)| thumb::png_fit(&pixels, size, aspect)) {
                 if let Err(error) = atomic_write(&picture, &png) {
                     crate::log_warn(&format!("state picture not kept: {error}"));
                 }
@@ -329,12 +356,19 @@ impl GameSession {
 
     /// Original Slot ring: 10 timestamped states per ROM/core, each with
     /// a 240×160 PNG thumbnail. Independent from RetroArch's manual slots.
-    pub fn save_manual(&mut self) -> Result<String, String> {
+    ///
+    /// The game only waits for its memory and picture to be copied: the rest
+    /// goes on beside it (3.5.0: a Nintendo 64 state, 16 MB written twice,
+    /// froze the game for up to 0.7 s). `then` runs once both files are
+    /// whole, or with what went wrong.
+    pub fn save_manual(&mut self, then: impl FnOnce(Result<&str, &str>) + Send + 'static) -> Result<String, String> {
         if self.runahead_rollback_failed { return Err("Unsafe Run-Ahead state; manual save blocked".into()); }
         if self.in_multiplayer() { return Err("Save States unavailable for Multiplayer sessions".into()); }
+        self.settle_manual_state();
+        self.core.settle_video();
         let state = self.core.serialize().map_err(|e|e.to_string())?;
-        let preview = thumb::png_fit(self.core.video_xrgb8888(), self.core.video_size(),
-            self.core.display_aspect()).unwrap_or_default();
+        let picture = self.core.video_xrgb8888().to_vec();
+        let (size, aspect) = (self.core.video_size(), self.thumbnail_aspect());
         let entries = self.ring.list().map_err(|e|e.to_string())?;
         let mut seconds = slot_store::parse_stamp(&stamp_now()).ok_or("Invalid system clock")?;
         let mut stamp = format_stamp(seconds);
@@ -342,39 +376,58 @@ impl GameSession {
             seconds+=1;
             stamp=format_stamp(seconds);
         }
-        let evicted = if entries.len()>=RING_MAX {
-            entries.last().and_then(|item|
-                self.ring.read(&item.stamp).ok()
-                    .map(|(state, thumb)|(item.stamp.clone(),state,thumb)))
-        } else {None};
-        self.ring.push(&state, &preview, &stamp).map_err(|e|e.to_string())?;
-        self.pending_undo = Some((Instant::now(), PendingUndo::Saved {
-            stamp: stamp.clone(), evicted
-        }));
-        // Keep Slot's Polaroid history private. The Android storage worker
-        // publishes a distinct, verified RetroArch .stateN after this returns.
-        let encoded = retroarch_state::encode(&self.for_retroarch(state.clone()))?;
-        let export = std::path::PathBuf::from(format!(
-            "{}.{}.rastate", self.manual_export_prefix.display(), stamp
-        ));
-        atomic_write(&export, &encoded).map_err(|error|
-            format!("Polaroid saved, manual RetroArch export failed: {error}"))?;
-        if !preview.is_empty() {
-            let thumb = PathBuf::from(format!("{}.{}.png", self.manual_export_prefix.display(), stamp));
-            if let Err(error) = atomic_write(&thumb, &preview) {
-                log_launch_timing(&format!("Polaroid picture not staged for RetroArch: {error}"));
+        let oldest = (entries.len() >= RING_MAX).then(|| entries.last().map(|e| e.stamp.clone())).flatten();
+        // Only Gambatte's is another state for RetroArch.
+        let for_retroarch = (self.core_kind == Core::Gambatte).then(|| self.for_retroarch(state.clone()));
+        let (ring, prefix, name) = (self.ring.clone(), self.manual_export_prefix.clone(), stamp.clone());
+        let write = move || -> Result<Option<Evicted>, String> {
+            let preview = thumb::png_fit(&picture, size, aspect).unwrap_or_default();
+            let evicted = oldest.and_then(|old| ring.read(&old).ok().map(|(state, thumb)| (old, state, thumb)));
+            ring.push(&state, &preview, &name).map_err(|e|e.to_string())?;
+            // Keep Slot's Polaroid history private. The Android storage worker
+            // publishes a distinct, verified RetroArch .stateN after this.
+            let encoded = retroarch_state::encode(&for_retroarch.unwrap_or(state))?;
+            atomic_write(&PathBuf::from(format!("{}.{name}.rastate", prefix.display())), &encoded).map_err(|error|
+                format!("Polaroid saved, manual RetroArch export failed: {error}"))?;
+            if !preview.is_empty() {
+                let thumb = PathBuf::from(format!("{}.{name}.png", prefix.display()));
+                if let Err(error) = atomic_write(&thumb, &preview) {
+                    log_launch_timing(&format!("Polaroid picture not staged for RetroArch: {error}"));
+                }
             }
-        }
+            Ok(evicted)
+        };
+        let written = stamp.clone();
+        let writer = std::thread::spawn(move || {
+            lower_this_thread();
+            let result = write();
+            then(result.as_ref().map(|_| written.as_str()).map_err(String::as_str));
+            result
+        });
+        self.manual_write = Some(ManualWrite { stamp: stamp.clone(), writer });
+        self.pending_undo = Some((Instant::now(), PendingUndo::Saved { stamp: stamp.clone(), evicted: None }));
         Ok(stamp)
     }
 
-    pub fn history(&self) -> Vec<StateEntry> {
+    /// Whatever reads or changes the Polaroids waits for the one being
+    /// written, and its undo learns which old one left the ring.
+    fn settle_manual_state(&mut self) {
+        let Some(write) = self.manual_write.take() else { return };
+        let left = write.writer.join().ok().and_then(Result::ok).flatten();
+        if let Some((_, PendingUndo::Saved { stamp, evicted })) = self.pending_undo.as_mut() {
+            if *stamp == write.stamp { *evicted = left; }
+        }
+    }
+
+    pub fn history(&mut self) -> Vec<StateEntry> {
+        self.settle_manual_state();
         self.ring.list().unwrap_or_default()
     }
 
     pub fn load_manual(&mut self, stamp:&str) -> Result<(), String> {
         if self.runahead_rollback_failed { return Err("Run-Ahead state unsafe; restart from disk".into()); }
         if self.in_multiplayer() { return Err("Load State unavailable during Multiplayer".into()); }
+        self.settle_manual_state();
         let (bytes, _) = self.ring.read(stamp).map_err(|e|e.to_string())?;
         let prior = self.core.serialize().map_err(|e|e.to_string())?;
         // Ensure a queued newer-generation battery write cannot race with
@@ -382,6 +435,7 @@ impl GameSession {
         self.flush_periodic_battery();
         self.preempt.clear();
         self.core.unserialize(&bytes).map_err(|e|e.to_string())?;
+        self.jumped = true;
         self.pending_undo=Some((Instant::now(), PendingUndo::Loaded {prior}));
         Ok(())
     }
@@ -394,6 +448,7 @@ impl GameSession {
 
     pub fn delete_manual(&mut self, stamp:&str)->Result<(),String> {
         if self.in_multiplayer() { return Err("Save States unavailable during Multiplayer".into()); }
+        self.settle_manual_state();
         self.ring.remove(stamp).map_err(|e|e.to_string())
     }
 
@@ -406,13 +461,17 @@ impl GameSession {
             self.pending_undo=None;
             return Err("Undo expired (30 seconds)".into());
         }
+        self.settle_manual_state();
         // An undo may restore an earlier memory timeline.
         self.flush_periodic_battery();
         let (_, pending)=self.pending_undo.take().unwrap();
         self.preempt.clear();
         match pending {
-            PendingUndo::Loaded {prior} =>
-                self.core.unserialize(&prior).map(|()| None).map_err(|e|e.to_string()),
+            PendingUndo::Loaded {prior} => {
+                self.core.unserialize(&prior).map_err(|e|e.to_string())?;
+                self.jumped = true;
+                Ok(None)
+            }
             PendingUndo::Saved {stamp,evicted} => {
                 self.ring.remove(&stamp).map_err(|e|e.to_string())?;
                 if let Some((name,state,thumb))=evicted {

@@ -6,39 +6,6 @@ use super::*;
 pub(super) const MENU_BACK_HOLD: Duration = Duration::from_millis(450);
 
 impl Engine {
-    pub(super) fn external_launch_game(&mut self, id: &str) {
-        if self.game.is_some() || self.inserted || self.progress > 0.0 || self.exiting_screen {
-            set_message("Eject the current game before launching another from a frontend.".into());
-            return;
-        }
-        let uri = {
-            let library = crate::library::LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
-            crate::library::uri_for_game_key(&library.keys, id)
-        };
-        let Some(uri) = uri else {
-            set_message("Game ID not found in Slot's ROM library.".into());
-            return;
-        };
-        let selected = self.shelves.iter().enumerate().find_map(|(rack, shelf)| {
-            shelf.carts.iter().position(|cart| cart.rom.to_string_lossy() == uri)
-                .map(|index| (rack, index))
-        });
-        let Some((rack, index)) = selected else {
-            set_message("Game is not available on the current shelf.".into());
-            return;
-        };
-        self.active = rack;
-        self.shelves[rack].index = index;
-        self.remember_shelf_group();
-        self.progress = 0.0;
-        self.letter_shown_at = None;
-        self.platform_shown_at = Some(Instant::now());
-        self.last_cart_navigation = Instant::now();
-        self.overlay = ShelfOverlay::None;
-        self.key(96, true);
-        self.key(96, false);
-    }
-
     /// A key from Android (a keyboard code; controllers come through pad_key
     /// as the key they are mapped to).
     pub(super) fn key(&mut self, code: i32, pressed: bool) {
@@ -219,6 +186,7 @@ impl Engine {
             | ShelfOverlay::PauseScreenSettings { .. }
             | ShelfOverlay::PauseGameplaySettings { .. }
             | ShelfOverlay::PauseEmulationSettings { .. }
+            | ShelfOverlay::PauseMachineSettings { .. }
             | ShelfOverlay::LayoutPorts { game: true, .. }
             | ShelfOverlay::LayoutPort { game: true, .. }) {
             self.key_pause_settings(code, pressed);
@@ -317,12 +285,13 @@ impl Engine {
                         // cartridge ejection. Solo save states and
                         // Polaroids become available ONLY after
                         // a verified one-GBA recovery + promotion.
+                        let hosts_game = self.game.as_ref().is_some_and(GameSession::plays_hosts_game);
                         match self.return_link_to_solo() {
                             Ok(()) => {
-                                self.hud.set_link(LinkBadge::Off);
                                 // The physical unplug animation is the success cue.
-                                // No additional transient toast over gameplay.
-                                self.show_unplug(ReleaseFrom::Seated);
+                                // Only Join on a home console reads a toast after
+                                // it: the picture jumps back to their own game.
+                                self.unplug_ended_link(LinkEnd::Here, hosts_game);
                             }
                             Err(reason) => {
                                 // Never continue in a stale Link
@@ -474,14 +443,13 @@ impl Engine {
                         row: move_menu_row(row, code, self.pause_settings_rows().len(), self.menu_repeat_dispatch),
                     },
                     96 => {
-                        let linked=self.game.as_ref().is_some_and(GameSession::linked);
-                        self.overlay=match row {
-                            0 => ShelfOverlay::PauseScreenSettings { row: 0 },
-                            1 if linked => ShelfOverlay::PauseEmulationSettings { row: 0 },
-                            1 if !linked => ShelfOverlay::PauseGameplaySettings { row: 0 },
-                            2 if !linked => ShelfOverlay::PauseEmulationSettings { row: 0 },
-                            3 if !linked => Self::layout_entry(self.current_cart_platform(), true),
-                            4 if !linked => {self.reset_game_emulation();
+                        if row == 0 { self.open_screen_page(); return; }
+                        self.overlay=match self.pause_settings_rows().get(row).copied() {
+                            Some(33) => ShelfOverlay::PauseGameplaySettings { row: 0 },
+                            Some(49) => ShelfOverlay::PauseEmulationSettings { row: 0 },
+                            Some(MACHINE_ROW) => ShelfOverlay::PauseMachineSettings { row: 0 },
+                            Some(125) => Self::layout_entry(self.current_cart_platform(), true),
+                            Some(57) => {self.reset_game_emulation();
                                 ShelfOverlay::PauseSettings { row }},
                             _ => ShelfOverlay::PauseSettings { row },
                         };
@@ -492,6 +460,7 @@ impl Engine {
                     },
                     _ => {}
                 },
+                ShelfOverlay::PauseMachineSettings { .. } => self.machine_menu_key(code),
                 ShelfOverlay::PauseScreenSettings { row } => match code {
                     // The slot is sliding down on the way out.
                     _ if self.screen_closing => {}
@@ -515,7 +484,11 @@ impl Engine {
                             // A Game Boy palette shows only once
                             // the game draws again (key 3).
                             self.redraw_paused_game(key == 3);
+                            // Widescreen's picture has another shape, one
+                            // without its side bars too.
+                            if Self::reshapes_picture(key) { self.apply_video_geometry(); }
                         }
+                        self.stay_on_screen_row(key);
                     },
                     // Back: the slot slides down, then Settings.
                     97 => self.screen_closing = true,
@@ -561,6 +534,7 @@ impl Engine {
                 self.select_forwarded = false;
                 self.select_tap_frames = 0;
                 self.buttons &= !ButtonMask::SELECT;
+                if self.r2_meant_hotkey() { self.handle_select_chord(105, true); }
             } else {
                 if self.select_down_at.take().is_some() && !self.select_chorded {
                     if self.select_forwarded {
@@ -580,6 +554,7 @@ impl Engine {
             self.select_forwarded = true;
             self.buttons |= ButtonMask::SELECT;
         }
+        if self.n64_trigger(code, pressed) { return; }
         // Linked frames are ordered by both players. Never allow
         // local time travel or accelerated single-player frames.
         if self.game.as_ref().is_some_and(GameSession::linked)
@@ -627,7 +602,8 @@ impl Engine {
             let role = match session {
                 Some(game) if game.has_layouts() =>
                     if cz_key { game.cz_role() } else { game.shoulder_role() },
-                _ if !cz_key && !matches!(platform, Platform::Gba | Platform::Snes | Platform::Md) =>
+                _ if !cz_key && !matches!(platform, Platform::Gba | Platform::Snes | Platform::Md
+                    | Platform::Sega32x | Platform::N64 | Platform::Arcade) =>
                     Some(Role::ScreenSize),
                 _ => None,
             };
@@ -740,13 +716,7 @@ impl Engine {
                         // both selection and cancellation send ExternalReturn.
                         // Refresh has no picker and shows its scan on the shelf.
                         if action == 2 { self.overlay = ShelfOverlay::None; }
-                        else {
-                            if action == 91 {
-                                *ORGANIZER_TARGET.lock().unwrap_or_else(|e| e.into_inner()) =
-                                    Some(serde_json::json!({"page":"home"}).to_string());
-                            }
-                            self.external_pending = true;
-                        }
+                        else { self.external_pending = true; }
                     },
                     97 => self.overlay = ShelfOverlay::Menu { row: 0 },
                     108 => self.overlay = ShelfOverlay::None,
@@ -906,6 +876,9 @@ impl Engine {
                             self.external_pending = true;
                         }
                     }
+                    96 if platform == Platform::N64
+                        && self.page_rows(platform).get(row) == Some(&textures_page::HD_TEXTURES) =>
+                        self.open_textures(ShelfOverlay::ScreenSystemSettings { platform, row }),
                     96 if !platform.external() && row+1==self.page_rows(platform).len() =>
                         self.overlay=Self::layout_entry(platform, false),
                     21 | 22 | 96 => if let Some(key)=self.page_keys(platform).get(row).copied()
@@ -920,9 +893,9 @@ impl Engine {
                 },
                 ShelfOverlay::EmulationSettings { row } => match code {
                     19 | 20 | 102 | 103 => self.overlay = ShelfOverlay::EmulationSettings {
-                        row: move_menu_row(row, code, 3, self.menu_repeat_dispatch),
+                        row: move_menu_row(row, code, EMULATION_ROWS.len(), self.menu_repeat_dispatch),
                     },
-                    21 | 22 => self.change_setting(row + 10, code == 22),
+                    21 | 22 => self.change_setting(EMULATION_KEYS[row], code == 22),
                     97 => self.overlay = ShelfOverlay::Settings { row: 3 },
                     108 => self.overlay = ShelfOverlay::None,
                     _ => {}
@@ -984,7 +957,7 @@ impl Engine {
                 ShelfOverlay::GameMenu { .. } | ShelfOverlay::EjectFailed { .. } | ShelfOverlay::Multiplayer |
                 ShelfOverlay::PauseSettings { .. } | ShelfOverlay::PauseScreenSettings { .. } |
                 ShelfOverlay::PauseGameplaySettings { .. } | ShelfOverlay::PauseEmulationSettings { .. } |
-                ShelfOverlay::States | ShelfOverlay::Cheats { .. } | ShelfOverlay::None => {}
+                ShelfOverlay::PauseMachineSettings { .. } | ShelfOverlay::States | ShelfOverlay::Cheats { .. } | ShelfOverlay::None => {}
             }
         }
     }
@@ -1122,16 +1095,18 @@ impl Engine {
                 }
                 // ROM files, and Splore (no file: Android hands the
                 // core a stand-in, MainActivity.loadGameFromSaf).
-                if uri.starts_with("content://") || core_selection::is_splore(&uri) {
+                if crate::library::rom_address(&uri) || core_selection::is_splore(&uri) {
                     let uri = uri.into_owned();
                     let platform = selected.platform;
                     *LAUNCH_CORE.lock().unwrap_or_else(|e| e.into_inner()) =
                         PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
                             .map(|(storage, _)| (uri.clone(),
-                                core_selection::selected_for(storage, &uri, platform)));
+                                self.core_for_launch(storage, &uri, platform)));
                     self.requested_uri = Some(uri.clone());
                     self.awaiting_game = true;
-                    *REQUEST.lock().unwrap_or_else(|e| e.into_inner()) = Some(uri);
+                    if !super::frontend::taken_early(&uri) {
+                        *REQUEST.lock().unwrap_or_else(|e| e.into_inner()) = Some(uri);
+                    }
                 }
                 return true;
             }
@@ -1157,6 +1132,7 @@ impl Engine {
                 self.prepared_rom = None;
                 self.pending_game = None; self.screen_ready = None;
                 self.requested_uri = None;
+                self.frontend_cart_out();
                             *REQUEST.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 return true;
             }

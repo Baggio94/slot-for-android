@@ -51,6 +51,9 @@ pub(crate) struct RommEntry {
     /// code; the Game Boy title, code, destination and CGB flag.
     #[serde(default)]
     pub code: String,
+    /// The file's CRC32 as RomM read it (hex): a GBA Video is known by it.
+    #[serde(default)]
+    pub crc: String,
     #[serde(default)]
     pub gb_title: String,
     #[serde(default)]
@@ -59,6 +62,8 @@ pub(crate) struct RommEntry {
     pub gb_japan: bool,
     #[serde(default)]
     pub gb_cgb_flag: Option<i32>,
+    #[serde(default)]
+    pub gb_mapper: Option<i32>,
     /// For START's INFO card: the file's whole name, its size in bytes, its
     /// regions and version as RomM read them.
     #[serde(default)]
@@ -255,13 +260,13 @@ fn cart_of(entry: &RommEntry) -> Option<(Platform, Cart)> {
         platform,
         stem: title.to_owned(),
         title: title.to_owned(),
-        code: entry.code.clone(),
+        code: crate::library::shelf_code(platform, &entry.code, &entry.crc),
         rom: std::path::PathBuf::from(format!("romm://{}", entry.id)),
         label,
         shell: crate::library::remote_shell(platform, title, entry.gb_cgb_flag.map(|flag| {
             crate::library::RemoteGbHeader {
                 title: entry.gb_title.clone(), code: entry.gb_code.clone(),
-                japan: entry.gb_japan, cgb_flag: Some(flag),
+                japan: entry.gb_japan, cgb_flag: Some(flag), mapper: entry.gb_mapper,
             }
         })),
         battery: false,
@@ -1131,8 +1136,8 @@ mod tests {
     fn entry(id: i64, platform: &str, title: &str) -> RommEntry {
         RommEntry {
             id, platform: platform.into(), title: title.into(), label: String::new(),
-            code: String::new(), gb_title: String::new(), gb_code: String::new(),
-            gb_japan: false, gb_cgb_flag: None, file: String::new(), size: -1, region: String::new(),
+            code: String::new(), crc: String::new(), gb_title: String::new(), gb_code: String::new(),
+            gb_japan: false, gb_cgb_flag: None, gb_mapper: None, file: String::new(), size: -1, region: String::new(),
             version: String::new(), favorite: false,
         }
     }
@@ -1164,13 +1169,19 @@ mod tests {
         read.gb_cgb_flag = Some(0xc0);
         let colour_only = cart_of(&read).unwrap().1;
         let local = crate::library::remote_shell(Platform::Gbc, "x", Some(crate::library::RemoteGbHeader {
-            title: "SOMEGAME".into(), code: String::new(), japan: false, cgb_flag: Some(0xc0),
+            title: "SOMEGAME".into(), code: String::new(), japan: false, cgb_flag: Some(0xc0), mapper: None,
         }));
         assert_eq!(colour_only.shell, local);
         assert_ne!(colour_only.shell, plain.shell, "a Game Boy Color only cart is clear");
         let mut gba = entry(6, "GBA", "Some Game (USA)");
         gba.code = "AXVE".into();
         assert_eq!(cart_of(&gba).unwrap().1.code, "AXVE");
+        // A GBA Video by its code and its dump; a made-up M code is a GBA game's.
+        gba.code = "MCNF".into();
+        gba.crc = "FC042F18".into();
+        assert_eq!(cart_of(&gba).unwrap().1.code, "MCNF");
+        gba.crc = "12345678".into();
+        assert_eq!(cart_of(&gba).unwrap().1.code, "");
     }
 
     #[test]

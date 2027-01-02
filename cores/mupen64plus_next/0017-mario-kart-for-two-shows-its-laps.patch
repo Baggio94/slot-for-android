@@ -1,0 +1,14 @@
+diff --git a/GLideN64/src/GBI.cpp b/GLideN64/src/GBI.cpp
+index 8f733d4..859d355 100644
+--- a/GLideN64/src/GBI.cpp
++++ b/GLideN64/src/GBI.cpp
+@@ -95,6 +95,9 @@ std::vector<SpecialMicrocodeInfo> specialMicrocodes =
+     { F3D,          false,  false,  false,  true,   0xe01e14be }, // Eikou no Saint Andrews
+     { F3DEX2ACCLAIM,true,   true,   false,  true,   0xe44df568 }, // Acclaim games: Turok2 & 3, Armories and South park
+     { F3D,          false,  true,   false,  true,   0xe62a706d }, // Fast3D
++    // slot.: Mario Kart 64's own F3DLX 0.95, for two players and more: unknown,
++    // its laps and its track's map were black (GLideN64's own fix, as Joey64's)
++    { F3DEX095,     false,  false,  true,   true,   0xf89248e1 }, // Mario Kart 64, F3DLX 0.95
+     { F3D,          false,  true,   false,  false,  0xfff0637d }, // Caribbean Nights
+ };
+ 

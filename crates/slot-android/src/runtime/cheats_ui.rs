@@ -3,22 +3,12 @@
 //! for the game and applied again at its next start (crate::cheats).
 use super::*;
 
-/// The longest cheat name shown whole (it scrolls through its row);
-/// longer ones end in "…".
-const NAME_CHARS: usize = 72;
-
 /// One row of the Cheats page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CheatRow {
     Cheat(usize),
     /// The game has no cheat file.
     Empty,
-}
-
-pub(super) fn short_name(desc: &str) -> String {
-    if desc.chars().count() <= NAME_CHARS { return desc.to_owned(); }
-    let cut: String = desc.chars().take(NAME_CHARS - 1).collect();
-    format!("{}…", cut.trim_end())
 }
 
 impl Engine {
@@ -124,19 +114,5 @@ impl Engine {
             }
             _ => {}
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{short_name, NAME_CHARS};
-
-    #[test]
-    fn long_names_end_in_an_ellipsis() {
-        assert_eq!(short_name("Infinite Lives"), "Infinite Lives");
-        let long = "Have All Items In The Inventory Except The Ones You Need To Finish The Game Early";
-        let short = short_name(long);
-        assert!(short.ends_with('…'));
-        assert!(short.chars().count() <= NAME_CHARS);
     }
 }

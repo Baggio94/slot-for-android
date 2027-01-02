@@ -1,0 +1,21 @@
+diff --git a/GLideN64/src/GLideNHQ/TxCache.cpp b/GLideN64/src/GLideNHQ/TxCache.cpp
+index c5da2bf..5e6098e 100644
+--- a/GLideN64/src/GLideNHQ/TxCache.cpp
++++ b/GLideN64/src/GLideNHQ/TxCache.cpp
+@@ -428,7 +428,15 @@ bool TxMemoryCache::load(const wchar_t *path, const wchar_t *filename, int confi
+ 	} else
+ 		assert(_filename == filename);
+ 
+-	gzFile gzfp = gzopen(_fullPath.c_str(), "rb");
++	// slot.: as TxInFile below, through the app's descriptor when the device
++	// refuses to open the pack again.
++	gzFile gzfp = nullptr;
++	if (FILE *pack = joey_fopen_read(_fullPath.c_str())) {
++		const int file = dup(fileno(pack));
++		fclose(pack);
++		if (file >= 0)
++			gzfp = gzdopen(file, "rb");
++	}
+ 	DBG_INFO(80, wst("gzfp:%x file:%ls\n"), gzfp, filename);
+ 	if (gzfp) {
+ 		/* yep, we have it. load it into memory cache. */

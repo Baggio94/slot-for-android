@@ -184,6 +184,31 @@ void main() {
 }
 "#;
 
+/* A game drawn above its console's own lines, brought back to them for a CRT
+   shader: each line is the mean of the rows it covers, `u_rows` tall, a row
+   it shares with the next line for the part it has of it. */
+pub const LINES_FRAG: &str = r#"
+uniform sampler2D u_game;
+uniform vec2 u_src;   // the lines' texture
+uniform float u_rows; // the game's
+void main() {
+    vec2 at = floor(gl_FragCoord.xy);
+    float tall = u_rows/u_src.y;
+    float top = at.y*tall;
+    float end = min(top + tall, u_rows);
+    vec3 sum = vec3(0.0);
+    float all = 0.0;
+    for (int i = 0; i < 10; i++) {
+        float row = floor(top + 0.001) + float(i);
+        float part = min(row + 1.0, end) - max(row, top);
+        if (part <= 0.001) break;
+        sum += part*texture2D(u_game, vec2((at.x + 0.5)/u_src.x, (row + 0.5)/u_rows)).rgb;
+        all += part;
+    }
+    FRAG_COLOR = vec4(sum/all, 1.0);
+}
+"#;
+
 /* CRT GDV Mini Ultra's glow, once per game pixel: the screen pass used to
    read these 21 game pixels for every screen pixel, though the glow only
    depends on the game pixel it falls in. Stored before its 0.35 strength,
@@ -603,8 +628,10 @@ vec3 geom_weights(float dist, vec3 wid, vec3 isw, vec3 norm) {
 vec3 geom_blur(vec2 at) {
     // Halation source: upstream blurs the frame in two extra passes; here a
     // gaussian of the same width from four bilinear taps and the centre.
+    // A picture wider than its console's lines (a Nintendo 64 game at 2x to
+    // 4x) is blurred across only: letters showed again lines above and below.
     float wid = 2.0*u_src.x/320.0;
-    vec2 o = vec2(0.6*wid)/u_src;
+    vec2 o = 0.6*vec2(wid, min(wid, 2.0*u_src.y/224.0))/u_src;
     vec3 b = 0.2*texture2D(u_game, at).rgb
         + 0.2*nearest_bilinear(at+vec2(-o.x,-o.y))
         + 0.2*nearest_bilinear(at+vec2(o.x,-o.y))

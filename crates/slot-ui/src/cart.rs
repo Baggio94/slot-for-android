@@ -9,6 +9,7 @@ use crate::density::{self, px};
 // official v1.7 visual bitmap 360x212. Cart layers use the bitmap dimensions.
 use crate::shell::{shell_for, Finish, Shell};
 use crate::silhouette::{cart_mask, dense_mask, gb_cart_mask, GbShell};
+use crate::special::{self, special_of, Special};
 use crate::text;
 
 pub const CART_W: u32 = 360;
@@ -82,15 +83,29 @@ pub enum Body {
     Gba,
     Gb(GbShell),
     Home(HomeMould),
+    /// A Game Boy or Game Boy Advance cart bigger than the others.
+    Special(Special),
+}
+
+impl Body {
+    /// The usual cart of a special one's system: the board it opens onto,
+    /// the slot it goes in. Every other body is its own.
+    pub fn base(self) -> Body {
+        match self {
+            Body::Special(m) => m.base(),
+            body => body,
+        }
+    }
 }
 
 pub fn gb_shell_of(cart: &Cart) -> Option<GbShell> {
     match cart.platform {
         Platform::Gba | Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms | Platform::Gg
         | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-        | Platform::NeoGeo | Platform::Pce | Platform::Android => None,
+        | Platform::NeoGeo | Platform::Pce | Platform::Android | Platform::Sega32x
+        | Platform::N64 | Platform::Arcade => None,
         Platform::Gb | Platform::Gbc => Some(match cart.shell.map(|c| c.outline) {
-            Some(Outline::Notched) => GbShell::Notched,
+            Some(Outline::Notched | Outline::GbRumble | Outline::GbCamera) => GbShell::Notched,
             Some(Outline::Rounded) => GbShell::Rounded,
             _ => match slot_store::gb::class(&cart.rom) {
                 Class::ColourOnly => GbShell::Rounded,
@@ -103,6 +118,9 @@ pub fn gb_shell_of(cart: &Cart) -> Option<GbShell> {
 pub fn body_of(cart: &Cart) -> Body {
     if let Some(m) = home_mould_of(cart) {
         return Body::Home(m);
+    }
+    if let Some(m) = special_of(cart) {
+        return Body::Special(m);
     }
     match gb_shell_of(cart) {
         None => Body::Gba,
@@ -117,7 +135,8 @@ pub fn platform_body(platform: Platform) -> Body {
         Platform::Gb | Platform::Gbc => Body::Gb(GbShell::Notched),
         Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms | Platform::Gg
         | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-        | Platform::NeoGeo | Platform::Pce | Platform::Android => {
+        | Platform::NeoGeo | Platform::Pce | Platform::Android | Platform::Sega32x
+        | Platform::N64 | Platform::Arcade => {
             Body::Home(HomeMould::default_for(platform).unwrap_or(HomeMould::Nes))
         }
     }
@@ -132,6 +151,10 @@ fn spec(shape: Body) -> Spec {
         Body::Home(m) => {
             let (w, h) = m.size();
             Spec { w, h, label: m.art().label, mask: home::mask(m), mould: Mould::Home(m), body: shape }
+        }
+        Body::Special(m) => {
+            let (w, h) = m.size();
+            Spec { w, h, label: m.art().label, mask: special::mask(m), mould: Mould::Special(m), body: shape }
         }
         Body::Gba => Spec {
             w: CART_W,
@@ -172,13 +195,24 @@ pub fn body_seated_box(body: Body) -> (u32, u32) {
         Body::Gba => (SEATED_W, SEATED_H),
         Body::Gb(_) => (SEATED_W, GB_SEATED_H),
         Body::Home(m) => {
-            // Super Nintendo and Mega Drive carts stay 20% bigger in the
-            // slot too, whose recess is drawn to fit them.
+            // Super Nintendo, Mega Drive, 32X and N64 carts stay 20% bigger
+            // in the slot too, whose recess is drawn to fit them.
             let (w, h) = m.size();
             let sw = (SEATED_W as f32 * seat_grow(body)).round() as u32;
             (sw, (sw * h + w / 2) / w)
         }
+        Body::Special(m) => {
+            let ((w, h), k) = (m.size(), m.seated_scale());
+            ((w as f32 * k).round() as u32, (h as f32 * k).round() as u32)
+        }
     }
+}
+
+/// How far down into the slot a seated cart's foot goes, from where its
+/// system's usual cart has its top. A bigger cart goes in as deep as that
+/// one and no deeper: the rest of it stands out above the slot.
+pub fn seated_reach(body: Body) -> u32 {
+    body_seated_box(body.base()).1
 }
 
 pub fn cart_box(platform: Platform) -> (u32, u32) {
@@ -196,8 +230,8 @@ pub fn cart_box_for(cart: &Cart) -> (u32, u32) {
 }
 
 /// How much larger than its own box a cart is shown on the shelf and as it
-/// travels to the slot: Super Nintendo and Mega Drive carts are drawn 20%
-/// bigger (Siham 2026-11-02). NES-family and Neo Geo shelf sizes are
+/// travels to the slot: Super Nintendo, Mega Drive, 32X and N64 carts are
+/// drawn 20% bigger (Siham 2026-11-02). NES-family and Neo Geo shelf sizes are
 /// calibrated separately from their seated sizes.
 /// EA's tall Mega Drive carts are drawn 20% smaller than that (Siham
 /// 2026-11-04): at full size they ran off the top of the screen. The other
@@ -226,6 +260,14 @@ pub fn shelf_grow(body: Body) -> f32 {
         }
         // The upright PICO-8 and Android carts stand as tall as an NES cart.
         Body::Home(m @ (HomeMould::Pico8 | HomeMould::Android)) => HomeMould::Nes.size().1 as f32 / m.size().1 as f32,
+        // As big beside its shelf's other carts as it is in the slot, held
+        // to the room there is above their foot.
+        Body::Special(m) => {
+            let (_, usual) = body_box(m.base());
+            let (seated, _) = body_seated_box(m.base());
+            let k = m.seated_scale() * body_box(m.base()).0 as f32 / seated as f32;
+            k.min((crate::shelf::level_foot(usual as f32) - SPECIAL_HEADROOM) / m.size().1 as f32)
+        }
         _ => seat_grow(body),
     };
     previous * match body {
@@ -235,11 +277,16 @@ pub fn shelf_grow(body: Body) -> f32 {
     }
 }
 
-/// How much larger a cart is drawn once seated: SNES and Mega Drive carts,
-/// EA's included, fill their slot's recess, which is drawn to fit them.
+/// What stays clear above the tallest special cart on the shelf.
+const SPECIAL_HEADROOM: f32 = 28.0;
+
+/// How much larger a cart is drawn once seated: SNES, Mega Drive (EA's
+/// included), 32X and N64 carts fill their slot's recess, which is drawn to
+/// fit them (the 32X's is the Mega Drive's).
 fn seat_grow(body: Body) -> f32 {
     match body {
-        Body::Home(m) if matches!(m.system(), home::HomeSystem::Snes | home::HomeSystem::Md) => 1.2,
+        Body::Home(m) if matches!(m.system(), home::HomeSystem::Snes | home::HomeSystem::Md
+            | home::HomeSystem::Sega32x | home::HomeSystem::N64 | home::HomeSystem::Arcade) => 1.2,
         _ => 1.0,
     }
 }
@@ -271,6 +318,10 @@ pub fn home_cart_shadow(m: HomeMould) -> CartFace {
     shadow(spec(Body::Home(m)))
 }
 
+pub fn special_cart_shadow(m: Special) -> CartFace {
+    shadow(spec(Body::Special(m)))
+}
+
 fn shadow(s: Spec) -> CartFace {
     let mut rgba = Vec::with_capacity((px(s.w) * px(s.h) * 4) as usize);
     for cover in mask_of(&s).iter() {
@@ -291,6 +342,7 @@ fn mask_of(s: &Spec) -> std::borrow::Cow<'static, [u8]> {
     if density::is_dense() {
         std::borrow::Cow::Owned(match s.body {
             Body::Home(m) => home::dense_mask(m).to_vec(),
+            Body::Special(m) => special::dense_mask(m).to_vec(),
             Body::Gb(shell) => dense_mask(Some(shell)).to_vec(),
             Body::Gba => dense_mask(None).to_vec(),
         })
@@ -307,9 +359,18 @@ fn label_art(cart: &Cart, w: u32, h: u32) -> Option<Vec<u8>> {
             let (src, sw, sh) = art::decode(path)?;
             pico8_label(cart, &src, sw, sh, w, h)
         }
+        Body::Home(HomeMould::Arcade) => {
+            let (src, sw, sh) = art::decode(path)?;
+            crate::marquee::label(&src, sw, sh, w, h)
+        }
         Body::Home(m) => {
             let (src, sw, sh) = art::decode(path)?;
             label_fits(m, sw, sh).then(|| art::fit_label_rgba(&src, sw, sh, w, h)).flatten()
+        }
+        Body::Special(_) => {
+            let (src, sw, sh) = art::decode(path)?;
+            let beside = special::beside_label(path).and_then(|p| art::decode(&p));
+            special::well_label(&src, sw, sh, beside.as_ref(), w, h)
         }
         _ => art::cover(path, w, h),
     }
@@ -369,6 +430,12 @@ fn label_fits(m: HomeMould, sw: u32, sh: u32) -> bool {
 /// Cart Studio: a label picture of any size (straight RGBA) fitted to this
 /// cart's well as the shelf fits a label file, at the well's texels.
 pub fn label_art_from_rgba(cart: &Cart, src: &[u8], sw: u32, sh: u32) -> Option<Vec<u8>> {
+    label_art_with_beside(cart, src, sw, sh, None)
+}
+
+/// As `label_art_from_rgba`, with the picture kept `beside` the label for
+/// a special cart (see `beside_label`).
+pub fn label_art_with_beside(cart: &Cart, src: &[u8], sw: u32, sh: u32, beside: Option<&(Vec<u8>, u32, u32)>) -> Option<Vec<u8>> {
     let (lw, lh) = label_size(cart);
     let (w, h) = (px(lw), px(lh));
     if src.len() < (sw * sh * 4) as usize {
@@ -376,7 +443,9 @@ pub fn label_art_from_rgba(cart: &Cart, src: &[u8], sw: u32, sh: u32) -> Option<
     }
     match body_of(cart) {
         Body::Home(HomeMould::Pico8) => pico8_label(cart, src, sw, sh, w, h),
+        Body::Home(HomeMould::Arcade) => crate::marquee::label(src, sw, sh, w, h),
         Body::Home(_) => art::fit_label_rgba(src, sw, sh, w, h),
+        Body::Special(_) => special::well_label(src, sw, sh, beside, w, h),
         _ => art::cover_rgba(src, sw, sh, w, h),
     }
 }
@@ -393,7 +462,8 @@ pub fn generated_label_art(cart: &Cart) -> (Vec<u8>, u32, u32) {
 pub fn logo_label_art(cart: &Cart, logo: &[u8], w: u32, h: u32, deep: [u8; 3], pale: [u8; 3]) -> (Vec<u8>, u32, u32) {
     let (lw, lh) = label_size(cart);
     let (tw, th) = (px(lw), px(lh));
-    (crate::logo_label::compose(logo, w, h, tw, th, deep, pale), tw, th)
+    let sign = body_of(cart) == Body::Home(HomeMould::Arcade);
+    (crate::logo_label::compose(logo, w, h, tw, th, deep, pale, sign), tw, th)
 }
 
 pub fn cart_face(cart: &Cart) -> CartFace {
@@ -435,14 +505,19 @@ pub fn cart_interior(cart: &Cart) -> CartFace {
 }
 
 fn cart_interior_raw(cart: &Cart) -> CartFace {
-    if let Body::Home(_) = body_of(cart) {
-        return crate::board::home_shell_face(cart, CLEAR_ALPHA);
+    if let Body::Home(_) | Body::Special(_) = body_of(cart) {
+        return crate::board::body_shell_face(cart, CLEAR_ALPHA);
     }
     if gb_shell_of(cart).is_some() {
         return crate::board::pak_shell_face(cart, CLEAR_ALPHA);
     }
-    let colour = shell_for(cart).colour;
-    let mut rgba = bitmaps::dense_gba_interior().to_vec();
+    let rgba = tinted_back(&bitmaps::dense_gba_interior(), shell_for(cart).colour, CLEAR_ALPHA);
+    CartFace { rgba, w: BOARD_W, h: BOARD_H }
+}
+
+/// A grey back shell in the game's colour, as see-through as `alpha` says.
+fn tinted_back(grey: &[u8], colour: [u8; 3], alpha: u8) -> Vec<u8> {
+    let mut rgba = grey.to_vec();
     for px in rgba.chunks_exact_mut(4) {
         if px[3] == 0 {
             continue;
@@ -450,9 +525,9 @@ fn cart_interior_raw(cart: &Cart) -> CartFace {
         for c in 0..3 {
             px[c] = overlay(px[c], colour[c]);
         }
-        px[3] = ((u32::from(px[3]) * u32::from(CLEAR_ALPHA) + 127) / 255) as u8;
+        px[3] = ((u32::from(px[3]) * u32::from(alpha) + 127) / 255) as u8;
     }
-    CartFace { rgba, w: BOARD_W, h: BOARD_H }
+    rgba
 }
 
 /// The board a clear cart's plastic is drawn over, between the back and front
@@ -467,6 +542,9 @@ pub fn cart_backing(cart: &Cart) -> CartFace {
 fn cart_backing_raw(cart: &Cart) -> CartFace {
     if let Body::Home(_) = body_of(cart) {
         return crate::board::home_shelf_board(cart);
+    }
+    if let Body::Special(m) = body_of(cart) {
+        return crate::board::special_shelf_board(cart, m);
     }
     match gb_shell_of(cart) {
         Some(_) => crate::board::pak_shelf_board(cart),
@@ -617,7 +695,12 @@ pub fn cart_face_with(cart: &Cart, art: Option<Vec<u8>>) -> CartFace {
     };
     // The plastic as a cart with no label has it, for the edges laid back
     // over a real label.
-    let bare = scanned.then(|| shell_face_of(&s, &shell_for(cart), true).rgba);
+    let bare = (scanned && matches!(s.body, Body::Home(_)))
+        .then(|| shell_face_of(&s, &shell_for(cart), true).rgba);
+    if scanned && s.body == Body::Home(HomeMould::Arcade) {
+        let (lx, ly, lw, lh) = s.label;
+        crate::marquee::halo(&mut face, &label, (px(lx), px(ly), px(lw), px(lh)));
+    }
     paste_label(&s, &mut face, &label);
     if let Body::Home(_) = s.body {
         shade_label_well(&s, &mut face);
@@ -813,6 +896,35 @@ fn label_frame(m: HomeMould, x: f32, y: f32, w: f32, h: f32) -> f32 {
             let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
             (d - r + 0.5).clamp(0.0, 1.0)
         }
+        // The 32X's well: round corners, 7 on top, 13 below (the kit's
+        // label mask, 3.5.0).
+        HomeMould::Sega32x => {
+            let r = if y > h / 2.0 { 13.0 } else { 7.0 };
+            let cx = x.clamp(r, w - r);
+            let cy = y.clamp(r, h - r);
+            let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+            (d - r + 0.5).clamp(0.0, 1.0)
+        }
+        // The marquee's glass: corners of 3 (the kit's label mask).
+        HomeMould::Arcade => {
+            let r = 3.0;
+            let (cx, cy) = (x.clamp(r, w - r), y.clamp(r, h - r));
+            (((x - cx).powi(2) + (y - cy).powi(2)).sqrt() - r + 0.5).clamp(0.0, 1.0)
+        }
+        // The N64's well (the kit's label mask): its top an arch of radius
+        // 318, 7.5 lower at the sides than in the middle, corners of 3 on
+        // top and 8 below.
+        HomeMould::N64 => {
+            let arch = |x: f32| (x - w / 2.0).powi(2) / 636.0 - 0.3;
+            let top = (arch(x) - y + 0.5).clamp(0.0, 1.0);
+            let r = if y > h / 2.0 { 8.0 } else { 3.0 };
+            if x >= r && x <= w - r { return top; }
+            let side_top = if y > h / 2.0 { 0.0 } else { arch(0.0) };
+            let cx = x.clamp(r, w - r);
+            let cy = y.clamp(side_top + r, h - r);
+            let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+            top.max((d - r + 0.5).clamp(0.0, 1.0))
+        }
         HomeMould::PokemonMini => {
             let t = (2.0 * x / w - 1.0).abs();
             let foot = h - 2.0 - 0.21 * h * t.powf(2.6);
@@ -873,7 +985,10 @@ fn frame_over_label(s: &Spec, m: HomeMould, face: &mut CartFace, bare: &[u8]) {
 
 fn clip_to_silhouette(s: &Spec, face: &mut CartFace) {
     for (px, cover) in face.rgba.chunks_exact_mut(4).zip(mask_of(s).iter()) {
-        px[3] = ((px[3] as u32 * *cover as u32 + 127) / 255) as u8;
+        // A special cart's front is already cut to its outline: cutting it
+        // twice would thin its edge.
+        px[3] = if matches!(s.body, Body::Special(_)) { px[3].min(*cover) }
+            else { ((px[3] as u32 * *cover as u32 + 127) / 255) as u8 };
     }
     // Clipping may create new zero-alpha pixels with the old white RGB.
     // Re-bleed after tinting/clipping, not only when reading the source PNG.
@@ -903,10 +1018,10 @@ pub fn label_colour(title: &str) -> [u8; 3] {
 }
 
 pub fn label_text(cart: &Cart) -> String {
-    // A Neo Geo set shows its real title ("Metal Slug" for mslug.zip, from
-    // FinalBurn Neo's dat); every other cart its file's name.
-    let neo_geo = cart.platform == Platform::NeoGeo && !cart.title.trim().is_empty();
-    clean_label(if neo_geo { &cart.title } else { &cart.stem })
+    // A Neo Geo or arcade set shows its real title ("Metal Slug" for
+    // mslug.zip, from FinalBurn Neo's dat); every other cart its file's name.
+    let set = matches!(cart.platform, Platform::NeoGeo | Platform::Arcade) && !cart.title.trim().is_empty();
+    clean_label(if set { &cart.title } else { &cart.stem })
 }
 
 pub fn clean_label(stem: &str) -> String {
@@ -1007,7 +1122,7 @@ fn shell_face_of(s: &Spec, shell: &Shell, bare: bool) -> CartFace {
     // The label box stays opaque.
     let (lx, ly, lw, lh) = s.label;
     let (lx0, ly0, mut lx1, mut ly1) = (px(lx), px(ly), px(lx + lw), px(ly + lh));
-    if matches!(s.mould, Mould::Home(m) if crate::home_material::refined(m)) {
+    if matches!(s.mould, Mould::Home(m) if crate::home_material::refined(m)) || matches!(s.mould, Mould::Special(_)) {
         // paste_label scales the origin and size separately. Match its
         // exact texels on fractional-density panels (e.g. the KPA's 4/3x).
         lx1 = lx0 + px(lw);
@@ -1017,15 +1132,29 @@ fn shell_face_of(s: &Spec, shell: &Shell, bare: bool) -> CartFace {
     // mini's frosted cap) instead of the same 80% everywhere.
     let opacity = match s.mould {
         Mould::Home(m) if clear => home::dense_opacity(m),
+        Mould::Special(m) if clear => Some(special::dense_opacity(m)),
         _ => None,
     };
+    // The yellow Pinball cart's black battery door, on that yellow only.
+    let accent = match s.mould {
+        Mould::Special(m) if shell.colour == crate::shell::PINBALL.colour => special::dense_accent(m),
+        _ => None,
+    };
+    // A special cart's label well has round corners: its plastic is there
+    // too, under the label (see `paste_label`).
+    let bare = bare || matches!(s.mould, Mould::Special(_));
     for y in 0..th {
         for x in 0..tw {
             let on_label = !bare && (lx0..lx1).contains(&x) && (ly0..ly1).contains(&y);
             let i = ((y * tw + x) * 4) as usize;
             if !on_label {
+                let door = accent.as_ref().map_or(0, |a| u32::from(a[(y * tw + x) as usize]));
                 for c in 0..3 {
-                    rgba[i + c] = overlay(rgba[i + c], shell.colour[c]);
+                    let own = overlay(src[i + c], shell.colour[c]);
+                    rgba[i + c] = if door == 0 { own } else {
+                        let other = overlay(src[i + c], crate::shell::PINBALL_DOOR[c]);
+                        ((u32::from(other) * door + u32::from(own) * (255 - door) + 127) / 255) as u8
+                    };
                 }
             }
             // The asset's own alpha is kept: its transparent corners and sides hold stray RGB
@@ -1062,7 +1191,8 @@ fn shell_face_of(s: &Spec, shell: &Shell, bare: bool) -> CartFace {
                 if rgba[i + 3] == 0 {
                     continue;
                 }
-                let refined = matches!(s.mould, Mould::Home(m) if crate::home_material::refined(m));
+                let refined = matches!(s.mould, Mould::Special(_))
+                    || matches!(s.mould, Mould::Home(m) if crate::home_material::refined(m));
                 if let Mould::Home(m) = s.mould {
                     if refined && !crate::home_material::plastic_at(m, x as f32 / k, y as f32 / k) {
                         continue;
@@ -1074,6 +1204,12 @@ fn shell_face_of(s: &Spec, shell: &Shell, bare: bool) -> CartFace {
                 // barely covered edge texel into an opaque white speck.
                 rgba[i + 3] = if refined { rgba[i + 3].max(src[i + 3]) } else { 255 };
             }
+        }
+    }
+    if let Mould::Special(m) = s.mould {
+        // Screws and the lens keep their colours, and never a fleck.
+        if let Some(fixed) = special::dense_fixed(m) {
+            blend_over(&mut rgba, &fixed);
         }
     }
     CartFace {
@@ -1184,7 +1320,7 @@ fn generated_label(s: &Spec, title: &str) -> Vec<u8> {
     if let Some(font) = text::label_font() {
         let (max_px, max_h) = match s.mould {
             Mould::Gba => (lh as f32 / (MAX_LINES as f32 * 1.36), f32::INFINITY),
-            Mould::Notched | Mould::Rounded | Mould::Home(_) => {
+            Mould::Notched | Mould::Rounded | Mould::Home(_) | Mould::Special(_) => {
                 let room = (lh - 2 * PAD) as f32;
                 (room / MAX_LINES as f32, room)
             }
@@ -1219,6 +1355,9 @@ fn paste_label(s: &Spec, face: &mut CartFace, label: &[u8]) {
     if label.len() < (lw * lh * 4) as usize {
         return;
     }
+    if let Mould::Special(m) = s.mould {
+        return paste_in_well(face, label, (lx, ly, lw, lh), &special::dense_label_mask(m));
+    }
     for y in 0..lh.min(fh.saturating_sub(ly)) {
         for x in 0..lw.min(fw.saturating_sub(lx)) {
             let src = ((y * lw + x) * 4) as usize;
@@ -1232,6 +1371,27 @@ fn paste_label(s: &Spec, face: &mut CartFace, label: &[u8]) {
                     ((label[src + c] as u32 * a + face.rgba[d + c] as u32 * (255 - a) + 127) / 255)
                         as u8;
             }
+        }
+    }
+}
+
+/// A label in a well with round corners: only where the well's mask has it,
+/// and as opaque over clear plastic as it is printed.
+fn paste_in_well(face: &mut CartFace, label: &[u8], (lx, ly, lw, lh): (u32, u32, u32, u32), well: &[u8]) {
+    let (fw, fh) = density::texels(face.w, face.h, face.rgba.len());
+    if well.len() < (fw * fh) as usize {
+        return;
+    }
+    for y in 0..lh.min(fh.saturating_sub(ly)) {
+        for x in 0..lw.min(fw.saturating_sub(lx)) {
+            let src = ((y * lw + x) * 4) as usize;
+            let at = ((y + ly) * fw + x + lx) as usize;
+            let a = (label[src + 3] as u32 * well[at] as u32 + 127) / 255;
+            if a == 0 {
+                continue;
+            }
+            let ink = [label[src], label[src + 1], label[src + 2], a as u8];
+            blend_over(&mut face.rgba[at * 4..at * 4 + 4], &ink);
         }
     }
 }
@@ -1309,6 +1469,18 @@ mod dense_tests {
             (HomeMould::Nes.size().1 as f32 / HomeMould::Pico8.size().1 as f32)*0.95);
         // The Android cart stands as tall as the PICO-8 cart.
         assert!((shelf_box(Body::Home(HomeMould::Android)).1 - shelf_box(Body::Home(HomeMould::Pico8)).1).abs() < 0.01);
+    }
+
+    /// Their slot's recess is as wide as the Super Nintendo's: no gap on
+    /// each side of the cart.
+    #[test]
+    fn a_32x_or_n64_cart_fills_its_slot_like_a_super_nintendo_cart() {
+        let (snes, _) = body_seated_box(Body::Home(HomeMould::Snes));
+        for mould in [HomeMould::MegaDrive, HomeMould::Sega32x, HomeMould::N64, HomeMould::Arcade] {
+            let body = Body::Home(mould);
+            assert_eq!(body_seated_box(body).0, snes, "{mould:?}");
+            assert_eq!(shelf_box(body).0, shelf_box(Body::Home(HomeMould::Snes)).0, "{mould:?}");
+        }
     }
 
     /// Every shell is coloured at the panel's own density, from its master.

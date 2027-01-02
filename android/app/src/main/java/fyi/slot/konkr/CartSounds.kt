@@ -9,11 +9,12 @@ import android.os.Process
 import java.io.File
 import java.io.FileOutputStream
 
-/** Play the two original Slot 48-kHz mono 16-bit LE cartridge recordings. */
+/** Cartridge and Arcade sounds, 48-kHz mono 16-bit LE. */
 internal class CartSounds(context: Context) {
     companion object {
         const val INSERT = 1
         const val EJECT = 2
+        private val NAMES = arrayOf("", "insert", "eject", "arcade_token_1", "arcade_token_2")
         private const val RATE = 48_000
         // Slight increase over the previous 0.85 without changing game audio.
         private const val CART_SFX_VOLUME = 0.98f
@@ -29,7 +30,7 @@ internal class CartSounds(context: Context) {
     private val player = HandlerThread("slot-cart-sfx", Process.THREAD_PRIORITY_AUDIO)
         .apply { start() }
     private val playerHandler = Handler(player.looper)
-    private val samples = IntArray(3)
+    private val samples = IntArray(NAMES.size)
     /** Half a second of silence: wakes Android's audio output ahead of a
      *  click (wakeOutput). */
     private var silence = 0
@@ -41,12 +42,13 @@ internal class CartSounds(context: Context) {
             if (result == 0) synchronized(loaded) { loaded.add(id) }
             else SlotLog.w("Slot", "SoundPool loading failed: " + id + " (" + result + ")")
         }
-        for ((kind, name) in arrayOf(INSERT to "insert", EJECT to "eject")) {
+        for (kind in INSERT until NAMES.size) {
+            val name = NAMES[kind]
             try {
                 val pcm = context.assets.open(name + ".pcm").use { it.readBytes() }
                 samples[kind] = soundPool.load(makeWav(context, name, pcm).absolutePath, 1)
             } catch (error: Exception) {
-                SlotLog.w("Slot", "Failed to load original Slot sound: " + name, error)
+                SlotLog.w("Slot", "Failed to load sound: " + name, error)
             }
         }
         try {
@@ -71,7 +73,7 @@ internal class CartSounds(context: Context) {
 
     /** `gain`: slot.'s own volume (#157), 0..1. */
     fun play(kind: Int, gain: Float = 1f) {
-        if (closed || kind !in INSERT..EJECT) return
+        if (closed || kind !in INSERT until samples.size) return
         val id = samples[kind]
         if (id == 0 || !synchronized(loaded) { loaded.contains(id) }) {
             SlotLog.w("Slot", "Cart sound $kind not ready: no click this time")
@@ -84,7 +86,7 @@ internal class CartSounds(context: Context) {
             val volume = CART_SFX_VOLUME * gain.coerceIn(0f, 1f)
             soundPool.play(id, volume, volume, 1, 0, 1f)
             // How late the click went out (beta37): its wait, then Android's.
-            SlotLog.i("Slot", "Cart sound ${if (kind == INSERT) "insert" else "eject"}: " +
+            SlotLog.i("Slot", "Cart sound ${NAMES[kind]}: " +
                 "${started - queued}ms waiting, ${android.os.SystemClock.uptimeMillis() - started}ms to play")
         }
     }

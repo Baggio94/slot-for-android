@@ -41,6 +41,9 @@ impl HomeMould {
             HomeMould::NeoGeo => Platform::NeoGeo,
             HomeMould::Pce => Platform::Pce,
             HomeMould::Android => Platform::Android,
+            HomeMould::Sega32x => Platform::Sega32x,
+            HomeMould::N64 => Platform::N64,
+            HomeMould::Arcade => Platform::Arcade,
         }
     }
 
@@ -69,6 +72,9 @@ impl HomeMould {
             Platform::NeoGeo => Some(HomeMould::NeoGeo),
             Platform::Pce => Some(HomeMould::Pce),
             Platform::Android => Some(HomeMould::Android),
+            Platform::Sega32x => Some(HomeMould::Sega32x),
+            Platform::N64 => Some(HomeMould::N64),
+            Platform::Arcade => Some(HomeMould::Arcade),
             Platform::Gba | Platform::Gb | Platform::Gbc => None,
         }
     }
@@ -102,6 +108,9 @@ impl HomeMould {
             HomeMould::NeoGeo => Outline::NeoGeo,
             HomeMould::Pce => Outline::Pce,
             HomeMould::Android => Outline::Android,
+            HomeMould::Sega32x => Outline::Sega32x,
+            HomeMould::N64 => Outline::N64,
+            HomeMould::Arcade => Outline::Arcade,
         }
     }
 
@@ -138,6 +147,15 @@ pub fn board_cores(cart: &Cart) -> [Core; 2] {
         .filter(|_| is_test_cart(cart))
         .and_then(HomeMould::preview_cores)
         .unwrap_or([Core::primary_for(cart.platform), Core::alternate_for(cart.platform)])
+}
+
+/// A board with three chips for every game of its system: the N64's
+/// (Mupen64Plus-Next, ParaLLEl N64, Joey64). PokeDaisy's third chip on the
+/// Pokémon games' boards is board::three_chips'.
+pub fn three_cores(cart: &Cart) -> Option<[Core; 3]> {
+    let third = Core::third_for(cart.platform)?;
+    home_mould_of(cart).filter(|m| m.art().footprints.len() == 3)?;
+    Some([Core::primary_for(cart.platform), Core::alternate_for(cart.platform), third])
 }
 
 /// Whether the cart opens onto its board: not a one-core 3.0 system.
@@ -250,6 +268,9 @@ pub fn home_shell(platform: Platform, stem: &str, region: &str, maker: &str) -> 
         Platform::NeoGeo => HomeSystem::NeoGeo,
         Platform::Pce => HomeSystem::Pce,
         Platform::Android => HomeSystem::Android,
+        Platform::Sega32x => HomeSystem::Sega32x,
+        Platform::N64 => HomeSystem::N64,
+        Platform::Arcade => HomeSystem::Arcade,
         Platform::Gba | Platform::Gb | Platform::Gbc => return None,
     };
     let (mould, colour, glitter) = home_pick(system, stem, region, maker);
@@ -374,7 +395,7 @@ mod tests {
             assert_eq!(mask(m).len(), (w * h) as usize, "{m:?}");
             let (lx, ly, lw, lh) = m.art().label;
             assert!(lx + lw <= w && ly + lh <= h, "{m:?} label");
-            for (x, y, fw, fh) in m.art().footprints {
+            for &(x, y, fw, fh) in m.art().footprints {
                 assert!(x + fw <= w as f32 && y + fh <= h as f32, "{m:?} footprint");
             }
         }

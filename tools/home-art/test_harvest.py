@@ -7,6 +7,7 @@ the first tests pin it to HomeCartLabelsTest's own cases, so the port cannot dri
 """
 
 import io
+import json
 import unittest.mock
 import random
 import re
@@ -473,6 +474,21 @@ game (
             self.run_harvest(out, dat, '--titles')
             self.assertEqual([], self.lookups)
 
+    def test_a_marquee_without_a_region_lights_its_arcade_game(self):
+        self.game['medias'] = [{'type': 'marquee', 'url': 'https://ss/m?media=marquee'}]
+        listing = {'response': {'systemes': [{'id': 75, 'type': 'Arcade', 'noms': {'nom_eu': 'Mame'}}]}}
+        call = harvest.call
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(harvest, 'arcade_sets', lambda: {'sf2': ('Street Fighter II', 0)}), \
+                unittest.mock.patch.object(harvest, 'call', lambda endpoint, params, tries=4: listing
+                                           if endpoint == 'systemesListe.php'
+                                           else call(endpoint, dict(params, crc=params.get('romnom')))):
+            out = Path(tmp)
+            self.run_harvest(out, out / 'none.dat', '--platform', 'ARCADE')
+            [[kind, region, _]] = json.loads((out / 'ARCADE.json').read_text())['sf2']
+            self.assertEqual(('marquee', 'wor'), (kind, region))
+            self.assertEqual(['sf2.zip'], self.lookups)
+
     def test_a_dump_without_a_label_wears_its_games(self):
         import json
         dat_text = self.DAT + '''game (
@@ -637,6 +653,20 @@ game (
             self.assertEqual(list(harvest.VIDEO_SEARCH), searches)
 
 
+class DownloadTests(unittest.TestCase):
+    def test_a_file_is_asked_again_when_its_server_is_briefly_down(self):
+        def down(code):
+            return harvest.urllib.error.HTTPError('https://x', code, 'down', {}, None)
+        with unittest.mock.patch.object(harvest.time, 'sleep'), \
+                unittest.mock.patch.object(harvest.urllib.request, 'urlopen') as get:
+            get.side_effect = [down(503), io.BytesIO(b'dat')]
+            self.assertEqual(b'dat', harvest.download('https://x'))
+            # No such file: an answer, not asked again.
+            get.side_effect = [down(404), io.BytesIO(b'dat')]
+            with self.assertRaises(harvest.urllib.error.HTTPError):
+                harvest.download('https://x')
+
+
 class PlatformTests(unittest.TestCase):
     def test_every_platform_is_complete(self):
         for platform in harvest.PLATFORMS:
@@ -668,6 +698,82 @@ class PlatformTests(unittest.TestCase):
         self.assertIn('twsoc96', every)
         self.assertIn('columnsn', every)
         self.assertGreater(len(every), 250)
+
+    def test_the_arcade_asks_every_original_and_no_clone_nor_bios(self):
+        text = ('sf2\t\t\tcapcom/d_cps1\t\tStreet Fighter II\n'
+                'sf2ce\tsf2\tclone\tcapcom/d_cps1\t\tStreet Fighter II CE\n'
+                'pgm\t\tbios\tpgm/d_pgm\t\tPGM BIOS\n')
+        self.assertEqual({'sf2': ('Street Fighter II', 0)}, harvest.arcade_sets(text))
+        self.assertGreater(len(harvest.arcade_sets()), 2000)
+
+    def test_an_arcade_game_keeps_one_marquee_and_a_logo(self):
+        def media(kind, region):
+            return {'type': kind, 'region': region, 'url': f'https://ss/{kind}-{region}.png'}
+        medias = [media('support-texture', 'us'), media('screenmarquee', 'wor'),
+                  media('marquee', 'kr'), media('wheel', 'wor')]
+        kept = harvest.select('ARCADE', 'Street Fighter II', medias)
+        self.assertEqual([('marquee', 'kr'), ('wheel', 'wor')], [(m['type'], m['region']) for m in kept])
+        self.assertTrue(harvest.labelled([['screenmarquee', 'wor', 'f']]))
+        self.assertFalse(harvest.labelled([['wheel', 'wor', 'f']]))
+        self.assertEqual([], harvest.select('ARCADE', 'Gng', medias[:1]))
+
+    def test_a_generic_marquee_is_cut_on_the_games_name_and_a_real_one_stays_whole(self):
+        from PIL import Image
+
+        def picture(size, box=None):
+            im = Image.new('RGBA', size, (0, 0, 60, 255))
+            if box:
+                im.paste((250, 200, 0, 255), box)
+            body = io.BytesIO()
+            im.save(body, 'PNG')
+            return body.getvalue()
+
+        def cut(body, kind, name='mrdig'):
+            with Image.open(io.BytesIO(harvest.sign_only(body, kind, name))) as im:
+                return im.size, im.convert('RGBA').getcolors(4)
+        # The maker's logo, on its side at the left, goes; the name fills the glass.
+        generic = picture((1024, 512), (40, 100, 200, 400))
+        size, colours = cut(generic, 'screenmarquee')
+        self.assertEqual((768, 217), size)
+        self.assertEqual([(768 * 217, (0, 0, 60, 255))], colours)
+        self.assertAlmostEqual(870 / 246, 768 / 217, places=1)
+        # Kickle Cubicle's name is taller than the others'.
+        self.assertEqual((768, 364), cut(generic, 'screenmarquee', 'kikcubic')[0])
+        # A real sign of that very size, a logo and a sign already cut are left alone.
+        for body, kind in ((generic, 'marquee'), (generic, 'wheel'), (picture((768, 217)), 'screenmarquee')):
+            self.assertIs(body, harvest.sign_only(body, kind, 'mrdig'))
+
+    def test_a_trials_marquees_and_logos_are_published_without_other_systems(self):
+        import arcade_signs
+        from PIL import Image
+
+        def put(root, colour, size):
+            body = io.BytesIO()
+            Image.new('RGBA', size, colour).save(body, 'PNG')
+            return harvest.store(body.getvalue(), root)
+        with tempfile.TemporaryDirectory() as tmp:
+            trial, out = Path(tmp) / 'trial', Path(tmp) / 'out'
+            real, generic = put(trial, (200, 0, 0, 255), (1200, 343)), put(trial, (0, 0, 90, 255), (1024, 512))
+            logo = put(trial, (0, 90, 0, 255), (400, 175))
+            harvest.write_json(trial / 'ARCADE.json', {
+                'sf2': [['marquee', 'wor', real], ['wheel', 'wor', logo]],
+                'mrdig': [['screenmarquee', 'wor', generic]], 'pubball': [['wheel', 'wor', logo]], 'gng': []})
+            harvest.write_json(trial / 'ARCADE.names.json', {'sf2': 'Street Fighter II', 'mrdig': 'Mr. Dig', 'pubball': 'Public Ball'})
+            harvest.write_json(trial / 'ARCADE.titles.json', {'sf2': ['SF2'], 'pubball': ['PB']})
+            harvest.write_json(trial / 'NES.json', {})
+            self.assertEqual({'real': 1, 'cut': 1, 'none': 2, 'logo': 2}, arcade_signs.prepare(trial, out))
+            index = json.loads((out / 'ARCADE.json').read_text())
+            self.assertEqual([['marquee', 'wor', real], ['wheel', 'wor', logo]], index['sf2'], 'the very files harvested')
+            self.assertEqual(([['wheel', 'wor', logo]], []), (index['pubball'], index['gng']))
+            with Image.open(out / index['mrdig'][0][2]) as im:
+                self.assertEqual((768, 217), im.size)
+            self.assertEqual({'sf2': 'Street Fighter II', 'mrdig': 'Mr. Dig', 'pubball': 'Public Ball'}, json.loads((out / 'ARCADE.names.json').read_text()))
+            self.assertEqual({'sf2': ['SF2'], 'pubball': ['PB']}, json.loads((out / 'ARCADE.titles.json').read_text()))
+            self.assertEqual(['ARCADE.json', 'ARCADE.names.json', 'ARCADE.titles.json', 'files'], sorted(p.name for p in out.iterdir()))
+            self.assertEqual(3, len(list((out / 'files').rglob('*.*'))))
+            harvest.write_json(trial / 'ARCADE.json', {'sf2': [['marquee', 'wor', '../secret.png']]})
+            with self.assertRaises(ValueError):
+                arcade_signs.prepare(trial, out)
 
     def test_supergrafx_cards_join_the_pc_engine(self):
         names = [extra for extra, _, _ in harvest.EXTRA_DATS['PCE']]

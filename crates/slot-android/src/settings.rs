@@ -21,10 +21,47 @@ pub use device::*;
 
 const NAME: &str = "slot-konkr-settings.json";
 
+/// Fast Forward Sound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FfSound {
+    /// The music at its own speed, without the sound effects.
+    Steady,
+    /// The game's whole sound, as fast as the game.
+    SpedUp,
+    Off,
+}
+
+impl FfSound {
+    pub fn of(on: bool, steady: bool) -> Self {
+        match (on, steady) { (false, _) => Self::Off, (_, true) => Self::Steady, _ => Self::SpedUp }
+    }
+
+    fn step(self, right: bool) -> Self {
+        match (self, right) {
+            (Self::Steady, true) | (Self::Off, false) => Self::SpedUp,
+            (Self::SpedUp, true) | (Self::Steady, false) => Self::Off,
+            (Self::Off, true) | (Self::SpedUp, false) => Self::Steady,
+        }
+    }
+}
+
+/// Show Stats' place: 0 OFF, then the corners in the menu's order, bottom
+/// right (its only one until 3.5.0), bottom left, top left, top right.
+pub fn stats_place(on: bool, corner: u8) -> u8 { if on { corner.min(3) + 1 } else { 0 } }
+/// The next place, as show_fps and stats_corner.
+pub fn step_stats(on: bool, corner: u8, right: bool) -> (bool, u8) {
+    let next = (stats_place(on, corner) + if right { 1 } else { 4 }) % 5;
+    (next != 0, next.saturating_sub(1))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub ff_speed: u8, pub ff_sound: bool, pub colour_correction: bool,
+    pub ff_speed: u8, pub ff_sound: bool,
+    /// Fast Forward Sound's Steady (3.5.0), when ff_sound is on: read
+    /// through ff_sound_choice. An older slot. reads ff_sound alone.
+    pub ff_steady: bool,
+    pub colour_correction: bool,
     pub rumble: bool,
     pub rumble_level: u8,
     pub shader_gba: Shader, pub shader_gb: Shader,
@@ -55,6 +92,15 @@ pub struct Settings {
     pub shader_neogeo: Shader,
     #[serde(default = "shader_sms_default")]
     pub shader_pce: Shader,
+    /// The 32X as the Mega Drive: zfast-crt (3.5.0).
+    #[serde(default = "shader_sms_default")]
+    pub shader_32x: Shader,
+    /// The N64 draws at 640x480: no shader by default (3.6.0).
+    #[serde(default = "shader_off")]
+    pub shader_n64: Shader,
+    /// The arcade's games as the Neo Geo's: zfast-crt (3.5.0).
+    #[serde(default = "shader_sms_default")]
+    pub shader_arcade: Shader,
     // Retain legacy field for old RC1 Settings.json and old desktop Link code;
     // the three platform fields below are authoritative after migration.
     pub colour_correction_gba: bool,
@@ -85,6 +131,12 @@ pub struct Settings {
     pub bezel_pce: Bezel,
     #[serde(default="bezel_pico8_default")]
     pub bezel_pico8: Bezel,
+    #[serde(default="bezel_32x_default")]
+    pub bezel_32x: Bezel,
+    #[serde(default="bezel_n64_default")]
+    pub bezel_n64: Bezel,
+    #[serde(default="bezel_arcade_default")]
+    pub bezel_arcade: Bezel,
     pub gb_palettes: bool, pub gb_palette: u8, pub rewind: bool,
     // Number of historical rewind snapshots restored per 100 ms of game time.
     // Prior Android builds captured 10/s and replayed 10/s (1x). Original
@@ -93,8 +145,10 @@ pub struct Settings {
     // X/Y Buttons: true = Slot's original Turbo, false = Y=A and X=B.
     // Existing persisted turbo=false now selects the alternative A/B mapping.
     pub turbo: bool, pub eject_save: bool,
-    // Optional one-line FPS display.
+    // Show Stats: on, and the corner it is in (stats_place). An older slot.
+    // reads show_fps alone.
     pub show_fps: bool,
+    pub stats_corner: u8,
     // Frame Pacing is always RetroArch's (display-clocked core, resampled
     // audio with rate control). false = NATIVE (swap-paced loop), true =
     // RESPONSIVE (Choreographer VSync loop, a little less lag, a little less
@@ -183,10 +237,6 @@ pub struct Settings {
     /// on a shelf of their own, to put in and take out without a game.
     #[serde(default)]
     pub test_shelf: bool,
-    /// Interface > Flip Screen: Android turns the whole display 180 degrees
-    /// for consoles whose panel is mounted upside-down. Off by default.
-    #[serde(default)]
-    pub flip_screen: bool,
     /// The soft shadow under each cart: always 1 (SOFT) since 3.3.0, its
     /// Interface row removed (Siham 2026-12-06). Levels 0 (OFF), 2
     /// (MEDIUM) and 3 (STRONG) are kept for the renderer and its tests; a
@@ -208,6 +258,17 @@ pub struct Settings {
     pub no_sprite_limit_sms: bool,
     #[serde(default)]
     pub no_sprite_limit_gg: bool,
+    /// The home consoles' Sprite Limit (3.5.0): left on, as on the
+    /// console, unless turned off for the system or a game (less flicker;
+    /// a few games use the limit for their effects).
+    #[serde(default)]
+    pub no_sprite_limit_nes: bool,
+    #[serde(default)]
+    pub no_sprite_limit_snes: bool,
+    #[serde(default)]
+    pub no_sprite_limit_md: bool,
+    #[serde(default)]
+    pub no_sprite_limit_pce: bool,
     #[serde(default)]
     pub ngp_language: u8,
     #[serde(default)]
@@ -243,12 +304,70 @@ pub struct Settings {
     /// (III, IV, V, VI on Y, X, L1, R1) instead of the console's 2 buttons.
     #[serde(default)]
     pub pce_six_buttons: bool,
+    /// Settings > Systems > Nintendo 64 > Resolution (3.6.0): GLideN64's
+    /// picture, Native (320x240), 2x (640x480, RetroArch's on a phone),
+    /// 3x or 4x. Read when the game starts. None until chosen: what this
+    /// handheld's chip draws with ease (Siham 2026-12-29). Its own
+    /// (DeviceSettings), never the slot. folder's.
+    #[serde(default)]
+    pub n64_resolution: Option<u8>,
+    /// Settings > Systems > Nintendo 64 > Pak (3.6.0): the Controller Pak
+    /// (saves of the games that keep them on it) or the Rumble Pak (the
+    /// handheld's vibration).
+    #[serde(default)]
+    pub n64_rumble_pak: bool,
+    /// Settings > Systems > Nintendo 64 > Widescreen (3.5.0): the 3D games
+    /// it suits (slot_store::n64) fill a screen wider than 4:3. On unless
+    /// turned off (Siham 2026-12-25); read when the game starts.
+    #[serde(default)]
+    pub n64_keep_4_3: bool,
+    /// Settings > Systems > Nintendo 64 > Crop Black Bars (3.6.0): the
+    /// black bands many N64 games leave around their picture cut off
+    /// (slot_retro::auto_crop). On unless turned off.
+    #[serde(default)]
+    pub n64_keep_black_bars: bool,
+    /// The other home consoles' Crop Black Bars (3.5.0): each game's own
+    /// (EmulationProfile::crop_bars_override), off unless turned on in it,
+    /// so never written here.
+    #[serde(skip)]
+    pub crop_bars: bool,
+    /// A Nintendo 64 game's HD Textures (3.5.0) turned off: each game's own
+    /// (EmulationProfile::n64_textures_override), so never written here.
+    #[serde(skip)]
+    pub n64_no_textures: bool,
+    /// Settings > Systems > Nintendo 64 > 60 FPS (3.6.0): Joey64's 60 fps
+    /// code for the games that have one (slot_store::n64). Off by default;
+    /// read when the game starts.
+    #[serde(default)]
+    pub n64_sixty_fps: bool,
+    /// Settings > Systems > Nintendo 64 > Touch Control (3.5.0), in
+    /// N64_TOUCH_CONTROLS' order: what a finger on the picture moves. Off
+    /// leaves the rest of touch, which Settings > Controls > Touchscreen has.
+    #[serde(default)]
+    pub n64_touch: u8,
+    /// Settings > Systems > Nintendo 64 > Stick Dead Zone and Stick Range
+    /// (3.5.0), in percent, for the controllers with a stick: a worn stick
+    /// rests, one that stops short still runs.
+    #[serde(default = "n64_stick_zone_default")]
+    pub n64_stick_zone: u8,
+    #[serde(default = "n64_stick_range_default")]
+    pub n64_stick_range: u8,
+    /// The game's Overclock (3.5.0), in percent, when changed in its
+    /// Emulation page (EmulationProfile::overclock_override); else its list's
+    /// (game_fixes.rs). Never written here.
+    #[serde(skip)]
+    pub overclock: Option<u8>,
     /// Settings > Systems > Android (3.5.0): the apps Android files as
     /// games on its shelf, every app too, and whether a game is closed
     /// when its cart comes out (left in the background by default).
     pub android_auto: bool,
     pub android_all_apps: bool,
     pub android_close_on_eject: bool,
+    /// Settings > Gameplay > Frontend Animation (3.5.0): a game a
+    /// frontend starts goes in, and comes out, with the cart's animation;
+    /// off, at once (runtime/frontend.rs).
+    #[serde(default)]
+    pub frontend_animation: bool,
     /// Slot Cap Press (3.5.0-rc1): what a press of the handheld's slot cap
     /// does over an Android game, PRESS_NONE (nothing, as over a ROM),
     /// PRESS_KEEP_OPEN or PRESS_CLOSE_GAME (slot. back), PRESS_DEFAULT until
@@ -271,6 +390,23 @@ pub struct Settings {
     pub crt_vignette: [u8; 6],
     #[serde(default)]
     pub crt_curvature: [u8; 6],
+    /// The 32X's Vignette and Curvature (3.5.0), apart so the six above
+    /// keep their saved shape: Vignette +5 as the Mega Drive's.
+    #[serde(default = "vignette_32x_default")]
+    pub crt_vignette_32x: u8,
+    #[serde(default)]
+    pub crt_curvature_32x: u8,
+    /// The N64's Vignette and Curvature (3.6.0), none by default.
+    #[serde(default)]
+    pub crt_vignette_n64: u8,
+    #[serde(default)]
+    pub crt_curvature_n64: u8,
+    /// The arcade's Vignette and Curvature (3.5.0), none by default as on
+    /// the Neo Geo.
+    #[serde(default)]
+    pub crt_vignette_arcade: u8,
+    #[serde(default)]
+    pub crt_curvature_arcade: u8,
     /// Optional analogue audio colouring per system. Defaults match Libretro.
     #[serde(default)]
     pub nes_audio_filter: bool,
@@ -315,6 +451,10 @@ pub struct Settings {
     /// on this screen (the NGP on the RG Rotate) got it back ON (3.2.2).
     #[serde(default)]
     pub bezels_3_2_2: bool,
+    /// Set once the Nintendo 64 and the 32X took their overlay, OFF where
+    /// its bars are thin (3.5).
+    #[serde(default)]
+    pub bezels_3_5: bool,
     /// The player's own overlay chosen for a system (its folder's name ->
     /// the file's name), over the Bezel above (kept for when it goes):
     /// custom_overlay.rs. This handheld's, as the bezels (3.2.3).
@@ -363,6 +503,12 @@ pub struct Settings {
     pub blending_neogeo: Blending,
     #[serde(default)]
     pub blending_pce: Blending,
+    #[serde(default)]
+    pub blending_32x: Blending,
+    #[serde(default)]
+    pub blending_n64: Blending,
+    #[serde(default)]
+    pub blending_arcade: Blending,
     /// LCD Effect of each supported handheld (Systems > [system] > LCD Effect).
     #[serde(default)]
     pub lcd_effect_gba: LcdEffect,
@@ -382,6 +528,9 @@ pub struct Settings {
     /// transparency (Systems > Mega Drive > Dither Blending).
     #[serde(default)]
     pub dither_blend_md: bool,
+    /// The 32X's own Dither Blending (3.5.0).
+    #[serde(default)]
+    pub dither_blend_32x: bool,
     /// GBA Video carts (game code M...) have their own Screen: Shader,
     /// Upscaler, Color Correction, and no LCD Effect or Frame Blending
     /// (Siham 2026-11-10).
@@ -400,6 +549,8 @@ fn shader_sms_default() -> Shader { Shader::ZfastCrt }
 fn shader_gg_default() -> Shader { Shader::Lcd3x }
 fn shader_ws_default() -> Shader { Shader::Lcd3x }
 fn shader_off() -> Shader { Shader::Off }
+/// Vignette +5, the Mega Drive's default (VIGNETTE_3_2_1).
+fn vignette_32x_default() -> u8 { 15 }
 fn blending_ws_default() -> Blending { Blending::Mix }
 /// A 3.0 handheld's LCD shader on a fresh install.
 fn lcd_3_0_default(platform: slot_store::Platform) -> Shader {
@@ -416,7 +567,7 @@ impl Default for Settings {
     fn default() -> Self {
         // Historical defaults for serde's partial legacy JSON. Do not change:
         // old installs may omit fields and still need their prior values.
-        Self { ff_speed: 2, ff_sound: true, colour_correction: false,
+        Self { ff_speed: 2, ff_sound: true, ff_steady: true, colour_correction: false,
             rumble: true, rumble_level: 3, shader_gba: Shader::Off, shader_gb: Shader::Off,
             shader_gbc: Shader::Off,
             shader_nes: Shader::ZfastCrt, shader_snes: Shader::ZfastCrt,
@@ -425,6 +576,7 @@ impl Default for Settings {
             shader_ngp: Shader::Lcd3x, shader_ws: Shader::Lcd3x,
             shader_lynx: Shader::Lcd3x, shader_pokemini: Shader::Off, shader_pico8: Shader::Off,
             shader_neogeo: Shader::ZfastCrt, shader_pce: Shader::ZfastCrt,
+            shader_32x: Shader::ZfastCrt, shader_n64: Shader::Off, shader_arcade: Shader::ZfastCrt,
             colour_correction_gba: false, colour_correction_gb: false,
             colour_correction_gbc: false,
             bezel_gba: Bezel::None, bezel_gbc: Bezel::Default, bezel_gb: Bezel::Default,
@@ -432,10 +584,11 @@ impl Default for Settings {
             bezel_sms: Bezel::WatomskMasterSystem, bezel_gg: Bezel::GameGear, bezel_ngp: Bezel::NgpAuto,
             bezel_ws: Bezel::WsAuto, bezel_lynx: Bezel::Lynx, bezel_pokemini: Bezel::PokemonMini,
             bezel_neogeo: Bezel::NeoGeo, bezel_pce: Bezel::PceAuto, bezel_pico8: Bezel::Pico8Pocket,
+            bezel_32x: Bezel::Sega32x, bezel_n64: Bezel::N64, bezel_arcade: Bezel::ArcadeAuto,
             gb_palettes: false, gb_palette: 1, rewind: true,
             rewind_speed: 2,
             turbo: true, eject_save: true,
-            show_fps: false, responsive_loop: false,
+            show_fps: false, stats_corner: 0, responsive_loop: false,
             run_ahead_frames: 0,
             show_wifi: false, show_bluetooth: false, show_integrations: false,
             time_format: TimeFormat::TwentyFourHour,
@@ -449,20 +602,30 @@ impl Default for Settings {
             wallpaper_look: WallpaperLook::default(),
             wallpaper_shelf_looks: Default::default(),
             wallpaper_tint: WallpaperTint::Off, appearance: Appearance::DARK,
-            show_recents: false, show_titles: false, volume: 100, shelves_grid: false, shelves_off: false, test_shelf: false, flip_screen: false, cart_shadow: 1, touchscreen: true, home_bezel_three_two: false,
+            show_recents: false, show_titles: false, volume: 100, shelves_grid: false, shelves_off: false, test_shelf: false, cart_shadow: 1, touchscreen: true, home_bezel_three_two: false,
             pokemini_lcd_filter: 0,
             no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
+            no_sprite_limit_nes: false, no_sprite_limit_snes: false, no_sprite_limit_md: false,
+            no_sprite_limit_pce: false,
             ws_palette: 0, pokemini_palette: 0, pokemini_lcd_mode: 0,
             hide_left_bar_sms: false, hide_left_bar_nes: false, fm_off_sms: false, ws_language: 0,
             pokemini_no_shake: false, neogeo_bios: 0, neogeo_region: 1, pce_six_buttons: false,
+            n64_resolution: None, n64_rumble_pak: false, n64_keep_4_3: false,
+            n64_keep_black_bars: false, crop_bars: false, n64_no_textures: false, n64_sixty_fps: false, n64_touch: 0,
+            n64_stick_zone: N64_STICK_ZONE_DEFAULT, n64_stick_range: N64_STICK_RANGE_DEFAULT,
+            overclock: None,
             android_auto: true, android_all_apps: false, android_close_on_eject: false,
+            frontend_animation: false,
             android_slot_press: PRESS_DEFAULT,
             android_hide_recents: false,
             crt_vignette: [0; 6], crt_curvature: [0; 6],
+            crt_vignette_32x: vignette_32x_default(), crt_curvature_32x: 0,
+            crt_vignette_n64: 0, crt_curvature_n64: 0,
+            crt_vignette_arcade: 0, crt_curvature_arcade: 0,
             nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false,
             gb_palette_twb64: false, gb_overlays_watomsk: false,
             simpletex_gba_colour: false, lcd_3_0: false, lcd3x_3_0: false, side_bars_3_0: false,
-            own_bezels_room: false, bezels_3_2: false, bezels_3_2_2: false, custom_overlays: Default::default(), custom_shaders: Default::default(), defaults_3_2_1: false,
+            own_bezels_room: false, bezels_3_2: false, bezels_3_2_2: false, bezels_3_5: false, custom_overlays: Default::default(), custom_shaders: Default::default(), defaults_3_2_1: false,
             blending_gba: Blending::Off, blending_gbc: Blending::Off, blending_gb: Blending::Off,
             blending_nes: Blending::Off, blending_snes: Blending::Off, blending_md: Blending::Off,
             blending_sms: Blending::Off, blending_gg: Blending::Off,
@@ -470,15 +633,24 @@ impl Default for Settings {
             blending_lynx: Blending::Off, blending_pokemini: Blending::Off,
             blending_pico8: Blending::Off,
             blending_neogeo: Blending::Off, blending_pce: Blending::Off,
+            blending_32x: Blending::Off, blending_n64: Blending::Off, blending_arcade: Blending::Off,
             lcd_effect_gba: LcdEffect::Off, lcd_effect_gbc: LcdEffect::Off, lcd_effect_gb: LcdEffect::Off,
             lcd_effect_gg: LcdEffect::Off, lcd_effect_ngp: LcdEffect::Off,
             lcd_effect_ws: LcdEffect::Off, lcd_effect_lynx: LcdEffect::Off,
-            dither_blend_md: false,
+            dither_blend_md: false, dither_blend_32x: false,
             shader_gbav: Shader::Lcd3x, upscaler_gbav: Upscaler::Fsr,
             colour_correction_gbav: false, gbav_fsr: false }
     }
 }
 impl Settings {
+    pub fn ff_sound_choice(&self) -> FfSound { FfSound::of(self.ff_sound, self.ff_steady) }
+
+    fn set_ff_sound(&mut self, sound: FfSound) {
+        self.ff_sound = sound != FfSound::Off;
+        // Off leaves ff_steady as it was.
+        if sound != FfSound::Off { self.ff_steady = sound == FfSound::Steady; }
+    }
+
     /// How strong the cart shadow is: 0.0 for OFF up to 1.0 for STRONG.
     pub fn cart_shadow_strength(&self) -> f32 {
         CART_SHADOW_STRENGTH[usize::from(self.cart_shadow.min(CART_SHADOW_LEVELS - 1))]
@@ -530,10 +702,15 @@ impl Settings {
     /// Device-local first-install defaults: LCD3x on every screen (Siham
     /// 2026-11-04); Frame Pacing RESPONSIVE everywhere but on the KONKR,
     /// which keeps NATIVE (Siham 2026-11-05): with RESPONSIVE every shader
-    /// keeps up on the weaker GPUs (Retroid Pocket Classic and others).
+    /// keeps up on the weaker GPUs (Retroid Pocket Classic and others). The
+    /// Retroid Pocket Nova is NATIVE too (Siham 2026-12-30): its GPU keeps
+    /// up, and a button is seen 6 to 8 ms sooner. The RG Rotate is
+    /// RESPONSIVE (Siham 2027-01-01, NATIVE in 3.5.0-arcade15 to 42): with
+    /// NATIVE a shader too heavy for it (CRT-Royale, CRT-Aperture, CRT Geom
+    /// Deluxe) slowed the game itself down, not only its picture.
     pub fn first_install_defaults_for_device(device: Device) -> Self {
         let mut defaults = Self::first_install_defaults();
-        defaults.responsive_loop = !device.konkr;
+        defaults.responsive_loop = !device.konkr && !device.retroid_pocket_nova;
         if device.three_two { defaults.home_bezels_off(); }
         defaults
     }
@@ -604,9 +781,11 @@ impl Settings {
                 if !Shader::DMG.contains(&s.shader_gb) { s.shader_gb = Shader::Off; }
                 if !Shader::GBC.contains(&s.shader_gbc) { s.shader_gbc = Shader::Off; }
                 for shader in [&mut s.shader_nes, &mut s.shader_snes, &mut s.shader_md,
-                    &mut s.shader_sms, &mut s.shader_neogeo, &mut s.shader_pce] {
+                    &mut s.shader_sms, &mut s.shader_neogeo, &mut s.shader_pce, &mut s.shader_32x,
+                    &mut s.shader_arcade] {
                     if !Shader::HOME.contains(shader) { *shader = Shader::ZfastCrt; }
                 }
+                if !Shader::HOME_3D.contains(&s.shader_n64) { s.shader_n64 = Shader::Off; }
                 use slot_store::Platform as P;
                 for platform in [P::Gg, P::Ngp, P::Ws, P::Lynx, P::Pokemini, P::Pico8] {
                     if !Shader::list_3_0(platform).contains(&s.shader_for(platform)) {
@@ -702,13 +881,17 @@ impl Settings {
         // What belongs to this handheld (its screen, chip and buttons) is
         // its own, whatever the slot. folder brought (Siham 2026-11-16).
         match DeviceSettings::load(dir) {
-            Some(_) => {}
+            Some(_) if DeviceSettings::keeps_n64_resolution(dir) => {}
+            // First start with a Resolution of its own (3.5.0).
+            Some(_) => { let _ = DeviceSettings::of(&s).save(dir); }
             None => {
                 // First 2.5 start on this handheld: its values so far are its own.
                 let _ = DeviceSettings::of(&s).save(dir);
                 crate::emulation::EmulationProfile::keep_device_fields_once(dir);
             }
         }
+        crate::emulation::EmulationProfile::free_inherited_pacing_once(
+            dir, s.responsive_loop, s.run_ahead_frames);
         s
     }
     /// The old Shelf wallpaper becomes each shelf's own: a shelf with its
@@ -797,6 +980,8 @@ impl Settings {
             _ => PRESS_NONE,
         }
     }
+    /// Settings > Nintendo 64 > Resolution: the player's, else this handheld's.
+    pub fn n64_resolution(&self) -> u8 { n64_resolution_or_own(self.n64_resolution) }
     /// What shelf `shelf` shows: its own wallpaper, else General's.
     pub fn wallpaper_on(&self, shelf: usize) -> &WallpaperPick {
         self.shelf_wallpaper(shelf).unwrap_or(&self.wallpaper)
@@ -850,6 +1035,10 @@ impl Settings {
             slot_store::Platform::Pico8=>self.shader_pico8,
             slot_store::Platform::NeoGeo=>self.shader_neogeo,
             slot_store::Platform::Pce=>self.shader_pce,
+            slot_store::Platform::Sega32x=>self.shader_32x,
+            slot_store::Platform::Arcade=>self.shader_arcade,
+            // A game's own choice of one no longer offered: OFF.
+            slot_store::Platform::N64=>if Shader::HOME_3D.contains(&self.shader_n64) {self.shader_n64} else {Shader::Off},
             // An Android game draws itself: slot. puts no shader on it.
             slot_store::Platform::Android=>Shader::Off,
         }
@@ -871,6 +1060,9 @@ impl Settings {
             slot_store::Platform::Pico8=>self.shader_pico8=shader,
             slot_store::Platform::NeoGeo=>self.shader_neogeo=shader,
             slot_store::Platform::Pce=>self.shader_pce=shader,
+            slot_store::Platform::Sega32x=>self.shader_32x=shader,
+            slot_store::Platform::Arcade=>self.shader_arcade=shader,
+            slot_store::Platform::N64=>self.shader_n64=shader,
             slot_store::Platform::Android=>{}
         }
     }
@@ -879,6 +1071,15 @@ impl Settings {
     /// 120 Lynx, 121 Pokemon mini).
     /// A home console's Vignette (`curve` false) or Curvature row key.
     pub fn crt_key(platform: slot_store::Platform, curve: bool) -> Option<usize> {
+        if platform == slot_store::Platform::Sega32x {
+            return Some(if curve { CURVATURE_32X_KEY } else { VIGNETTE_32X_KEY });
+        }
+        if platform == slot_store::Platform::N64 {
+            return Some(if curve { CURVATURE_N64_KEY } else { VIGNETTE_N64_KEY });
+        }
+        if platform == slot_store::Platform::Arcade {
+            return Some(if curve { CURVATURE_ARCADE_KEY } else { VIGNETTE_ARCADE_KEY });
+        }
         let at = CRT_PLATFORMS.iter().position(|p| *p == platform)?;
         Some(if curve { CURVATURE_NES_KEY } else { VIGNETTE_NES_KEY } + at)
     }
@@ -888,17 +1089,44 @@ impl Settings {
                 let at = key - VIGNETTE_NES_KEY;
                 Some((CRT_PLATFORMS[at % 6], at >= 6))
             }
+            VIGNETTE_32X_KEY => Some((slot_store::Platform::Sega32x, false)),
+            CURVATURE_32X_KEY => Some((slot_store::Platform::Sega32x, true)),
+            VIGNETTE_N64_KEY => Some((slot_store::Platform::N64, false)),
+            CURVATURE_N64_KEY => Some((slot_store::Platform::N64, true)),
+            VIGNETTE_ARCADE_KEY => Some((slot_store::Platform::Arcade, false)),
+            CURVATURE_ARCADE_KEY => Some((slot_store::Platform::Arcade, true)),
             _ => None,
         }
     }
     /// Vignette or Curvature's saved code (crt_level reads it).
     pub fn crt_look(&self, platform: slot_store::Platform, curve: bool) -> u8 {
+        if platform == slot_store::Platform::Sega32x {
+            return (if curve { self.crt_curvature_32x } else { self.crt_vignette_32x }).min(20);
+        }
+        if platform == slot_store::Platform::N64 {
+            return (if curve { self.crt_curvature_n64 } else { self.crt_vignette_n64 }).min(20);
+        }
+        if platform == slot_store::Platform::Arcade {
+            return (if curve { self.crt_curvature_arcade } else { self.crt_vignette_arcade }).min(20);
+        }
         let Some(at) = CRT_PLATFORMS.iter().position(|p| *p == platform) else { return 0 };
         (if curve { self.crt_curvature[at] } else { self.crt_vignette[at] }).min(20)
     }
     pub fn set_crt_look(&mut self, platform: slot_store::Platform, curve: bool, value: u8) {
-        let Some(at) = CRT_PLATFORMS.iter().position(|p| *p == platform) else { return };
         let value = value.min(20);
+        if platform == slot_store::Platform::Sega32x {
+            if curve { self.crt_curvature_32x = value } else { self.crt_vignette_32x = value }
+            return;
+        }
+        if platform == slot_store::Platform::N64 {
+            if curve { self.crt_curvature_n64 = value } else { self.crt_vignette_n64 = value }
+            return;
+        }
+        if platform == slot_store::Platform::Arcade {
+            if curve { self.crt_curvature_arcade = value } else { self.crt_vignette_arcade = value }
+            return;
+        }
+        let Some(at) = CRT_PLATFORMS.iter().position(|p| *p == platform) else { return };
         if curve { self.crt_curvature[at] = value } else { self.crt_vignette[at] = value }
     }
     pub fn home_shader_key(platform:slot_store::Platform)->Option<usize> {
@@ -915,6 +1143,9 @@ impl Settings {
             slot_store::Platform::Pico8=>Some(SHADER_PICO8_KEY),
             slot_store::Platform::NeoGeo=>Some(SHADER_NEOGEO_KEY),
             slot_store::Platform::Pce=>Some(SHADER_PCE_KEY),
+            slot_store::Platform::Sega32x=>Some(SHADER_32X_KEY),
+            slot_store::Platform::N64=>Some(SHADER_N64_KEY),
+            slot_store::Platform::Arcade=>Some(SHADER_ARCADE_KEY),
             _=>None,
         }
     }
@@ -958,6 +1189,7 @@ impl Settings {
             Lynx => BLENDING_LYNX_KEY, Pokemini => BLENDING_POKEMINI_KEY,
             Pico8 => BLENDING_PICO8_KEY,
             NeoGeo => BLENDING_NEOGEO_KEY, Pce => BLENDING_PCE_KEY,
+            Sega32x => BLENDING_32X_KEY, N64 => BLENDING_N64_KEY, Arcade => BLENDING_ARCADE_KEY,
             // No Frame Blending row: a key no row has.
             Android => usize::MAX }
     }
@@ -977,6 +1209,8 @@ impl Settings {
             Lynx => &mut self.blending_lynx, Pokemini => &mut self.blending_pokemini,
             Pico8 => &mut self.blending_pico8,
             NeoGeo => &mut self.blending_neogeo, Pce => &mut self.blending_pce,
+            Sega32x => &mut self.blending_32x, N64 => &mut self.blending_n64,
+            Arcade => &mut self.blending_arcade,
             // Never shown for Android: PICO-8's, which no Android game reads.
             Android => &mut self.blending_pico8,
         }
@@ -1004,10 +1238,30 @@ impl Settings {
         }
     }
 
-    /// LCD Effect, or Mega Drive's Dither Blending.
+    /// LCD Effect, or the Mega Drive's and the 32X's Dither Blending.
     pub fn look_key(platform: slot_store::Platform) -> Option<usize> {
-        if platform == slot_store::Platform::Md { Some(69) }
-        else { Self::lcd_effect_key(platform) }
+        match platform {
+            slot_store::Platform::Md => Some(69),
+            slot_store::Platform::Sega32x => Some(DITHER_32X_KEY),
+            _ => Self::lcd_effect_key(platform),
+        }
+    }
+
+    /// Dither Blending of the Mega Drive or the 32X; false elsewhere.
+    pub fn dither_for(&self, platform: slot_store::Platform) -> bool {
+        match platform {
+            slot_store::Platform::Md => self.dither_blend_md,
+            slot_store::Platform::Sega32x => self.dither_blend_32x,
+            _ => false,
+        }
+    }
+
+    pub fn set_dither_for(&mut self, platform: slot_store::Platform, value: bool) {
+        match platform {
+            slot_store::Platform::Md => self.dither_blend_md = value,
+            slot_store::Platform::Sega32x => self.dither_blend_32x = value,
+            _ => {}
+        }
     }
 
     pub fn lcd_effect_for(&self, platform: slot_store::Platform) -> LcdEffect {
@@ -1041,8 +1295,14 @@ impl Settings {
             Lynx => self.blending_lynx, Pokemini => self.blending_pokemini,
             Pico8 => self.blending_pico8,
             NeoGeo => self.blending_neogeo, Pce => self.blending_pce,
+            Sega32x => self.blending_32x, N64 => self.blending_n64, Arcade => self.blending_arcade,
             Android => Blending::default(),
         }
+    }
+
+    /// What a finger on an N64 game's picture is.
+    pub fn n64_touch_control(&self) -> TouchControl {
+        N64_TOUCH_CONTROLS[usize::from(self.n64_touch).min(N64_TOUCH_CONTROLS.len() - 1)]
     }
 
     /// What a GBA Video cart plays with: its own Shader and Color
@@ -1088,6 +1348,9 @@ impl Settings {
             slot_store::Platform::Pico8=>self.bezel_pico8,
             slot_store::Platform::NeoGeo=>self.bezel_neogeo,
             slot_store::Platform::Pce=>self.bezel_pce,
+            slot_store::Platform::Sega32x=>self.bezel_32x,
+            slot_store::Platform::N64=>self.bezel_n64,
+            slot_store::Platform::Arcade=>self.bezel_arcade,
             slot_store::Platform::Android=>Bezel::None,
         }
     }
@@ -1108,6 +1371,9 @@ impl Settings {
             slot_store::Platform::Pico8=>self.bezel_pico8=value,
             slot_store::Platform::NeoGeo=>self.bezel_neogeo=value,
             slot_store::Platform::Pce=>self.bezel_pce=value,
+            slot_store::Platform::Sega32x=>self.bezel_32x=value,
+            slot_store::Platform::N64=>self.bezel_n64=value,
+            slot_store::Platform::Arcade=>self.bezel_arcade=value,
             slot_store::Platform::Android=>{}
         }
     }
@@ -1124,6 +1390,9 @@ impl Settings {
             slot_store::Platform::Pico8=>BEZEL_PICO8_KEY,
             slot_store::Platform::NeoGeo=>BEZEL_NEOGEO_KEY,
             slot_store::Platform::Pce=>BEZEL_PCE_KEY,
+            slot_store::Platform::Sega32x=>BEZEL_32X_KEY,
+            slot_store::Platform::N64=>BEZEL_N64_KEY,
+            slot_store::Platform::Arcade=>BEZEL_ARCADE_KEY,
             // No Bezel row for Android: a key no row has.
             slot_store::Platform::Android=>usize::MAX,
         }
@@ -1173,6 +1442,19 @@ impl Settings {
             }
         }
         self.bezels_3_2_2 = true;
+    }
+    /// Once per handheld (3.5): the Nintendo 64 and the 32X take their
+    /// overlay, OFF where its bars are thin, as the other systems'. The 3.5
+    /// betas before it kept OFF, their only choice, for both.
+    pub fn bezels_3_5_by_room(&mut self, panel: (u32, u32)) {
+        if self.bezels_3_5 { return; }
+        for (platform, bezel) in [(slot_store::Platform::N64, Bezel::N64),
+            (slot_store::Platform::Sega32x, Bezel::Sega32x)] {
+            let room = crate::video_mode::home_room(bezel, platform, panel);
+            self.set_bezel_for(platform,
+                if room < crate::video_mode::OWN_ROOM_ON { Bezel::None } else { bezel });
+        }
+        self.bezels_3_5 = true;
     }
     /// The system a Bezel row's key belongs to.
     pub fn bezel_platform(key:usize)->Option<slot_store::Platform> {
@@ -1275,7 +1557,8 @@ impl Settings {
             21 => self.step_shader(slot_store::Platform::Gbc,right),
             60..=65 | BLENDING_SMS_KEY | BLENDING_GG_KEY | BLENDING_NGP_KEY | BLENDING_WS_KEY
             | BLENDING_LYNX_KEY | BLENDING_POKEMINI_KEY | BLENDING_PICO8_KEY
-            | BLENDING_NEOGEO_KEY | BLENDING_PCE_KEY => {
+            | BLENDING_NEOGEO_KEY | BLENDING_PCE_KEY | BLENDING_32X_KEY | BLENDING_N64_KEY
+            | BLENDING_ARCADE_KEY => {
                 let Some(platform) = Self::blending_platform(key) else { return false };
                 let blending = self.blending_mut(platform);
                 *blending = blending.step(right);
@@ -1294,6 +1577,7 @@ impl Settings {
             84 => self.rotate_game_info = step_index(self.rotate_game_info, 4, right),
             70 => self.upscaler_gbav = self.upscaler_gbav.step(right),
             69 => self.dither_blend_md = !self.dither_blend_md,
+            DITHER_32X_KEY => self.dither_blend_32x = !self.dither_blend_32x,
             25 => self.step_bezel(slot_store::Platform::Gba,right),
             26 => self.step_bezel(slot_store::Platform::Gbc,right),
             27 => self.step_bezel(slot_store::Platform::Gb,right),
@@ -1303,6 +1587,10 @@ impl Settings {
             POKEMINI_FILTER_KEY => self.pokemini_lcd_filter = step_index(self.pokemini_lcd_filter, 3, right),
             SPRITE_LIMIT_SMS_KEY => self.no_sprite_limit_sms = !self.no_sprite_limit_sms,
             SPRITE_LIMIT_GG_KEY => self.no_sprite_limit_gg = !self.no_sprite_limit_gg,
+            SPRITE_LIMIT_NES_KEY => self.no_sprite_limit_nes = !self.no_sprite_limit_nes,
+            SPRITE_LIMIT_SNES_KEY => self.no_sprite_limit_snes = !self.no_sprite_limit_snes,
+            SPRITE_LIMIT_MD_KEY => self.no_sprite_limit_md = !self.no_sprite_limit_md,
+            SPRITE_LIMIT_PCE_KEY => self.no_sprite_limit_pce = !self.no_sprite_limit_pce,
             NGP_LANGUAGE_KEY => self.ngp_language = step_index(self.ngp_language, 2, right),
             WS_PALETTE_KEY => self.ws_palette = step_index(self.ws_palette, WS_PALETTES.len() as u8, right),
             POKEMINI_PALETTE_KEY => self.pokemini_palette =
@@ -1317,26 +1605,38 @@ impl Settings {
             WS_AUDIO_FILTER_KEY => self.ws_audio_filter = !self.ws_audio_filter,
             WS_LANGUAGE_KEY => self.ws_language = step_index(self.ws_language, 2, right),
             POKEMINI_SHAKE_KEY => self.pokemini_no_shake = !self.pokemini_no_shake,
-            BEZEL_SMS_KEY..=BEZEL_POKEMINI_KEY | BEZEL_NEOGEO_KEY | BEZEL_PCE_KEY | BEZEL_PICO8_KEY => {
+            BEZEL_SMS_KEY..=BEZEL_POKEMINI_KEY | BEZEL_NEOGEO_KEY | BEZEL_PCE_KEY | BEZEL_PICO8_KEY
+            | BEZEL_32X_KEY | BEZEL_N64_KEY | BEZEL_ARCADE_KEY => {
                 let Some(platform) = Self::bezel_platform(key) else { return false };
                 self.step_bezel(platform,right);
             }
             47 | 48 | 49 | SHADER_SMS_KEY | SHADER_GG_KEY | SHADER_NGP_KEY | SHADER_WS_KEY
             | SHADER_LYNX_KEY | SHADER_POKEMINI_KEY | SHADER_PICO8_KEY | SHADER_NEOGEO_KEY
-            | SHADER_PCE_KEY => {
+            | SHADER_PCE_KEY | SHADER_32X_KEY | SHADER_N64_KEY | SHADER_ARCADE_KEY => {
                 let Some(platform) = Self::shader_platform(key) else { return false };
                 self.step_shader(platform, right);
             }
             NEOGEO_BIOS_KEY => self.neogeo_bios = step_index(self.neogeo_bios, 4, right),
             NEOGEO_REGION_KEY => self.neogeo_region = step_index(self.neogeo_region, 3, right),
             PCE_PAD_KEY => self.pce_six_buttons = !self.pce_six_buttons,
-            FLIP_SCREEN_KEY => self.flip_screen = !self.flip_screen,
+            N64_RESOLUTION_KEY => self.n64_resolution = Some(step_index(self.n64_resolution(), 4, right)),
+            N64_PAK_KEY => self.n64_rumble_pak = !self.n64_rumble_pak,
+            N64_WIDESCREEN_KEY => self.n64_keep_4_3 = !self.n64_keep_4_3,
+            N64_CROP_KEY => self.n64_keep_black_bars = !self.n64_keep_black_bars,
+            CROP_BARS_KEY => self.crop_bars = !self.crop_bars,
+            N64_TEXTURES_KEY => self.n64_no_textures = !self.n64_no_textures,
+            N64_SIXTY_FPS_KEY => self.n64_sixty_fps = !self.n64_sixty_fps,
+            N64_TOUCH_KEY => self.n64_touch = step_index(self.n64_touch, N64_TOUCH_CONTROLS.len() as u8, right),
+            N64_STICK_ZONE_KEY => self.n64_stick_zone = step_value(&N64_STICK_ZONES, self.n64_stick_zone, right),
+            N64_STICK_RANGE_KEY => self.n64_stick_range = step_value(&N64_STICK_RANGES, self.n64_stick_range, right),
             ANDROID_AUTO_KEY => self.android_auto = !self.android_auto,
             ANDROID_ALL_APPS_KEY => self.android_all_apps = !self.android_all_apps,
             ANDROID_EJECT_KEY => self.android_close_on_eject = !self.android_close_on_eject,
             ANDROID_RECENTS_KEY => self.android_hide_recents = !self.android_hide_recents,
+            FRONTEND_ANIMATION_KEY => self.frontend_animation = !self.frontend_animation,
             ANDROID_PRESS_KEY => self.android_slot_press = step_android_press(self.android_press(false), right, true),
-            VIGNETTE_NES_KEY..=CURVATURE_PCE_KEY => {
+            VIGNETTE_NES_KEY..=CURVATURE_PCE_KEY | VIGNETTE_32X_KEY | CURVATURE_32X_KEY
+            | VIGNETTE_N64_KEY | CURVATURE_N64_KEY | VIGNETTE_ARCADE_KEY | CURVATURE_ARCADE_KEY => {
                 let Some((platform, curve)) = Self::crt_platform(key) else { return false };
                 let next = step_crt_level(crt_level(self.crt_look(platform, curve)), right);
                 self.set_crt_look(platform, curve, crt_code(next));
@@ -1347,7 +1647,7 @@ impl Settings {
                 let n = SPEEDS.len();
                 self.ff_speed = SPEEDS[if right { (at + 1) % n } else { (at + n - 1) % n }];
             }
-            5 => self.ff_sound = !self.ff_sound,
+            5 => self.set_ff_sound(self.ff_sound_choice().step(right)),
             6 => cycle_rewind_setting(&mut self.rewind, &mut self.rewind_speed, right),
             7 => self.turbo = !self.turbo,
             8 => {
@@ -1357,7 +1657,8 @@ impl Settings {
                 if next != 0 { self.rumble_level = next; }
             },
             9 => self.eject_save = !self.eject_save,
-            10 => self.show_fps = !self.show_fps,
+            10 => (self.show_fps, self.stats_corner) =
+                step_stats(self.show_fps, self.stats_corner, right),
             11 => self.responsive_loop = !self.responsive_loop,
             12 => self.run_ahead_frames = cycle_u8(self.run_ahead_frames, 2, right),
             // Wi-Fi & Bluetooth: BOTH, WI-FI, BLUETOOTH, OFF.
@@ -1490,6 +1791,90 @@ pub const ANDROID_RECENTS_KEY: usize = 185;
 /// Slot Cap Press (3.5.0-rc1), on the handhelds with a slot cap; their Slot
 /// Cap Hold is On Eject's key.
 pub const ANDROID_PRESS_KEY: usize = 186;
+/// Frontend Animation (3.5.0), the Gameplay page's last row.
+pub const FRONTEND_ANIMATION_KEY: usize = 203;
+/// The Sega 32X's rows (3.5.0): Shader, Frame Blending, Bezel (the player's
+/// own overlays), Vignette, Curvature and Dither Blending, as the Mega
+/// Drive's.
+pub const SHADER_32X_KEY: usize = 187;
+pub const BLENDING_32X_KEY: usize = 188;
+pub const BEZEL_32X_KEY: usize = 189;
+pub const VIGNETTE_32X_KEY: usize = 190;
+pub const CURVATURE_32X_KEY: usize = 191;
+pub const DITHER_32X_KEY: usize = 192;
+/// The Nintendo 64's rows (3.6.0): Shader, Frame Blending, Bezel (the
+/// player's own overlays), Vignette and Curvature.
+pub const SHADER_N64_KEY: usize = 193;
+pub const BLENDING_N64_KEY: usize = 194;
+pub const BEZEL_N64_KEY: usize = 195;
+pub const VIGNETTE_N64_KEY: usize = 196;
+pub const CURVATURE_N64_KEY: usize = 197;
+/// The Nintendo 64's Resolution and Pak (3.6.0), read when a game starts.
+pub const N64_RESOLUTION_KEY: usize = 198;
+pub const N64_PAK_KEY: usize = 199;
+/// The Nintendo 64's Widescreen (3.6.0), read when a game starts.
+pub const N64_WIDESCREEN_KEY: usize = 200;
+/// The Nintendo 64's Crop Black Bars (3.6.0), read when a game starts.
+pub const N64_CROP_KEY: usize = 201;
+/// The Nintendo 64's 60 FPS (3.6.0), in play too.
+pub const N64_SIXTY_FPS_KEY: usize = 202;
+/// The Nintendo 64's Touch Control (3.5.0), read at each touch.
+pub const N64_TOUCH_KEY: usize = 204;
+/// What a finger on an N64 game's picture is: the stick, or the N64's
+/// D-pad, for a handheld whose own D-pad plays the stick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TouchControl { Stick, Dpad, Off }
+pub const N64_TOUCH_CONTROLS: [TouchControl; 3] = [TouchControl::Stick, TouchControl::Dpad, TouchControl::Off];
+/// The Nintendo 64's Stick Dead Zone and Stick Range (3.5.0), read at each frame.
+pub const N64_STICK_ZONE_KEY: usize = 206;
+pub const N64_STICK_RANGE_KEY: usize = 207;
+/// A game's Emulation > Overclock (3.5.0).
+pub const OVERCLOCK_KEY: usize = 208;
+/// Settings > Systems > NES, SNES, Mega Drive and PC Engine > Sprite Limit (3.5.0).
+pub const SPRITE_LIMIT_NES_KEY: usize = 209;
+pub const SPRITE_LIMIT_SNES_KEY: usize = 210;
+pub const SPRITE_LIMIT_MD_KEY: usize = 211;
+pub const SPRITE_LIMIT_PCE_KEY: usize = 212;
+/// A Nintendo 64 game's HD Textures (3.5.0), read when it starts.
+pub const N64_TEXTURES_KEY: usize = 213;
+/// The arcade's rows (3.5.0): Shader, Frame Blending, Bezel, Vignette and
+/// Curvature.
+pub const SHADER_ARCADE_KEY: usize = 214;
+pub const BLENDING_ARCADE_KEY: usize = 215;
+pub const BEZEL_ARCADE_KEY: usize = 216;
+pub const VIGNETTE_ARCADE_KEY: usize = 217;
+pub const CURVATURE_ARCADE_KEY: usize = 218;
+pub const N64_STICK_ZONES: [u8; 6] = [5, 10, 15, 20, 25, 30];
+pub const N64_STICK_RANGES: [u8; 8] = [80, 90, 100, 110, 120, 130, 140, 150];
+pub const N64_STICK_ZONE_DEFAULT: u8 = 20;
+pub const N64_STICK_RANGE_DEFAULT: u8 = 100;
+fn n64_stick_zone_default() -> u8 { N64_STICK_ZONE_DEFAULT }
+fn n64_stick_range_default() -> u8 { N64_STICK_RANGE_DEFAULT }
+/// The other home consoles' Crop Black Bars (3.5.0), on the in-game Screen
+/// page of a game that leaves some.
+pub const CROP_BARS_KEY: usize = 205;
+/// Resolution's 2x: 640x480, as RetroArch starts the N64 on a phone.
+pub const N64_RESOLUTION_DEFAULT: u8 = 1;
+/// 4x, where the chip draws it as fast as 2x.
+pub const N64_RESOLUTION_FAST: u8 = 3;
+/// The Resolution a graphics chip starts with, by its driver's name: 4x on
+/// the fastest Snapdragons' (Adreno 740 and 750, the 8 Gen 2's and 8 Gen 3's;
+/// 830, the Odin 3's, and the top chip of a later series), 2x on every other
+/// one. The Retroid Pocket Nova's 740 draws 4x with no frame late, half busy.
+pub fn n64_resolution_for(renderer: &str) -> u8 {
+    let adreno = renderer.split_once("Adreno (TM) ").and_then(|(_, model)|
+        model.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok());
+    // The last two digits place a chip in its series: 830 is the top one, 810 a small one.
+    let fast = |n: u32| matches!(n, 740 | 750) || ((800..1000).contains(&n) && n % 100 >= 30);
+    if adreno.is_some_and(fast) { N64_RESOLUTION_FAST }
+    else { N64_RESOLUTION_DEFAULT }
+}
+/// The player's Resolution, else this handheld's.
+fn n64_resolution_or_own(chosen: Option<u8>) -> u8 {
+    chosen.unwrap_or_else(|| n64_resolution_for(&slot_gfx::renderer()))
+}
+/// GLideN64's 4:3 picture for each Resolution: Native, 2x, 3x, 4x.
+pub const N64_SCREEN_SIZES: [&str; 4] = ["320x240", "640x480", "960x720", "1280x960"];
 /// Slot Cap Press's values (Settings::android_press).
 pub const PRESS_NONE: u8 = 0;
 pub const PRESS_KEEP_OPEN: u8 = 1;
@@ -1523,9 +1908,6 @@ pub fn android_options(s: &Settings, slot_cap: bool, centre_button: bool) -> i32
 pub const VIGNETTE_NES_KEY: usize = 165;
 pub const CURVATURE_NES_KEY: usize = 171;
 pub const CURVATURE_PCE_KEY: usize = 176;
-/// Settings > Interface > Flip Screen: Android turns the display 180
-/// degrees for consoles whose panel is mounted upside-down.
-pub const FLIP_SCREEN_KEY: usize = 178;
 /// Vignette's default codes in CRT_PLATFORMS order (3.2.1): +5 (code 15)
 /// on NES, SNES, Mega Drive, Master System and PC Engine, off on the Neo Geo.
 pub const VIGNETTE_3_2_1: [u8; 6] = [15, 15, 15, 15, 0, 15];
@@ -1552,6 +1934,10 @@ pub static POKEMINI_LCD_FILTER: std::sync::atomic::AtomicU8 = std::sync::atomic:
 pub struct CoreExtras {
     pub no_sprite_limit_sms: bool,
     pub no_sprite_limit_gg: bool,
+    pub no_sprite_limit_nes: bool,
+    pub no_sprite_limit_snes: bool,
+    pub no_sprite_limit_md: bool,
+    pub no_sprite_limit_pce: bool,
     pub ngp_language: u8,
     pub ws_palette: u8,
     pub pokemini_filter: u8,
@@ -1568,18 +1954,46 @@ pub struct CoreExtras {
     pub neogeo_bios: u8,
     pub neogeo_region: u8,
     pub pce_six_buttons: bool,
+    /// None until chosen (CoreExtras::n64_resolution): stored before GL has
+    /// named the chip.
+    pub n64_resolution: Option<u8>,
+    pub n64_rumble_pak: bool,
+    pub n64_widescreen: bool,
+    pub n64_keep_black_bars: bool,
+    pub crop_bars: bool,
+    pub n64_textures: bool,
+    pub n64_sixty_fps: bool,
+    /// Not a setting: a Game Boy cart is in the Transfer Pak (game/transfer_pak.rs).
+    pub n64_transfer_pak: bool,
+    /// Not a setting: the core opened for Multiplayer, with the options
+    /// that run the same on two consoles (GameSession::open_n64).
+    pub n64_netplay: bool,
+    /// Not a setting: the options two consoles playing together share.
+    pub shared: bool,
+    /// The game's own Overclock, None for its list's.
+    pub overclock: Option<u8>,
+    /// Not a setting: the game's list (game_fixes::Speed::of), set as the
+    /// game opens.
+    pub speed: crate::game_fixes::Speed,
 }
 pub static CORE_EXTRAS: std::sync::Mutex<CoreExtras> = std::sync::Mutex::new(CoreExtras {
     no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
+    no_sprite_limit_nes: false, no_sprite_limit_snes: false, no_sprite_limit_md: false,
+    no_sprite_limit_pce: false,
     ws_palette: 0, pokemini_filter: 0, pokemini_palette: 0, pokemini_lcd_mode: 0,
     hide_left_bar_sms: false, fm_off_sms: false, ws_language: 0, pokemini_no_shake: false,
     hide_left_bar_nes: false,
     nes_audio_filter: false, md_fm_nuked: false, ws_audio_filter: false, neogeo_bios: 0,
-    neogeo_region: 1, pce_six_buttons: false });
+    neogeo_region: 1, pce_six_buttons: false, n64_resolution: None,
+    n64_rumble_pak: false, n64_widescreen: true, n64_keep_black_bars: false, crop_bars: false,
+    n64_textures: true, n64_sixty_fps: false, n64_transfer_pak: false, n64_netplay: false, shared: false, overclock: None,
+    speed: crate::game_fixes::Speed::None });
 
 impl CoreExtras {
     pub fn of(s: &Settings) -> Self {
         Self { no_sprite_limit_sms: s.no_sprite_limit_sms, no_sprite_limit_gg: s.no_sprite_limit_gg,
+            no_sprite_limit_nes: s.no_sprite_limit_nes, no_sprite_limit_snes: s.no_sprite_limit_snes,
+            no_sprite_limit_md: s.no_sprite_limit_md, no_sprite_limit_pce: s.no_sprite_limit_pce,
             ngp_language: s.ngp_language, ws_palette: s.ws_palette,
             pokemini_filter: s.pokemini_lcd_filter, pokemini_palette: s.pokemini_palette,
             pokemini_lcd_mode: s.pokemini_lcd_mode, hide_left_bar_sms: s.hide_left_bar_sms,
@@ -1588,40 +2002,76 @@ impl CoreExtras {
             nes_audio_filter: s.nes_audio_filter,
             md_fm_nuked: s.md_fm_nuked,
             ws_audio_filter: s.ws_audio_filter, neogeo_bios: s.neogeo_bios,
-            neogeo_region: s.neogeo_region, pce_six_buttons: s.pce_six_buttons }
+            neogeo_region: s.neogeo_region, pce_six_buttons: s.pce_six_buttons,
+            n64_resolution: s.n64_resolution, n64_rumble_pak: s.n64_rumble_pak,
+            n64_widescreen: !s.n64_keep_4_3, n64_keep_black_bars: s.n64_keep_black_bars,
+            crop_bars: s.crop_bars, n64_textures: !s.n64_no_textures,
+            n64_sixty_fps: s.n64_sixty_fps, n64_transfer_pak: false,
+            n64_netplay: false, shared: false, overclock: s.overclock,
+            speed: crate::game_fixes::Speed::None }
     }
     pub fn store(s: &Settings) {
         POKEMINI_LCD_FILTER.store(s.pokemini_lcd_filter, std::sync::atomic::Ordering::Release);
         *CORE_EXTRAS.lock().unwrap_or_else(|e| e.into_inner()) = Self::of(s);
     }
     pub fn current() -> Self { *CORE_EXTRAS.lock().unwrap_or_else(|e| e.into_inner()) }
+    /// Player 1's pak: the Transfer Pak when a Game Boy cart is in it, else
+    /// the Pak row's (Controller Pak or Rumble Pak).
+    fn n64_pak(&self) -> &'static str {
+        if self.n64_transfer_pak { "transfer" } else if self.n64_rumble_pak { "rumble" } else { "memory" }
+    }
     /// The same choices for a game played by two consoles at once: what
     /// changes how the console runs is the same on both (Siham 2026-12-10),
     /// the Mega Drive's FM chip, the Master System's FM and the sprite limit
     /// (the two would drift apart); the rest stays each player's own.
     pub fn for_netplay(&self) -> Self {
         Self { md_fm_nuked: false, fm_off_sms: false, no_sprite_limit_sms: false,
-            no_sprite_limit_gg: false, ..*self }
+            no_sprite_limit_gg: false, no_sprite_limit_nes: false, no_sprite_limit_snes: false,
+            no_sprite_limit_md: false, no_sprite_limit_pce: false,
+            // Said even when it is the console's own: a player's own step
+            // must leave the core.
+            overclock: self.overclock.map(|_| self.speed.percent()), shared: true, ..*self }
     }
+    /// Crop Black Bars for a game of this system: the N64's own row, on
+    /// unless turned off, or the game's.
+    pub fn crops_bars(&self, platform: slot_store::Platform) -> bool {
+        if platform == slot_store::Platform::N64 { !self.n64_keep_black_bars } else { self.crop_bars }
+    }
+    /// Resolution as the game starts: the player's, else this handheld's.
+    pub fn n64_resolution(&self) -> u8 { n64_resolution_or_own(self.n64_resolution) }
     /// The core options these choices set for a system's core.
+    /// GLideN64's 4:3 picture size for Settings > Nintendo 64 > Resolution.
+    fn n64_screen_size(&self) -> &'static str {
+        N64_SCREEN_SIZES[usize::from(self.n64_resolution()).min(N64_SCREEN_SIZES.len() - 1)]
+    }
+
     pub fn options(&self, platform: slot_store::Platform, core: slot_store::Core) -> Vec<(&'static str, &'static str)> {
         use slot_store::{Core, Platform};
         let pick = |list: &[&'static str], at: u8| list[(at as usize).min(list.len() - 1)];
         let nes_bar = if self.hide_left_bar_nes { "8" } else { "0" };
-        match (platform, core) {
+        let on = |no_limit: bool| if no_limit { "enabled" } else { "disabled" };
+        let mut options = match (platform, core) {
             (Platform::Nes, Core::Fceumm) => vec![
                 ("fceumm_overscan_h_left", nes_bar), ("fceumm_overscan_h_right", nes_bar),
                 ("fceumm_sndlowpass", if self.nes_audio_filter { "enabled" } else { "disabled" }),
+                ("fceumm_nospritelimit", on(self.no_sprite_limit_nes)),
             ],
             // Nestopia's analogue-output filter is not the RF modulator:
             // map the core's own closest equivalent instead of doing nothing.
             (Platform::Nes, Core::Nestopia) => vec![
                 ("nestopia_overscan_h_left", nes_bar), ("nestopia_overscan_h_right", nes_bar),
                 ("nestopia_audio_filter", if self.nes_audio_filter { "enabled" } else { "disabled" }),
+                ("nestopia_nospritelimit", on(self.no_sprite_limit_nes)),
             ],
+            (Platform::Snes, Core::Snes9x) =>
+                vec![("snes9x_reduce_sprite_flicker", on(self.no_sprite_limit_snes))],
+            (Platform::Snes, Core::Bsnes) =>
+                vec![("bsnes_ppu_no_sprite_limit", if self.no_sprite_limit_snes { "ON" } else { "OFF" })],
+            (Platform::Md, Core::Picodrive) => vec![("picodrive_sprlim", on(self.no_sprite_limit_md))],
             (Platform::Md, Core::GenesisPlusGx) => vec![
                 ("genesis_plus_gx_ym2612",
                     if self.md_fm_nuked { "nuked (ym2612)" } else { "mame (ym2612)" }),
+                ("genesis_plus_gx_no_sprite_limit", on(self.no_sprite_limit_md)),
             ],
             (Platform::Sms, Core::GenesisPlusGx) => vec![
                 ("genesis_plus_gx_no_sprite_limit", if self.no_sprite_limit_sms { "enabled" } else { "disabled" }),
@@ -1654,21 +2104,97 @@ impl CoreExtras {
                 ("pokemini_lcdmode", pick(&POKEMINI_LCD_MODES, self.pokemini_lcd_mode)),
                 ("pokemini_screen_shake_lv", if self.pokemini_no_shake { "0" } else { "3" }),
             ],
+            // The N64 as RetroArch starts Mupen64Plus-Next on a phone:
+            // GLideN64 at 640x480 in 4:3 drawing on slot.'s own thread, the
+            // high-level RSP, the recompiler, the Controller Pak in the
+            // first pad (game saves that live on it), RetroArch's button
+            // map (slot. hands it the stick and C buttons: game/n64.rs).
+            // Joey64's core is a Mupen64Plus-Next: the same options, its
+            // GLideN64 (its parallel-RDP needs Vulkan).
+            // Settings > Systems > Nintendo 64: Resolution and Pak.
+            (Platform::N64, Core::Mupen64PlusNext | Core::Joey64) => vec![
+                ("mupen64plus-rdp-plugin", "gliden64"),
+                ("mupen64plus-rsp-plugin", "hle"),
+                ("mupen64plus-cpucore", "dynamic_recompiler"),
+                ("mupen64plus-43screensize", self.n64_screen_size()),
+                // Widescreen: game/n64.rs's wide_options, game by game.
+                ("mupen64plus-aspect", "4:3"),
+                ("mupen64plus-EnableNativeResFactor", "0"),
+                ("mupen64plus-ThreadedRenderer", "False"),
+                // The N64's own blending, as Joey64 has it and no slower on
+                // the KONKR: the cores' default on a phone leaves pictures
+                // out (Mario Tennis's players to pick).
+                ("mupen64plus-EnableLegacyBlending", "False"),
+                ("mupen64plus-pak1", self.n64_pak()),
+                ("mupen64plus-alt-map", "False"),
+            ].into_iter().chain(if self.n64_netplay { N64_NETPLAY.as_slice() } else { &[] }.iter().copied()).collect(),
+            // ParaLLEl N64 the same way, on its GLideN64 (its own ParaLLEl
+            // renderer needs Vulkan).
+            (Platform::N64, Core::ParallelN64) => vec![
+                ("parallel-n64-gfxplugin", "gliden64"),
+                ("parallel-n64-rspplugin", "hle"),
+                ("parallel-n64-cpucore", "dynamic_recompiler"),
+                ("parallel-n64-screensize", self.n64_screen_size()),
+                ("parallel-n64-aspectratiohint", "normal"),
+                ("parallel-n64-gliden64-viewport-hack", "disabled"),
+                ("parallel-n64-pak1", self.n64_pak()),
+                ("parallel-n64-alt-map", "False"),
+            ],
             // The Neo Geo's Region: FinalBurn Neo's is its BIOS (game.rs).
             (Platform::NeoGeo, Core::Geolith) =>
                 vec![("geolith_region", pick(&["eu", "us", "jp"], self.neogeo_region))],
+            // The best scores of the player's hiscore.dat, written into the
+            // game's memory: not when another console plays it too.
+            (Platform::NeoGeo | Platform::Arcade, Core::FbNeo) =>
+                vec![("fbneo-hiscores", on(!self.shared))],
             (Platform::Pce, Core::BeetlePceFast) => {
                 let pad = if self.pce_six_buttons { "6 Buttons" } else { "2 Buttons" };
-                vec![("pce_fast_default_joypad_type_p1", pad), ("pce_fast_default_joypad_type_p2", pad)]
+                vec![("pce_fast_default_joypad_type_p1", pad), ("pce_fast_default_joypad_type_p2", pad),
+                    ("pce_fast_nospritelimit", on(self.no_sprite_limit_pce))]
             }
             (Platform::Pce, Core::BeetlePce) => {
                 let pad = if self.pce_six_buttons { "6 Buttons" } else { "2 Buttons" };
-                vec![("pce_default_joypad_type_p1", pad), ("pce_default_joypad_type_p2", pad)]
+                vec![("pce_default_joypad_type_p1", pad), ("pce_default_joypad_type_p2", pad),
+                    ("pce_nospritelimit", on(self.no_sprite_limit_pce))]
             }
             _ => Vec::new(),
+        };
+        // The game's Overclock: its own, else its list's (nothing for a
+        // game off the lists left as it is: the core's own speed).
+        if !crate::game_fixes::steps(platform).is_empty() && !self.n64_netplay
+            && (self.overclock.is_some() || self.speed != crate::game_fixes::Speed::None) {
+            options.extend(crate::game_fixes::options(core, self.speed,
+                self.overclock.unwrap_or(self.speed.percent())));
         }
+        options
     }
 }
+
+/// The pad a system's games are played with. Every 32X game came after
+/// Sega's six-button pad: PicoDrive gets it in place of its three-button
+/// one, so X, Y and Z reach the games that use them (Virtua Fighter, Cosmic
+/// Carnage...). Plugged in as RetroArch does: PicoDrive no longer has an
+/// option for it (picodrive_input1, gone in August 2026).
+pub fn pad(platform: slot_store::Platform) -> u32 {
+    if platform == slot_store::Platform::Sega32x { slot_retro::PAD_SIX_BUTTONS } else { slot_retro::DEVICE_JOYPAD }
+}
+
+/// Mupen64Plus-Next's options that two consoles playing together need
+/// alike, set when its core opens (it reads them only then), as NX Redux's
+/// netplay: no copy of GLideN64's picture back into the N64's memory (each
+/// GPU draws it a little differently), the CPU counted as the core does by
+/// default (60 FPS changes it), the rest as RetroArch has them.
+pub const N64_NETPLAY: [(&str, &str); 8] = [
+    ("mupen64plus-EnableCopyColorToRDRAM", "Off"),
+    ("mupen64plus-EnableCopyDepthToRDRAM", "Off"),
+    ("mupen64plus-CountPerOp", "0"),
+    ("mupen64plus-CountPerOpDenomPot", "0"),
+    ("mupen64plus-ForceDisableExtraMem", "False"),
+    ("mupen64plus-IgnoreTLBExceptions", "False"),
+    ("mupen64plus-Framerate", "Original"),
+    // The game sees which Pak is in: the same one on both consoles.
+    ("mupen64plus-pak1", "memory"),
+];
 
 /// FinalBurn Neo's Neo-Geo mode for a BIOS choice (0 Auto, 1 AES, 2 MVS,
 /// 3 Universe BIOS) and Region (0 Europe, 1 USA, 2 Japan). FinalBurn Neo
@@ -1729,6 +2255,12 @@ fn step_crt_level(level: i8, right: bool) -> i8 {
 }
 
 /// The next of `count` choices, round.
+/// The next of `values` after `value` (the first one not below it).
+fn step_value(values: &[u8], value: u8, right: bool) -> u8 {
+    let at = values.iter().position(|v| *v >= value).unwrap_or(values.len() - 1);
+    values[usize::from(step_index(at as u8, values.len() as u8, right))]
+}
+
 fn step_index(value: u8, count: u8, right: bool) -> u8 {
     let value = value.min(count - 1);
     if right { (value + 1) % count } else { (value + count - 1) % count }
@@ -1837,6 +2369,59 @@ mod device_tests {
         assert!(mixed.show_titles, "a taste follows");
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn n64_games_start_at_4x_on_the_fastest_snapdragons_and_at_2x_on_the_others() {
+        for fast in ["Adreno (TM) 740", "Adreno (TM) 750", "Adreno (TM) 830", "Adreno (TM) 840", "ANGLE (Qualcomm, Adreno (TM) 830, OpenGL ES 3.2)"] {
+            assert_eq!(N64_SCREEN_SIZES[usize::from(n64_resolution_for(fast))], "1280x960", "{fast}");
+        }
+        for other in ["Mali-G76 MC4", "Adreno (TM) 730", "Adreno (TM) 735", "Adreno (TM) 710", "Adreno (TM) 650", "Adreno (TM) 810",
+            "Adreno (TM) 825", "Adreno (TM) 910", "Adreno (TM) X1-85", "Adreno (TM) ", "PowerVR B-Series", "llvmpipe", ""] {
+            assert_eq!(N64_SCREEN_SIZES[usize::from(n64_resolution_for(other))], "640x480", "{other}");
+        }
+    }
+
+    #[test]
+    fn a_fast_handhelds_4x_does_not_follow_the_card_to_another() {
+        let root = std::env::temp_dir().join(format!("slot-settings-n64-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // This handheld never chose; the card brings another's 4x.
+        let here = Settings::load_for_device(&root, Device::KONKR);
+        here.save(&root).unwrap();
+        let theirs = Settings { n64_resolution: Some(3), show_titles: true, ..here.clone() };
+        let bring = |s: &Settings| std::fs::write(root.join(NAME), serde_json::to_vec(s).unwrap()).unwrap();
+        bring(&theirs);
+        let mut mixed = Settings::load_for_device(&root, Device::KONKR);
+        assert_eq!((mixed.n64_resolution, mixed.show_titles), (None, true));
+        // Its own choice stays, 2x too.
+        for right in [true, false] { assert!(mixed.change(N64_RESOLUTION_KEY, right)); }
+        mixed.save(&root).unwrap();
+        bring(&theirs);
+        assert_eq!(Settings::load_for_device(&root, Device::KONKR).n64_resolution, Some(1));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_beta_that_wrote_2x_by_itself_takes_the_handhelds_resolution_and_a_choice_stays() {
+        let root = std::env::temp_dir().join(format!("slot-settings-n64-beta-{}", std::process::id()));
+        for (written, now) in [(Some(1), None), (Some(3), Some(3)), (Some(0), Some(0)), (None, None)] {
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            Settings::load_for_device(&root, Device::KONKR).save(&root).unwrap();
+            // As a beta left them: in the settings file, not in the handheld's own.
+            for (name, value) in [(NAME, written), (device::DEVICE_NAME, None)] {
+                let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join(name)).unwrap()).unwrap();
+                json.as_object_mut().unwrap().remove("n64_resolution");
+                if let Some(value) = value { json["n64_resolution"] = serde_json::json!(value); }
+                std::fs::write(root.join(name), json.to_string()).unwrap();
+            }
+            for start in 1..=2 {
+                assert_eq!(Settings::load_for_device(&root, Device::KONKR).n64_resolution, now, "{written:?}, start {start}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(test)]
@@ -1905,6 +2490,51 @@ mod audio_parity_tests {
         let own = CoreExtras::of(&Settings::default());
         assert_eq!(own.for_netplay().options(Platform::Md, Core::GenesisPlusGx),
             own.options(Platform::Md, Core::GenesisPlusGx));
+    }
+
+    #[test]
+    fn a_game_that_slows_down_starts_overclocked_and_two_consoles_share_its_list() {
+        use crate::game_fixes::Speed;
+        let mut s = Settings::default();
+        let mut own = CoreExtras::of(&s);
+        own.speed = Speed::NeoGeoCpu;
+        assert_eq!(value(&own.options(Platform::NeoGeo, Core::FbNeo), "fbneo-cpu-speed-adjust"), Some("200%".into()));
+        s.overclock = Some(100);
+        let mut own = CoreExtras::of(&s);
+        own.speed = Speed::NeoGeoCpu;
+        assert_eq!(value(&own.options(Platform::NeoGeo, Core::FbNeo), "fbneo-cpu-speed-adjust"), Some("100%".into()));
+        // Two consoles playing together run the game alike: as the list says.
+        assert_eq!(value(&own.for_netplay().options(Platform::NeoGeo, Core::FbNeo), "fbneo-cpu-speed-adjust"),
+            Some("200%".into()));
+        // One player's own step doesn't stay on their console alone.
+        let mut own = CoreExtras::of(&Settings::default());
+        own.overclock = Some(200);
+        assert_eq!(value(&own.for_netplay().options(Platform::Arcade, Core::FbNeo), "fbneo-cpu-speed-adjust"),
+            Some("100%".into()));
+        assert_eq!(value(&own.for_netplay().options(Platform::Snes, Core::Snes9x), "snes9x_overclock_cycles"), Some("disabled".into()));
+        // A game off the lists: the console's own speed until changed; the
+        // 32X has none.
+        let mut plain = CoreExtras::of(&Settings::default());
+        assert_eq!(value(&plain.options(Platform::Md, Core::GenesisPlusGx), "genesis_plus_gx_overclock"), None);
+        plain.overclock = Some(125);
+        assert_eq!(value(&plain.options(Platform::Md, Core::GenesisPlusGx), "genesis_plus_gx_overclock"), Some("125".into()));
+        assert_eq!(value(&plain.options(Platform::Sega32x, Core::Picodrive), "picodrive_overclk68k"), None);
+    }
+
+    #[test]
+    fn best_scores_are_kept_alone_and_left_out_when_two_consoles_play() {
+        let own = CoreExtras::of(&Settings::default());
+        for platform in [Platform::Arcade, Platform::NeoGeo] {
+            assert_eq!(value(&own.options(platform, Core::FbNeo), "fbneo-hiscores"), Some("enabled".into()));
+            assert_eq!(value(&own.for_netplay().options(platform, Core::FbNeo), "fbneo-hiscores"), Some("disabled".into()));
+        }
+    }
+
+    #[test]
+    fn x_y_and_z_play_in_32x_games() {
+        assert_eq!(pad(Platform::Sega32x), slot_retro::PAD_SIX_BUTTONS);
+        // A Mega Drive game keeps the core's own pad, as RetroArch starts it.
+        assert_eq!(pad(Platform::Md), slot_retro::DEVICE_JOYPAD);
     }
 
     #[test]

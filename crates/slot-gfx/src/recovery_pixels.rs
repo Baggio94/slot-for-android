@@ -8,20 +8,24 @@ const QUEUE: usize = 128;
 
 #[derive(Clone)]
 enum Stored {
-    Raw(Arc<[u8]>),
+    Raw(Arc<Vec<u8>>),
     Packed(Arc<[u8]>),
 }
 
 pub(crate) struct RecoveryPixels(Mutex<Stored>);
 
 impl RecoveryPixels {
-    pub(crate) fn new(rgba: &[u8]) -> Arc<Self> {
-        Arc::new(Self(Mutex::new(Stored::Raw(rgba.into()))))
+    pub(crate) fn new(rgba: &[u8]) -> Arc<Self> { Self::owned(rgba.to_vec()) }
+
+    /// The pixels themselves, not a copy: 40 MB of start pictures.
+    pub(crate) fn owned(rgba: Vec<u8>) -> Arc<Self> {
+        Arc::new(Self(Mutex::new(Stored::Raw(Arc::new(rgba)))))
     }
 
     pub(crate) fn len(&self) -> usize {
         match &*self.0.lock().unwrap_or_else(|e| e.into_inner()) {
-            Stored::Raw(bytes) | Stored::Packed(bytes) => bytes.len(),
+            Stored::Raw(bytes) => bytes.len(),
+            Stored::Packed(bytes) => bytes.len(),
         }
     }
 
@@ -42,7 +46,7 @@ impl RecoveryPixels {
     pub(crate) fn patch(&self, full_w: u32, x: u32, y: u32, w: u32, h: u32, rgba: &[u8]) {
         let mut stored = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let mut raw: Vec<u8> = match &*stored {
-            Stored::Raw(bytes) => bytes.to_vec(),
+            Stored::Raw(bytes) => bytes.as_ref().clone(),
             Stored::Packed(bytes) => match lz4_flex::decompress_size_prepended(bytes) {
                 Ok(raw) => raw,
                 Err(_) => return,
@@ -54,7 +58,7 @@ impl RecoveryPixels {
             if to + w * 4 > raw.len() || from + w * 4 > rgba.len() { break; }
             raw[to..to + w * 4].copy_from_slice(&rgba[from..from + w * 4]);
         }
-        *stored = Stored::Raw(raw.into());
+        *stored = Stored::Raw(Arc::new(raw));
     }
 
     pub(crate) fn schedule(this: &Arc<Self>) {
@@ -104,6 +108,14 @@ mod tests {
         small.pack();
         assert_eq!(small.len(), 4);
         assert_eq!(small.with_rgba(|bytes| bytes.to_vec()).unwrap(), vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn pixels_given_over_are_not_copied() {
+        let raw = vec![5; MIN_BYTES];
+        let at = raw.as_ptr();
+        let pixels = RecoveryPixels::owned(raw);
+        assert!(pixels.with_rgba(|bytes| bytes.as_ptr() == at && bytes.len() == MIN_BYTES).unwrap());
     }
 
     #[test]

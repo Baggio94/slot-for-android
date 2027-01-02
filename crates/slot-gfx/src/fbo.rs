@@ -103,6 +103,25 @@ impl Compositor {
         self.sprites.enable_recovery();
     }
 
+    /// New textures are kept, and go to the GPU when first drawn.
+    pub fn defer_uploads(&mut self, on: bool) {
+        self.sprites.defer_uploads(on);
+    }
+
+    /// The first `count` texture ids are for TextureBatches.
+    pub fn keep_room(&mut self, count: usize) {
+        self.sprites.keep_room(count);
+    }
+
+    pub fn place(&mut self, batch: crate::TextureBatch) {
+        self.sprites.place(batch);
+    }
+
+    /// Up to about `bytes` of the textures still kept go to the GPU.
+    pub fn upload_waiting(&self, bytes: usize) {
+        self.sprites.upload_waiting(bytes);
+    }
+
     pub fn graphics_ready(&self) -> bool {
         !self.context_lost
     }
@@ -151,9 +170,21 @@ impl Compositor {
         self.game.upload_sized(xrgb8888, size);
     }
 
+    /// A frame a core left in its own framebuffer: see GamePass.
+    pub fn take_game_from(&mut self, fbo: u32, frame: (u32, u32), cut: [u32; 4], bottom_up: bool) {
+        self.game.take_from(fbo, frame, cut, bottom_up);
+    }
+
+    /// The game's picture, for the tests: see GamePass.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn game_pixels(&self) -> (u32, Vec<u8>) { self.game.game_pixels() }
+
     pub fn set_game_fit(&mut self, fit: crate::Fit) {
         self.game.set_fit(fit);
     }
+
+    /// The game is drawn at any resolution (see GamePass).
+    pub fn set_game_any_lines(&mut self, any: bool) { self.game.set_any_lines(any); }
 
     /// Where a fitted frame's picture is on the canvas (see GamePass).
     pub fn game_rect(&self) -> Option<[f32; 4]> {
@@ -205,6 +236,11 @@ impl Compositor {
         self.sprites.create_texture(w, h, rgba)
     }
 
+    /// [Self::create_texture], its pixels given over rather than copied.
+    pub fn create_texture_owned(&mut self, w: u32, h: u32, rgba: Vec<u8>) -> TexId {
+        self.sprites.create_texture_owned(w, h, rgba)
+    }
+
     /// A physical cast shadow, immune to sprite palette remapping.
     pub fn create_shadow_texture(&mut self, w: u32, h: u32, rgba: &[u8]) -> TexId {
         self.sprites.create_shadow_texture(w, h, rgba)
@@ -220,6 +256,10 @@ impl Compositor {
 
     pub fn update_texture(&mut self, id: TexId, w: u32, h: u32, rgba: &[u8]) {
         self.sprites.update_texture(id, w, h, rgba);
+    }
+
+    pub fn update_texture_owned(&mut self, id: TexId, w: u32, h: u32, rgba: Vec<u8>) {
+        self.sprites.update_texture_owned(id, w, h, rgba);
     }
 
     pub fn update_texture_region(&mut self, id: TexId, x: u32, y: u32, w: u32, h: u32, rgba: &[u8]) {
@@ -362,6 +402,11 @@ impl Compositor {
     pub fn set_game_area(&mut self, area: [f32; 4]) {
         self.game.set_area(area);
     }
+
+    /// Where a saved state's picture is drawn (see GamePass).
+    pub fn set_still_area(&mut self, area: Option<[f32; 4]>) { self.game.set_still_area(area); }
+
+    pub fn still_area(&self) -> [f32; 4] { self.game.still_area() }
 
     pub fn set_game_source_rect(&mut self, rect: [f32; 4]) {
         self.game.set_source_rect(rect);
