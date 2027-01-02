@@ -92,6 +92,9 @@ internal object AndroidGames {
 
     /** The game handed to Android, until slot. comes back. */
     @Volatile var playing: String? = null
+    /** Optional frontend task to bring to the front after an externally launched game ejects. */
+    @Volatile var externalReturnPackage: String? = null
+    @Volatile var externalReturnActivity: String? = null
     /** The game's last picture, taken by SlotModeService as it brings
      *  slot. back: RGBA rows, then its width and height. slot.'s screen
      *  shows it as it goes off, as a game's (3.5.0, Siham 2026-12-11). */

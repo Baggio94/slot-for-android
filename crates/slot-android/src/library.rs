@@ -139,6 +139,12 @@ pub fn game_key(uri: &str) -> String {
     library.keys.get(uri).cloned().unwrap_or_else(|| uri.to_owned())
 }
 
+/// Resolve the stable game ID used by external frontends to the current
+/// SAF address. IDs are unique within `game_keys`.
+pub fn uri_for_game_key(keys: &BTreeMap<String, String>, id: &str) -> Option<String> {
+    keys.iter().find_map(|(uri, key)| (key == id).then(|| uri.clone()))
+}
+
 /// Every cart's portable name (see `game_key`).
 pub fn game_keys(entries: &[RomEntry]) -> BTreeMap<String, String> {
     let named: Vec<(String, String)> = entries.iter().map(|entry| {
@@ -515,6 +521,19 @@ mod tests {
             home_region: String::new(), home_battery: false,
             home_maker: String::new(), rom_ext: String::new(), display_title: String::new(), twin_uri: String::new(), neo_set: String::new(), filename: filename.into(),
         }
+    }
+
+    #[test]
+    fn external_game_ids_resolve_to_the_current_library_uri() {
+        let keys = BTreeMap::from([
+            ("content://card/a.gba".into(), "gba/a.gba".into()),
+            ("content://card/b.gba".into(), "gba/b.gba".into()),
+        ]);
+        assert_eq!(
+            uri_for_game_key(&keys, "gba/a.gba").as_deref(),
+            Some("content://card/a.gba")
+        );
+        assert_eq!(uri_for_game_key(&keys, "gba/missing.gba"), None);
     }
 
     #[test]
