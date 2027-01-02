@@ -41,3 +41,17 @@ The words that make a game draw its scenery past a 4:3 picture's sides
 (cores/mupen64plus_next/0041-*.patch, cores/joey64/0039-*.patch), are Joey64's:
 app/.../video/AutoWide.kt and app/src/main/cpp/wide_words.h of
 https://github.com/JoeysRetroHandhelds/Joey64 (commit 910551ea), GNU GPL v3.0.
+
+The groups of a game's lives, laps and maps, where they lie and how far each
+goes to the sides of a wide picture (WideHud.c in
+cores/mupen64plus_next/0043-*.patch and 0044-*.patch, cores/joey64/0041-*.patch
+and 0042-*.patch) are those of joey64-core's wide_hud.h, drawn by slot.'s own
+code for GLideN64. The parts of a game that stay at 4:3, its games' settings and
+some sixty fixes of Mupen64Plus-Next (cores/mupen64plus_next/0045-*.patch to
+0047-*.patch, cores/joey64/0043-*.patch) come from joey64-core too (GNU GPL v2.0
+or later).
+
+Which pak each game uses (crates/slot-store/data/n64_paks.tsv) comes from
+Mupen64Plus-Next's own list of games (mupen64plus.ini, GNU GPL v2.0 or later)
+and from Joey64's devtools/rumble-titles.txt, chosen by the rule of its
+devtools/make-pakdb.py (GNU GPL v3.0); the titles are Nintendo64EVER's.
