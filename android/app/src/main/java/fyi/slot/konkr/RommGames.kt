@@ -25,9 +25,10 @@ internal fun Romm.consoles(context: Context): List<Console> {
         val fsSlug = p.optString("fs_slug")
         val known = platformOf(slug) ?: platformOf(fsSlug)
         val arcade = known == Systems.ARCADE || known == null && (isArcade(slug) || isArcade(fsSlug))
+        val fbneo = isFbNeo(slug) || isFbNeo(fsSlug)
         val platform = known ?: Systems.ARCADE.takeIf { arcade } ?: return@mapNotNull null
         if (p.optInt("rom_count", 1) == 0) return@mapNotNull null
-        Console(p.optInt("id"), slug.ifBlank { fsSlug }, platform, arcade)
+        Console(p.optInt("id"), slug.ifBlank { fsSlug }, platform, arcade, fbneo)
     }
 }
 
@@ -47,12 +48,13 @@ internal fun Romm.games(context: Context, system: Console, counted: (Int) -> Uni
             "&with_char_index=false&with_filter_values=false&with_rom_id_index=false" +
             "&with_provider_metadata=false") { reader -> readGamesPage(reader, system, read) }
         // An arcade platform: the sets FinalBurn Neo plays, each on its
-        // shelf (the Neo Geo's or the arcade's), named as there.
+        // shelf (the Neo Geo's or the arcade's), named as there. The arcade's
+        // other games come from RomM's FinalBurn Neo and CPS libraries alone.
         if (system.platform == Systems.NEOGEO || system.arcade) {
             val sets = ArcadeSets.all(context)
             for (game in read) {
                 val neoGeo = !system.arcade || isNeoGeoSet(game.file) { NeoGeoSets.isSet(context, it) }
-                if (!neoGeo && !ArcadeSets.isGame(sets, game.file)) continue
+                if (!neoGeo && (!system.fbneo || !ArcadeSets.isGame(sets, game.file))) continue
                 val title = if (neoGeo) NeoGeoSets.title(context, game.file).ifEmpty { game.title }
                     else ArcadeSets.shelfTitle(sets.getValue(ArcadeSets.setOf(game.file)))
                 games += Game(game.id, if (neoGeo) Systems.NEOGEO else Systems.ARCADE, game.slug, game.file, title,

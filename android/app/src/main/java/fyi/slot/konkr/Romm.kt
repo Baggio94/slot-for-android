@@ -55,10 +55,12 @@ internal object Romm {
         data class Failed(val message: String) : Result
     }
 
-    /** A system of the server that slot. plays. [arcade]: RomM's Arcade
-     *  platform, whose Neo Geo sets are slot.'s Neo Geo games (3.2.1), the
-     *  others FinalBurn Neo knows its arcade ones (3.5.0). */
-    class Console(val id: Int, val slug: String, val platform: String, val arcade: Boolean = false)
+    /** A system of the server that slot. plays. [arcade]: RomM's arcade
+     *  platforms, whose Neo Geo sets are slot.'s Neo Geo games (3.2.1);
+     *  [fbneo]: its FinalBurn Neo or CPS library, the only sources of the
+     *  arcade's other games (3.5.0). */
+    class Console(val id: Int, val slug: String, val platform: String, val arcade: Boolean = false,
+                  val fbneo: Boolean = false)
 
     class Game(val id: Long, val platform: String, val slug: String, val file: String,
                val title: String, val size: Long, val crc: String,
@@ -70,6 +72,9 @@ internal object Romm {
     /** RomM's arcade platforms: its Arcade slug, or a server folder named as
      *  the arcade folders the scan knows. */
     internal fun isArcade(slug: String): Boolean = ArcadeSets.isFolder(slug)
+
+    /** RomM's FinalBurn Neo and CPS libraries, where the arcade's games come from. */
+    internal fun isFbNeo(slug: String): Boolean = ArcadeSets.isFbNeoFolder(slug)
 
     /** An arcade platform's game that is a Neo Geo set FinalBurn Neo knows,
      *  as an arcade folder on the handheld takes it (RomLibrary). */
