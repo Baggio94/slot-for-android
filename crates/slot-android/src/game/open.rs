@@ -638,7 +638,9 @@ impl GameSession {
             for (key, value) in super::n64::SIXTY_FPS_SPEED { core.set_option(key, value); }
         }
         let wide_code = linked_boot.is_none().then(|| super::n64::wide_code(wide, panel)).flatten();
-        let built_in_codes = super::n64::own_codes(wide_code.as_deref(), n64.wide_while, sixty_fps);
+        let scenery = n64.scenery.as_deref()
+            .filter(|_| linked_boot.is_none() && wide != slot_store::n64::Widescreen::None);
+        let built_in_codes = super::n64::own_codes(wide_code.as_deref(), n64.wide_while, scenery, sixty_fps);
         // rcheevos shares ONE evaluator, protected against cross-console
         // memory reads. GB=4 / GBA=5 / GBC=6 use their own libretro maps.
         // Speculative frames never reach it (including GB/GBC Run-Ahead).
@@ -1125,6 +1127,7 @@ impl GameSession {
             built_in_codes,
             n64_known: known,
             n64_wide_while: n64.wide_while,
+            n64_scenery: n64.scenery,
             n64_sixty_fps: n64.sixty_fps,
             n64_sixty_on: sixty_fps.is_some(),
             n64_texture_pack: texture_pack,

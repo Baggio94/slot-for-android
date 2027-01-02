@@ -322,7 +322,8 @@ impl GameSession {
             for (key, _) in super::n64::SIXTY_FPS_SPEED { self.set_core_option(key, "0"); }
         }
         self.n64_sixty_on = sixty.is_some();
-        let codes = super::n64::own_codes(super::n64::wide_code(wide, panel).as_deref(), self.n64_wide_while, sixty);
+        let scenery = self.n64_scenery.as_deref().filter(|_| wide != slot_store::n64::Widescreen::None);
+        let codes = super::n64::own_codes(super::n64::wide_code(wide, panel).as_deref(), self.n64_wide_while, scenery, sixty);
         if codes != self.built_in_codes {
             self.built_in_codes = codes;
             self.apply_cheats();

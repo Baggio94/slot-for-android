@@ -62,12 +62,29 @@ fn code_in(table: &'static str, key: &str) -> Option<&'static str> {
         })
 }
 
+/// The words of its memory by which a game leaves out the scenery past a 4:3
+/// picture's sides, when it does, as the cores take them (a code of words,
+/// their patch "scenery at the sides"): each one's place with the game's own
+/// value, then with the wide one's.
+pub fn scenery_code(head: &[u8]) -> Option<String> {
+    let key = header_key(head)?;
+    let words = code_in(SCENERY, key.get(..17)?)?;
+    let mut code = String::from("5C000000 0");
+    for word in words.split('+') {
+        let mut parts = word.split(':');
+        let (at, own, wide) = (parts.next()?, parts.next()?, parts.next()?);
+        code += &format!("+{at} {own}+{at} {wide}");
+    }
+    Some(code)
+}
+
 /// The game's 60 fps code (one of those Joey64 checked in play: the game
 /// keeps its speed, GameShark lines joined by +), when it has one: Settings > Systems > Nintendo 64 > 60 FPS turns it on.
 pub fn sixty_fps_code(head: &[u8]) -> Option<&'static str> {
     code_in(SIXTY_FPS, &header_key(head)?)
 }
 
+const SCENERY: &str = include_str!("../data/n64_scenery.tsv");
 const BORDERS: &str = include_str!("../data/n64_borders.tsv");
 const EDGES: &str = include_str!("../data/n64_edges.tsv");
 /// A line of an N64 picture (240), in the tables' ten thousandths.
@@ -633,6 +650,36 @@ mod tests {
                     .all(|code| code.len() == 13 && code.as_bytes()[8] == b' '),
                 "{line}"
             );
+        }
+    }
+
+    #[test]
+    fn a_games_scenery_is_written_word_by_word() {
+        let mut head = [0u8; 0x40];
+        head[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+        head[0x10..0x18].copy_from_slice(&[0x63, 0x5A, 0x2B, 0xFF, 0x8B, 0x02, 0x23, 0x26]);
+        head[0x3E] = 0x45;
+        assert_eq!(scenery_code(&head).as_deref(),
+            Some("5C000000 0+27D564 3C014334+27D564 3C0142E0"), "Super Mario 64 (USA)");
+        head[0x10] = 0;
+        assert_eq!(scenery_code(&head), None);
+        // Every row: whole words of the console's 8 MB, each place once, one
+        // of them changed, and its game drawn wide here.
+        let rows: Vec<_> = SCENERY.lines().filter(|line| !line.starts_with('#')).collect();
+        assert_eq!(rows.len(), 58);
+        for row in rows {
+            let parts: Vec<_> = row.split('\t').collect();
+            assert_eq!((parts.len(), parts[0].len()), (3, 17), "{row}");
+            let mut places = Vec::new();
+            let mut changed = 0;
+            for word in parts[2].split('+') {
+                let numbers: Vec<_> = word.split(':').map(|n| u32::from_str_radix(n, 16).unwrap()).collect();
+                assert_eq!(numbers.len(), 3, "{row}");
+                assert!(numbers[0] % 4 == 0 && numbers[0] < 0x80_0000 && !places.contains(&numbers[0]), "{row}");
+                places.push(numbers[0]);
+                changed += usize::from(numbers[1] != numbers[2]);
+            }
+            assert!(changed > 0, "{row}");
         }
     }
 }

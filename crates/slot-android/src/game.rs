@@ -634,6 +634,8 @@ pub struct GameSession {
     pub n64_known: slot_store::n64::Widescreen,
     /// What Widescreen's code waits for (n64::own_codes).
     n64_wide_while: Option<&'static str>,
+    /// What draws its scenery past a 4:3 picture's sides, with Widescreen on.
+    n64_scenery: Option<String>,
     pub n64_sixty_fps: Option<&'static str>,
     /// It runs with it.
     n64_sixty_on: bool,

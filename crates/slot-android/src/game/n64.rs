@@ -359,6 +359,9 @@ pub(super) struct Extras {
     pub widescreen: slot_store::n64::Widescreen,
     /// What its widescreen code waits for (GoldenEye: a mission).
     pub wide_while: Option<&'static str>,
+    /// What makes it draw the scenery past a 4:3 picture's sides, for the
+    /// two cores that can write it (a code of words).
+    pub scenery: Option<String>,
     /// Joey64's 60 fps code, for the cores that run it (Mupen64Plus-Next
     /// and Joey64: ParaLLEl N64 has no CountPerOp).
     pub sixty_fps: Option<&'static str>,
@@ -376,7 +379,7 @@ impl Extras {
             && std::fs::File::open(rom).and_then(|mut file| file.read_exact(&mut head)).is_ok();
         if !read {
             return Extras {
-                widescreen: slot_store::n64::Widescreen::None, wide_while: None, sixty_fps: None, border: None, squashed: None,
+                widescreen: slot_store::n64::Widescreen::None, wide_while: None, scenery: None, sixty_fps: None, border: None, squashed: None,
             };
         }
         let sixty = matches!(core, slot_store::Core::Mupen64PlusNext | slot_store::Core::Joey64);
@@ -388,6 +391,7 @@ impl Extras {
                 known => known,
             },
             wide_while: slot_store::n64::wide_while(&head),
+            scenery: sixty.then(|| slot_store::n64::scenery_code(&head)).flatten(),
             sixty_fps: sixty.then(|| slot_store::n64::sixty_fps_code(&head)).flatten(),
             border: slot_store::n64::border(&head),
             squashed: slot_store::n64::squashed(&head),
@@ -428,13 +432,15 @@ pub(super) fn own_mode(wide: slot_store::n64::Widescreen) -> Option<&'static str
 
 /// slot.'s own codes for this game, as the core takes them: apart from the
 /// player's cheats, so its states keep nothing of them.
-pub(super) fn own_codes(wide: Option<&str>, wide_while: Option<&str>, sixty_fps: Option<&str>) -> Vec<String> {
+pub(super) fn own_codes(wide: Option<&str>, wide_while: Option<&str>, scenery: Option<&str>,
+    sixty_fps: Option<&str>) -> Vec<String>
+{
     let wide = wide.map(|code| match wide_while {
         Some(condition) => format!("{}{condition}+{code}", slot_retro::OWN_CODE_WHILE),
         None if slot_store::n64::moves_2d(code) => format!("{}{code}", slot_retro::OWN_CODE_WIDE),
         None => format!("{}{code}", slot_retro::OWN_CODE),
     });
-    wide.into_iter().chain(sixty_fps.map(|code| format!("{}{code}", slot_retro::OWN_CODE))).collect()
+    wide.into_iter().chain([scenery, sixty_fps].into_iter().flatten().map(|code| format!("{}{code}", slot_retro::OWN_CODE))).collect()
 }
 
 #[cfg(test)]
@@ -481,7 +487,7 @@ mod tests {
             slot_retro::RetroCore::unserialize(&mut core, &[]).unwrap();
             core.0
         };
-        assert_eq!(resumed(&own_codes(Some("81000000 3FE3"), None, None)), ["frame", "own:81000000 3FE3", "state"]);
+        assert_eq!(resumed(&own_codes(Some("81000000 3FE3"), None, None, None)), ["frame", "own:81000000 3FE3", "state"]);
         assert_eq!(resumed(&[]), ["frame", "state"]);
     }
 
@@ -494,16 +500,16 @@ mod tests {
         let slot_store::n64::Widescreen::Code(code) = slot_store::n64::widescreen(&head) else {
             panic!("GoldenEye has a widescreen code");
         };
-        assert_eq!(own_codes(Some(code), slot_store::n64::wide_while(&head), None),
+        assert_eq!(own_codes(Some(code), slot_store::n64::wide_while(&head), None, None),
             ["own-while:D002A8C3 000B+81003D84 3C07+81003D86 3FE3"]);
         head[0x3E] = b'P';
         assert_eq!(slot_store::n64::wide_while(&head), None);
         // Europe keeps the menu elsewhere.
         head[0x10..0x18].copy_from_slice(&[0x04, 0x14, 0xCA, 0x61, 0x2E, 0x57, 0xB8, 0xAA]);
         assert_eq!(slot_store::n64::wide_while(&head), Some("D0025E13 000B"));
-        assert_eq!(own_codes(Some("81000000 3FE3"), None, Some("80000001 0001")),
-            ["own:81000000 3FE3", "own:80000001 0001"]);
-        assert!(own_codes(None, None, None).is_empty());
+        assert_eq!(own_codes(Some("81000000 3FE3"), None, Some("5C000000 0+1000 1+1000 2"), Some("80000001 0001")),
+            ["own:81000000 3FE3", "own:5C000000 0+1000 1+1000 2", "own:80000001 0001"]);
+        assert!(own_codes(None, None, None, None).is_empty());
     }
 
     #[test]
@@ -525,7 +531,7 @@ mod tests {
             let slot_store::n64::Widescreen::Code(code) = slot_store::n64::widescreen(&head) else {
                 panic!("a widescreen code");
             };
-            let codes = own_codes(Some(code), slot_store::n64::wide_while(&head), None);
+            let codes = own_codes(Some(code), slot_store::n64::wide_while(&head), None, None);
             assert_eq!(codes, [format!("own-wide:{code}")]);
         }
     }

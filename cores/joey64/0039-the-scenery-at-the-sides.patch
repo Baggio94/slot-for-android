@@ -1,0 +1,268 @@
+diff --git a/mupen64plus-core/src/main/cheat.c b/mupen64plus-core/src/main/cheat.c
+index 693787e..e601287 100644
+--- a/mupen64plus-core/src/main/cheat.c
++++ b/mupen64plus-core/src/main/cheat.c
+@@ -58,6 +58,7 @@ typedef struct cheat {
+     int enabled;
+     int was_enabled;
+     enum cheat_own own;
++    int written, waited; /* CHEAT_OWN_WORDS */
+     struct list_head cheat_codes;
+     struct list_head list;
+ } cheat_t;
+@@ -419,6 +420,153 @@ static int holds_code(const cheat_code_t *code, uint32_t now, unsigned bytes)
+     return now == (code->value & (bytes == 2 ? 0xFFFF : 0xFF));
+ }
+ 
++/* A code of words (CHEAT_WORDS_MARK on its first line): the instructions and
++ * numbers by which a game leaves out the scenery past a 4:3 picture's sides.
++ * Each word is two lines, its place in memory with the game's own value, then
++ * with slot.'s (the same one: a word that is only looked at). They are written
++ * only while every place holds one or the other, so never over another part of
++ * the game loaded there, and not while the game stands between two words that
++ * belong together (at most WORDS_APART bytes apart): it would run the first of
++ * one set and the second of the other. The rule is Joey64's (wide_words.h). */
++#define WORDS_APART 0x60
++#define WORDS_WAIT 60 /* pictures; an address in memory may be an old one */
++
++static cheat_code_t *next_word(const cheat_t *cheat, cheat_code_t *code, cheat_code_t **wide)
++{
++    struct list_head *at = code == NULL ? cheat->cheat_codes.next : code->list.next->next;
++    if (code == NULL && at != &cheat->cheat_codes)
++        at = at->next; /* the mark */
++    if (at == &cheat->cheat_codes || at->next == &cheat->cheat_codes)
++        return NULL;
++    code = list_entry(at, cheat_code_t, list);
++    *wide = list_entry(at->next, cheat_code_t, list);
++    return (code->address & 3) == 0 && code->address < RDRAM_MAX_SIZE ? code : NULL;
++}
++
++/* 1: every place holds the game's word or slot.'s. wides, owns: the changed
++ * words that hold slot.'s, the game's. */
++static int words_there(const cheat_t *cheat, const uint32_t *dram, int *wides, int *owns)
++{
++    cheat_code_t *own = NULL, *wide;
++    int any = 0;
++
++    *wides = *owns = 0;
++    while ((own = next_word(cheat, own, &wide)) != NULL) {
++        uint32_t now = dram[own->address >> 2];
++        if (now != own->value && now != wide->value)
++            return 0;
++        any = 1;
++        if (own->value != wide->value)
++            ++*(now == own->value ? owns : wides);
++    }
++    return any;
++}
++
++/* An address the game goes on from, inside a run of words that belong together */
++static int between_words(const cheat_t *cheat, uint32_t address)
++{
++    cheat_code_t *own = NULL, *wide;
++    int before = 0, after = 0;
++
++    if ((address & 3) || (address & 0xFF800000) != 0x80000000)
++        return 0;
++    address &= 0x7FFFFF;
++    /* It is between two words a run apart or less, or on one with another near. */
++    while ((own = next_word(cheat, own, &wide)) != NULL) {
++        if (own->value == wide->value)
++            continue;
++        if (own->address <= address && address - own->address <= WORDS_APART
++            && (before == 0 || own->address + 1 > (uint32_t)before))
++            before = (int)own->address + 1;
++        if (own->address >= address && own->address - address <= WORDS_APART
++            && (after == 0 || own->address + 1 < (uint32_t)after))
++            after = (int)own->address + 1;
++    }
++    if (before == 0 || after == 0)
++        return 0;
++    if (before != after)
++        return after - before <= WORDS_APART;
++    own = NULL;
++    while ((own = next_word(cheat, own, &wide)) != NULL) {
++        uint32_t far = own->address > address ? own->address - address : address - own->address;
++        if (own->value != wide->value && far != 0 && far <= WORDS_APART)
++            return 1;
++    }
++    return 0;
++}
++
++/* 2: the CPU itself stands there, 1: a place to come back to does, in a
++ * register or in memory (a stopped thread's, a stack's) */
++static int stands_between(const cheat_t *cheat, struct r4300_core* r4300)
++{
++    const uint32_t *dram = r4300->rdram->dram, *cp0 = r4300_cp0_regs(&r4300->cp0), *pc = r4300_pc(r4300);
++    cheat_code_t *own = NULL, *wide;
++    uint32_t low = 0xFFFFFFFF, high = 0;
++    size_t i;
++
++    while ((own = next_word(cheat, own, &wide)) != NULL) {
++        if (own->value == wide->value)
++            continue;
++        if (own->address < low) low = own->address;
++        if (own->address > high) high = own->address;
++    }
++    if (low >= high)
++        return 0;
++    if ((pc != NULL && between_words(cheat, *pc))
++        || ((cp0[CP0_STATUS_REG] & CP0_STATUS_EXL) && between_words(cheat, cp0[CP0_EPC_REG])))
++        return 2;
++    if (between_words(cheat, (uint32_t)r4300_regs(r4300)[31]))
++        return 1;
++    low |= 0x80000000;
++    high = (high | 0x80000000) - low;
++    for (i = 0; i < RDRAM_MAX_SIZE / 4; i++)
++        if (dram[i] - low <= high && between_words(cheat, dram[i]))
++            return 1;
++    return 0;
++}
++
++/* Every word to slot.'s, or back to the game's */
++static void put_words(const cheat_t *cheat, uint32_t *dram, int to_own, struct r4300_core* r4300)
++{
++    cheat_code_t *own = NULL, *wide;
++
++    while ((own = next_word(cheat, own, &wide)) != NULL) {
++        uint32_t value = to_own ? own->value : wide->value;
++        if (dram[own->address >> 2] == value)
++            continue;
++        dram[own->address >> 2] = value;
++        if (r4300 != NULL)
++            invalidate_r4300_cached_code(r4300, 0x80000000 | own->address, 4);
++    }
++}
++
++/* At each picture, and once a state is loaded */
++static void apply_words(cheat_t *cheat, struct r4300_core* r4300)
++{
++    int wides, owns, stands;
++
++    if (!words_there(cheat, r4300->rdram->dram, &wides, &owns) || owns == 0) {
++        cheat->waited = 0;
++        return;
++    }
++    stands = stands_between(cheat, r4300);
++    if (stands == 2 || (stands == 1 && ++cheat->waited < WORDS_WAIT))
++        return;
++    cheat->waited = 0;
++    cheat->written = 1;
++    put_words(cheat, r4300->rdram->dram, 0, r4300);
++}
++
++/* The game's own words back, in the console's memory or in a state's copy.
++ * They stay where the game stands between two of them: it only draws more. */
++static void words_back(cheat_t *cheat, uint32_t *dram, struct r4300_core* console, int in_play)
++{
++    int wides, owns;
++
++    if (cheat->written && words_there(cheat, dram, &wides, &owns) && wides != 0 && !stands_between(cheat, console))
++        put_words(cheat, dram, 1, in_play ? console : NULL);
++}
++
+ /* One of slot.'s own codes is about to be written. The values the game has
+  * there are followed, so the ones put back are its last: its data may come
+  * after the code's first write. A page where one line changed was loaded
+@@ -495,6 +643,7 @@ static cheat_t *find_or_create_cheat(struct cheat_ctx* ctx, const char *name)
+         cheat->enabled = 0;
+         cheat->was_enabled = 0;
+         cheat->own = CHEAT_PLAYERS;
++        cheat->written = cheat->waited = 0;
+     }
+     else
+     {
+@@ -503,6 +652,7 @@ static cheat_t *find_or_create_cheat(struct cheat_ctx* ctx, const char *name)
+         cheat->enabled = 0;
+         cheat->was_enabled = 0;
+         cheat->own = CHEAT_PLAYERS;
++        cheat->written = cheat->waited = 0;
+         INIT_LIST_HEAD(&cheat->cheat_codes);
+         list_add_tail(&cheat->list, &ctx->active_cheats);
+     }
+@@ -543,6 +693,11 @@ static void apply_cheats(struct cheat_ctx* ctx, struct r4300_core* r4300, int en
+     list_for_each_entry_t(cheat, &ctx->active_cheats, cheat_t, list) {
+         if (own_only && cheat->own == CHEAT_PLAYERS)
+             continue;
++        if (cheat->own == CHEAT_OWN_WORDS) {
++            if (cheat->enabled && entry == ENTRY_VI)
++                apply_words(cheat, r4300);
++            continue;
++        }
+         if (cheat->enabled)
+         {
+             cheat->was_enabled = 1;
+@@ -939,6 +1094,10 @@ void cheat_restore_memory(struct cheat_ctx* ctx, struct r4300_core* r4300)
+ 
+     for (at = ctx->active_cheats.prev; at != &ctx->active_cheats; at = at->prev) {
+         cheat_t *cheat = list_entry(at, cheat_t, list);
++        if (cheat->own == CHEAT_OWN_WORDS) {
++            words_back(cheat, r4300->rdram->dram, r4300, 1);
++            continue;
++        }
+         for (line = cheat->cheat_codes.prev; line != &cheat->cheat_codes; line = line->prev) {
+             cheat_code_t *code = list_entry(line, cheat_code_t, list);
+             if (code->old_value != CHEAT_CODE_MAGIC_VALUE && !own_routine(cheat, code)) {
+@@ -995,14 +1154,19 @@ void cheat_set_own(struct cheat_ctx* ctx, const char* name, enum cheat_own own)
+ 
+     list_for_each_entry_t(cheat, &ctx->active_cheats, cheat_t, list) {
+         if (strcmp(name, cheat->name) == 0)
++        {
+             cheat->own = own;
++            if (own == CHEAT_OWN && !list_empty(&cheat->cheat_codes)
++                && list_entry(cheat->cheat_codes.next, cheat_code_t, list)->address == CHEAT_WORDS_MARK)
++                cheat->own = CHEAT_OWN_WORDS;
++        }
+     }
+ }
+ 
+ /* A state holds the game as it is without slot.'s own codes: the values they
+  * wrote over go back in its copy of the console's memory. Else a state made
+  * with Widescreen on kept its camera with Widescreen off. */
+-void cheat_clean_state(struct cheat_ctx* ctx, uint8_t* dram)
++void cheat_clean_state(struct cheat_ctx* ctx, struct r4300_core* r4300, uint8_t* dram)
+ {
+     struct list_head *at, *line;
+ 
+@@ -1013,6 +1177,10 @@ void cheat_clean_state(struct cheat_ctx* ctx, uint8_t* dram)
+         cheat_t *cheat = list_entry(at, cheat_t, list);
+         if (cheat->own == CHEAT_PLAYERS || !cheat->enabled)
+             continue;
++        if (cheat->own == CHEAT_OWN_WORDS) {
++            words_back(cheat, (uint32_t*)dram, r4300, 0);
++            continue;
++        }
+         for (line = cheat->cheat_codes.prev; line != &cheat->cheat_codes; line = line->prev) {
+             cheat_code_t *code = list_entry(line, cheat_code_t, list);
+             unsigned bytes = written_bytes(code);
+diff --git a/mupen64plus-core/src/main/cheat.h b/mupen64plus-core/src/main/cheat.h
+index 6dc7d4f..bff9450 100644
+--- a/mupen64plus-core/src/main/cheat.h
++++ b/mupen64plus-core/src/main/cheat.h
+@@ -53,9 +53,11 @@ void cheat_undo_removed(struct cheat_ctx* ctx, struct r4300_core* r4300);
+ void cheat_originals_forget(void);
+ 
+ /* slot.'s own codes (Widescreen, 60 FPS), told apart from the player's */
+-enum cheat_own { CHEAT_PLAYERS, CHEAT_OWN, CHEAT_OWN_WHILE, CHEAT_OWN_WIDE };
++/* (CHEAT_OWN_WORDS: an own code whose first line is CHEAT_WORDS_MARK, see cheat.c) */
++#define CHEAT_WORDS_MARK 0x5C000000u
++enum cheat_own { CHEAT_PLAYERS, CHEAT_OWN, CHEAT_OWN_WHILE, CHEAT_OWN_WIDE, CHEAT_OWN_WORDS };
+ void cheat_set_own(struct cheat_ctx* ctx, const char* name, enum cheat_own own);
+-void cheat_clean_state(struct cheat_ctx* ctx, uint8_t* dram);
++void cheat_clean_state(struct cheat_ctx* ctx, struct r4300_core* r4300, uint8_t* dram);
+ void cheat_state_loaded(struct cheat_ctx* ctx, struct r4300_core* r4300);
+ extern int g_cheat_flat_picture;
+ int cheat_add_hacks(struct cheat_ctx* ctx, const char* rom_cheats);
+diff --git a/mupen64plus-core/src/main/savestates.c b/mupen64plus-core/src/main/savestates.c
+index 07d50c0..ee6f39d8 100644
+--- a/mupen64plus-core/src/main/savestates.c
++++ b/mupen64plus-core/src/main/savestates.c
+@@ -2687,7 +2687,7 @@ int savestates_save_m64p(const struct device* dev, void *data)
+     PUTARRAY(dev->rdram.dram, curr, uint32_t, RDRAM_MAX_SIZE/4);
+ #endif
+     if (!savestates_ra_context)
+-        cheat_clean_state(&g_cheat_ctx, (uint8_t*)curr - RDRAM_MAX_SIZE);
++        cheat_clean_state(&g_cheat_ctx, &g_dev.r4300, (uint8_t*)curr - RDRAM_MAX_SIZE);
+     PUTARRAY(dev->sp.mem, curr, uint32_t, SP_MEM_SIZE/4);
+     PUTARRAY(dev->pif.ram, curr, uint8_t, PIF_RAM_SIZE);
+ 

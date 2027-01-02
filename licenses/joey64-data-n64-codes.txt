@@ -35,3 +35,9 @@ On Mupen64Plus-Next, the sound made as the console's RSP makes it, the speed of
 the games whose sound ran dry, and Smash Remix at its own speed
 (cores/mupen64plus_next/0038-*.patch to 0040-*.patch) are joey64-core's work
 (commit 9a59308; GNU GPL v2.0 or later).
+
+The words that make a game draw its scenery past a 4:3 picture's sides
+(crates/slot-store/data/n64_scenery.tsv), and how they are written and put back
+(cores/mupen64plus_next/0041-*.patch, cores/joey64/0039-*.patch), are Joey64's:
+app/.../video/AutoWide.kt and app/src/main/cpp/wide_words.h of
+https://github.com/JoeysRetroHandhelds/Joey64 (commit 910551ea), GNU GPL v3.0.
