@@ -1,8 +1,8 @@
 diff --git a/libretro/libretro.c b/libretro/libretro.c
-index d33c658..1145e8a 100644
+index 3b82e70..af84b59 100644
 --- a/libretro/libretro.c
 +++ b/libretro/libretro.c
-@@ -2914,6 +2914,11 @@ void retro_cheat_set(unsigned index, bool enabled, const char* codeLine)
+@@ -3105,6 +3105,11 @@ void retro_cheat_set(unsigned index, bool enabled, const char* codeLine)
      cheat_set_enabled(&g_cheat_ctx, name, enabled);
      /* The two bits a frontend's own numbering never reaches: slot.'s own codes. */
      cheat_set_own(&g_cheat_ctx, name, (enum cheat_own)(index >> 30 & 3));

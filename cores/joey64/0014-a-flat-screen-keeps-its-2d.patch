@@ -1,5 +1,5 @@
 diff --git a/mupen64plus-core/src/main/cheat.c b/mupen64plus-core/src/main/cheat.c
-index 0b32715..752b3dd 100644
+index c3ab631..335a12b 100644
 --- a/mupen64plus-core/src/main/cheat.c
 +++ b/mupen64plus-core/src/main/cheat.c
 @@ -65,6 +65,9 @@ typedef struct cheat {
@@ -10,9 +10,9 @@ index 0b32715..752b3dd 100644
 +extern int wideShapeDrawn(void);
 +
  /* private functions */
- static uint16_t read_address_16bit(struct r4300_core* r4300, uint32_t address)
- {
-@@ -259,6 +262,15 @@ static uint32_t read_place(const uint8_t *place, unsigned bytes)
+ /* Codes can name addresses past the installed RDRAM (4 MiB without the Expansion Pak). As on the CPU's bus, those
+  * read as 0 and a write there is lost. */
+@@ -401,6 +404,15 @@ static uint32_t read_place(const uint8_t *place, unsigned bytes)
      return half;
  }
  
@@ -28,7 +28,7 @@ index 0b32715..752b3dd 100644
  static int holds_code(const cheat_code_t *code, uint32_t now, unsigned bytes)
  {
      return now == (code->value & (bytes == 2 ? 0xFFFF : 0xFF));
-@@ -281,6 +293,10 @@ static int prepare_own(cheat_t *cheat, struct r4300_core* r4300)
+@@ -423,6 +435,10 @@ static int prepare_own(cheat_t *cheat, struct r4300_core* r4300)
          waits = !execute_cheat(r4300, code->address, code->value, NULL);
          g_cheat_flat_picture = waits;
      }
@@ -39,7 +39,7 @@ index 0b32715..752b3dd 100644
  
      for (pass = 0; pass < 3; pass++) {
          if ((pass == 1 && !any) || (pass == 2 && !waits))
-@@ -302,7 +318,7 @@ static int prepare_own(cheat_t *cheat, struct r4300_core* r4300)
+@@ -444,7 +460,7 @@ static int prepare_own(cheat_t *cheat, struct r4300_core* r4300)
              }
              else if (pass == 1 && loaded[page])
                  code->old_value = now;
@@ -48,7 +48,7 @@ index 0b32715..752b3dd 100644
                  execute_cheat(r4300, code->address, code->old_value, NULL);
          }
      }
-@@ -460,7 +476,7 @@ static void apply_cheats(struct cheat_ctx* ctx, struct r4300_core* r4300, int en
+@@ -605,7 +621,7 @@ static void apply_cheats(struct cheat_ctx* ctx, struct r4300_core* r4300, int en
              case ENTRY_VI:
                  list_for_each_entry_t(code, &cheat->cheat_codes, cheat_code_t, list) {
                      /* set memory back to old value and clear saved copy of old value */
@@ -57,7 +57,7 @@ index 0b32715..752b3dd 100644
                      {
                          execute_cheat(r4300, code->address, code->old_value, NULL);
                          code->old_value = CHEAT_CODE_MAGIC_VALUE;
-@@ -495,7 +511,7 @@ void cheat_restore_memory(struct cheat_ctx* ctx, struct r4300_core* r4300)
+@@ -922,7 +938,7 @@ void cheat_restore_memory(struct cheat_ctx* ctx, struct r4300_core* r4300)
          cheat_t *cheat = list_entry(at, cheat_t, list);
          for (line = cheat->cheat_codes.prev; line != &cheat->cheat_codes; line = line->prev) {
              cheat_code_t *code = list_entry(line, cheat_code_t, list);
@@ -66,7 +66,7 @@ index 0b32715..752b3dd 100644
                  execute_cheat(r4300, code->address, code->old_value, NULL);
                  code->old_value = CHEAT_CODE_MAGIC_VALUE;
              }
-@@ -571,7 +587,7 @@ void cheat_clean_state(struct cheat_ctx* ctx, uint8_t* dram)
+@@ -998,7 +1014,7 @@ void cheat_clean_state(struct cheat_ctx* ctx, uint8_t* dram)
              cheat_code_t *code = list_entry(line, cheat_code_t, list);
              unsigned bytes = written_bytes(code);
              uint8_t *place = bytes ? written_place(dram, code, bytes) : NULL;
@@ -76,11 +76,11 @@ index 0b32715..752b3dd 100644
                  continue;
              if (bytes == 2) {
 diff --git a/mupen64plus-core/src/main/cheat.h b/mupen64plus-core/src/main/cheat.h
-index 590dc83..d7d8363 100644
+index 68a3dbb..6dc7d4f 100644
 --- a/mupen64plus-core/src/main/cheat.h
 +++ b/mupen64plus-core/src/main/cheat.h
-@@ -50,7 +50,7 @@ void cheat_restore_memory(struct cheat_ctx* ctx, struct r4300_core* r4300);
- void cheat_delete_all(struct cheat_ctx* ctx);
+@@ -53,7 +53,7 @@ void cheat_undo_removed(struct cheat_ctx* ctx, struct r4300_core* r4300);
+ void cheat_originals_forget(void);
  
  /* slot.'s own codes (Widescreen, 60 FPS), told apart from the player's */
 -enum cheat_own { CHEAT_PLAYERS, CHEAT_OWN, CHEAT_OWN_WHILE };

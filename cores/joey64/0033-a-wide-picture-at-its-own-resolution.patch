@@ -1,5 +1,5 @@
 diff --git a/libretro/libretro.c b/libretro/libretro.c
-index c130177..e3e3be3 100644
+index 7bfbefd..ed20491 100644
 --- a/libretro/libretro.c
 +++ b/libretro/libretro.c
 @@ -1596,8 +1596,9 @@ static void update_variables(bool startup)

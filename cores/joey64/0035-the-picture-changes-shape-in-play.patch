@@ -57,7 +57,7 @@ index eb32504..140d061 100644
  {
  	u32 hacks = config.generalEmulation.hacks;
 diff --git a/libretro/libretro.c b/libretro/libretro.c
-index 8808428..b92ba29 100644
+index d8c0622..93debf7 100644
 --- a/libretro/libretro.c
 +++ b/libretro/libretro.c
 @@ -1087,11 +1087,91 @@ static void read_cpu_speed(void)
@@ -218,7 +218,7 @@ index 8808428..b92ba29 100644
  
  #ifdef HAVE_PARALLEL_RDP
      if (current_rdp_type == RDP_PLUGIN_PARALLEL)
-@@ -2262,12 +2300,11 @@ static void pgo_flush(void)
+@@ -2277,12 +2315,11 @@ static void sound_new_moment(void);
   * WideShape.c): the frontend is told before the picture that changes. */
  static void wide_shape_geometry(void)
  {

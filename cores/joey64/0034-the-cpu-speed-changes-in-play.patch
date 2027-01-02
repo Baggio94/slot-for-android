@@ -1,5 +1,5 @@
 diff --git a/libretro/libretro.c b/libretro/libretro.c
-index e3e3be3..8808428 100644
+index ed20491..d8c0622 100644
 --- a/libretro/libretro.c
 +++ b/libretro/libretro.c
 @@ -1067,6 +1067,26 @@ void update_controllers()
@@ -65,10 +65,10 @@ index e3e3be3..8808428 100644
      if (current_rdp_type == RDP_PLUGIN_PARALLEL)
      {
 diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
-index fd8ab9f..707c812 100644
+index b1b4d84..1c199fa 100644
 --- a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
 +++ b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
-@@ -3932,6 +3932,22 @@ void invalidate_cached_code_new_dynarec(struct r4300_core* r4300, uint32_t addre
+@@ -4176,6 +4176,25 @@ void invalidate_cached_code_new_dynarec(struct r4300_core* r4300, uint32_t addre
      }
  }
  
@@ -84,6 +84,9 @@ index fd8ab9f..707c812 100644
 +  jc_bump();
 +  for(n=0;n<65536;n++)
 +    hash_table[n][0]=hash_table[n][1]=NULL;
++  /* the jumps' own table holds what was in that one */
++  memset(jump_tab,0,sizeof(jump_tab));
++  jump_tab[0]=JT_EMPTY(0);
 +  for(n=0;n<4096;n++) ll_clear(jump_dirty+n);
 +  memset(restore_candidate,0,sizeof(restore_candidate));
 +}
@@ -92,10 +95,10 @@ index fd8ab9f..707c812 100644
   * (0x80000 + n) behind a TLB-mapped page of code, or -1 when it isn't in the TLB's 512 MB from RDRAM's start.
   * GoldenEye's 0x7F000000 pages point into the cartridge (tlb_speed_hacks), whose buffer is its own allocation: more than
 diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.h b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.h
-index e51d859..e1f9ff0 100644
+index e64f991..3fceadd 100644
 --- a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.h
 +++ b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.h
-@@ -103,6 +103,7 @@ void new_dynarec_tlb_drain(void);
+@@ -105,6 +105,7 @@ void new_dynarec_tlb_drain(void);
   * only at CTC1). */
  void new_dynarec_load_rounding(void);
  int new_dynarec_jc_live(void);
@@ -104,13 +107,13 @@ index e51d859..e1f9ff0 100644
  void new_dyna_start(void);
  void new_dynarec_cleanup(void);
 diff --git a/mupen64plus-core/src/main/main.c b/mupen64plus-core/src/main/main.c
-index 825fddb..3f3c7bc 100644
+index 0c72bed..29ba306 100644
 --- a/mupen64plus-core/src/main/main.c
 +++ b/mupen64plus-core/src/main/main.c
-@@ -831,6 +831,36 @@ static void pause_loop(void)
-  * Allow the core to perform various things */
+@@ -841,6 +841,36 @@ static void pause_loop(void)
  int g_at_frame_edge = 0;
  
+ static void dd_change_tick(void);
 +/* slot.: CountPerOp and its denominator, changed while the game runs, count
 + * from this frame on; chosen as main_run does. Players who share a game keep
 + * the speed they agreed on. */
@@ -143,8 +146,8 @@ index 825fddb..3f3c7bc 100644
 +
  void new_vi(void)
  {
- #if defined(PROFILE)
-@@ -848,6 +878,7 @@ void new_vi(void)
+     dd_change_tick();
+@@ -874,6 +904,7 @@ void new_vi(void)
      g_at_frame_edge = 1;
      retro_return();
      g_at_frame_edge = 0;

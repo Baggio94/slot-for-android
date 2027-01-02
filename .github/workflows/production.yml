@@ -332,7 +332,7 @@ jobs:
               "mednafen_pce": "974fe085a9842be2069afc95beaf469a90e9ae44",
               "mupen64plus_next": "8623e490a8773fcb6c10f424cebbdb0ac44e88ea",
               "parallel_n64": "df52ac47ba39cc9708ce493cd046950d8a51c886",
-              "joey64": "e64f91e496ab468c691227c582acfe5638b4484d",
+              "joey64": "9a5930883ec2aea39d5b97577c324122416af70a",
               # PokeDaisy 1.7.3 (mGBA 0.10.5 inside).
               "pokedaisy": "2bd8f49b0caefe964336a8377e19c7341b2b351c",
           }

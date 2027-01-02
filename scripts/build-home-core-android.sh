@@ -87,7 +87,7 @@ case "$CORE" in
   # Mupen64Plus-Next changed for Android handhelds. Built as Joey64 builds
   # it (its libretro.c calls parallel-RDP whatever plugin draws); slot.
   # gives no Vulkan, so it draws with its GLideN64 (OpenGL ES 3).
-  joey64)          REPO=joey64-core; OWNER=JoeysRetroHandhelds; PIN=e64f91e496ab468c691227c582acfe5638b4484d; JNI=libretro/jni; LICENCE=LICENSE
+  joey64)          REPO=joey64-core; OWNER=JoeysRetroHandhelds; PIN=9a5930883ec2aea39d5b97577c324122416af70a; JNI=libretro/jni; LICENCE=LICENSE
                    NDK_ARGS=(GLES3=1) ;;
   *) echo "Unknown home console core: $CORE" >&2; exit 1 ;;
 esac

@@ -85,10 +85,10 @@ index 78bdec3..609d8c2 100644
  int wideShapeDrawn(void);
  int wideShapeShown(void);
 diff --git a/mupen64plus-core/src/main/savestates.c b/mupen64plus-core/src/main/savestates.c
-index 8c09d54..110b2af 100644
+index 8684c98..07d50c0 100644
 --- a/mupen64plus-core/src/main/savestates.c
 +++ b/mupen64plus-core/src/main/savestates.c
-@@ -643,6 +643,9 @@ static int savestates_queue_has_terminator(const char* queue, size_t size)
+@@ -767,6 +767,9 @@ static int savestates_queue_has_terminator(const char* queue, size_t size)
      return 0;
  }
  
@@ -98,7 +98,7 @@ index 8c09d54..110b2af 100644
  #ifndef __LIBRETRO__
  int savestates_load_m64p(struct device* dev, char *filepath)
  #else
-@@ -1620,8 +1623,10 @@ int savestates_load_m64p(struct device* dev, const void *data)
+@@ -1781,8 +1784,10 @@ int savestates_load_m64p(struct device* dev, const void *data)
  #ifndef __LIBRETRO__
      main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "State loaded from: %s", namefrompath(filepath));
  #endif

@@ -56,7 +56,7 @@ index 140d061..ed58329 100644
  
  extern "C" void Config_LoadConfig()
 diff --git a/libretro/libretro.c b/libretro/libretro.c
-index b92ba29..a8744ca 100644
+index 93debf7..25b1a27 100644
 --- a/libretro/libretro.c
 +++ b/libretro/libretro.c
 @@ -1148,6 +1148,31 @@ static void read_picture_shape(void)

@@ -27,10 +27,10 @@ index 1b61ce1..960592a 100644
  
  void wideShapeScanout(uint32_t origin, uint32_t width)
 diff --git a/libretro/libretro.c b/libretro/libretro.c
-index a3cac34..d33c658 100644
+index 832667c..3b82e70 100644
 --- a/libretro/libretro.c
 +++ b/libretro/libretro.c
-@@ -2912,6 +2912,8 @@ void retro_cheat_set(unsigned index, bool enabled, const char* codeLine)
+@@ -3103,6 +3103,8 @@ void retro_cheat_set(unsigned index, bool enabled, const char* codeLine)
      //Assign to mupenCode
      cheat_add_new(&g_cheat_ctx, name, mupenCode, partCount / 2);
      cheat_set_enabled(&g_cheat_ctx, name, enabled);
@@ -40,7 +40,7 @@ index a3cac34..d33c658 100644
      free(mupenCode);
  }
 diff --git a/mupen64plus-core/src/main/cheat.c b/mupen64plus-core/src/main/cheat.c
-index 1e98b7f..0b32715 100644
+index 0aac438..c3ab631 100644
 --- a/mupen64plus-core/src/main/cheat.c
 +++ b/mupen64plus-core/src/main/cheat.c
 @@ -38,6 +38,7 @@
@@ -64,9 +64,9 @@ index 1e98b7f..0b32715 100644
 +int g_cheat_flat_picture = 0;
 +
  /* private functions */
- static uint16_t read_address_16bit(struct r4300_core* r4300, uint32_t address)
- {
-@@ -222,6 +227,88 @@ static int execute_cheat(struct r4300_core* r4300, uint32_t address, uint32_t va
+ /* Codes can name addresses past the installed RDRAM (4 MiB without the Expansion Pak). As on the CPU's bus, those
+  * read as 0 and a write there is lost. */
+@@ -364,6 +369,88 @@ static int execute_cheat(struct r4300_core* r4300, uint32_t address, uint32_t va
      }
  }
  
@@ -155,7 +155,7 @@ index 1e98b7f..0b32715 100644
  static cheat_t *find_or_create_cheat(struct cheat_ctx* ctx, const char *name)
  {
      cheat_t *cheat;
-@@ -246,6 +333,7 @@ static cheat_t *find_or_create_cheat(struct cheat_ctx* ctx, const char *name)
+@@ -388,6 +475,7 @@ static cheat_t *find_or_create_cheat(struct cheat_ctx* ctx, const char *name)
  
          cheat->enabled = 0;
          cheat->was_enabled = 0;
@@ -163,7 +163,7 @@ index 1e98b7f..0b32715 100644
      }
      else
      {
-@@ -253,6 +341,7 @@ static cheat_t *find_or_create_cheat(struct cheat_ctx* ctx, const char *name)
+@@ -395,6 +483,7 @@ static cheat_t *find_or_create_cheat(struct cheat_ctx* ctx, const char *name)
          cheat->name = strdup(name);
          cheat->enabled = 0;
          cheat->was_enabled = 0;
@@ -171,8 +171,8 @@ index 1e98b7f..0b32715 100644
          INIT_LIST_HEAD(&cheat->cheat_codes);
          list_add_tail(&cheat->list, &ctx->active_cheats);
      }
-@@ -276,7 +365,7 @@ void cheat_uninit(struct cheat_ctx* ctx)
-     ctx->mutex = NULL;
+@@ -420,7 +509,7 @@ void cheat_uninit(struct cheat_ctx* ctx)
+     cheat_words_clear();
  }
  
 -void cheat_apply_cheats(struct cheat_ctx* ctx, struct r4300_core* r4300, int entry)
@@ -180,8 +180,8 @@ index 1e98b7f..0b32715 100644
  {
      cheat_t *cheat;
      cheat_code_t *code;
-@@ -288,9 +377,13 @@ void cheat_apply_cheats(struct cheat_ctx* ctx, struct r4300_core* r4300, int ent
-     cheat_stats_vi();
+@@ -433,9 +522,13 @@ void cheat_apply_cheats(struct cheat_ctx* ctx, struct r4300_core* r4300, int ent
+     cheat_words_vi(r4300);
  
      list_for_each_entry_t(cheat, &ctx->active_cheats, cheat_t, list) {
 +        if (own_only && cheat->own == CHEAT_PLAYERS)
@@ -194,9 +194,9 @@ index 1e98b7f..0b32715 100644
              switch(entry)
              {
              case ENTRY_BOOT:
-@@ -382,6 +475,11 @@ void cheat_apply_cheats(struct cheat_ctx* ctx, struct r4300_core* r4300, int ent
+@@ -809,6 +902,11 @@ __attribute__((visibility("default"))) void joey64_cheat_originals_set(const voi
+         cheat_undo_pending = 1 + loaded;
  }
- 
  
 +void cheat_apply_cheats(struct cheat_ctx* ctx, struct r4300_core* r4300, int entry)
 +{
@@ -206,7 +206,7 @@ index 1e98b7f..0b32715 100644
  /* Puts back what the running cheats wrote over, the last write first. slot.
   * switches one cheat off by resetting them all and setting the others again
   * (retro_cheat_reset): their old values went with the list, and a value the
-@@ -410,6 +508,7 @@ void cheat_delete_all(struct cheat_ctx* ctx)
+@@ -837,6 +935,7 @@ void cheat_delete_all(struct cheat_ctx* ctx)
      cheat_t *cheat, *safe_cheat;
      cheat_code_t *code, *safe_code;
  
@@ -214,7 +214,7 @@ index 1e98b7f..0b32715 100644
      if (list_empty(&ctx->active_cheats))
          return;
  
-@@ -443,6 +542,56 @@ int cheat_set_enabled(struct cheat_ctx* ctx, const char* name, int enabled)
+@@ -870,6 +969,56 @@ int cheat_set_enabled(struct cheat_ctx* ctx, const char* name, int enabled)
      return 0;
  }
  
@@ -272,13 +272,13 @@ index 1e98b7f..0b32715 100644
  {
      cheat_t *cheat;
 diff --git a/mupen64plus-core/src/main/cheat.h b/mupen64plus-core/src/main/cheat.h
-index e21bd2a..590dc83 100644
+index 8ba5bcc..68a3dbb 100644
 --- a/mupen64plus-core/src/main/cheat.h
 +++ b/mupen64plus-core/src/main/cheat.h
-@@ -48,6 +48,13 @@ int cheat_add_new(struct cheat_ctx* ctx, const char* name, m64p_cheat_code* code
- int cheat_set_enabled(struct cheat_ctx* ctx, const char* name, int enabled);
- void cheat_restore_memory(struct cheat_ctx* ctx, struct r4300_core* r4300);
- void cheat_delete_all(struct cheat_ctx* ctx);
+@@ -51,6 +51,13 @@ void cheat_delete_all(struct cheat_ctx* ctx);
+ void cheat_list_changing(void);
+ void cheat_undo_removed(struct cheat_ctx* ctx, struct r4300_core* r4300);
+ void cheat_originals_forget(void);
 +
 +/* slot.'s own codes (Widescreen, 60 FPS), told apart from the player's */
 +enum cheat_own { CHEAT_PLAYERS, CHEAT_OWN, CHEAT_OWN_WHILE };
@@ -290,7 +290,7 @@ index e21bd2a..590dc83 100644
  
  #endif
 diff --git a/mupen64plus-core/src/main/savestates.c b/mupen64plus-core/src/main/savestates.c
-index 7457fb5..8c09d54 100644
+index edcdaf6..8684c98 100644
 --- a/mupen64plus-core/src/main/savestates.c
 +++ b/mupen64plus-core/src/main/savestates.c
 @@ -51,6 +51,7 @@
@@ -301,7 +301,7 @@ index 7457fb5..8c09d54 100644
  #include "device/device.h"
  #include "main/list.h"
  #include "main/main.h"
-@@ -1619,6 +1620,8 @@ int savestates_load_m64p(struct device* dev, const void *data)
+@@ -1780,6 +1781,8 @@ int savestates_load_m64p(struct device* dev, const void *data)
  #ifndef __LIBRETRO__
      main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "State loaded from: %s", namefrompath(filepath));
  #endif
@@ -310,7 +310,7 @@ index 7457fb5..8c09d54 100644
      return 1;
  }
  
-@@ -2496,6 +2499,8 @@ int savestates_save_m64p(const struct device* dev, void *data)
+@@ -2678,6 +2681,8 @@ int savestates_save_m64p(const struct device* dev, void *data)
  #else
      PUTARRAY(dev->rdram.dram, curr, uint32_t, RDRAM_MAX_SIZE/4);
  #endif

@@ -1,0 +1,2357 @@
+diff --git a/mupen64plus-rsp-hle/src/alist.c b/mupen64plus-rsp-hle/src/alist.c
+index 84860e7..e15cf59 100644
+--- a/mupen64plus-rsp-hle/src/alist.c
++++ b/mupen64plus-rsp-hle/src/alist.c
+@@ -33,12 +33,9 @@
+ #include "hle_internal.h"
+ #include "memory.h"
+ 
+-struct ramp_t
+-{
+-    int64_t value;
+-    int64_t step;
+-    int64_t target;
+-};
++#if defined(__aarch64__) && S == 1
++#include <arm_neon.h>
++#endif
+ 
+ /* local functions */
+ static void swap(int16_t **a, int16_t **b)
+@@ -64,38 +61,6 @@ static int16_t* alist_s16(struct hle_t* hle, uint16_t dmem)
+ }
+ 
+ 
+-static void sample_mix(int16_t* dst, int16_t src, int16_t gain)
+-{
+-    *dst = clamp_s16(*dst + ((src * gain) >> 15));
+-}
+-
+-static void alist_envmix_mix(size_t n, int16_t** dst, const int16_t* gains, int16_t src)
+-{
+-    size_t i;
+-
+-    for(i = 0; i < n; ++i)
+-        sample_mix(dst[i], src, gains[i]);
+-}
+-
+-static int16_t ramp_step(struct ramp_t* ramp)
+-{
+-    bool target_reached;
+-
+-    ramp->value += ramp->step;
+-
+-    target_reached = (ramp->step <= 0)
+-        ? (ramp->value <= ramp->target)
+-        : (ramp->value >= ramp->target);
+-
+-    if (target_reached)
+-    {
+-        ramp->value = ramp->target;
+-        ramp->step  = 0;
+-    }
+-
+-    return (int16_t)(ramp->value >> 16);
+-}
+-
+ /* global functions */
+ void alist_process(struct hle_t* hle, const acmd_callback_t abi[], unsigned int abi_size)
+ {
+@@ -178,6 +143,19 @@ void alist_move(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t coun
+     }
+ }
+ 
++/* Copies as LQV and SQV do, 16 bytes at a time. */
++void alist_move16(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count)
++{
++    uint8_t block[16];
++
++    for (; count != 0; count -= 16, dmemi += 16, dmemo += 16) {
++        for (unsigned i = 0; i < 16; i++)
++            block[i] = *alist_u8(hle, dmemi + i);
++        for (unsigned i = 0; i < 16; i++)
++            *alist_u8(hle, dmemo + i) = block[i];
++    }
++}
++
+ void alist_copy_every_other_sample(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count)
+ {
+     while (count != 0) {
+@@ -253,108 +231,243 @@ void alist_interleave(struct hle_t* hle, uint16_t dmemo, uint16_t left, uint16_t
+ }
+ 
+ 
+-void alist_envmix_exp(
+-        struct hle_t* hle,
+-        bool init,
+-        bool aux,
+-        uint16_t dmem_dl, uint16_t dmem_dr,
+-        uint16_t dmem_wl, uint16_t dmem_wr,
+-        uint16_t dmemi, uint16_t count,
+-        int16_t dry, int16_t wet,
+-        const int16_t *vol,
+-        const int16_t *target,
+-        const int32_t *rate,
+-        uint32_t address)
+-{
+-    size_t n = (aux) ? 4 : 2;
+-
+-    const int16_t* const in = (int16_t*)(hle->alist_buffer + dmemi);
+-    int16_t* const dl = (int16_t*)(hle->alist_buffer + dmem_dl);
+-    int16_t* const dr = (int16_t*)(hle->alist_buffer + dmem_dr);
+-    int16_t* const wl = (int16_t*)(hle->alist_buffer + dmem_wl);
+-    int16_t* const wr = (int16_t*)(hle->alist_buffer + dmem_wr);
+-
+-    struct ramp_t ramps[2];
+-    int32_t exp_seq[2];
+-    int32_t exp_rates[2];
+-
+-    uint32_t ptr = 0;
+-    int x, y;
+-    short save_buffer[40];
++/* RSP envelope state consists of two eight-lane gains, each split into
++ * its integer and fractional vectors, followed by the target/rate vector. */
++enum envelope { ENV_EXP, ENV_GE, ENV_LINEAR, ENV_LINEAR_XOR, ENV_LINEAR_FADE };
+ 
+-    memcpy((uint8_t *)save_buffer, (hle->dram + address), sizeof(save_buffer));
+-    if (init) {
+-        ramps[0].value  = (vol[0] << 16);
+-        ramps[1].value  = (vol[1] << 16);
+-        ramps[0].target = (target[0] << 16);
+-        ramps[1].target = (target[1] << 16);
+-        exp_rates[0]    = rate[0];
+-        exp_rates[1]    = rate[1];
+-        exp_seq[0]      = (vol[0] * rate[0]);
+-        exp_seq[1]      = (vol[1] * rate[1]);
+-    } else {
+-        wet             = *(int16_t *)(save_buffer +  0); /* 0-1 */
+-        dry             = *(int16_t *)(save_buffer +  2); /* 2-3 */
+-        ramps[0].target = *(int32_t *)(save_buffer +  4); /* 4-5 */
+-        ramps[1].target = *(int32_t *)(save_buffer +  6); /* 6-7 */
+-        exp_rates[0]    = *(int32_t *)(save_buffer +  8); /* 8-9 (save_buffer is a 16bit pointer) */
+-        exp_rates[1]    = *(int32_t *)(save_buffer + 10); /* 10-11 */
+-        exp_seq[0]      = *(int32_t *)(save_buffer + 12); /* 12-13 */
+-        exp_seq[1]      = *(int32_t *)(save_buffer + 14); /* 14-15 */
+-        ramps[0].value  = *(int32_t *)(save_buffer + 16); /* 12-13 */
+-        ramps[1].value  = *(int32_t *)(save_buffer + 18); /* 14-15 */
++/* The eight gains are consecutive steps along one ramp, so they never turn around. */
++static bool is_ramp(const uint16_t *lanes)
++{
++    bool up = true, down = true;
++    for (unsigned i = 1; i < 8; i++) {
++        up = up && (int16_t)lanes[i] >= (int16_t)lanes[i - 1];
++        down = down && (int16_t)lanes[i] <= (int16_t)lanes[i - 1];
+     }
++    return up || down;
++}
+ 
+-    /* init which ensure ramp.step != 0 iff ramp.value == ramp.target */
+-    ramps[0].step = ramps[0].target - ramps[0].value;
+-    ramps[1].step = ramps[1].target - ramps[1].value;
++/* Save states made before the mixer kept the RSP's envelope state hold wet, dry, targets, steps
++ * and the last gains as host words instead. Rebuild the eight lanes behind the last gain. */
++static void convert_old_envelope(struct hle_t *hle, enum envelope kind, uint32_t address, uint16_t *state)
++{
++    const int32_t *old = (const int32_t *)dram_u32(hle, address);
++    for (unsigned c = 0; c < 2; c++) {
++        int16_t target = (kind >= ENV_LINEAR) ? (int16_t)old[2 + c] : old[2 + c] >> 16;
++        int64_t last = old[8 + c], step = old[4 + c], back = step;
++        if (kind == ENV_EXP) {
++            /* step is the rate of each eight samples */
++            back = 0;
++            if (last != (int32_t)((uint32_t)target << 16) && step > 0)
++                back = (((int64_t)old[6 + c] * 65536) / step - old[6 + c]) / -8;
++        } else
++            step *= 8;
++        for (unsigned i = 0; i < 8; i++) {
++            int64_t value = last - back * (7 - i);
++            state[c*16 + i] = clamp_s16(value >> 16);
++            state[c*16 + 8 + i] = value;
++        }
++        state[32 + c*3] = target;
++        state[33 + c*3] = step >> 16;
++        state[34 + c*3] = step;
++    }
++    state[38] = old[1];
++    state[39] = old[0];
++}
+ 
+-    for (y = 0; y < count; y += 16) {
++#if defined(__aarch64__) && S == 1
++/* Each lane is a signed Q16.16 ramp. Keep the fractional word even if the
++ * integer part saturates or hits the target. */
++static inline int16x4_t advance_exp(int32x4_t ramp, int32_t step, uint16x4_t *fraction)
++{
++    int64x2_t a = vmull_n_s32(vget_low_s32(ramp), step);
++    int64x2_t b = vmull_high_n_s32(ramp, step);
++    int32x4_t integer = vuzp2q_s32(vreinterpretq_s32_s64(a), vreinterpretq_s32_s64(b));
++    int32x4_t value = vshrn_high_n_s64(vshrn_n_s64(a, 16), b, 16);
++    *fraction = vreinterpret_u16_s16(vmovn_s32(value));
++    return vqmovn_s32(integer);
++}
+ 
+-        if (ramps[0].step != 0)
+-        {
+-            exp_seq[0] = ((int64_t)exp_seq[0]*(int64_t)exp_rates[0]) >> 16;
+-            ramps[0].step = (exp_seq[0] - ramps[0].value) >> 3;
+-        }
++static inline void mix_output(int16_t *dst, int16x8_t input, int16x8_t gain, int16_t level)
++{
++    int16x8_t g = vqrdmulhq_n_s16(gain, level);
++    int16x8_t old = vld1q_s16(dst);
++    int32x4_t a = vmull_n_s16(vget_low_s16(old), 32767);
++    int32x4_t b = vmull_high_n_s16(old, 32767);
++    a = vmlal_s16(a, vget_low_s16(input), vget_low_s16(g));
++    b = vmlal_high_s16(b, input, g);
++    vst1q_s16(dst, vqrshrn_high_n_s32(vqrshrn_n_s32(a, 15), b, 15));
++}
+ 
+-        if (ramps[1].step != 0)
+-        {
+-            exp_seq[1] = ((int64_t)exp_seq[1]*(int64_t)exp_rates[1]) >> 16;
+-            ramps[1].step = (exp_seq[1] - ramps[1].value) >> 3;
++static void mix_envelope_blocks(uint16_t *state, unsigned c, enum envelope kind, int32_t step, int16_t limit,
++        const int16_t *src, int16_t *dry, int16_t *wet, unsigned first, unsigned end)
++{
++    uint16_t *hi = state + c * 16;
++    uint16x8_t gain = vld1q_u16(hi);
++    uint16x8_t fraction = vld1q_u16(hi + 8);
++    const int16_t invert = -(state[38 + c] & 1);
++    for (unsigned i = first; i < end; i += 8) {
++        int32x4_t x = vreinterpretq_s32_u16(vzip1q_u16(fraction, gain));
++        int32x4_t y = vreinterpretq_s32_u16(vzip2q_u16(fraction, gain));
++        int16x8_t next;
++        if (kind == ENV_EXP) {
++            uint16x4_t lo0, lo1;
++            int16x4_t a = advance_exp(x, step, &lo0);
++            int16x4_t b = advance_exp(y, step, &lo1);
++            fraction = vcombine_u16(lo0, lo1);
++            next = vcombine_s16(a, b);
++        } else {
++            /* Only the integer half saturates. The low half wraps even if
++             * adding the step would take the whole value past INT32_MAX. */
++            x = vqaddq_s32(x, vdupq_n_s32(step));
++            y = vqaddq_s32(y, vdupq_n_s32(step));
++            next = vshrn_high_n_s32(vshrn_n_s32(x, 16), y, 16);
++            fraction = vaddq_u16(fraction, vdupq_n_u16(step));
+         }
++        /* GE uses a linear step with the exponential envelope's comparison. */
++        if (kind >= ENV_LINEAR && step >= 0)
++            gain = vreinterpretq_u16_s16(vminq_s16(next, vdupq_n_s16(limit)));
++        else if (kind < ENV_LINEAR && step >= 65536)
++            gain = vminq_u16(vreinterpretq_u16_s16(next), vdupq_n_u16(limit));
++        else
++            gain = vreinterpretq_u16_s16(vmaxq_s16(next, vdupq_n_s16(limit)));
++        int16x8_t input = vld1q_s16(src + i);
++        if (kind == ENV_LINEAR_XOR)
++            input = veorq_s16(input, vdupq_n_s16(invert));
++        else if (kind == ENV_LINEAR_FADE)
++            input = vqrdmulhq_n_s16(input, invert ? -32768 : 32767);
++        int16x8_t g = vrev32q_s16(vreinterpretq_s16_u16(gain));
++        mix_output(dry + i, input, g, state[38]);
++        if (wet)
++            mix_output(wet + i, input, g, state[39]);
++    }
++    vst1q_u16(hi, gain);
++    vst1q_u16(hi + 8, fraction);
++}
+ 
+-        for (x = 0; x < 8; ++x) {
+-            int16_t  gains[4];
+-            int16_t* buffers[4];
+-            int16_t l_vol = ramp_step(&ramps[0]);
+-            int16_t r_vol = ramp_step(&ramps[1]);
++static bool separate_blocks(const int16_t *a, const int16_t *b)
++{
++    return a - b >= 8 || b - a >= 8;
++}
++#endif
+ 
+-            buffers[0] = dl + (ptr^S);
+-            buffers[1] = dr + (ptr^S);
+-            buffers[2] = wl + (ptr^S);
+-            buffers[3] = wr + (ptr^S);
++static void mix_envelope(struct hle_t *hle, bool init, bool aux, enum envelope kind,
++        uint16_t dl, uint16_t dr, uint16_t wl, uint16_t wr,
++        uint16_t input, uint16_t count, int16_t dry, int16_t wet,
++        const int16_t *vol, const int16_t *target, const int32_t *rate,
++        uint32_t address)
++{
++    const bool linear = kind != ENV_EXP;
++    uint16_t state[40] = {0};
++    int16_t *src = (int16_t *)(hle->alist_buffer + input);
++    int16_t *dst[4] = {
++        (int16_t *)(hle->alist_buffer + dl), (int16_t *)(hle->alist_buffer + dr),
++        (int16_t *)(hle->alist_buffer + wl), (int16_t *)(hle->alist_buffer + wr)
++    };
+ 
+-            gains[0] = clamp_s16((l_vol * dry + 0x4000) >> 15);
+-            gains[1] = clamp_s16((r_vol * dry + 0x4000) >> 15);
+-            gains[2] = clamp_s16((l_vol * wet + 0x4000) >> 15);
+-            gains[3] = clamp_s16((r_vol * wet + 0x4000) >> 15);
++    if (init) {
++        for (unsigned c = 0; c < 2; c++) {
++            state[32 + 3*c] = target[c];
++            state[33 + 3*c] = (uint32_t)rate[c] >> 16;
++            state[34 + 3*c] = rate[c];
++        }
++        state[38] = dry;
++        state[39] = wet;
++    } else {
++        dram_load_u16(hle, state, address, 40);
++        if (!is_ramp(state) || !is_ramp(state + 16))
++            convert_old_envelope(hle, kind, address, state);
++    }
+ 
+-            alist_envmix_mix(n, buffers, gains, in[ptr^S]);
+-            ++ptr;
++    /* Each lane advances once per eight samples. The first group interpolates
++     * the initial step with the last phase just below 1.0 (unsigned Q16). */
++    for (unsigned c = 0; c < 2; c++) {
++        uint16_t *hi = state + c * 16;
++        uint16_t *lo = hi + 8;
++        int16_t limit = state[32 + c*3];
++        int32_t step = (int32_t)((uint32_t)state[33 + c*3] << 16 | state[34 + c*3]);
++        /* Bit 0 of the dry and wet gains inverts the left and right input, with VXOR
++         * in most command lists. One list multiplies by the sign instead, and bit 1 fades the first
++         * eight samples over from the opposite sign. */
++        static const int16_t fade[8] = {-26214,-19660,-13107,-6553,6553,13107,19660,26214};
++        const int16_t invert = (kind == ENV_LINEAR_XOR) ? -(state[38 + c] & 1) : 0;
++        const int16_t sign = (state[38 + c] & 1) ? -32768 : 32767;
++        unsigned scalar_count = count / 2;
++#if defined(__aarch64__) && S == 1
++        /* Preserve sample order for overlapping buffers and the special
++         * interpolation on the first eight samples of a new voice. */
++        if (count >= 16 && !(count & 15) &&
++            separate_blocks(src, dst[c]) && (!aux ||
++            (separate_blocks(src, dst[c + 2]) && separate_blocks(dst[c], dst[c + 2]))))
++            scalar_count = init || kind == ENV_LINEAR_FADE ? 8 : 0;
++#endif
++        for (unsigned i = 0; i < scalar_count; i++) {
++            unsigned lane = i & 7;
++            int64_t value;
++            if (init && i < 8) {
++                int64_t start = (int32_t)vol[c] * 65536;
++                int64_t change = linear ? step : (int64_t)vol[c] * step - start;
++                unsigned phase = lane == 7 ? 65535 : (lane + 1) * 8192;
++                value = start + ((change * phase) >> 16);
++            } else {
++                value = (int16_t)hi[lane] * 65536 + lo[lane];
++                value = linear ? value + step : (value * step) >> 16;
++            }
++            int gain = clamp_s16(value >> 16);
++            bool take;
++            if (kind >= ENV_LINEAR)
++                take = (step >= 0) ? gain > limit : gain < limit;
++            else if (step >= 65536) /* VCL compares unsigned: a negative gain also takes the target. */
++                take = (uint16_t)gain > (uint16_t)limit;
++            else
++                take = gain < limit;
++            if (take)
++                gain = limit;
++            hi[lane] = gain;
++            /* VMADN saturates the low half when initialization overflows. */
++            if (init && i < 8 && value > INT32_MAX)
++                lo[lane] = 0xffff;
++            else if (init && i < 8 && value < INT32_MIN)
++                lo[lane] = 0;
++            else
++                lo[lane] = value;
++
++            int16_t sample = src[i ^ S] ^ invert;
++            if (kind == ENV_LINEAR_FADE) {
++                int16_t phase = sign;
++                if (i < 8)
++                    phase = clamp_s16(vmulf((state[38 + c] & 2) ? fade[i] : 32767, sign));
++                sample = clamp_s16(vmulf(sample, phase));
++            }
++            for (unsigned j = 0; j < (aux ? 2u : 1u); j++) {
++                int16_t *out = dst[c + 2*j] + (i ^ S);
++                int g = clamp_s16(vmulf(gain, state[38+j]));
++                *out = clamp_s16((*out * 32767 + sample * g + 0x4000) >> 15);
++            }
+         }
++#if defined(__aarch64__) && S == 1
++        if (scalar_count < count / 2)
++            mix_envelope_blocks(state, c, kind, step, limit, src, dst[c], aux ? dst[c + 2] : NULL, scalar_count, count / 2);
++#endif
+     }
++    dram_store_u16(hle, state, address, 40);
++}
++
+ 
+-    *(int16_t *)(save_buffer +  0) = wet;               /* 0-1 */
+-    *(int16_t *)(save_buffer +  2) = dry;               /* 2-3 */
+-    *(int32_t *)(save_buffer +  4) = (int32_t)ramps[0].target;   /* 4-5 */
+-    *(int32_t *)(save_buffer +  6) = (int32_t)ramps[1].target;   /* 6-7 */
+-    *(int32_t *)(save_buffer +  8) = exp_rates[0];      /* 8-9 (save_buffer is a 16bit pointer) */
+-    *(int32_t *)(save_buffer + 10) = exp_rates[1];      /* 10-11 */
+-    *(int32_t *)(save_buffer + 12) = exp_seq[0];        /* 12-13 */
+-    *(int32_t *)(save_buffer + 14) = exp_seq[1];        /* 14-15 */
+-    *(int32_t *)(save_buffer + 16) = (int32_t)ramps[0].value;    /* 12-13 */
+-    *(int32_t *)(save_buffer + 18) = (int32_t)ramps[1].value;    /* 14-15 */
+-    memcpy(hle->dram + address, (uint8_t *)save_buffer, sizeof(save_buffer));
++void alist_envmix_exp(
++        struct hle_t* hle,
++        bool init,
++        bool aux,
++        uint16_t dmem_dl, uint16_t dmem_dr,
++        uint16_t dmem_wl, uint16_t dmem_wr,
++        uint16_t dmemi, uint16_t count,
++        int16_t dry, int16_t wet,
++        const int16_t *vol,
++        const int16_t *target,
++        const int32_t *rate,
++        uint32_t address)
++{
++    mix_envelope(hle, init, aux, ENV_EXP, dmem_dl, dmem_dr, dmem_wl, dmem_wr,
++                 dmemi, count, dry, wet, vol, target, rate, address);
+ }
+ 
+ void alist_envmix_ge(
+@@ -370,70 +483,8 @@ void alist_envmix_ge(
+         const int32_t *rate,
+         uint32_t address)
+ {
+-    unsigned k;
+-    size_t n = (aux) ? 4 : 2;
+-
+-    const int16_t* const in = (int16_t*)(hle->alist_buffer + dmemi);
+-    int16_t* const dl = (int16_t*)(hle->alist_buffer + dmem_dl);
+-    int16_t* const dr = (int16_t*)(hle->alist_buffer + dmem_dr);
+-    int16_t* const wl = (int16_t*)(hle->alist_buffer + dmem_wl);
+-    int16_t* const wr = (int16_t*)(hle->alist_buffer + dmem_wr);
+-
+-    struct ramp_t ramps[2];
+-    short save_buffer[40];
+-
+-    memcpy((uint8_t *)save_buffer, (hle->dram + address), 80);
+-    if (init) {
+-        ramps[0].value  = (vol[0] << 16);
+-        ramps[1].value  = (vol[1] << 16);
+-        ramps[0].target = (target[0] << 16);
+-        ramps[1].target = (target[1] << 16);
+-        ramps[0].step   = rate[0] / 8;
+-        ramps[1].step   = rate[1] / 8;
+-    } else {
+-        wet             = *(int16_t *)(save_buffer +  0);   /* 0-1 */
+-        dry             = *(int16_t *)(save_buffer +  2);   /* 2-3 */
+-        ramps[0].target = *(int32_t *)(save_buffer +  4);   /* 4-5 */
+-        ramps[1].target = *(int32_t *)(save_buffer +  6);   /* 6-7 */
+-        ramps[0].step   = *(int32_t *)(save_buffer +  8);   /* 8-9 (save_buffer is a 16bit pointer) */
+-        ramps[1].step   = *(int32_t *)(save_buffer + 10);   /* 10-11 */
+-        /*                *(int32_t *)(save_buffer + 12);*/ /* 12-13 */
+-        /*                *(int32_t *)(save_buffer + 14);*/ /* 14-15 */
+-        ramps[0].value  = *(int32_t *)(save_buffer + 16);   /* 12-13 */
+-        ramps[1].value  = *(int32_t *)(save_buffer + 18);   /* 14-15 */
+-    }
+-
+-    count >>= 1;
+-    for (k = 0; k < count; ++k) {
+-        int16_t  gains[4];
+-        int16_t* buffers[4];
+-        int16_t l_vol = ramp_step(&ramps[0]);
+-        int16_t r_vol = ramp_step(&ramps[1]);
+-
+-        buffers[0] = dl + (k^S);
+-        buffers[1] = dr + (k^S);
+-        buffers[2] = wl + (k^S);
+-        buffers[3] = wr + (k^S);
+-
+-        gains[0] = clamp_s16((l_vol * dry + 0x4000) >> 15);
+-        gains[1] = clamp_s16((r_vol * dry + 0x4000) >> 15);
+-        gains[2] = clamp_s16((l_vol * wet + 0x4000) >> 15);
+-        gains[3] = clamp_s16((r_vol * wet + 0x4000) >> 15);
+-
+-        alist_envmix_mix(n, buffers, gains, in[k^S]);
+-    }
+-
+-    *(int16_t *)(save_buffer +  0) = wet;               /* 0-1 */
+-    *(int16_t *)(save_buffer +  2) = dry;               /* 2-3 */
+-    *(int32_t *)(save_buffer +  4) = (int32_t)ramps[0].target;   /* 4-5 */
+-    *(int32_t *)(save_buffer +  6) = (int32_t)ramps[1].target;   /* 6-7 */
+-    *(int32_t *)(save_buffer +  8) = (int32_t)ramps[0].step;     /* 8-9 (save_buffer is a 16bit pointer) */
+-    *(int32_t *)(save_buffer + 10) = (int32_t)ramps[1].step;     /* 10-11 */
+-    /**(int32_t *)(save_buffer + 12);*/                 /* 12-13 */
+-    /**(int32_t *)(save_buffer + 14);*/                 /* 14-15 */
+-    *(int32_t *)(save_buffer + 16) = (int32_t)ramps[0].value;    /* 12-13 */
+-    *(int32_t *)(save_buffer + 18) = (int32_t)ramps[1].value;    /* 14-15 */
+-    memcpy(hle->dram + address, (uint8_t *)save_buffer, 80);
++    mix_envelope(hle, init, aux, ENV_GE, dmem_dl, dmem_dr, dmem_wl, dmem_wr,
++                 dmemi, count, dry, wet, vol, target, rate, address);
+ }
+ 
+ void alist_envmix_lin(
+@@ -448,65 +499,8 @@ void alist_envmix_lin(
+         const int32_t *rate,
+         uint32_t address)
+ {
+-    size_t k;
+-    struct ramp_t ramps[2];
+-    int16_t save_buffer[40];
+-
+-    const int16_t * const in = (int16_t*)(hle->alist_buffer + dmemi);
+-    int16_t* const dl = (int16_t*)(hle->alist_buffer + dmem_dl);
+-    int16_t* const dr = (int16_t*)(hle->alist_buffer + dmem_dr);
+-    int16_t* const wl = (int16_t*)(hle->alist_buffer + dmem_wl);
+-    int16_t* const wr = (int16_t*)(hle->alist_buffer + dmem_wr);
+-
+-    memcpy((uint8_t *)save_buffer, hle->dram + address, 80);
+-    if (init) {
+-        ramps[0].step   = rate[0] / 8;
+-        ramps[0].value  = (vol[0] << 16);
+-        ramps[0].target = (target[0] << 16);
+-        ramps[1].step   = rate[1] / 8;
+-        ramps[1].value  = (vol[1] << 16);
+-        ramps[1].target = (target[1] << 16);
+-    }
+-    else {
+-        wet             = *(int16_t *)(save_buffer +  0); /* 0-1 */
+-        dry             = *(int16_t *)(save_buffer +  2); /* 2-3 */
+-        ramps[0].target = *(int16_t *)(save_buffer +  4) << 16; /* 4-5 */
+-        ramps[1].target = *(int16_t *)(save_buffer +  6) << 16; /* 6-7 */
+-        ramps[0].step   = *(int32_t *)(save_buffer +  8); /* 8-9 (save_buffer is a 16bit pointer) */
+-        ramps[1].step   = *(int32_t *)(save_buffer + 10); /* 10-11 */
+-        ramps[0].value  = *(int32_t *)(save_buffer + 16); /* 16-17 */
+-        ramps[1].value  = *(int32_t *)(save_buffer + 18); /* 16-17 */
+-    }
+-
+-    count >>= 1;
+-    for(k = 0; k < count; ++k) {
+-        int16_t  gains[4];
+-        int16_t* buffers[4];
+-        int16_t l_vol = ramp_step(&ramps[0]);
+-        int16_t r_vol = ramp_step(&ramps[1]);
+-
+-        buffers[0] = dl + (k^S);
+-        buffers[1] = dr + (k^S);
+-        buffers[2] = wl + (k^S);
+-        buffers[3] = wr + (k^S);
+-
+-        gains[0] = clamp_s16((l_vol * dry + 0x4000) >> 15);
+-        gains[1] = clamp_s16((r_vol * dry + 0x4000) >> 15);
+-        gains[2] = clamp_s16((l_vol * wet + 0x4000) >> 15);
+-        gains[3] = clamp_s16((r_vol * wet + 0x4000) >> 15);
+-
+-        alist_envmix_mix(4, buffers, gains, in[k^S]);
+-    }
+-
+-    *(int16_t *)(save_buffer +  0) = wet;            /* 0-1 */
+-    *(int16_t *)(save_buffer +  2) = dry;            /* 2-3 */
+-    *(int16_t *)(save_buffer +  4) = (int16_t)(ramps[0].target >> 16); /* 4-5 */
+-    *(int16_t *)(save_buffer +  6) = (int16_t)(ramps[1].target >> 16); /* 6-7 */
+-    *(int32_t *)(save_buffer +  8) = (int32_t)ramps[0].step;  /* 8-9 (save_buffer is a 16bit pointer) */
+-    *(int32_t *)(save_buffer + 10) = (int32_t)ramps[1].step;  /* 10-11 */
+-    *(int32_t *)(save_buffer + 16) = (int32_t)ramps[0].value; /* 16-17 */
+-    *(int32_t *)(save_buffer + 18) = (int32_t)ramps[1].value; /* 18-19 */
+-    memcpy(hle->dram + address, (uint8_t *)save_buffer, 80);
++    mix_envelope(hle, init, true, ENV_LINEAR + hle->alist_naudio.surround, dmem_dl, dmem_dr, dmem_wl, dmem_wr,
++                 dmemi, count, dry, wet, vol, target, rate, address);
+ }
+ 
+ void alist_envmix_nead(
+@@ -570,7 +564,10 @@ void alist_mix(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count
+     count >>= 1;
+ 
+     while(count != 0) {
+-        sample_mix(dst, *src, gain);
++        /* MIXER starts with VMULF by 0x7fff and adds the source with VMACF.
++         * Round once, keeping the full accumulator until saturation. */
++        int32_t mix = *dst * 0x7fff + *src * gain;
++        *dst = clamp_s16((mix + 0x4000) >> 15);
+ 
+         ++dst;
+         ++src;
+@@ -578,27 +575,57 @@ void alist_mix(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count
+     }
+ }
+ 
+-void alist_multQ44(struct hle_t* hle, uint16_t dmem, uint16_t count, int8_t gain)
++/* These commands operate on byte addresses. Only write complete samples
++ * within DMEM. memcpy also handles an odd start without an unaligned cast. */
++static unsigned mult_bytes(uint16_t dmem, uint16_t count)
+ {
+-    int16_t *dst = (int16_t*)(hle->alist_buffer + dmem);
+-
+-    count >>= 1;
++    const unsigned remaining = 0x1000u - dmem;
++    return count < remaining ? count : remaining;
++}
+ 
+-    while(count != 0) {
+-        *dst = clamp_s16(*dst * gain >> 4);
++void alist_multQ44(struct hle_t* hle, uint16_t dmem, uint16_t count, uint8_t gain)
++{
++    dmem &= 0xfff;
++    unsigned bytes = mult_bytes(dmem, count);
++    for (unsigned i = 0; i + 1 < bytes; i += 2) {
++        int16_t sample;
++        memcpy(&sample, hle->alist_buffer + dmem + i, sizeof(sample));
++        sample = clamp_s16(sample * gain >> 4);
++        memcpy(hle->alist_buffer + dmem + i, &sample, sizeof(sample));
++    }
++}
+ 
+-        ++dst;
+-        --count;
++void alist_mult_table(struct hle_t* hle, uint16_t dmem, uint16_t dmemt, uint16_t count)
++{
++    dmem &= 0xfff;
++    unsigned bytes = mult_bytes(dmem, count);
++    for (unsigned i = 0; i + 1 < bytes; i += 2) {
++        /* The 32 coefficients repeat and can straddle the DMEM boundary. */
++        unsigned addr = (dmemt + (i & 63)) & 0xfff;
++        uint8_t pair[2] = { hle->alist_buffer[addr], hle->alist_buffer[(addr + 1) & 0xfff] };
++        int16_t sample, factor;
++        memcpy(&factor, pair, sizeof(factor));
++        memcpy(&sample, hle->alist_buffer + dmem + i, sizeof(sample));
++        sample = clamp_s16(sample * factor);
++        memcpy(hle->alist_buffer + dmem + i, &sample, sizeof(sample));
+     }
+ }
+ 
+-void alist_add(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count)
++void alist_add(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count, const uint16_t *carry)
+ {
+     int16_t       *dst = (int16_t*)(hle->alist_buffer + dmemo);
+     const int16_t *src = (int16_t*)(hle->alist_buffer + dmemi);
+ 
+     count >>= 1;
+ 
++    if (carry && count >= 8) {
++        for (unsigned i = 0; i < 8; i++)
++            dst[i^S] = clamp_s16(dst[i^S] + src[i^S] + (carry[i] >> 15));
++        dst += 8;
++        src += 8;
++        count -= 8;
++    }
++
+     while(count != 0) {
+         *dst = clamp_s16(*dst + *src);
+ 
+@@ -638,10 +665,46 @@ static void alist_resample_save(struct hle_t* hle, uint32_t address, uint16_t po
+     *dram_u16(hle, address + 8) = pitch_accu;
+ }
+ 
++#if defined(__aarch64__) && S == 1
++
++/* Two outputs, each from four samples. DMEM swaps the two halfwords
++ * in each word. Do that swap in the byte indices for the table lookup. */
++static inline int16x8_t resample_pair(uint8x16x3_t data, uint32_t a, uint32_t b)
++{
++    const uint8x16_t offsets = {0,1,2,3,4,5,6,7,0,1,2,3,4,5,6,7};
++    uint8x16_t index = vcombine_u8(vdup_n_u8((a >> 16) * 2), vdup_n_u8((b >> 16) * 2));
++    index = veorq_u8(vaddq_u8(index, offsets), vdupq_n_u8(2));
++    int16x8_t taps = vreinterpretq_s16_u8(vqtbl3q_u8(data, index));
++    int16x8_t weights = vcombine_s16(vld1_s16(RESAMPLE_LUT + ((a & 0xfc00) >> 8)),
++                                     vld1_s16(RESAMPLE_LUT + ((b & 0xfc00) >> 8)));
++    return vqrdmulhq_s16(taps, weights);
++}
++
++static inline int16x8_t resample_halves(int16x8_t a, int16x8_t b)
++{
++    int32x4_t x = vreinterpretq_s32_s16(a), y = vreinterpretq_s32_s16(b);
++    return vqaddq_s16(vreinterpretq_s16_s32(vuzp1q_s32(x, y)),
++                      vreinterpretq_s16_s32(vuzp2q_s32(x, y)));
++}
++
++/* At most two input samples per output, plus one for word alignment
++ * and three for the remaining taps. Read the whole block before writing. */
++static inline int16x8_t resample_eight(const uint8_t *src, uint32_t phase, uint32_t pitch)
++{
++    uint8x16x3_t data = vld1q_u8_x3(src);
++    int16x8_t a = resample_pair(data, phase, phase + pitch);
++    int16x8_t b = resample_pair(data, phase + 2 * pitch, phase + 3 * pitch);
++    int16x8_t c = resample_pair(data, phase + 4 * pitch, phase + 5 * pitch);
++    int16x8_t d = resample_pair(data, phase + 6 * pitch, phase + 7 * pitch);
++    int16x8_t lo = resample_halves(a, b), hi = resample_halves(c, d);
++    return vqaddq_s16(vuzp1q_s16(lo, hi), vuzp2q_s16(lo, hi));
++}
++#endif
++
+ void alist_resample(
+         struct hle_t* hle,
+         bool init,
+-        bool flag2,
++        unsigned history,
+         uint16_t dmemo,
+         uint16_t dmemi,
+         uint16_t count,
+@@ -655,27 +718,67 @@ void alist_resample(
+     count >>= 1;
+     ipos -= 4;
+ 
+-    if (flag2)
+-        HleWarnMessage(hle->user_defined, "alist_resample: flag2 is not implemented");
+-
+     if (init)
+         alist_resample_reset(hle, ipos, &pitch_accu);
+     else
+         alist_resample_load(hle, address, ipos, &pitch_accu);
+ 
+-    while (count != 0) {
+-        const int16_t* lut = RESAMPLE_LUT + ((pitch_accu & 0xfc00) >> 8);
+-
+-        *sample(hle, opos++) = clamp_s16( (
+-            (*sample(hle, ipos    ) * lut[0]) +
+-            (*sample(hle, ipos + 1) * lut[1]) +
+-            (*sample(hle, ipos + 2) * lut[2]) +
+-            (*sample(hle, ipos + 3) * lut[3]) ) >> 15);
++    if (history) {
++        /* The input rate was halved or doubled: keep every other history sample, or
++         * repeat each of them. */
++        int16_t h[4];
++        for (unsigned k = 0; k < 4; k++)
++            h[k] = *sample(hle, ipos + k);
++        if (history & 2) {
++            ipos += 2;
++            *sample(hle, ipos) = h[0];
++            *sample(hle, ipos + 1) = h[2];
++        } else {
++            ipos -= 4;
++            for (unsigned k = 0; k < 8; k++)
++                *sample(hle, ipos + k) = h[k / 2];
++        }
++    }
+ 
+-        pitch_accu += pitch;
+-        ipos += (pitch_accu >> 16);
++#if defined(__aarch64__) && S == 1
++    /* Keep short tails, unaligned output and wrapped reads on the scalar path. */
++    const unsigned samples = sizeof(hle->alist_buffer) / sizeof(int16_t);
++    while (count >= 8 && pitch <= 0x20000 && ipos <= samples - 24 &&
++           !(opos & 1) && opos <= samples - 8) {
++        const uint8_t *src = hle->alist_buffer + 2 * (ipos & ~1u);
++        uint32_t phase = pitch_accu + ((ipos & 1u) << 16);
++        int16x8_t out = resample_eight(src, phase, pitch);
++        vst1q_s16((int16_t *)hle->alist_buffer + opos, vrev32q_s16(out));
++        pitch_accu += 8 * pitch;
++        ipos += pitch_accu >> 16;
+         pitch_accu &= 0xffff;
+-        --count;
++        opos += 8;
++        count -= 8;
++    }
++#endif
++
++    while (count != 0) {
++        /* The inputs of eight samples are read before any of the eight is written, which
++         * shows when input and output overlap. */
++        int16_t out[8];
++        unsigned n = (count < 8) ? count : 8;
++
++        for (unsigned i = 0; i < n; i++) {
++            const int16_t* lut = RESAMPLE_LUT + ((pitch_accu & 0xfc00) >> 8);
++
++            /* VMULF rounds each lane before the two saturating VADD reductions. */
++            int16_t taps[4];
++            for (unsigned k = 0; k < 4; k++)
++                taps[k] = clamp_s16(vmulf(*sample(hle, ipos + k), lut[k]));
++            out[i] = clamp_s16(clamp_s16(taps[0] + taps[2]) + clamp_s16(taps[1] + taps[3]));
++
++            pitch_accu += pitch;
++            ipos += (pitch_accu >> 16);
++            pitch_accu &= 0xffff;
++        }
++        for (unsigned i = 0; i < n; i++)
++            *sample(hle, opos++) = out[i];
++        count -= n;
+     }
+ 
+     alist_resample_save(hle, address, ipos, pitch_accu);
+@@ -689,19 +792,24 @@ void alist_resample_zoh(
+         uint32_t pitch,
+         uint32_t pitch_accu)
+ {
+-    uint16_t ipos = dmemi >> 1;
++    /* The position is a byte address in 16.16 and moves by four times the pitch. Four samples
++     * are read before they are written. */
++    uint32_t pos  = ((uint32_t)dmemi << 16) | (pitch_accu & 0xffff);
+     uint16_t opos = dmemo >> 1;
+-    count >>= 1;
++    int left = count;
+ 
+-    while(count != 0) {
++    do {
++        int16_t x[4];
+ 
+-        *sample(hle, opos++) = *sample(hle, ipos);
++        for (unsigned i = 0; i < 4; ++i) {
++            x[i] = *sample(hle, pos >> 17);
++            pos += pitch << 1;
++        }
++        for (unsigned i = 0; i < 4; ++i)
++            *sample(hle, opos++) = x[i];
+ 
+-        pitch_accu += pitch;
+-        ipos += (pitch_accu >> 16);
+-        pitch_accu &= 0xffff;
+-        --count;
+-    }
++        left -= 8;
++    } while (left > 0);
+ }
+ 
+ typedef unsigned int (*adpcm_predict_frame_t)(struct hle_t* hle,
+@@ -741,6 +849,22 @@ static unsigned int adpcm_predict_frame_2bits(struct hle_t* hle,
+     return 4;
+ }
+ 
++/* Read one frame and its predictors. The book has room for eight predictors; higher
++ * numbers read on into the DMEM behind it. */
++static unsigned adpcm_read_frame(struct hle_t* hle, adpcm_predict_frame_t predict_frame,
++                                 const int16_t* codebook, uint16_t codebook_dmem,
++                                 uint16_t dmemi, int16_t* frame, int16_t* book)
++{
++    uint8_t code = *alist_u8(hle, dmemi);
++    unsigned predictor = (code & 0xf) << 4;
++
++    for (unsigned i = 0; i < 16; ++i)
++        book[i] = (predictor < 16 * 8) ? codebook[predictor + i]
++                                       : *alist_s16(hle, codebook_dmem + (predictor + i) * 2);
++
++    return 1 + predict_frame(hle, frame, dmemi + 1, code >> 4);
++}
++
+ void alist_adpcm(
+         struct hle_t* hle,
+         bool init,
+@@ -750,10 +874,15 @@ void alist_adpcm(
+         uint16_t dmemi,
+         uint16_t count,
+         const int16_t* codebook,
++        uint16_t codebook_dmem,
+         uint32_t loop_address,
+-        uint32_t last_frame_address)
++        uint32_t last_frame_address,
++        int16_t* residual)
+ {
+     int16_t last_frame[16];
++    int16_t frame[2][16];
++    int16_t book[2][16];
++    unsigned now = 0;
+     size_t i;
+ 
+     adpcm_predict_frame_t predict_frame = (two_bit_per_sample)
+@@ -765,150 +894,87 @@ void alist_adpcm(
+     if (init)
+         memset(last_frame, 0, 16*sizeof(last_frame[0]));
+     else
+-        dram_load_u16(hle, (uint16_t*)last_frame, (loop) ? loop_address : last_frame_address, 16);
++        dram_load_u16(hle, (uint16_t*)last_frame, ((loop) ? loop_address : last_frame_address) & ~7, 16);
+ 
+     for(i = 0; i < 16; ++i, dmemo += 2)
+         *alist_s16(hle, dmemo) = last_frame[i];
+ 
+-    while (count != 0) {
+-        int16_t frame[16];
+-        uint8_t code = *alist_u8(hle, dmemi++);
+-        unsigned char scale = (code & 0xf0) >> 4;
+-        const int16_t* const cb_entry = codebook + ((code & 0xf) << 4);
++    if (count != 0)
++        dmemi += adpcm_read_frame(hle, predict_frame, codebook, codebook_dmem, dmemi, frame[0], book[0]);
+ 
+-        dmemi += predict_frame(hle, frame, dmemi, scale);
++    while (count != 0) {
++        /* The next frame is read before this one is written, which shows when input and
++         * output overlap. */
++        if (count > 32)
++            dmemi += adpcm_read_frame(hle, predict_frame, codebook, codebook_dmem, dmemi,
++                                      frame[now ^ 1], book[now ^ 1]);
+ 
+-        adpcm_compute_residuals(last_frame    , frame    , cb_entry, last_frame + 14, 8);
+-        adpcm_compute_residuals(last_frame + 8, frame + 8, cb_entry, last_frame + 6 , 8);
++        adpcm_compute_residuals(last_frame    , frame[now]    , book[now], last_frame + 14, 8);
++        adpcm_compute_residuals(last_frame + 8, frame[now] + 8, book[now], last_frame + 6 , 8);
+ 
+         for(i = 0; i < 16; ++i, dmemo += 2)
+             *alist_s16(hle, dmemo) = last_frame[i];
+ 
++        if (residual)
++            memcpy(residual, frame[now], 4 * sizeof(frame[0][0]));
++
++        now ^= 1;
+         count -= 32;
+     }
+ 
+-    dram_store_u16(hle, (uint16_t*)last_frame, last_frame_address, 16);
++    dram_store_u16(hle, (uint16_t*)last_frame, last_frame_address & ~7, 16);
+ }
+ 
+ 
++/* Eight tap FIR filter. The state in RDRAM is the last input block and, when smooth is
++ * set, the coefficients, which are averaged with those of the preceding call. */
+ void alist_filter(
+         struct hle_t* hle,
++        bool init,
++        bool smooth,
+         uint16_t dmem,
+         uint16_t count,
+-        uint32_t address,
+-        const uint32_t* lut_address)
++        int16_t* h,
++        uint32_t address)
+ {
+-    int x;
+-    int16_t outbuff[0x3c0];
+-    int16_t *outp = outbuff;
++    int16_t *dst = (int16_t*)(hle->alist_buffer + dmem);
++    int16_t state[16] = {0};
++    int left = count;
+ 
+-    int16_t* const lutt6 = (int16_t*)(hle->dram + lut_address[0]);
+-    int16_t* const lutt5 = (int16_t*)(hle->dram + lut_address[1]);
++    if (!init)
++        dram_load_u16(hle, (uint16_t*)state, address & ~7, smooth ? 16 : 8);
+ 
+-    int16_t* in1 = (int16_t*)(hle->dram + address);
+-    int16_t* in2 = (int16_t*)(hle->alist_buffer + dmem);
++    if (smooth) {
++        for (unsigned i = 0; i < 8; ++i)
++            state[8 + i] = h[i] = (h[i] + state[8 + i] + 1) >> 1;
++    }
+ 
++    do {
++        int16_t x[16];
+ 
+-    for (x = 0; x < 8; ++x) {
+-        int32_t v = (lutt5[x] + lutt6[x]) >> 1;
+-        lutt5[x] = lutt6[x] = v;
+-    }
++        memcpy(x, state, 8 * sizeof(x[0]));
++        for (unsigned i = 0; i < 8; ++i)
++            state[i] = x[8 + i] = dst[i^S];
+ 
+-    for (x = 0; x < count; x += 16) {
+-        int32_t v[8];
+-
+-        v[1] =  in1[0] * lutt6[6];
+-        v[1] += in1[3] * lutt6[7];
+-        v[1] += in1[2] * lutt6[4];
+-        v[1] += in1[5] * lutt6[5];
+-        v[1] += in1[4] * lutt6[2];
+-        v[1] += in1[7] * lutt6[3];
+-        v[1] += in1[6] * lutt6[0];
+-        v[1] += in2[1] * lutt6[1]; /* 1 */
+-
+-        v[0] =  in1[3] * lutt6[6];
+-        v[0] += in1[2] * lutt6[7];
+-        v[0] += in1[5] * lutt6[4];
+-        v[0] += in1[4] * lutt6[5];
+-        v[0] += in1[7] * lutt6[2];
+-        v[0] += in1[6] * lutt6[3];
+-        v[0] += in2[1] * lutt6[0];
+-        v[0] += in2[0] * lutt6[1];
+-
+-        v[3] =  in1[2] * lutt6[6];
+-        v[3] += in1[5] * lutt6[7];
+-        v[3] += in1[4] * lutt6[4];
+-        v[3] += in1[7] * lutt6[5];
+-        v[3] += in1[6] * lutt6[2];
+-        v[3] += in2[1] * lutt6[3];
+-        v[3] += in2[0] * lutt6[0];
+-        v[3] += in2[3] * lutt6[1];
+-
+-        v[2] =  in1[5] * lutt6[6];
+-        v[2] += in1[4] * lutt6[7];
+-        v[2] += in1[7] * lutt6[4];
+-        v[2] += in1[6] * lutt6[5];
+-        v[2] += in2[1] * lutt6[2];
+-        v[2] += in2[0] * lutt6[3];
+-        v[2] += in2[3] * lutt6[0];
+-        v[2] += in2[2] * lutt6[1];
+-
+-        v[5] =  in1[4] * lutt6[6];
+-        v[5] += in1[7] * lutt6[7];
+-        v[5] += in1[6] * lutt6[4];
+-        v[5] += in2[1] * lutt6[5];
+-        v[5] += in2[0] * lutt6[2];
+-        v[5] += in2[3] * lutt6[3];
+-        v[5] += in2[2] * lutt6[0];
+-        v[5] += in2[5] * lutt6[1];
+-
+-        v[4] =  in1[7] * lutt6[6];
+-        v[4] += in1[6] * lutt6[7];
+-        v[4] += in2[1] * lutt6[4];
+-        v[4] += in2[0] * lutt6[5];
+-        v[4] += in2[3] * lutt6[2];
+-        v[4] += in2[2] * lutt6[3];
+-        v[4] += in2[5] * lutt6[0];
+-        v[4] += in2[4] * lutt6[1];
+-
+-        v[7] =  in1[6] * lutt6[6];
+-        v[7] += in2[1] * lutt6[7];
+-        v[7] += in2[0] * lutt6[4];
+-        v[7] += in2[3] * lutt6[5];
+-        v[7] += in2[2] * lutt6[2];
+-        v[7] += in2[5] * lutt6[3];
+-        v[7] += in2[4] * lutt6[0];
+-        v[7] += in2[7] * lutt6[1];
+-
+-        v[6] =  in2[1] * lutt6[6];
+-        v[6] += in2[0] * lutt6[7];
+-        v[6] += in2[3] * lutt6[4];
+-        v[6] += in2[2] * lutt6[5];
+-        v[6] += in2[5] * lutt6[2];
+-        v[6] += in2[4] * lutt6[3];
+-        v[6] += in2[7] * lutt6[0];
+-        v[6] += in2[6] * lutt6[1];
+-
+-        outp[1] = ((v[1] + 0x4000) >> 15);
+-        outp[0] = ((v[0] + 0x4000) >> 15);
+-        outp[3] = ((v[3] + 0x4000) >> 15);
+-        outp[2] = ((v[2] + 0x4000) >> 15);
+-        outp[5] = ((v[5] + 0x4000) >> 15);
+-        outp[4] = ((v[4] + 0x4000) >> 15);
+-        outp[7] = ((v[7] + 0x4000) >> 15);
+-        outp[6] = ((v[6] + 0x4000) >> 15);
+-        in1 = in2;
+-        in2 += 8;
+-        outp += 8;
+-    }
++        for (unsigned i = 0; i < 8; ++i) {
++            int64_t accu = 0x4000;
++            for (unsigned k = 0; k < 8; ++k)
++                accu += (int32_t)h[k] * x[8 + i - k];
++            accu >>= 15;
++            dst[i^S] = (accu > 32767) ? 32767 : (accu < -32768) ? -32768 : accu;
++        }
++
++        dst += 8;
++        left -= 16;
++    } while (left > 0);
+ 
+-    memcpy(hle->dram + address, in2 - 8, 16);
+-    memcpy(hle->alist_buffer + dmem, outbuff, count);
++    dram_store_u16(hle, (uint16_t*)state, address & ~7, smooth ? 16 : 8);
+ }
+ 
+ void alist_polef(
+         struct hle_t* hle,
+-        bool init,
++        int16_t l1,
++        int16_t l2,
+         uint16_t dmemo,
+         uint16_t dmemi,
+         uint16_t count,
+@@ -922,23 +988,13 @@ void alist_polef(
+           int16_t* const h2 = table + 8;
+ 
+     unsigned i;
+-    int16_t l1, l2;
+     int16_t h2_before[8];
+ 
+     count = align(count, 16);
+ 
+-    if (init) {
+-        l1 = 0;
+-        l2 = 0;
+-    }
+-    else {
+-        l1 = *dram_u16(hle, address + 4);
+-        l2 = *dram_u16(hle, address + 6);
+-    }
+-
+     for(i = 0; i < 8; ++i) {
+         h2_before[i] = h2[i];
+-        h2[i] = (((int32_t)h2[i] * gain) >> 14);
++        h2[i] = ((int32_t)h2[i] * (uint16_t)(gain << 2)) >> 16;
+     }
+ 
+     do
+@@ -949,9 +1005,12 @@ void alist_polef(
+             frame[i] = *alist_s16(hle, dmemi);
+ 
+         for(i = 0; i < 8; ++i) {
+-            int32_t accu = frame[i] * gain;
+-            accu += h1[i]*l1 + h2_before[i]*l2 + rdot(i, h2, frame);
+-            dst[i^S] = clamp_s16(accu >> 14);
++            int64_t accu = (int64_t)frame[i] * (int16_t)gain;
++            accu += (int64_t)h1[i]*l1 + (int64_t)h2_before[i]*l2;
++            for (unsigned k = 0; k < i; ++k)
++                accu += (int32_t)h2[i - 1 - k] * frame[k];
++            accu = (int32_t)accu >> 14; /* only the sum's low 32 bits are kept */
++            dst[i^S] = (accu > 32767) ? 32767 : (accu < -32768) ? -32768 : accu;
+         }
+ 
+         l1 = dst[6^S];
+@@ -964,62 +1023,97 @@ void alist_polef(
+     dram_store_u32(hle, (uint32_t*)(dst - 4), address, 2);
+ }
+ 
+-void alist_iirf(
++/* Pole filter of the naudio command lists with MP3 support. Two effects of its
++ * register use are kept: the start flag is tested after the command word was shifted
++ * left by two, so gain bit 14 selects a cleared history, and the first pass writes
++ * v30 to the block before the filtered one. v30 holds the first four lanes left by the
++ * preceding command. */
++void alist_polef_naudio(
+         struct hle_t* hle,
+-        bool init,
+-        uint16_t dmemo,
+-        uint16_t dmemi,
++        uint16_t dmem,
+         uint16_t count,
++        uint16_t gain,
+         int16_t* table,
++        int16_t* v30,
+         uint32_t address)
+ {
+-    int16_t *dst = (int16_t*)(hle->alist_buffer + dmemo);
+-    int32_t i, prev;
+-    int16_t frame[8];
+-    int16_t ibuf[4];
+-    uint16_t index = 7;
+-
+-
+-    count = align(count, 16);
++    int16_t *dst = (int16_t*)(hle->alist_buffer + dmem);
++    int16_t* const h2 = table + 8;
++    const uint16_t scale = gain << 2;
++    int16_t h2_before[8];
++    int16_t before[8] = {0};
++    int16_t l2;
++    unsigned i;
+ 
+-    if(init)
+-    {
+-        for(i = 0; i < 8; ++i)
+-            frame[i] = 0;
+-        ibuf[1] = 0;
+-        ibuf[2] = 0;
++    if (!(gain & 0x4000)) {
++        memcpy(before, v30, 4 * sizeof(before[0]));
++        dram_load_u16(hle, (uint16_t*)before + 4, address, 4);
+     }
+-    else
+-    {
+-        frame[6] = *dram_u16(hle, address + 4);
+-        frame[7] = *dram_u16(hle, address + 6);
+-        ibuf[1] = (int16_t)*dram_u16(hle, address + 8);
+-        ibuf[2] = (int16_t)*dram_u16(hle, address + 10);
++    for (i = 0; i < 8; ++i)
++        dst[(int)(i^S) - 8] = before[i];
++    l2 = before[7];
++
++    for (i = 0; i < 8; ++i) {
++        h2_before[i] = h2[i];
++        h2[i] = ((int32_t)h2[i] * scale) >> 16;
+     }
+ 
+-    prev = vmulf(table[9], frame[6]) * 2;
+-    do
+-    {
+-        for(i = 0; i < 8; ++i)
+-        {
+-            int32_t accu;
+-            ibuf[index&3] = *alist_s16(hle, dmemi);
++    for (; count != 0; count -= 16, dst += 8) {
++        int16_t frame[8];
+ 
+-            accu = prev + vmulf(table[0], ibuf[index&3]) + vmulf(table[1], ibuf[(index-1)&3]) + vmulf(table[0], ibuf[(index-2)&3]);
+-            accu += vmulf(table[8], frame[index]) * 2;
+-            prev = vmulf(table[9], frame[index]) * 2;
+-            dst[i^S] = frame[i] = accu;
++        for (i = 0; i < 8; ++i)
++            frame[i] = dst[i^S];
+ 
+-            index=(index+1)&7;
+-            dmemi += 2;
++        for (i = 0; i < 8; ++i) {
++            int64_t accu = (int64_t)frame[i] * (int16_t)gain;
++            accu += (int64_t)h2_before[i] * l2;
++            for (unsigned k = 0; k < i; ++k)
++                accu += (int32_t)h2[i - 1 - k] * frame[k];
++            accu >>= 14;
++            before[i] = (accu > 32767) ? 32767 : (accu < -32768) ? -32768 : accu;
+         }
+-        dst += 8;
+-        count -= 0x10;
+-    } while (count > 0);
++        for (i = 0; i < 8; ++i)
++            dst[i^S] = before[i];
++
++        l2 = before[7];
++    }
++
++    memcpy(v30, before, 4 * sizeof(before[0]));
++    dram_store_u16(hle, (uint16_t*)before + 4, address, 4);
++}
++
++/* Two zeros and two poles. Every product is rounded and every addition saturates. */
++void alist_iirf(
++        struct hle_t* hle,
++        bool init,
++        uint16_t dmem,
++        uint16_t count,
++        const int16_t* table,
++        int16_t* v30,
++        uint32_t address)
++{
++    int16_t *dst = (int16_t*)(hle->alist_buffer + dmem);
++    int16_t h[4] = {0}; /* x[-2], x[-1], y[-2], y[-1] */
++
++    if (!init)
++        dram_load_u16(hle, (uint16_t*)h, address, 4);
++
++    for (unsigned i = 0; i < count / 2u; ++i) {
++        int16_t x = dst[i^S];
++        int16_t v = clamp_s16(clamp_s16(vmulf(x, table[0])) + clamp_s16(vmulf(h[1], table[1])));
++        v = clamp_s16(v + clamp_s16(vmulf(h[0], table[0])));
++        v = clamp_s16(v + clamp_s16(2 * clamp_s16(vmulf(h[2], table[9]))));
++        v = clamp_s16(v + clamp_s16(2 * clamp_s16(vmulf(h[3], table[8]))));
++        h[0] = h[1];
++        h[1] = x;
++        h[2] = h[3];
++        h[3] = v;
++        dst[i^S] = v;
++    }
+ 
+-    dram_store_u16(hle, (uint16_t*)&frame[6], address + 4, 2);
+-    dram_store_u16(hle, (uint16_t*)&ibuf[(index-2)&3], address+8, 1);
+-    dram_store_u16(hle, (uint16_t*)&ibuf[(index-1)&3], address+10, 1);
++    for (unsigned i = 0; i < 4; ++i)
++        v30[i] = clamp_s16(vmulf(dst[(count / 2u + i)^S], table[0]));
++    dram_store_u16(hle, (uint16_t*)h, address, 4);
+ }
+ 
+ /* Perform a clamped gain, then attenuate it back by an amount */
+diff --git a/mupen64plus-rsp-hle/src/alist.h b/mupen64plus-rsp-hle/src/alist.h
+index 9db985e..e9d1576 100644
+--- a/mupen64plus-rsp-hle/src/alist.h
++++ b/mupen64plus-rsp-hle/src/alist.h
+@@ -37,6 +37,7 @@ void alist_clear(struct hle_t* hle, uint16_t dmem, uint16_t count);
+ void alist_load(struct hle_t* hle, uint16_t dmem, uint32_t address, uint16_t count);
+ void alist_save(struct hle_t* hle, uint16_t dmem, uint32_t address, uint16_t count);
+ void alist_move(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count);
++void alist_move16(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count);
+ void alist_copy_every_other_sample(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count);
+ void alist_repeat64(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint8_t count);
+ void alist_copy_blocks(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t block_size, uint8_t count);
+@@ -94,8 +95,9 @@ void alist_envmix_nead(
+         const int16_t *xors);
+ 
+ void alist_mix(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count, int16_t gain);
+-void alist_multQ44(struct hle_t* hle, uint16_t dmem, uint16_t count, int8_t gain);
+-void alist_add(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count);
++void alist_multQ44(struct hle_t* hle, uint16_t dmem, uint16_t count, uint8_t gain);
++void alist_mult_table(struct hle_t* hle, uint16_t dmem, uint16_t dmemt, uint16_t count);
++void alist_add(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count, const uint16_t *carry);
+ 
+ void alist_adpcm(
+         struct hle_t* hle,
+@@ -106,13 +108,15 @@ void alist_adpcm(
+         uint16_t dmemi,
+         uint16_t count,
+         const int16_t* codebook,
++        uint16_t codebook_dmem,
+         uint32_t loop_address,
+-        uint32_t last_frame_address);
++        uint32_t last_frame_address,
++        int16_t* residual);
+ 
+ void alist_resample(
+         struct hle_t* hle, 
+         bool init,
+-        bool flag2,
++        unsigned history,
+         uint16_t dmemo, uint16_t dmemi, uint16_t count,
+         uint32_t pitch, uint32_t address);
+ 
+@@ -126,14 +130,17 @@ void alist_resample_zoh(
+ 
+ void alist_filter(
+         struct hle_t* hle,
++        bool init,
++        bool smooth,
+         uint16_t dmem,
+         uint16_t count,
+-        uint32_t address,
+-        const uint32_t* lut_address);
++        int16_t* h,
++        uint32_t address);
+ 
+ void alist_polef(
+         struct hle_t* hle,
+-        bool init,
++        int16_t l1,
++        int16_t l2,
+         uint16_t dmemo,
+         uint16_t dmemi,
+         uint16_t count,
+@@ -141,13 +148,22 @@ void alist_polef(
+         int16_t* table,
+         uint32_t address);
+ 
++void alist_polef_naudio(
++        struct hle_t* hle,
++        uint16_t dmem,
++        uint16_t count,
++        uint16_t gain,
++        int16_t* table,
++        int16_t* v30,
++        uint32_t address);
++
+ void alist_iirf(
+         struct hle_t* hle,
+         bool init,
+-        uint16_t dmemo,
+-        uint16_t dmemi,
++        uint16_t dmem,
+         uint16_t count,
+-        int16_t* table,
++        const int16_t* table,
++        int16_t* v30,
+         uint32_t address);
+ 
+ void alist_overload(
+diff --git a/mupen64plus-rsp-hle/src/alist_audio.c b/mupen64plus-rsp-hle/src/alist_audio.c
+index 0d2dcea..a1fda0d 100644
+--- a/mupen64plus-rsp-hle/src/alist_audio.c
++++ b/mupen64plus-rsp-hle/src/alist_audio.c
+@@ -31,7 +31,7 @@
+ #include "memory.h"
+ #include "ucodes.h"
+ 
+-enum { DMEM_BASE = 0x5c0 };
++enum { DMEM_BASE = 0x5c0, BOOK_DMEM = 0x4c0 };
+ 
+ /* helper functions */
+ static uint32_t get_address(struct hle_t* hle, uint32_t so)
+@@ -49,6 +49,15 @@ static void clear_segments(struct hle_t* hle)
+     memset(hle->alist_audio.segments, 0, N_SEGMENTS*sizeof(hle->alist_audio.segments[0]));
+ }
+ 
++/* ENVMIXER, RESAMPLE and POLEF keep the state they load and save at 0xf90. A starting
++ * POLEF clears only the first word there and takes its history from the second. */
++enum { STATE_HISTORY = 0xf94 };
++
++static void keep_history(struct hle_t* hle, uint32_t address)
++{
++    *dmem_u32(hle, STATE_HISTORY) = *dram_u32(hle, (address & ~7) + 4);
++}
++
+ /* audio commands definition */
+ static void SPNOOP(struct hle_t* UNUSED(hle), uint32_t UNUSED(w1), uint32_t UNUSED(w2))
+ {
+@@ -82,6 +91,7 @@ static void ENVMIXER(struct hle_t* hle, uint32_t w1, uint32_t w2)
+             hle->alist_audio.target,
+             hle->alist_audio.rate,
+             address);
++    keep_history(hle, address);
+ }
+ 
+ static void ENVMIXER_GE(struct hle_t* hle, uint32_t w1, uint32_t w2)
+@@ -101,6 +111,7 @@ static void ENVMIXER_GE(struct hle_t* hle, uint32_t w1, uint32_t w2)
+             hle->alist_audio.target,
+             hle->alist_audio.rate,
+             address);
++    keep_history(hle, address);
+ }
+ 
+ static void RESAMPLE(struct hle_t* hle, uint32_t w1, uint32_t w2)
+@@ -112,12 +123,13 @@ static void RESAMPLE(struct hle_t* hle, uint32_t w1, uint32_t w2)
+     alist_resample(
+             hle,
+             flags & A_INIT,
+-            flags & 0x2,
++            0,
+             hle->alist_audio.out,
+             hle->alist_audio.in,
+             align(hle->alist_audio.count, 16),
+             pitch << 1,
+             address);
++    keep_history(hle, address);
+ }
+ 
+ static void SETVOL(struct hle_t* hle, uint32_t w1, uint32_t w2)
+@@ -159,8 +171,10 @@ static void ADPCM(struct hle_t* hle, uint32_t w1, uint32_t w2)
+             hle->alist_audio.in,
+             align(hle->alist_audio.count, 32),
+             hle->alist_audio.table,
++            BOOK_DMEM,
+             hle->alist_audio.loop,
+-            address);
++            address,
++            NULL);
+ }
+ 
+ static void LOADBUFF(struct hle_t* hle, uint32_t UNUSED(w1), uint32_t w2)
+@@ -215,7 +229,7 @@ static void LOADADPCM(struct hle_t* hle, uint32_t w1, uint32_t w2)
+     uint16_t count   = w1;
+     uint32_t address = get_address(hle, w2);
+ 
+-    dram_load_u16(hle, (uint16_t*)hle->alist_audio.table, address, align(count, 8) >> 1);
++    dram_load_u16(hle, (uint16_t*)hle->alist_audio.table, address & ~7, align(count, 8) >> 1);
+ }
+ 
+ static void INTERLEAVE(struct hle_t* hle, uint32_t UNUSED(w1), uint32_t w2)
+@@ -255,9 +269,13 @@ static void POLEF(struct hle_t* hle, uint32_t w1, uint32_t w2)
+     if (hle->alist_audio.count == 0)
+         return;
+ 
++    if (!(flags & A_INIT))
++        keep_history(hle, address);
++
+     alist_polef(
+             hle,
+-            flags & A_INIT,
++            *dmem_u16(hle, STATE_HISTORY),
++            *dmem_u16(hle, STATE_HISTORY + 2),
+             hle->alist_audio.out,
+             hle->alist_audio.in,
+             align(hle->alist_audio.count, 16),
+diff --git a/mupen64plus-rsp-hle/src/alist_naudio.c b/mupen64plus-rsp-hle/src/alist_naudio.c
+index 25cf674..489d2b4 100644
+--- a/mupen64plus-rsp-hle/src/alist_naudio.c
++++ b/mupen64plus-rsp-hle/src/alist_naudio.c
+@@ -23,6 +23,7 @@
+ 
+ #include <stdbool.h>
+ #include <stdint.h>
++#include <string.h>
+ 
+ #include "alist.h"
+ #include "common.h"
+@@ -76,32 +77,23 @@ static void NAUDIO_14(struct hle_t* hle, uint32_t w1, uint32_t w2)
+     uint16_t gain        = w1;
+     uint8_t  select_main = (w2 >> 24);
+     uint32_t address     = (w2 & 0xffffff);
++    int16_t *table       = hle->alist_naudio.table;
++    int16_t *v30         = hle->alist_naudio.v30;
+ 
+     uint16_t dmem = (select_main == 0) ? NAUDIO_MAIN : NAUDIO_MAIN2;
+ 
+-    if (hle->alist_naudio.table[0] == 0 && hle->alist_naudio.table[1] == 0) {
+-        alist_polef(
+-                hle,
+-                flags & A_INIT,
+-                dmem,
+-                dmem,
+-                NAUDIO_COUNT,
+-                gain,
+-                hle->alist_naudio.table,
+-                address);
++    if (table[0] == 0 && table[1] == 0) {
++        alist_polef_naudio(hle, dmem, NAUDIO_COUNT, gain, table, v30, address);
++
++        /* The block before the main buffer is the end of the coefficient table. */
++        if (dmem == NAUDIO_MAIN) {
++            const int16_t *block = (int16_t*)(hle->alist_buffer + NAUDIO_MAIN - 16);
++            for (unsigned i = 0; i < 8; ++i)
++                table[120 + i] = block[i^S];
++        }
+     }
+     else
+-    {
+-        alist_iirf(
+-                hle,
+-                flags & A_INIT,
+-                dmem,
+-                dmem,
+-                NAUDIO_COUNT,
+-                hle->alist_naudio.table,
+-                address);
+-    }
+-
++        alist_iirf(hle, flags & A_INIT, dmem, NAUDIO_COUNT, table, v30, address);
+ }
+ 
+ static void SETVOL(struct hle_t* hle, uint32_t w1, uint32_t w2)
+@@ -147,14 +139,18 @@ static void ENVMIXER(struct hle_t* hle, uint32_t w1, uint32_t w2)
+             hle->alist_naudio.target,
+             hle->alist_naudio.rate,
+             address);
++
++    for (unsigned i = 0; i < 4; ++i)
++        hle->alist_naudio.v30[i] = (i + 1) * 0x2000;
+ }
+ 
+ static void CLEARBUFF(struct hle_t* hle, uint32_t w1, uint32_t w2)
+ {
+     uint16_t dmem  = w1 + NAUDIO_MAIN;
+-    uint16_t count = w2 & 0xfff;
++    uint16_t count = w2;
+ 
+-    alist_clear(hle, dmem, count);
++    /* Whole 16-byte blocks, at least one. */
++    alist_clear(hle, dmem, count ? (count + 15) & 0xff0 : 16);
+ }
+ 
+ static void MIXER(struct hle_t* hle, uint32_t w1, uint32_t w2)
+@@ -164,6 +160,7 @@ static void MIXER(struct hle_t* hle, uint32_t w1, uint32_t w2)
+     uint16_t dmemo = w2 + NAUDIO_MAIN;
+ 
+     alist_mix(hle, dmemo, dmemi, NAUDIO_COUNT, gain);
++    hle->alist_naudio.v30[0] = gain;
+ }
+ 
+ static void LOADBUFF(struct hle_t* hle, uint32_t w1, uint32_t w2)
+@@ -189,7 +186,7 @@ static void LOADADPCM(struct hle_t* hle, uint32_t w1, uint32_t w2)
+     uint16_t count   = w1;
+     uint32_t address = (w2 & 0xffffff);
+ 
+-    dram_load_u16(hle, (uint16_t*)hle->alist_naudio.table, address, count >> 1);
++    dram_load_u16(hle, (uint16_t*)hle->alist_naudio.table, address & ~7, count >> 1);
+ }
+ 
+ static void DMEMMOVE(struct hle_t* hle, uint32_t w1, uint32_t w2)
+@@ -198,7 +195,17 @@ static void DMEMMOVE(struct hle_t* hle, uint32_t w1, uint32_t w2)
+     uint16_t dmemo = (w2 >> 16) + NAUDIO_MAIN;
+     uint16_t count = w2;
+ 
+-    alist_move(hle, dmemo, dmemi, (count + 3) & ~3);
++    /* Whole 16-byte blocks, at least one. */
++    do {
++        uint8_t block[16];
++        for (unsigned i = 0; i < 16; ++i)
++            block[i] = hle->alist_buffer[((dmemi + i) ^ S8) & 0xfff];
++        for (unsigned i = 0; i < 16; ++i)
++            hle->alist_buffer[((dmemo + i) ^ S8) & 0xfff] = block[i];
++        dmemi += 16;
++        dmemo += 16;
++        count = (count > 16) ? count - 16 : 0;
++    } while (count != 0);
+ }
+ 
+ static void SETLOOP(struct hle_t* hle, uint32_t UNUSED(w1), uint32_t w2)
+@@ -223,8 +230,10 @@ static void ADPCM(struct hle_t* hle, uint32_t w1, uint32_t w2)
+             dmemi,
+             (count + 0x1f) & ~0x1f,
+             hle->alist_naudio.table,
++            hle->alist_naudio.book_dmem,
+             hle->alist_naudio.loop,
+-            address);
++            address,
++            hle->alist_naudio.v30);
+ }
+ 
+ static void RESAMPLE(struct hle_t* hle, uint32_t w1, uint32_t w2)
+@@ -238,12 +247,15 @@ static void RESAMPLE(struct hle_t* hle, uint32_t w1, uint32_t w2)
+     alist_resample(
+             hle,
+             flags & A_INIT,
+-            false,          /* TODO: check which ABI supports it */
++            0,
+             dmemo,
+             dmemi,
+             NAUDIO_COUNT,
+             pitch << 1,
+             address);
++
++    static const int16_t constants[4] = {0, 0x20, 2, 0x800};
++    memcpy(hle->alist_naudio.v30, constants, sizeof(constants));
+ }
+ 
+ static void INTERLEAVE(struct hle_t* hle, uint32_t UNUSED(w1), uint32_t UNUSED(w2))
+@@ -251,8 +263,9 @@ static void INTERLEAVE(struct hle_t* hle, uint32_t UNUSED(w1), uint32_t UNUSED(w
+     alist_interleave(hle, NAUDIO_MAIN, NAUDIO_DRY_LEFT, NAUDIO_DRY_RIGHT, NAUDIO_COUNT);
+ }
+ 
+-static void MP3ADDY(struct hle_t* UNUSED(hle), uint32_t UNUSED(w1), uint32_t UNUSED(w2))
++static void MP3ADDY(struct hle_t* hle, uint32_t UNUSED(w1), uint32_t w2)
+ {
++    hle->alist_naudio.mp3_history = w2 & 0xfffff8;
+ }
+ 
+ static void MP3(struct hle_t* hle, uint32_t w1, uint32_t w2)
+@@ -283,6 +296,8 @@ void alist_process_naudio(struct hle_t* hle)
+         MIXER,          INTERLEAVE,     NAUDIO_02B0,    SETLOOP
+     };
+ 
++    hle->alist_naudio.surround = 0;
++    hle->alist_naudio.book_dmem = 0x3f0;
+     alist_process(hle, ABI, 0x10);
+     rsp_break(hle, SP_STATUS_TASKDONE);
+ }
+@@ -297,6 +312,8 @@ void alist_process_naudio_bk(struct hle_t* hle)
+         MIXER,          INTERLEAVE,     NAUDIO_02B0,    SETLOOP
+     };
+ 
++    hle->alist_naudio.surround = 0;
++    hle->alist_naudio.book_dmem = 0x3f0;
+     alist_process(hle, ABI, 0x10);
+     rsp_break(hle, SP_STATUS_TASKDONE);
+ }
+@@ -311,6 +328,8 @@ void alist_process_naudio_dk(struct hle_t* hle)
+         MIXER,          INTERLEAVE,     NAUDIO_02B0,    SETLOOP
+     };
+ 
++    hle->alist_naudio.surround = 1;
++    hle->alist_naudio.book_dmem = 0x3f0;
+     alist_process(hle, ABI, 0x10);
+     rsp_break(hle, SP_STATUS_TASKDONE);
+ }
+@@ -324,24 +343,15 @@ void alist_process_naudio_mp3(struct hle_t* hle)
+         MIXER,          INTERLEAVE,     NAUDIO_14,      SETLOOP
+     };
+ 
++    hle->alist_naudio.mp3_history = 0;
++    hle->alist_naudio.surround = 1;
++    hle->alist_naudio.book_dmem = 0x400;
+     alist_process(hle, ABI, 0x10);
+     rsp_break(hle, SP_STATUS_TASKDONE);
+ }
+ 
+ void alist_process_naudio_cbfd(struct hle_t* hle)
+ {
+-    /* What differs from alist_process_naudio_mp3?
+-     *
+-     * JoshW: It appears that despite being a newer game, CBFD appears to have a slightly older ucode version
+-     * compared to JFG, B.T. et al.
+-     * For naudio_mp3, the functions DMEM parameters have an additional protective AND on them
+-     * (basically dmem & 0xffff).
+-     * But there are minor differences are in the RESAMPLE and ENVMIXER functions.
+-     * I don't think it is making any noticeable difference, as it could be just a simplification of the logic.
+-     *
+-     * bsmiles32: The only difference I could remember between mp3 and cbfd variants is in the MP3ADDY command.
+-     * And the MP3 overlay is also different.
+-     */
+     static const acmd_callback_t ABI[0x10] = {
+         OVERLOAD,       ADPCM,          CLEARBUFF,      ENVMIXER,
+         LOADBUFF,       RESAMPLE,       SAVEBUFF,       MP3,
+@@ -349,6 +359,9 @@ void alist_process_naudio_cbfd(struct hle_t* hle)
+         MIXER,          INTERLEAVE,     NAUDIO_14,      SETLOOP
+     };
+ 
++    hle->alist_naudio.mp3_history = 0;
++    hle->alist_naudio.surround = 2;
++    hle->alist_naudio.book_dmem = 0x400;
+     alist_process(hle, ABI, 0x10);
+     rsp_break(hle, SP_STATUS_TASKDONE);
+ }
+diff --git a/mupen64plus-rsp-hle/src/alist_nead.c b/mupen64plus-rsp-hle/src/alist_nead.c
+index 11dcb80..ac5b06c 100644
+--- a/mupen64plus-rsp-hle/src/alist_nead.c
++++ b/mupen64plus-rsp-hle/src/alist_nead.c
+@@ -23,6 +23,7 @@
+ 
+ #include <stdbool.h>
+ #include <stdint.h>
++#include <string.h>
+ 
+ #include "alist.h"
+ #include "common.h"
+@@ -47,6 +48,16 @@ static void UNKNOWN(struct hle_t* hle, uint32_t w1, uint32_t w2)
+ }
+ 
+ 
++/* The add mixer uses VADDC v31,v31,v31 before its first VADD. The first eight
++ * sums consume the high bits of v31, including values left by a preceding
++ * task. ADPCM and MIXER load the constants at DMEM 0, RESAMPLE leaves a vector
++ * of ones and FILTER seven zeros and its first coefficient. */
++static void load_constants(struct hle_t* hle)
++{
++    uint32_t data = *dmem_u32(hle, TASK_UCODE_DATA);
++    dram_load_u16(hle, hle->alist_nead.v31, data, 8);
++}
++
+ static void SPNOOP(struct hle_t* UNUSED(hle), uint32_t UNUSED(w1), uint32_t UNUSED(w2))
+ {
+ }
+@@ -56,7 +67,7 @@ static void LOADADPCM(struct hle_t* hle, uint32_t w1, uint32_t w2)
+     uint16_t count   = w1;
+     uint32_t address = (w2 & 0xffffff);
+ 
+-    dram_load_u16(hle, (uint16_t*)hle->alist_nead.table, address, count >> 1);
++    dram_load_u16(hle, (uint16_t*)hle->alist_nead.table, address & ~7, count >> 1);
+ }
+ 
+ static void SETLOOP(struct hle_t* hle, uint32_t UNUSED(w1), uint32_t w2)
+@@ -76,6 +87,7 @@ static void ADPCM(struct hle_t* hle, uint32_t w1, uint32_t w2)
+     uint8_t  flags   = (w1 >> 16);
+     uint32_t address = (w2 & 0xffffff);
+ 
++    load_constants(hle);
+     alist_adpcm(
+             hle,
+             flags & 0x1,
+@@ -85,8 +97,10 @@ static void ADPCM(struct hle_t* hle, uint32_t w1, uint32_t w2)
+             hle->alist_nead.in,
+             (hle->alist_nead.count + 0x1f) & ~0x1f,
+             hle->alist_nead.table,
++            hle->alist_nead.book_dmem,
+             hle->alist_nead.loop,
+-            address);
++            address,
++            NULL);
+ }
+ 
+ static void CLEARBUFF(struct hle_t* hle, uint32_t w1, uint32_t w2)
+@@ -97,7 +111,7 @@ static void CLEARBUFF(struct hle_t* hle, uint32_t w1, uint32_t w2)
+     if (count == 0)
+         return;
+ 
+-    alist_clear(hle, dmem, count);
++    alist_clear(hle, dmem, align(count, 16));
+ }
+ 
+ static void LOADBUFF(struct hle_t* hle, uint32_t w1, uint32_t w2)
+@@ -125,7 +139,8 @@ static void MIXER(struct hle_t* hle, uint32_t w1, uint32_t w2)
+     uint16_t dmemi = (w2 >> 16);
+     uint16_t dmemo = w2;
+ 
+-    alist_mix(hle, dmemo, dmemi, count, gain);
++    load_constants(hle);
++    alist_mix(hle, dmemo, dmemi, count ? align(count, 32) : 32, gain);
+ }
+ 
+ 
+@@ -138,12 +153,15 @@ static void RESAMPLE(struct hle_t* hle, uint32_t w1, uint32_t w2)
+     alist_resample(
+             hle,
+             flags & 0x1,
+-            false,          /* TODO: check which ABI supports it */
++            flags & 0x6,
+             hle->alist_nead.out,
+             hle->alist_nead.in,
+             (hle->alist_nead.count + 0xf) & ~0xf,
+             pitch << 1,
+             address);
++
++    for (unsigned i = 0; i < 8; i++)
++        hle->alist_nead.v31[i] = 1;
+ }
+ 
+ static void RESAMPLE_ZOH(struct hle_t* hle, uint32_t w1, uint32_t w2)
+@@ -169,7 +187,19 @@ static void DMEMMOVE(struct hle_t* hle, uint32_t w1, uint32_t w2)
+     if (count == 0)
+         return;
+ 
+-    alist_move(hle, dmemo, dmemi, (count + 3) & ~3);
++    alist_move16(hle, dmemo, dmemi, align(count, 16));
++}
++
++/* Later lists copy the remainder by samples. */
++static void DMEMMOVE_EXACT(struct hle_t* hle, uint32_t w1, uint32_t w2)
++{
++    uint16_t dmemi = w1;
++    uint16_t dmemo = (w2 >> 16);
++    uint16_t count = w2;
++    uint16_t blocks = count & ~15;
++
++    alist_move16(hle, dmemo, dmemi, blocks);
++    alist_move(hle, dmemo + blocks, dmemi + blocks, align(count & 15, 2));
+ }
+ 
+ static void ENVSETUP1_MK(struct hle_t* hle, uint32_t w1, uint32_t w2)
+@@ -215,26 +245,26 @@ static void ENVMIXER_MK(struct hle_t* hle, uint32_t w1, uint32_t w2)
+             false,  /* unsupported by this ucode */
+             dmem_dl, dmem_dr,
+             dmem_wl, dmem_wr,
+-            dmemi, count,
++            dmemi, count ? count : 8,
+             hle->alist_nead.env_values,
+             hle->alist_nead.env_steps,
+             xors);
+ }
+ 
+-static void ENVMIXER(struct hle_t* hle, uint32_t w1, uint32_t w2)
++static void envmixer(struct hle_t* hle, uint32_t w1, uint32_t w2, bool early)
+ {
+     int16_t xors[4];
+ 
+     uint16_t dmemi = (w1 >> 12) & 0xff0;
+     uint8_t  count = (w1 >>  8) & 0xff;
+-    bool     swap_wet_LR = (w1 >> 4) & 0x1;
++    bool     swap_wet_LR = (w1 >> (early ? 2 : 4)) & 0x1;
+     uint16_t dmem_dl = (w2 >> 20) & 0xff0;
+     uint16_t dmem_dr = (w2 >> 12) & 0xff0;
+     uint16_t dmem_wl = (w2 >>  4) & 0xff0;
+     uint16_t dmem_wr = (w2 <<  4) & 0xff0;
+ 
+-    xors[2] = 0 - (int16_t)((w1 & 0x8) >> 1);
+-    xors[3] = 0 - (int16_t)((w1 & 0x4) >> 1);
++    xors[2] = early ? 0 : -(int16_t)((w1 & 0x8) >> 1);
++    xors[3] = early ? 0 : -(int16_t)((w1 & 0x4) >> 1);
+     xors[0] = 0 - (int16_t)((w1 & 0x2) >> 1);
+     xors[1] = 0 - (int16_t)((w1 & 0x1)     );
+ 
+@@ -243,19 +273,30 @@ static void ENVMIXER(struct hle_t* hle, uint32_t w1, uint32_t w2)
+             swap_wet_LR,
+             dmem_dl, dmem_dr,
+             dmem_wl, dmem_wr,
+-            dmemi, count,
++            dmemi, count ? align(count, 16) : 16,
+             hle->alist_nead.env_values,
+             hle->alist_nead.env_steps,
+             xors);
+ }
+ 
++static void ENVMIXER(struct hle_t* hle, uint32_t w1, uint32_t w2)
++{
++    envmixer(hle, w1, w2, false);
++}
++
++/* Early NEAD uses bit 2 to exchange the wet channels and has no wet phase masks. */
++static void ENVMIXER_EARLY(struct hle_t* hle, uint32_t w1, uint32_t w2)
++{
++    envmixer(hle, w1, w2, true);
++}
++
+ static void DUPLICATE(struct hle_t* hle, uint32_t w1, uint32_t w2)
+ {
+     uint8_t  count = (w1 >> 16);
+     uint16_t dmemi = w1;
+     uint16_t dmemo = (w2 >> 16);
+ 
+-    alist_repeat64(hle, dmemo, dmemi, count);
++    alist_repeat64(hle, dmemo, dmemi, count ? count : 1);
+ }
+ 
+ static void INTERL(struct hle_t* hle, uint32_t w1, uint32_t w2)
+@@ -264,7 +305,7 @@ static void INTERL(struct hle_t* hle, uint32_t w1, uint32_t w2)
+     uint16_t dmemi = (w2 >> 16);
+     uint16_t dmemo = w2;
+ 
+-    alist_copy_every_other_sample(hle, dmemo, dmemi, count);
++    alist_copy_every_other_sample(hle, dmemo, dmemi, count ? align(count, 8) : 8);
+ }
+ 
+ static void INTERLEAVE_MK(struct hle_t* hle, uint32_t UNUSED(w1), uint32_t w2)
+@@ -293,36 +334,63 @@ static void ADDMIXER(struct hle_t* hle, uint32_t w1, uint32_t w2)
+     uint16_t count = (w1 >> 12) & 0xff0;
+     uint16_t dmemi = (w2 >> 16);
+     uint16_t dmemo = w2;
++    uint16_t *v31 = hle->alist_nead.v31;
+ 
+-    alist_add(hle, dmemo, dmemi, count);
++    alist_add(hle, dmemo, dmemi, count ? align(count, 64) : 64, v31);
++    for (unsigned i = 0; i < 8; i++)
++        v31[i] <<= 1;
+ }
+ 
+ static void HILOGAIN(struct hle_t* hle, uint32_t w1, uint32_t w2)
+ {
+-    int8_t   gain  = (w1 >> 16); /* Q4.4 signed */
++    uint8_t  gain  = (w1 >> 16); /* Q4.4 */
+     uint16_t count = w1 & 0xfff;
+     uint16_t dmem  = (w2 >> 16);
+ 
+-    alist_multQ44(hle, dmem, count, gain);
++    alist_multQ44(hle, dmem, count ? align(count, 32) : 32, gain);
+ }
+ 
+-static void FILTER(struct hle_t* hle, uint32_t w1, uint32_t w2)
++static void MULT_TABLE(struct hle_t* hle, uint32_t w1, uint32_t w2)
++{
++    uint16_t count = w1;
++    uint16_t dmem  = (w2 >> 16);
++    uint16_t table = (uint16_t)w2 + ((w1 >> 16) & 0xff);
++
++    /* Bound the byte count before rounding it up in a 16-bit argument. */
++    if (count > sizeof(hle->alist_buffer))
++        count = sizeof(hle->alist_buffer);
++    alist_mult_table(hle, dmem, table, count ? align(count, 64) : 64);
++}
++
++static void filter(struct hle_t* hle, uint32_t w1, uint32_t w2, bool smooth)
+ {
+     uint8_t  flags   = (w1 >> 16);
+     uint32_t address = (w2 & 0xffffff);
++    int16_t *h = hle->alist_nead.filter_table;
+ 
+     if (flags > 1) {
+-        hle->alist_nead.filter_count          = w1;
+-        hle->alist_nead.filter_lut_address[0] = address; /* t6 */
++        hle->alist_nead.filter_count = w1;
++        dram_load_u16(hle, (uint16_t*)h, address & ~7, 8);
+     }
+     else {
+-        uint16_t dmem = w1;
++        alist_filter(hle, flags != 0, smooth, w1, hle->alist_nead.filter_count, h, address);
+ 
+-        hle->alist_nead.filter_lut_address[1] = address + 0x10; /* t5 */
+-        alist_filter(hle, dmem, hle->alist_nead.filter_count, address, hle->alist_nead.filter_lut_address);
++        memset(hle->alist_nead.v31, 0, sizeof(hle->alist_nead.v31));
++        hle->alist_nead.v31[7] = h[0];
+     }
+ }
+ 
++static void FILTER(struct hle_t* hle, uint32_t w1, uint32_t w2)
++{
++    filter(hle, w1, w2, true);
++}
++
++/* This list keeps only the input history and uses the coefficients as they are. */
++static void FILTER_WRJ(struct hle_t* hle, uint32_t w1, uint32_t w2)
++{
++    filter(hle, w1, w2, false);
++}
++
+ static void SEGMENT(struct hle_t* UNUSED(hle), uint32_t UNUSED(w1), uint32_t UNUSED(w2))
+ {
+ }
+@@ -346,9 +414,12 @@ static void POLEF(struct hle_t* hle, uint32_t w1, uint32_t w2)
+     if (hle->alist_nead.count == 0)
+         return;
+ 
++    load_constants(hle);
++    hle->alist_nead.v31[5] = gain;
+     alist_polef(
+             hle,
+-            flags & A_INIT,
++            (flags & A_INIT) ? 0 : *dram_u16(hle, address + 4),
++            (flags & A_INIT) ? 0 : *dram_u16(hle, address + 6),
+             hle->alist_nead.out,
+             hle->alist_nead.in,
+             hle->alist_nead.count,
+@@ -371,6 +442,7 @@ void alist_process_nead_mk(struct hle_t* hle)
+         SPNOOP,         SPNOOP,         SPNOOP,         SPNOOP
+     };
+ 
++    hle->alist_nead.book_dmem = 0x3d0;
+     alist_process(hle, ABI, 0x20);
+     rsp_break(hle, SP_STATUS_TASKDONE);
+ }
+@@ -382,12 +454,13 @@ void alist_process_nead_sf(struct hle_t* hle)
+         ADDMIXER,       RESAMPLE,       RESAMPLE_ZOH,   SPNOOP,
+         SETBUFF,        SPNOOP,         DMEMMOVE,       LOADADPCM,
+         MIXER,          INTERLEAVE_MK,  POLEF,          SETLOOP,
+-        NEAD_16,        INTERL,         ENVSETUP1,      ENVMIXER,
++        NEAD_16,        INTERL,         ENVSETUP1,      ENVMIXER_EARLY,
+         LOADBUFF,       SAVEBUFF,       ENVSETUP2,      SPNOOP,
+-        HILOGAIN,       UNKNOWN,        DUPLICATE,      SPNOOP,
++        HILOGAIN,       MULT_TABLE,     DUPLICATE,      SPNOOP,
+         SPNOOP,         SPNOOP,         SPNOOP,         SPNOOP
+     };
+ 
++    hle->alist_nead.book_dmem = 0x3c0;
+     alist_process(hle, ABI, 0x20);
+     rsp_break(hle, SP_STATUS_TASKDONE);
+ }
+@@ -399,12 +472,13 @@ void alist_process_nead_sfj(struct hle_t* hle)
+         ADDMIXER,       RESAMPLE,       RESAMPLE_ZOH,   SPNOOP,
+         SETBUFF,        SPNOOP,         DMEMMOVE,       LOADADPCM,
+         MIXER,          INTERLEAVE_MK,  POLEF,          SETLOOP,
+-        NEAD_16,        INTERL,         ENVSETUP1,      ENVMIXER,
++        NEAD_16,        INTERL,         ENVSETUP1,      ENVMIXER_EARLY,
+         LOADBUFF,       SAVEBUFF,       ENVSETUP2,      UNKNOWN,
+-        HILOGAIN,       UNKNOWN,        DUPLICATE,      SPNOOP,
++        HILOGAIN,       MULT_TABLE,     DUPLICATE,      SPNOOP,
+         SPNOOP,         SPNOOP,         SPNOOP,         SPNOOP
+     };
+ 
++    hle->alist_nead.book_dmem = 0x3c0;
+     alist_process(hle, ABI, 0x20);
+     rsp_break(hle, SP_STATUS_TASKDONE);
+ }
+@@ -416,12 +490,13 @@ void alist_process_nead_fz(struct hle_t* hle)
+         ADDMIXER,       RESAMPLE,       SPNOOP,         SPNOOP,
+         SETBUFF,        SPNOOP,         DMEMMOVE,       LOADADPCM,
+         MIXER,          INTERLEAVE,     SPNOOP,         SETLOOP,
+-        NEAD_16,        INTERL,         ENVSETUP1,      ENVMIXER,
++        NEAD_16,        INTERL,         ENVSETUP1,      ENVMIXER_EARLY,
+         LOADBUFF,       SAVEBUFF,       ENVSETUP2,      UNKNOWN,
+         SPNOOP,         UNKNOWN,        DUPLICATE,      SPNOOP,
+         SPNOOP,         SPNOOP,         SPNOOP,         SPNOOP
+     };
+ 
++    hle->alist_nead.book_dmem = 0x340;
+     alist_process(hle, ABI, 0x20);
+     rsp_break(hle, SP_STATUS_TASKDONE);
+ }
+@@ -433,12 +508,13 @@ void alist_process_nead_wrjb(struct hle_t* hle)
+         ADDMIXER,       RESAMPLE,       RESAMPLE_ZOH,   SPNOOP,
+         SETBUFF,        SPNOOP,         DMEMMOVE,       LOADADPCM,
+         MIXER,          INTERLEAVE,     SPNOOP,         SETLOOP,
+-        NEAD_16,        INTERL,         ENVSETUP1,      ENVMIXER,
++        NEAD_16,        INTERL,         ENVSETUP1,      ENVMIXER_EARLY,
+         LOADBUFF,       SAVEBUFF,       ENVSETUP2,      UNKNOWN,
+-        HILOGAIN,       UNKNOWN,        DUPLICATE,      FILTER,
++        HILOGAIN,       MULT_TABLE,     DUPLICATE,      FILTER_WRJ,
+         SPNOOP,         SPNOOP,         SPNOOP,         SPNOOP
+     };
+ 
++    hle->alist_nead.book_dmem = 0x3c0;
+     alist_process(hle, ABI, 0x20);
+     rsp_break(hle, SP_STATUS_TASKDONE);
+ }
+@@ -447,13 +523,14 @@ void alist_process_nead_ys(struct hle_t* hle)
+ {
+     static const acmd_callback_t ABI[0x18] = {
+         UNKNOWN,        ADPCM,          CLEARBUFF,      UNKNOWN,
+-        ADDMIXER,       RESAMPLE,       RESAMPLE_ZOH,   FILTER,
++        ADDMIXER,       RESAMPLE,       RESAMPLE_ZOH,   FILTER_WRJ,
+         SETBUFF,        DUPLICATE,      DMEMMOVE,       LOADADPCM,
+         MIXER,          INTERLEAVE,     HILOGAIN,       SETLOOP,
+         NEAD_16,        INTERL,         ENVSETUP1,      ENVMIXER,
+         LOADBUFF,       SAVEBUFF,       ENVSETUP2,      UNKNOWN
+     };
+ 
++    hle->alist_nead.book_dmem = 0x340;
+     alist_process(hle, ABI, 0x18);
+     rsp_break(hle, SP_STATUS_TASKDONE);
+ }
+@@ -462,13 +539,14 @@ void alist_process_nead_1080(struct hle_t* hle)
+ {
+     static const acmd_callback_t ABI[0x18] = {
+         UNKNOWN,        ADPCM,          CLEARBUFF,      UNKNOWN,
+-        ADDMIXER,       RESAMPLE,       RESAMPLE_ZOH,   FILTER,
++        ADDMIXER,       RESAMPLE,       RESAMPLE_ZOH,   FILTER_WRJ,
+         SETBUFF,        DUPLICATE,      DMEMMOVE,       LOADADPCM,
+         MIXER,          INTERLEAVE,     HILOGAIN,       SETLOOP,
+         NEAD_16,        INTERL,         ENVSETUP1,      ENVMIXER,
+         LOADBUFF,       SAVEBUFF,       ENVSETUP2,      UNKNOWN
+     };
+ 
++    hle->alist_nead.book_dmem = 0x340;
+     alist_process(hle, ABI, 0x18);
+     rsp_break(hle, SP_STATUS_TASKDONE);
+ }
+@@ -484,6 +562,7 @@ void alist_process_nead_oot(struct hle_t* hle)
+         LOADBUFF,       SAVEBUFF,       ENVSETUP2,      UNKNOWN
+     };
+ 
++    hle->alist_nead.book_dmem = 0x330;
+     alist_process(hle, ABI, 0x18);
+     rsp_break(hle, SP_STATUS_TASKDONE);
+ }
+@@ -493,12 +572,13 @@ void alist_process_nead_mm(struct hle_t* hle)
+     static const acmd_callback_t ABI[0x18] = {
+         UNKNOWN,        ADPCM,          CLEARBUFF,      SPNOOP,
+         ADDMIXER,       RESAMPLE,       RESAMPLE_ZOH,   FILTER,
+-        SETBUFF,        DUPLICATE,      DMEMMOVE,       LOADADPCM,
++        SETBUFF,        DUPLICATE,      DMEMMOVE_EXACT, LOADADPCM,
+         MIXER,          INTERLEAVE,     HILOGAIN,       SETLOOP,
+         NEAD_16,        INTERL,         ENVSETUP1,      ENVMIXER,
+         LOADBUFF,       SAVEBUFF,       ENVSETUP2,      UNKNOWN
+     };
+ 
++    hle->alist_nead.book_dmem = 0x330;
+     alist_process(hle, ABI, 0x18);
+     rsp_break(hle, SP_STATUS_TASKDONE);
+ }
+@@ -508,12 +588,13 @@ void alist_process_nead_mmb(struct hle_t* hle)
+     static const acmd_callback_t ABI[0x18] = {
+         SPNOOP,         ADPCM,          CLEARBUFF,      SPNOOP,
+         ADDMIXER,       RESAMPLE,       RESAMPLE_ZOH,   FILTER,
+-        SETBUFF,        DUPLICATE,      DMEMMOVE,       LOADADPCM,
++        SETBUFF,        DUPLICATE,      DMEMMOVE_EXACT, LOADADPCM,
+         MIXER,          INTERLEAVE,     HILOGAIN,       SETLOOP,
+         NEAD_16,        INTERL,         ENVSETUP1,      ENVMIXER,
+         LOADBUFF,       SAVEBUFF,       ENVSETUP2,      UNKNOWN
+     };
+ 
++    hle->alist_nead.book_dmem = 0x330;
+     alist_process(hle, ABI, 0x18);
+     rsp_break(hle, SP_STATUS_TASKDONE);
+ }
+@@ -523,12 +604,13 @@ void alist_process_nead_ac(struct hle_t* hle)
+     static const acmd_callback_t ABI[0x18] = {
+         UNKNOWN,        ADPCM,          CLEARBUFF,      SPNOOP,
+         ADDMIXER,       RESAMPLE,       RESAMPLE_ZOH,   FILTER,
+-        SETBUFF,        DUPLICATE,      DMEMMOVE,       LOADADPCM,
++        SETBUFF,        DUPLICATE,      DMEMMOVE_EXACT, LOADADPCM,
+         MIXER,          INTERLEAVE,     HILOGAIN,       SETLOOP,
+         NEAD_16,        INTERL,         ENVSETUP1,      ENVMIXER,
+         LOADBUFF,       SAVEBUFF,       ENVSETUP2,      UNKNOWN
+     };
+ 
++    hle->alist_nead.book_dmem = 0x300;
+     alist_process(hle, ABI, 0x18);
+     rsp_break(hle, SP_STATUS_TASKDONE);
+ }
+diff --git a/mupen64plus-rsp-hle/src/audio.c b/mupen64plus-rsp-hle/src/audio.c
+index fac2a10..6dd8667 100644
+--- a/mupen64plus-rsp-hle/src/audio.c
++++ b/mupen64plus-rsp-hle/src/audio.c
+@@ -25,6 +25,10 @@
+ 
+ #include "arithmetics.h"
+ 
++#if defined(__aarch64__)
++#include <arm_neon.h>
++#endif
++
+ const int16_t RESAMPLE_LUT[64 * 4] = {
+     (int16_t)0x0c39, (int16_t)0x66ad, (int16_t)0x0d46, (int16_t)0xffdf,
+     (int16_t)0x0b39, (int16_t)0x6696, (int16_t)0x0e5f, (int16_t)0xffd8,
+@@ -119,6 +123,30 @@ void adpcm_compute_residuals(int16_t* dst, const int16_t* src,
+ 
+     assert(count <= 8);
+ 
++#if defined(__aarch64__)
++    if (count == 8) {
++        /* All eight predictions use the original residuals. Shifting the
++         * second predictor one lane per input supplies the reversed dot
++         * products, with zeros in lanes that have no earlier samples. */
++        int16x8_t input = vld1q_s16(src);
++        int16x8_t first = vld1q_s16(book1);
++        int16x8_t coeff = vld1q_s16(book2);
++        int32x4_t lo = vshll_n_s16(vget_low_s16(input), 11);
++        int32x4_t hi = vshll_high_n_s16(input, 11);
++        lo = vmlal_n_s16(lo, vget_low_s16(first), l1);
++        hi = vmlal_high_n_s16(hi, first, l1);
++        lo = vmlal_n_s16(lo, vget_low_s16(coeff), l2);
++        hi = vmlal_high_n_s16(hi, coeff, l2);
++        for (i = 0; i < 7; ++i) {
++            coeff = vextq_s16(vdupq_n_s16(0), coeff, 7);
++            lo = vmlal_n_s16(lo, vget_low_s16(coeff), src[i]);
++            hi = vmlal_high_n_s16(hi, coeff, src[i]);
++        }
++        vst1q_s16(dst, vqshrn_high_n_s32(vqshrn_n_s32(lo, 11), hi, 11));
++        return;
++    }
++#endif
++
+     for(i = 0; i < count; ++i) {
+         int32_t accu = (int32_t)src[i] << 11;
+         accu += book1[i]*l1 + book2[i]*l2 + rdot(i, book2, src);
+diff --git a/mupen64plus-rsp-hle/src/mp3.c b/mupen64plus-rsp-hle/src/mp3.c
+index 4e8ea14..2a76cb7 100644
+--- a/mupen64plus-rsp-hle/src/mp3.c
++++ b/mupen64plus-rsp-hle/src/mp3.c
+@@ -221,6 +221,14 @@ void mp3_task(struct hle_t* hle, unsigned int index, uint32_t address)
+     t5 = 0x0AC0;
+     t4 = index;
+ 
++    /* MP3ADDY supplies the two 0x220-byte synthesis banks for this channel.
++     * Internal filter samples use host order, unlike the packed input/output. */
++    const uint32_t history = hle->alist_naudio.mp3_history;
++    const unsigned samples = 0x440 / sizeof(uint16_t);
++    uint16_t *banks = (uint16_t *)(hle->mp3_buffer + 0x8a0);
++    if (history && history <= 0x800000 - 0x440)
++        dram_load_u16(hle, banks, history, samples);
++
+     writePtr = readPtr = address;
+     /* Just do that for efficiency... may remove and use directly later anyway */
+     memcpy(hle->mp3_buffer + 0xCE8, hle->dram + readPtr, 8);
+@@ -251,6 +259,9 @@ void mp3_task(struct hle_t* hle, unsigned int index, uint32_t address)
+         writePtr += 0x180;
+         readPtr  += 0x180;
+     }
++    if (history && history <= 0x800000 - 0x440)
++        dram_store_u16(hle, banks, history, samples);
++
+ }
+ 
+ static void InnerLoop(struct hle_t* hle,
+diff --git a/mupen64plus-rsp-hle/src/musyx.c b/mupen64plus-rsp-hle/src/musyx.c
+index d5a630a..9388ea9 100644
+--- a/mupen64plus-rsp-hle/src/musyx.c
++++ b/mupen64plus-rsp-hle/src/musyx.c
+@@ -142,7 +142,7 @@ static void init_subframes_v1(musyx_t *musyx);
+ static void init_subframes_v2(musyx_t *musyx);
+ 
+ static uint32_t voice_stage(struct hle_t* hle, musyx_t *musyx,
+-                            uint32_t voice_ptr, uint32_t last_sample_ptr);
++                            uint32_t voice_ptr, uint32_t last_sample_ptr, bool split_e50);
+ 
+ static void dma_cat8(struct hle_t* hle, uint8_t *dst, uint32_t catsrc_ptr);
+ static void dma_cat16(struct hle_t* hle, uint16_t *dst, uint32_t catsrc_ptr);
+@@ -163,7 +163,8 @@ static void adpcm_predict_frame(int16_t *dst, const uint8_t *src,
+ 
+ static void mix_voice_samples(struct hle_t* hle, musyx_t *musyx,
+                               uint32_t voice_ptr, const int16_t *samples,
+-                              unsigned segbase, unsigned offset, uint32_t last_sample_ptr);
++                              unsigned segbase, unsigned offset, uint32_t last_sample_ptr,
++                              bool split_e50);
+ 
+ static void sfx_stage(struct hle_t* hle,
+                       mix_sfx_with_main_subframes_t mix_sfx_with_main_subframes,
+@@ -188,13 +189,12 @@ static void interleave_stage_v2(struct hle_t* hle, musyx_t *musyx,
+ 
+ static int32_t dot4(const int16_t *x, const int16_t *y)
+ {
+-    size_t i;
+-    int32_t accu = 0;
+-
+-    for (i = 0; i < 4; ++i)
+-        accu = clamp_s16(accu + (((int32_t)x[i] * (int32_t)y[i]) >> 15));
++    /* The RSP rounds each product, then adds adjacent lanes with saturation. */
++    int16_t terms[4];
++    for (unsigned i = 0; i < 4; i++)
++        terms[i] = clamp_s16(vmulf(x[i], y[i]));
+ 
+-    return accu;
++    return clamp_s16(clamp_s16(terms[0] + terms[1]) + clamp_s16(terms[2] + terms[3]));
+ }
+ 
+ /**************************************************************************
+@@ -206,6 +206,9 @@ void musyx_v1_task(struct hle_t* hle)
+     uint32_t sfd_count = *dmem_u32(hle, TASK_DATA_SIZE);
+     uint32_t state_ptr;
+     musyx_t musyx;
++    /* The first release has VADD v19,v19,v21[3] and VADDC v18,v18,v20[3] where later
++     * ones have VADDC and VADD. */
++    const bool split_e50 = *dram_u32(hle, *dmem_u32(hle, TASK_UCODE) + 0x51c) == 0x4b759cd0;
+ 
+     HleVerboseMessage(hle->user_defined,
+                       "musyx_v1_task: *data=%x, #SF=%d",
+@@ -234,7 +237,7 @@ void musyx_v1_task(struct hle_t* hle)
+         init_subframes_v1(&musyx);
+ 
+         /* active voices get mixed into L,R,cc0,e50 subframes (optional) */
+-        output_ptr = voice_stage(hle, &musyx, voice_ptr, last_sample_ptr);
++        output_ptr = voice_stage(hle, &musyx, voice_ptr, last_sample_ptr, split_e50);
+ 
+         /* apply delay-based effects (optional) */
+         sfx_stage(hle, mix_sfx_with_main_subframes_v1,
+@@ -311,7 +314,7 @@ void musyx_v2_task(struct hle_t* hle)
+         }
+ 
+         /* active voices get mixed into L,R,cc0,e50 subframes (optional) */
+-        output_ptr = voice_stage(hle, &musyx, voice_ptr, last_sample_ptr);
++        output_ptr = voice_stage(hle, &musyx, voice_ptr, last_sample_ptr, false);
+ 
+         /* apply delay-based effects (optional) */
+         sfx_stage(hle, mix_sfx_with_main_subframes_v2,
+@@ -404,7 +407,7 @@ static void update_base_vol(struct hle_t* hle, int32_t *base_vol,
+ 
+     /* apply 3% decay */
+     for (k = 0; k < 4; ++k)
+-        base_vol[k] = (base_vol[k] * 0x0000f850) >> 16;
++        base_vol[k] = (int32_t)(((int64_t)base_vol[k] * 0xf850) >> 16);
+ 
+     HleVerboseMessage(hle->user_defined,
+                       "AFTER: base_vol = %08x %08x %08x %08x",
+@@ -457,7 +460,7 @@ static void init_subframes_v2(musyx_t *musyx)
+ 
+ /* Process voices, and returns interleaved subframe destination address */
+ static uint32_t voice_stage(struct hle_t* hle, musyx_t *musyx,
+-                            uint32_t voice_ptr, uint32_t last_sample_ptr)
++                            uint32_t voice_ptr, uint32_t last_sample_ptr, bool split_e50)
+ {
+     uint32_t output_ptr;
+     int i = 0;
+@@ -483,7 +486,7 @@ static uint32_t voice_stage(struct hle_t* hle, musyx_t *musyx,
+ 
+             /* mix them with each internal subframes */
+             mix_voice_samples(hle, musyx, voice_ptr, samples, segbase, offset,
+-                              last_sample_ptr + i * 8);
++                              last_sample_ptr + i * 8, split_e50);
+ 
+             /* check break condition */
+             output_ptr = *dram_u32(hle, voice_ptr + VOICE_INTERLEAVED_PTR);
+@@ -669,7 +672,8 @@ static void adpcm_predict_frame(int16_t *dst, const uint8_t *src,
+ 
+ static void mix_voice_samples(struct hle_t* hle, musyx_t *musyx,
+                               uint32_t voice_ptr, const int16_t *samples,
+-                              unsigned segbase, unsigned offset, uint32_t last_sample_ptr)
++                              unsigned segbase, unsigned offset, uint32_t last_sample_ptr,
++                              bool split_e50)
+ {
+     int i, k;
+ 
+@@ -696,6 +700,7 @@ static void mix_voice_samples(struct hle_t* hle, musyx_t *musyx,
+     int32_t  v4_env_step[4];
+     int16_t *v4_dst[4];
+     int16_t  v4[4];
++    uint32_t lanes[8];
+ 
+     dram_load_u32(hle, (uint32_t *)v4_env,      voice_ptr + VOICE_ENV_BEGIN, 4);
+     dram_load_u32(hle, (uint32_t *)v4_env_step, voice_ptr + VOICE_ENV_STEP,  4);
+@@ -719,6 +724,11 @@ static void mix_voice_samples(struct hle_t* hle, musyx_t *musyx,
+                       v4_env[0],      v4_env[1],      v4_env[2],      v4_env[3],
+                       v4_env_step[0], v4_env_step[1], v4_env_step[2], v4_env_step[3]);
+ 
++    if (split_e50) {
++        for (k = 0; k < 8; ++k)
++            lanes[k] = v4_env[3] + k * v4_env_step[3];
++    }
++
+     for (i = 0; i < SUBFRAME_SIZE; ++i) {
+         /* update sample and lut pointers and then pitch_accu */
+         const int16_t *lut = (RESAMPLE_LUT + ((pitch_accu & 0xfc00) >> 8));
+@@ -739,7 +749,15 @@ static void mix_voice_samples(struct hle_t* hle, musyx_t *musyx,
+ 
+         for (k = 0; k < 4; ++k) {
+             /* envmix */
+-            int32_t accu = (v * (v4_env[k] >> 16)) >> 15;
++            if (k == 3 && split_e50) {
++                /* The fraction of each lane saturates and never carries into the integer. */
++                uint32_t step = (uint32_t)v4_env_step[3] << 3;
++                uint32_t *lane = &lanes[i & 7];
++                v4_env[3] = *lane;
++                *lane = (((*lane >> 16) + (step >> 16)) << 16) |
++                        (uint16_t)clamp_s16((int16_t)*lane + (int16_t)step);
++            }
++            int32_t accu = vmulf(v, (int16_t)(v4_env[k] >> 16));
+             v4[k] = clamp_s16(accu);
+             *(v4_dst[k]) = clamp_s16(accu + *(v4_dst[k]));
+ 
+@@ -895,15 +913,12 @@ static void mix_subframes(int16_t *y, const int16_t *x, int16_t hgain)
+ static void mix_fir4(int16_t *y, const int16_t *x, int16_t hgain, const int16_t *hcoeffs)
+ {
+     unsigned int i;
+-    int32_t h[4];
+-
+-    h[0] = (hgain * hcoeffs[0]) >> 15;
+-    h[1] = (hgain * hcoeffs[1]) >> 15;
+-    h[2] = (hgain * hcoeffs[2]) >> 15;
+-    h[3] = (hgain * hcoeffs[3]) >> 15;
++    int16_t h[4];
++    for (i = 0; i < 4; i++)
++        h[i] = clamp_s16(vmulf(hgain, hcoeffs[i]));
+ 
+     for (i = 0; i < SUBFRAME_SIZE; ++i) {
+-        int32_t v = (h[0] * x[i] + h[1] * x[i + 1] + h[2] * x[i + 2] + h[3] * x[i + 3]) >> 15;
++        int32_t v = dot4(h, x + i);
+         y[i] = clamp_s16(y[i] + v);
+     }
+ }
+@@ -932,7 +947,7 @@ static void interleave_stage_v1(struct hle_t* hle, musyx_t *musyx, uint32_t outp
+         uint16_t l = clamp_s16(*(left++)  + base_left);
+         uint16_t r = clamp_s16(*(right++) + base_right);
+ 
+-        *(dst++) = (l << 16) | r;
++        *(dst++) = ((uint32_t)l << 16) | r;
+     }
+ }
+ 
+@@ -980,7 +995,7 @@ static void interleave_stage_v2(struct hle_t* hle, musyx_t *musyx,
+     for(i = 0; i < SUBFRAME_SIZE; ++i) {
+         uint16_t l = musyx->left[i];
+         uint16_t r = musyx->right[i];
+-        *(dst++) = (l << 16) | r;
++        *(dst++) = ((uint32_t)l << 16) | r;
+     }
+ 
+     /* writeback subframe @ptr_1c */
+diff --git a/mupen64plus-rsp-hle/src/ucodes.h b/mupen64plus-rsp-hle/src/ucodes.h
+index 8d12bfb..2b58840 100644
+--- a/mupen64plus-rsp-hle/src/ucodes.h
++++ b/mupen64plus-rsp-hle/src/ucodes.h
+@@ -85,6 +85,8 @@ void alist_process_audio_bc(struct hle_t* hle);
+ 
+ /* audio list ucodes - naudio */
+ struct alist_naudio_t {
++    uint32_t mp3_history;
++    int surround; /* input phase in the envelope mixer: 0 none, 1 VXOR, 2 VMULF with a fade */
+     /* gains */
+     int16_t dry;
+     int16_t wet;
+@@ -99,6 +101,10 @@ struct alist_naudio_t {
+ 
+     /* storage for ADPCM table and polef coefficients */
+     int16_t table[16 * 8];
++    uint16_t book_dmem; /* where this microcode keeps the table */
++
++    /* first lanes of v30, written to memory by the pole filter */
++    int16_t v30[4];
+ };
+ 
+ void alist_process_naudio     (struct hle_t* hle);
+@@ -115,6 +121,8 @@ struct alist_nead_t {
+     uint16_t out;
+     uint16_t count;
+ 
++    uint16_t v31[8]; /* add mixer carry source */
++
+     /* envmixer ramps */
+     uint16_t env_values[3];
+     uint16_t env_steps[3];
+@@ -124,10 +132,11 @@ struct alist_nead_t {
+ 
+     /* storage for ADPCM table and polef coefficients */
+     int16_t table[16 * 8];
++    uint16_t book_dmem; /* where this microcode keeps the table */
+ 
+     /* filter audio command state */
+     uint16_t filter_count;
+-    uint32_t filter_lut_address[2];
++    int16_t filter_table[8];
+ };
+ 
+ void alist_process_nead_mk  (struct hle_t* hle);

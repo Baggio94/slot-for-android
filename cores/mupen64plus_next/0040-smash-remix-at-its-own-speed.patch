@@ -1,0 +1,43 @@
+diff --git a/mupen64plus-core/src/main/rom.c b/mupen64plus-core/src/main/rom.c
+index 6a90cf0..e3256f2 100644
+--- a/mupen64plus-core/src/main/rom.c
++++ b/mupen64plus-core/src/main/rom.c
+@@ -181,9 +181,17 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
+     ROM_PARAMS.headername[20] = '\0';
+     trim(ROM_PARAMS.headername); /* Remove trailing whitespace from ROM name. */
+ 
++    /* Smash Remix builds share the retail game's ID and can keep an older
++     * header CRC: only the whole ROM's own entry comes before the settings
++     * below (Joey64, 7dcba5a and 7783bcd). */
++    const uint8_t* id = (const uint8_t*)&ROM_HEADER + 0x3b;
++    const int remix = (!strcmp(ROM_PARAMS.headername, "SMASH REMIX") &&
++                       (!memcmp(id, "NALE", 4) || !memcmp(id, "NALP", 4))) ||
++                      (!strcmp(ROM_PARAMS.headername, "REMIX EXTRA") && !memcmp(id, "NALE", 4));
++
+     /* Look up this ROM in the .ini file and fill in goodname, etc */
+     if ((entry=ini_search_by_md5(digest)) != NULL ||
+-        (entry=ini_search_by_crc(tohl(ROM_HEADER.CRC1),tohl(ROM_HEADER.CRC2))) != NULL)
++        (!remix && (entry=ini_search_by_crc(tohl(ROM_HEADER.CRC1),tohl(ROM_HEADER.CRC2))) != NULL))
+     {
+         strncpy(ROM_SETTINGS.goodname, entry->goodname, 255);
+         ROM_SETTINGS.goodname[255] = '\0';
+@@ -216,8 +224,18 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
+         ROM_SETTINGS.aidmamodifier = DEFAULT_AI_DMA_MODIFIER;
+         ROM_PARAMS.cheats = NULL;
+ 
++        if (remix)
++        {
++            /* Unknown defaults already give four players and rumble. The
++             * NALP patch runs the same 525-line, 60 Hz game as NALE: at the
++             * header's usual 50 Hz its sound runs dry. */
++            ROM_SETTINGS.countperop = 1;
++            ROM_SETTINGS.savetype = SAVETYPE_SRAM;
++            if (ROM_HEADER.Country_code == 'P')
++                ROM_PARAMS.systemtype = SYSTEM_NTSC;
++        }
+         /* check if ROM has the Advanced Homebrew ROM Header (see https://n64brew.dev/wiki/ROM_Header) */
+-        if (ROM_HEADER.Cartridge_ID == 0x4445)
++        else if (ROM_HEADER.Cartridge_ID == 0x4445)
+         {
+             /* When current ROM has the Advanced Homebrew ROM Header, use the save type */
+             ROM_SETTINGS.savetype = rom_homebrew_savetype_to_savetype(ROM_HEADER.Version >> 4);

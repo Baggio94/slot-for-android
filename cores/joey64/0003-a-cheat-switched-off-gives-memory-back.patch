@@ -1,22 +1,41 @@
 diff --git a/libretro/libretro.c b/libretro/libretro.c
-index 1eafa10..d28d337 100644
+index a50ab74..8c48889 100644
 --- a/libretro/libretro.c
 +++ b/libretro/libretro.c
-@@ -2819,6 +2819,7 @@ unsigned retro_api_version(void) { return RETRO_API_VERSION; }
- 
+@@ -3009,7 +3009,7 @@ unsigned retro_api_version(void) { return RETRO_API_VERSION; }
  void retro_cheat_reset(void)
  {
+     ITP_RESET("cheats reset");
+-    cheat_list_changing();
 +    cheat_restore_memory(&g_cheat_ctx, &g_dev.r4300);
      cheat_delete_all(&g_cheat_ctx);
      /* Joey64 (2026-12-06): the ROM database's own fixes (its Cheat0 lines, e.g. Star Revenge 4.9's osViBlack) stay on
       * when the frontend resets its cheats; before, any cheat change dropped them until the next start. */
 diff --git a/mupen64plus-core/src/main/cheat.c b/mupen64plus-core/src/main/cheat.c
-index 0294bb8..1e98b7f 100644
+index c3f4299..0aac438 100644
 --- a/mupen64plus-core/src/main/cheat.c
 +++ b/mupen64plus-core/src/main/cheat.c
-@@ -382,6 +382,29 @@ void cheat_apply_cheats(struct cheat_ctx* ctx, struct r4300_core* r4300, int ent
+@@ -171,14 +171,11 @@ static size_t cheat_words_count, cheat_words_cap;
+ static uint32_t* cheat_word_slots; /* open addressing: entry + 1, 0 = free; twice cheat_words_cap */
+ static int cheat_undo_pending, cheat_later_runs; /* pending: 1 = a new cheat list, 2 = a state load, 3 = rewind */
+ 
++/* Off in slot.: this table follows a state only through the frontend
++ * (joey64_cheat_originals), and cheat_restore_memory below does this work. */
+ static int cheat_undo_on(void)
+ {
+-    static int on = -1;
+-    if (on < 0) {
+-        const char* e = getenv("N64_CHEAT_UNDO");
+-        on = !(e && e[0] == '0');
+-    }
+-    return on;
++    return 0;
  }
  
+ static void cheat_words_clear(void)
+@@ -812,6 +809,29 @@ __attribute__((visibility("default"))) void joey64_cheat_originals_set(const voi
+         cheat_undo_pending = 1 + loaded;
+ }
  
 +/* Puts back what the running cheats wrote over, the last write first. slot.
 + * switches one cheat off by resetting them all and setting the others again
@@ -45,7 +64,7 @@ index 0294bb8..1e98b7f 100644
  {
      cheat_t *cheat, *safe_cheat;
 diff --git a/mupen64plus-core/src/main/cheat.h b/mupen64plus-core/src/main/cheat.h
-index 2023577..e21bd2a 100644
+index 66379f0..8ba5bcc 100644
 --- a/mupen64plus-core/src/main/cheat.h
 +++ b/mupen64plus-core/src/main/cheat.h
 @@ -46,6 +46,7 @@ void cheat_init(struct cheat_ctx* ctx);
@@ -54,5 +73,5 @@ index 2023577..e21bd2a 100644
  int cheat_set_enabled(struct cheat_ctx* ctx, const char* name, int enabled);
 +void cheat_restore_memory(struct cheat_ctx* ctx, struct r4300_core* r4300);
  void cheat_delete_all(struct cheat_ctx* ctx);
- int cheat_add_hacks(struct cheat_ctx* ctx, const char* rom_cheats);
- 
+ void cheat_list_changing(void);
+ void cheat_undo_removed(struct cheat_ctx* ctx, struct r4300_core* r4300);

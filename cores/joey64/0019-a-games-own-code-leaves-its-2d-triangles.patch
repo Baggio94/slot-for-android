@@ -88,7 +88,7 @@ index 82c44f5..c779349 100644
  /* The 2D of a wide picture (Wide2D.c), in N64 pixels of a picture width x
   * height: 1 when it keeps the whole width, 0 when it is narrowed. */
 diff --git a/mupen64plus-core/src/main/cheat.c b/mupen64plus-core/src/main/cheat.c
-index 752b3dd..0e2424a 100644
+index 335a12b..693787e 100644
 --- a/mupen64plus-core/src/main/cheat.c
 +++ b/mupen64plus-core/src/main/cheat.c
 @@ -67,6 +67,7 @@ int g_cheat_flat_picture = 0;
@@ -98,8 +98,8 @@ index 752b3dd..0e2424a 100644
 +extern void wideShapeByCode(int narrowed);
  
  /* private functions */
- static uint16_t read_address_16bit(struct r4300_core* r4300, uint32_t address)
-@@ -295,8 +296,10 @@ static int prepare_own(cheat_t *cheat, struct r4300_core* r4300)
+ /* Codes can name addresses past the installed RDRAM (4 MiB without the Expansion Pak). As on the CPU's bus, those
+@@ -437,8 +438,10 @@ static int prepare_own(cheat_t *cheat, struct r4300_core* r4300)
      }
      /* It also narrows the 2D, for a picture shown wide: a screen without 3D is
       * shown at 4:3 (WideShape.c), and has its 2D as the game made it. */

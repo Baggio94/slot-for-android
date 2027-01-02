@@ -1,8 +1,8 @@
 diff --git a/libretro/libretro.c b/libretro/libretro.c
-index 1145e8a..c130177 100644
+index af84b59..7bfbefd 100644
 --- a/libretro/libretro.c
 +++ b/libretro/libretro.c
-@@ -2980,3 +2980,13 @@ __attribute__((visibility("default"))) int joey64_cpu_probe(uint32_t *out, int n
+@@ -3204,3 +3204,13 @@ __attribute__((visibility("default"))) int joey64_cpu_probe(uint32_t *out, int n
          out[i] = v[i];
      return k;
  }

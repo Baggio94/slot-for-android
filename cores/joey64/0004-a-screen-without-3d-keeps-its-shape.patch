@@ -1247,7 +1247,7 @@ index 0000000..d2b4201
 +}
 +#endif
 diff --git a/Makefile.common b/Makefile.common
-index 20bc5e5..76eae4e 100644
+index 20a6451..14f8984 100644
 --- a/Makefile.common
 +++ b/Makefile.common
 @@ -186,6 +186,7 @@ ifneq (,$(findstring win,$(platform)))
@@ -1279,7 +1279,7 @@ index 02d4383..0453c68 100644
  	config.frameBufferEmulation.N64DepthCompare = EnableN64DepthCompare;
  
 diff --git a/libretro/libretro.c b/libretro/libretro.c
-index d28d337..a3cac34 100644
+index 8c48889..832667c 100644
 --- a/libretro/libretro.c
 +++ b/libretro/libretro.c
 @@ -46,6 +46,7 @@
@@ -1290,10 +1290,10 @@ index d28d337..a3cac34 100644
  #include "main/version.h"
  #include "main/util.h"
  #include "main/savestates.h"
-@@ -2246,6 +2247,21 @@ static void pgo_flush(void)
-         rename(tmp, final_path);
- }
- 
+@@ -2261,6 +2262,21 @@ static int sound_ahead, sound_discarded;   /* muted frames from here on go back
+ static int sound_runahead = 1, sound_state_open, sound_unheard; /* it is run-ahead; not loaded yet; nothing heard since */
+ static void sound_frame_start(void);
+ static void sound_new_moment(void);
 +/* slot.: a wide game's screen without a 3D view is shown at 4:3 (GLideN64's
 + * WideShape.c): the frontend is told before the picture that changes. */
 +static void wide_shape_geometry(void)
@@ -1312,7 +1312,7 @@ index d28d337..a3cac34 100644
  void retro_run (void)
  {
      libretro_swap_buffer = false;
-@@ -2319,6 +2335,7 @@ void retro_run (void)
+@@ -2339,6 +2355,7 @@ void retro_run (void)
      {
         if(current_rdp_type == RDP_PLUGIN_GLIDEN64)
         {
