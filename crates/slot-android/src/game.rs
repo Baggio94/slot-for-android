@@ -322,6 +322,17 @@ fn protect_rejected_fbneo_state(root: &Path, id: &str, bytes: &[u8]) -> Result<S
     Ok(key)
 }
 
+/// Any other core's refused state (another version's, or an mGBA one made in
+/// another BIOS) is copied aside: the next one saved would take its place.
+/// Named by what it holds, so starting the game again adds no copy.
+fn keep_refused_state(root: &Path, id: &str, which: Core, bytes: &[u8]) -> std::io::Result<()> {
+    let backups = root.join("RetroArchBackups");
+    let kept = backups.join(format!("{id}.{}.refused-{:016x}.state", which.as_str(), battery_hash(bytes)));
+    if kept.is_file() { return Ok(()); }
+    std::fs::create_dir_all(&backups)?;
+    atomic_write(&kept, &pack_state(bytes))
+}
+
 /// FBNeo's unserialize writes memory progressively before reporting a
 /// short scan. A size mismatch must never reach that callback.
 fn fbneo_resume_size_matches(fresh: &[u8], incoming: &[u8]) -> bool {
@@ -482,7 +493,7 @@ pub(crate) fn clear_sticks() {
 }
 
 pub struct GameSession {
-    /// An incompatible FBNeo auto-state was kept aside; notify on CRT-on.
+    /// The core refused the auto-state, kept aside; notify on CRT-on.
     resume_refused: bool,
     // Wrapped with the native softcore evaluator for opted-in GBA sessions.
     core: Box<dyn RetroCore>,
@@ -1617,6 +1628,21 @@ mod solo_recovery_tests {
         assert_eq!(std::fs::read(root.join("RetroArchBackups").join(format!("{key}.rejected.state"))).unwrap(), b"rejected");
         assert!(root.join(format!("{id}.{}.state-export-protected", Core::FbNeo.as_str())).is_file());
         assert!(!root.join(format!("{key}.state")).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_refused_state_is_kept_once_beside_the_next_one() {
+        let root = std::env::temp_dir().join(format!("slot-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for bytes in [&[1u8; 9_000][..], &[1; 9_000], &[2; 9_000]] {
+            keep_refused_state(&root, "test", Core::Mgba, bytes).unwrap();
+        }
+        let mut kept: Vec<_> = std::fs::read_dir(root.join("RetroArchBackups")).unwrap()
+            .map(|file| own_state(&file.unwrap().path()).unwrap()).collect();
+        kept.sort();
+        assert_eq!(kept, [vec![1; 9_000], vec![2; 9_000]]);
+        assert_eq!(active_state_generation(&root, "test", Core::Mgba).unwrap(), None, "the game saves as before");
         let _ = std::fs::remove_dir_all(&root);
     }
 

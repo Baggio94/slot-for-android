@@ -1025,6 +1025,10 @@ impl GameSession {
                     Ok(()) => state_note = format!("{source}'s, {} bytes", bytes.len()),
                     Err(error) => {
                         crate::log_warn(&format!("{} state resume skipped: {error}", which.text()));
+                        resume_refused = true;
+                        if let Err(error) = keep_refused_state(&root, id, which, &bytes) {
+                            crate::log_warn(&format!("The refused state isn't kept aside: {error}"));
+                        }
                         state_note = format!("{source}'s refused ({error}, {} bytes)", bytes.len());
                     }
                 } }
