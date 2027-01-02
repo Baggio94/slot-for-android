@@ -1,0 +1,13 @@
+diff --git a/mupen64plus-core/src/device/rcp/ai/ai_controller.c b/mupen64plus-core/src/device/rcp/ai/ai_controller.c
+index 09fcfc1..39148fc 100644
+--- a/mupen64plus-core/src/device/rcp/ai/ai_controller.c
++++ b/mupen64plus-core/src/device/rcp/ai/ai_controller.c
+@@ -103,7 +103,7 @@ static int ai_early_mode(void)
+ {
+     if (early_mode < 0) {
+         const char* e = getenv("N64_AUDIO_EARLY");
+-        early_mode = e ? atoi(e) : 3; /* on by default; N64_AUDIO_EARLY=0 turns it off */
++        early_mode = e ? atoi(e) : 0; /* slot.: off, its Fast Forward Sound counts on the sound as it was played */
+         if (early_mode < 0 || early_mode > 3) early_mode = 0;
+         e = getenv("N64_AUDIO_EARLY_LOG");
+         early_log = e && e[0] == '1';
