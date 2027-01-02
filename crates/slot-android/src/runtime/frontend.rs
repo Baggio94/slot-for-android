@@ -46,6 +46,9 @@ pub(super) struct Frontend {
     left_at: Option<Instant>,
     /// When the shelves were asked for a hidden game's cart (FRONTEND_CART).
     shown: Option<Instant>,
+    /// When the player answered a window before a game started from the
+    /// shelf, until its screen is on.
+    answered: Option<Instant>,
 }
 
 impl Frontend {
@@ -241,6 +244,14 @@ pub(super) fn launch_asked(ms: u64) {
     ASKED_MS.fetch_add(ms, Ordering::AcqRel);
 }
 
+/// The player's answer to a window before the game lets it start.
+static ANSWERED: AtomicBool = AtomicBool::new(false);
+
+/// The game starts after the window (nativeLaunchAnswered).
+pub(super) fn launch_answered() {
+    ANSWERED.store(true, Ordering::Release);
+}
+
 /// The screen is still dark for a game read since `reading`, `asked_ms` of
 /// it spent on a window.
 fn still_dark(reading: Duration, asked_ms: u64) -> bool {
@@ -348,6 +359,30 @@ impl Engine {
                     still_dark(at.elapsed(), ASKED_MS.load(Ordering::Acquire)))
     }
 
+    /// A window asked about the game the player started from the shelf: the
+    /// answer leads to its screen, not back to the shelf for a moment
+    /// (Siham 2027-01-02).
+    pub(super) fn answered_dark(&self) -> bool {
+        self.inserted && self.game.is_none() && self.refusal.is_none() && self.overlay == ShelfOverlay::None
+            && self.frontend.answered.is_some_and(|at| at.elapsed() < DARK_AT_MOST)
+    }
+
+    /// Its screen lights up over black too, not over its cart.
+    pub(super) fn answered_lights_up(&self) -> bool {
+        self.frontend.answered.is_some_and(|at| self.game.is_some() || at.elapsed() < DARK_AT_MOST)
+    }
+
+    /// Each frame: an answer come in, or its game on screen.
+    fn step_answered(&mut self) {
+        if ANSWERED.swap(false, Ordering::AcqRel) && self.game.is_none()
+            && (self.frontend.playing.is_none() || self.frontend.playing != self.requested_uri) {
+            self.frontend.answered = Some(Instant::now());
+        }
+        if !self.inserted || self.game.is_some() && self.screen_power >= 1.0 {
+            self.frontend.answered = None;
+        }
+    }
+
     /// The cart a frontend asked for is about to go in and its face is still
     /// being drawn (no shelf showed it before): it waits a moment, or it came
     /// up halfway in. The game is read meanwhile, no launch is longer: the cart
@@ -361,6 +396,7 @@ impl Engine {
 
     /// Each frame: the ask waiting for its turn, the way back.
     pub(super) fn step_frontend(&mut self) {
+        self.step_answered();
         let animated = self.settings.frontend_animation;
         // Its game didn't start: the cart is the player's again.
         if self.game.is_none() && !self.inserted { self.frontend.playing = None; }
@@ -1257,6 +1293,40 @@ mod tests {
         engine.inserted = false;
         engine.step_frontend();
         assert!(engine.frontend.playing.is_none() && !engine.frontend_hides_shelf());
+    }
+
+    #[test]
+    fn an_answer_before_a_game_leads_to_its_screen_without_the_shelf() {
+        let _surface = slot_gfx::TestEgl::new();
+        let entries: Vec<RomEntry> = serde_json::from_str(
+            r#"[{"title":"Kart","platform":"N64","uri":"content://frontend-test/Kart.z64"}]"#).unwrap();
+        let mut engine = Engine::new(1, Some(&entries)).unwrap();
+        let _one = alone();
+        engine.size = (960, 640);
+        let insert = |engine: &mut Engine| {
+            engine.handle(Input::Key(96, true));
+            engine.handle(Input::Key(96, false));
+            assert!(engine.inserted && engine.awaiting_game);
+        };
+        insert(&mut engine);
+        assert!(lit(&mut engine) > 1000, "the cart goes in, the shelf behind a window");
+        launch_answered();
+        assert_eq!(lit(&mut engine), 0, "answered: black until the game");
+        // Slow to start: the shelf shows slot. is at work.
+        engine.frontend.answered = Some(Instant::now() - DARK_AT_MOST);
+        assert!(!engine.answered_dark() && !engine.answered_lights_up());
+        // It didn't start after all: the shelf is back at once.
+        launch_answered();
+        assert_eq!(lit(&mut engine), 0);
+        let uri = engine.requested_uri.clone().unwrap();
+        engine.on_game_error(uri, "say:Try again in a moment.".into());
+        assert!(lit(&mut engine) > 1000 && engine.frontend.answered.is_none());
+        // An answer come too late says nothing about the next game.
+        launch_answered();
+        engine.step_frontend();
+        engine.progress = 0.0;
+        insert(&mut engine);
+        assert!(lit(&mut engine) > 1000);
     }
 
     #[test]

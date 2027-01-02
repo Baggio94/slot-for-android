@@ -3542,6 +3542,7 @@ impl Engine {
         let mut shape_changed = false;
         let mut pd_menu_now = self.pokedaisy_menu;
         let frontend_dark = self.frontend_dark();
+        let lights_up_alone = frontend_dark || self.answered_lights_up();
         // Another game asked for: the one that leaves is no longer seen, but
         // SAVE FAILED is.
         let frontend_swap = frontend_dark && self.frontend.swapping()
@@ -3986,7 +3987,7 @@ impl Engine {
             frame_phases.submit_setup_us = submit_started.elapsed().as_micros() as u64;
             let build_started = Instant::now();
             let mut commands = Vec::new();
-            if self.screen_power < 1.0 && frontend_dark {
+            if self.screen_power < 1.0 && lights_up_alone {
                 commands.extend([black_screen(), Draw::Game]);
             } else if self.screen_power < 1.0 {
                 // Native Slot v1.7 draws the seated cart and slot behind the
@@ -4190,7 +4191,7 @@ impl Engine {
         let menu_feedback=self.footer_feedback_menu();
         crate::frame_watch::span(crate::frame_watch::SPAN_STATE, state_at.elapsed());
         let shelf_at = Instant::now();
-        let hidden = self.frontend_hides_shelf();
+        let hidden = self.frontend_hides_shelf() || self.answered_dark();
         // L2 / R2 between the groups: the row left behind, drawn going.
         if self.group_slide.is_some_and(|(_, at, _)| at.elapsed().as_secs_f32() >= GROUP_SLIDE_S) { self.group_slide = None; }
         let mut slide_in: Option<(f32, f32)> = None;

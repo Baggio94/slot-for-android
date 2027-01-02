@@ -467,3 +467,11 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeLaunchAsked(
     crate::frame_watch::asked(ms.max(0) as u128);
     crate::runtime::frontend::launch_asked(ms.max(0) as u64);
 }
+
+/// The answer starts the game: no shelf between the window and its screen.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeLaunchAnswered(
+    _env: *mut c_void, _this: *mut c_void,
+) {
+    crate::runtime::frontend::launch_answered();
+}

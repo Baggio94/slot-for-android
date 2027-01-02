@@ -178,8 +178,10 @@ internal fun MainActivity.askSharedGbaConflict(): SharedGbaChoice {
             ready.countDown()
         }
     }
-    return if (ready.await(120L, TimeUnit.SECONDS)) selected.get()
+    val answer = if (ready.await(120L, TimeUnit.SECONDS)) selected.get()
         else SharedGbaChoice.CANCEL
+    if (answer != SharedGbaChoice.CANCEL) nativeLaunchAnswered()
+    return answer
 }
 
 /** Both RomM and this handheld have a newer save for the game: the
@@ -210,6 +212,7 @@ internal fun MainActivity.askRommConflict(): RommSaves.Choice {
     val answer = if (ready.await(120L, TimeUnit.SECONDS)) selected.get()
         else RommSaves.Choice.KEEP_HANDHELD
     nativeLaunchAsked(SystemClock.elapsedRealtime() - askedAt)
+    nativeLaunchAnswered()
     return answer
 }
 
@@ -289,6 +292,7 @@ internal fun MainActivity.askTwoSaves(title: String, two: SlotFolder.TwoSavesFou
     }
     val answer = if (ready.await(120L, TimeUnit.SECONDS)) selected.get() else null
     nativeLaunchAsked(SystemClock.elapsedRealtime() - askedAt)
+    if (answer != null) nativeLaunchAnswered()
     return answer
 }
 
@@ -321,6 +325,7 @@ internal fun MainActivity.askRommStateConflict(): RommStates.Choice {
     val answer = if (ready.await(120L, TimeUnit.SECONDS)) selected.get()
         else RommStates.Choice.KEEP_HANDHELD
     nativeLaunchAsked(SystemClock.elapsedRealtime() - askedAt)
+    nativeLaunchAnswered()
     return answer
 }
 
@@ -350,6 +355,7 @@ internal fun MainActivity.askStateDeletedElsewhere(title: String): Boolean {
     }
     val answer = ready.await(120L, TimeUnit.SECONDS) && delete.get()
     nativeLaunchAsked(SystemClock.elapsedRealtime() - askedAt)
+    nativeLaunchAnswered()
     return answer
 }
 
@@ -377,6 +383,7 @@ internal fun MainActivity.askDeletedElsewhere(title: String): Boolean {
     }
     val answer = ready.await(120L, TimeUnit.SECONDS) && delete.get()
     nativeLaunchAsked(SystemClock.elapsedRealtime() - askedAt)
+    nativeLaunchAnswered()
     return answer
 }
 
@@ -405,6 +412,7 @@ internal fun MainActivity.askDeleted(message: String): SaveDeletes.Choice? {
     }
     val answer = if (ready.await(120L, TimeUnit.SECONDS)) selected.get() else null
     nativeLaunchAsked(SystemClock.elapsedRealtime() - askedAt)
+    if (answer != null) nativeLaunchAnswered()
     return answer
 }
 
@@ -435,6 +443,7 @@ internal fun MainActivity.askFolderSave(): RetroArchStorage.FolderSaveChoice? {
     }
     val answer = if (ready.await(120L, TimeUnit.SECONDS)) selected.get() else null
     nativeLaunchAsked(SystemClock.elapsedRealtime() - askedAt)
+    if (answer != null) nativeLaunchAnswered()
     return answer
 }
 
@@ -467,8 +476,10 @@ internal fun MainActivity.askCoreSwitchResume(core: String): CoreStateChoice {
             ready.countDown()
         }
     }
-    return if (ready.await(120L, TimeUnit.SECONDS)) selected.get()
+    val answer = if (ready.await(120L, TimeUnit.SECONDS)) selected.get()
         else CoreStateChoice.CANCEL
+    if (answer != CoreStateChoice.CANCEL) nativeLaunchAnswered()
+    return answer
 }
 
 /** OFF is the safe default, including upgrades from pre-option builds.

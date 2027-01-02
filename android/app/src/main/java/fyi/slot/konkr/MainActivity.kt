@@ -130,6 +130,8 @@ open class MainActivity : Activity() {
     /** Wi-Fi and Bluetooth's width on the status line, in canvas pixels. */
     external fun nativeSetStatusIconsWidth(width: Int)
     external fun nativeLaunchAsked(ms: Long)
+    /** The answer to a window before the game starts it. */
+    external fun nativeLaunchAnswered()
     external fun nativeFrameWatchFlush()
     external fun nativeJournal(): String
     external fun nativeReloadAll()

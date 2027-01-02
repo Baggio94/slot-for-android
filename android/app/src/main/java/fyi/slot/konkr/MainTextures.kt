@@ -42,13 +42,18 @@ internal fun MainActivity.offerTextures(rom: File, core: String, filename: Strin
     }
     FrontendLaunch.question = FrontendLaunch.Question(filename, windows::cancel)
     return try {
-        TextureOffer.run(pack, core, never = false, table)
-    } catch (error: InterruptedException) {
-        throw error
-    } catch (error: Exception) {
-        // Textures never keep a game from starting.
-        SlotLog.w(TAG, "HD textures not offered", error)
-        true
+        val plays = try {
+            TextureOffer.run(pack, core, never = false, table)
+        } catch (error: InterruptedException) {
+            throw error
+        } catch (error: Exception) {
+            // Textures never keep a game from starting.
+            SlotLog.w(TAG, "HD textures not offered", error)
+            true
+        }
+        // Black before the last window goes: no shelf in between.
+        if (plays && windows.asked) nativeLaunchAnswered()
+        plays
     } finally {
         FrontendLaunch.question = null
         table.close()
@@ -316,6 +321,9 @@ private class TextureWindows(private val activity: MainActivity, private val tit
      *  never shows between two of them. */
     @Volatile private var current: Window? = null
     @Volatile private var cancelled = false
+    /** Was there any? */
+    @Volatile var asked = false
+        private set
 
     /** B, on this window and any that would follow. */
     fun cancel() {
@@ -345,6 +353,7 @@ private class TextureWindows(private val activity: MainActivity, private val tit
         init {
             val before = current
             current = this
+            asked = true
             activity.runOnUiThread {
                 if (activity.isDestroyed || activity.isFinishing || cancelled) { gone.countDown(); return@runOnUiThread }
                 try {

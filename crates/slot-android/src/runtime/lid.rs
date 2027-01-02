@@ -15,7 +15,7 @@ impl Engine {
 
     /// The CRT-off / black-hold picture: dark slot, seated cartridge.
     pub(super) fn push_hold_scene(&self, commands: &mut Vec<Draw>) {
-        if self.frontend_dark() {
+        if self.frontend_dark() || self.answered_dark() {
             commands.push(black_screen());
             if self.exiting_screen && !self.frontend.swapping() { commands.push(Draw::Game); }
             return;
