@@ -1,0 +1,149 @@
+diff --git a/GLideN64/src/DisplayWindow.h b/GLideN64/src/DisplayWindow.h
+index 6b0da55..aee59c9 100644
+--- a/GLideN64/src/DisplayWindow.h
++++ b/GLideN64/src/DisplayWindow.h
+@@ -46,6 +46,8 @@ public:
+ 	/* slot.: the same, where the game's own code widens the 3D (WideShape.c) */
+ 	f32 getCodeScale() const { return wideShapeCodeScale(static_cast<f32>(m_width), static_cast<f32>(m_height)); }
+ 	bool isAdjustScreen() const { return m_bAdjustScreen && wideShapeDrawn(); }
++	/* slot.: the game's picture is wider than 4:3, this one or not */
++	bool isAdjustWindow() const { return m_bAdjustScreen; }
+ 	bool isResizeWindow() const { return m_bResizeWindow; }
+ 
+ 	GraphicsDrawer & getDrawer() { return m_drawer; }
+diff --git a/GLideN64/src/GraphicsDrawer.cpp b/GLideN64/src/GraphicsDrawer.cpp
+index 3c5d009..02300be 100644
+--- a/GLideN64/src/GraphicsDrawer.cpp
++++ b/GLideN64/src/GraphicsDrawer.cpp
+@@ -233,7 +233,14 @@ void GraphicsDrawer::updateScissor(FrameBuffer * _pBuffer) const
+ 	/* slot.: the whole picture's scissor stays, wherever the camera's view is:
+ 	 * narrowed, it left older pictures on both sides (Super Smash Bros.'
+ 	 * opening, whose views slide in). */
+-	if (_needAdjustCoordinate(wnd) &&
++	if (gDP.scissor.past) {
++		SX0 = gDP.scissor.pastLeft;
++		SX1 = gDP.scissor.pastRight;
++		wide2dScissorPastSides(&SX0, &SX1, static_cast<f32>(gDP.colorImage.width),
++			wnd.isAdjustScreen() ? wnd.getAdjustScale() : 1.0f);
++		SX0 += offsetX;
++		SX1 += offsetX;
++	} else if (_needAdjustCoordinate(wnd) &&
+ 		!wide2dScissorIsWhole(SX0 - offsetX, SX1 - offsetX, static_cast<f32>(gDP.colorImage.width))) {
+ 		/* a half of the picture keeps the side it touches, for the same reason */
+ 		f32 stretch, shift;
+diff --git a/GLideN64/src/WideShape/Wide2D.c b/GLideN64/src/WideShape/Wide2D.c
+index ee4de5b..3b5e24a 100644
+--- a/GLideN64/src/WideShape/Wide2D.c
++++ b/GLideN64/src/WideShape/Wide2D.c
+@@ -37,6 +37,33 @@ int wide2dScissorIsWhole(float left, float right, float width)
+         apart * 80.0f <= width && apart * -80.0f <= width;
+ }
+ 
++int wide2dScissorPast(int xh, int xl, float width, float *left, float *right)
++{
++    const int cw = (int)(width * 4.0f);
++    if (xh >= 0x1000 - 160 && (xl < xh || xl >= 0x1000 - 160)) {
++        if (xl >= xh)
++            xl -= 0x1000;
++        xh -= 0x1000;
++    }
++    if (cw < 1024 || (xh >= 0 && xl <= cw + 8) || xl > cw + 164 || xl < xh)
++        return 0;
++    *left = xh * 0.25f;
++    *right = xl * 0.25f;
++    return 1;
++}
++
++void wide2dScissorPastSides(float *left, float *right, float width, float scale)
++{
++    const float half = width * 0.5f, near = width * 0.02f;
++    /* a side at the picture's own stays there */
++    if (*left < 0.0f || *left > near)
++        *left = (*left - half) * scale + half;
++    if (*right > width + 2.0f || *right < width - near)
++        *right = (*right - half) * scale + half;
++    *left = *left < 0.0f ? 0.0f : *left > width ? width : *left;
++    *right = *right > width ? width : *right < *left ? *left : *right;
++}
++
+ int wide2dPanel(float left, float top, float right, float bottom, float width, float height,
+     float scale, float *stretch, float *shift)
+ {
+diff --git a/GLideN64/src/WideShape/WideShape.h b/GLideN64/src/WideShape/WideShape.h
+index f64e071..058e2fd 100644
+--- a/GLideN64/src/WideShape/WideShape.h
++++ b/GLideN64/src/WideShape/WideShape.h
+@@ -57,6 +57,14 @@ int wide2dKeepsWidth(float left, float top, float right, float bottom, float wid
+ /* 1 when a scissor goes from one side to the other, or keeps the same small
+  * margin on both */
+ int wide2dScissorIsWhole(float left, float right, float width);
++/* A room looked for past a 4:3 picture's sides (Donkey Kong 64, whose own words
++ * slot. changes: 0041's code of words) is cut to a scissor that goes past them,
++ * up to 40 pixels: a left side below 0 wraps in the RDP's 12 bits, and cut the
++ * whole room away. xh, xl: its sides as the RDP has them, in quarter pixels.
++ * 1 when it is one, with the sides it was meant to have; then those in the
++ * picture drawn. The rule is Joey64's (wide2d_outside). */
++int wide2dScissorPast(int xh, int xl, float width, float *left, float *right);
++void wide2dScissorPastSides(float *left, float *right, float width, float scale);
+ /* A panel: half of a picture cut in two, from one of its sides to somewhere
+  * inside. 1 when the scissor is one; x * *stretch + *shift then leaves its
+  * outer side where it is and narrows its inner one by scale. */
+diff --git a/GLideN64/src/WideShape/wide_shape.h b/GLideN64/src/WideShape/wide_shape.h
+index d2b4201..e656258 100644
+--- a/GLideN64/src/WideShape/wide_shape.h
++++ b/GLideN64/src/WideShape/wide_shape.h
+@@ -296,7 +296,9 @@ static inline void ws_scan(struct ws_scan *s, ws_rd_fn rd, void *t, uint32_t pc,
+                     if (z->pg && !s->draws && !s->ncam) ws_carry(s, z);
+                 }
+             } else if (op == 0xed) {
+-                sc[0] = (int)(a >> 14 & 0x3ff); sc[1] = (int)(a >> 2 & 0x3ff); sc[2] = (int)((b >> 12 & 0xfff) + 3) >> 2; sc[3] = (int)((b & 0xfff) + 3) >> 2;
++                sc[0] = (int)(a >> 14 & 0x3ff);
++                if (sc[0] >= 1024 - 40 && (b >> 12 & 0xfff) < (a >> 12 & 0xfff)) sc[0] = 0;     /* (begins left of the picture: wide2dScissorPast) */
++                sc[1] = (int)(a >> 2 & 0x3ff); sc[2] = (int)((b >> 12 & 0xfff) + 3) >> 2; sc[3] = (int)((b & 0xfff) + 3) >> 2;
+                 if (added) added = 2;                   /* (Donkey Kong 64 draws a room through its doors, a scissor each) */
+             } else if (op == 0xfe) { zimg = ws_seg(seg, b);
+             } else if (op == 0xfd) { timg = ws_seg(seg, b); tw = (int)(a & 0xfff) + 1; tsz = a >> 19 & 3; tfm = a >> 21 & 7;
+diff --git a/GLideN64/src/gDP.cpp b/GLideN64/src/gDP.cpp
+index 235e500..2ae4fb2 100644
+--- a/GLideN64/src/gDP.cpp
++++ b/GLideN64/src/gDP.cpp
+@@ -23,6 +23,7 @@
+ 
+ bool texkeys_gln_on(); // Textures.cpp, N64_GLN_TEXKEYS
+ #include "DisplayWindow.h"
++#include "WideShape/WideShape.h"
+ #include <Graphics/Context.h>
+ 
+ using namespace std;
+@@ -786,6 +787,17 @@ void gDPLoadTLUT( u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt )
+ 
+ void gDPSetScissor(u32 mode, s16 xh, s16 yh, s16 xl, s16 yl)
+ {
++	/* slot.: one past the sides of a wide picture (WideShape.h) keeps the sides
++	 * it was meant to have for GraphicsDrawer::updateScissor, the rest sees it
++	 * cut to the picture */
++	gDP.scissor.past = dwnd().isAdjustWindow() &&
++		wide2dScissorPast(xh, xl, static_cast<f32>(gDP.colorImage.width),
++			&gDP.scissor.pastLeft, &gDP.scissor.pastRight) != 0;
++	if (gDP.scissor.past) {
++		const s32 side = static_cast<s32>(gDP.colorImage.width) * 4;
++		xh = static_cast<s16>(min(max(static_cast<s32>(gDP.scissor.pastLeft * 4.0f), 0), side));
++		xl = static_cast<s16>(min(max(static_cast<s32>(gDP.scissor.pastRight * 4.0f), 0), side));
++	}
+ 	gDP.scissor.mode = mode;
+ 	gDP.scissor.xh = xh;
+ 	gDP.scissor.yh = yh;
+diff --git a/GLideN64/src/gDP.h b/GLideN64/src/gDP.h
+index 3e5c701..008f51d 100644
+--- a/GLideN64/src/gDP.h
++++ b/GLideN64/src/gDP.h
+@@ -120,6 +120,9 @@ struct gDPScissor
+ 	u32 mode;
+ 	f32 ulx, uly, lrx, lry;
+ 	s16 xh, yh, xl, yl;
++	/* slot.: it goes past the picture's sides, up to here (WideShape.h) */
++	bool past;
++	f32 pastLeft, pastRight;
+ };
+ 
+ struct gDPTexrectInfo
