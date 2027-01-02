@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  # PokeDaisy 1.7.0's source, kept by slot. in the draft release
-  # pokedaisy-source-aa150a5 (the build never fetches PokeDaisy's own
+  # PokeDaisy 1.7.3's source, kept by slot. in the draft release
+  # pokedaisy-source-2bd8f49 (the build never fetches PokeDaisy's own
   # repository): only a token that can write sees a draft, so this small
   # job alone fetches it.
   pokedaisy-source:
@@ -25,12 +25,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           asset="$(gh api "repos/${{ github.repository }}/releases?per_page=100" --jq \
-            '.[] | select(.tag_name == "pokedaisy-source-aa150a5") | .assets[]
-              | select(.name == "pokedaisy-1.7.0-aa150a5-libretro-source.tar.gz") | .id' | head -n1)"
-          [ -n "$asset" ] || { echo "PokeDaisy 1.7.0 source not found in the draft release pokedaisy-source-aa150a5" >&2; exit 1; }
+            '.[] | select(.tag_name == "pokedaisy-source-2bd8f49") | .assets[]
+              | select(.name == "pokedaisy-1.7.3-2bd8f49-libretro-source.tar.gz") | .id' | head -n1)"
+          [ -n "$asset" ] || { echo "PokeDaisy 1.7.3 source not found in the draft release pokedaisy-source-2bd8f49" >&2; exit 1; }
           gh api -H "Accept: application/octet-stream" \
             "repos/${{ github.repository }}/releases/assets/$asset" > pokedaisy-source.tar.gz
-          echo "5d4a19885a7b24fe5ef5f7f414b686c4fd8a008e23ebcb11e115f01693cd0029  pokedaisy-source.tar.gz" | sha256sum -c -
+          echo "3d2663ce628d1d677e96c6599f852daf8ae66dc8d7c4a81d726fafaa1fb163e9  pokedaisy-source.tar.gz" | sha256sum -c -
       - uses: actions/upload-artifact@v6
         with:
           name: pokedaisy-source
@@ -138,7 +138,7 @@ jobs:
           key: cores-v1-${{ hashFiles('scripts/build-mgba-android.sh', 'scripts/build-gpsp-android.sh', 'scripts/build-gambatte-android.sh', 'scripts/build-home-core-android.sh', 'scripts/build-pokedaisy-android.sh', 'scripts/build-pico8-core-android.sh', 'scripts/patch-*.py', 'cores/**') }}
       - name: Validate core patch scripts
         if: steps.cores.outputs.cache-hit != 'true'
-        run: python3 -m py_compile scripts/patch-mgba-speculative-audio.py scripts/patch-gpsp-speculative-audio.py scripts/patch-mgba-active-sram.py scripts/patch-mgba-sun.py scripts/patch-mgba-twb64.py scripts/patch-mgba-gb-direct-cable.py scripts/patch-mgba-link-peer-bios.py scripts/patch-gpsp-backend-diagnostic.py
+        run: python3 -m py_compile scripts/patch-mgba-speculative-audio.py scripts/patch-gpsp-speculative-audio.py scripts/patch-mgba-active-sram.py scripts/patch-mgba-sun.py scripts/patch-mgba-twb64.py scripts/patch-mgba-gb-direct-cable.py scripts/patch-mgba-link-peer-bios.py scripts/patch-gpsp-backend-diagnostic.py scripts/patch-gpsp-bios-states.py
       - name: Build mGBA arm64 libretro core
         if: steps.cores.outputs.cache-hit != 'true'
         run: |
@@ -160,11 +160,14 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
           bash scripts/build-gambatte-android.sh
-      - name: Build NES, SNES, Mega Drive, Master System, Game Gear, Neo Geo Pocket, WonderSwan, Lynx, Pokemon mini, PICO-8, Neo Geo and PC Engine arm64 libretro cores
+      - name: Test Gambatte's Game Link between two consoles (host build of the same source)
+        if: steps.cores.outputs.cache-hit != 'true'
+        run: bash tools/gambatte/link_test.sh
+      - name: Build NES, SNES, Mega Drive, Master System, Game Gear, Neo Geo Pocket, WonderSwan, Lynx, Pokemon mini, PICO-8, Neo Geo, PC Engine and N64 arm64 libretro cores
         if: steps.cores.outputs.cache-hit != 'true'
         run: |
           export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
-          for core in fceumm nestopia snes9x bsnes genesis_plus_gx picodrive gearsystem mednafen_ngp race mednafen_wswan handy mednafen_lynx pokemini fake08 fbneo geolith mednafen_pce_fast mednafen_pce; do
+          for core in fceumm nestopia snes9x bsnes genesis_plus_gx picodrive gearsystem mednafen_ngp race mednafen_wswan handy mednafen_lynx pokemini fake08 fbneo geolith mednafen_pce_fast mednafen_pce mupen64plus_next parallel_n64 joey64; do
             bash scripts/build-home-core-android.sh "$core"
           done
       - name: Build the PICO-8 arm64 libretro core (loads the player's own PICO-8)
@@ -181,7 +184,7 @@ jobs:
         if: steps.cores.outputs.cache-hit != 'true'
         run: |
           export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
-          # PokeDaisy 1.7.0's source (the pokedaisy-source job); the
+          # PokeDaisy 1.7.3's source (the pokedaisy-source job); the
           # script checks its SHA-256.
           export POKEDAISY_SOURCE="$RUNNER_TEMP/pokedaisy/pokedaisy-source.tar.gz"
           bash scripts/build-pokedaisy-android.sh
@@ -207,6 +210,35 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
           bash scripts/build-android.sh
           gradle --no-daemon -p android :app:assembleRelease
+      # Betas only: the same app under the id fyi.slot.konkr.beta, installed
+      # beside the stable one. Never on main nor for a release.
+      - name: Build the beta that installs beside the stable app
+        if: github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/heads/release/')
+        env:
+          SLOT_KEYSTORE_BASE64: ${{ secrets.SLOT_KEYSTORE_BASE64 }}
+          SLOT_SIGNING_STORE_PASSWORD: ${{ secrets.SLOT_SIGNING_STORE_PASSWORD }}
+          SLOT_SIGNING_KEY_ALIAS: ${{ secrets.SLOT_SIGNING_KEY_ALIAS }}
+          SLOT_SIGNING_KEY_PASSWORD: ${{ secrets.SLOT_SIGNING_KEY_PASSWORD }}
+          SCREENSCRAPER_DEV_ID: ${{ secrets.SCREENSCRAPER_DEV_ID }}
+          SCREENSCRAPER_DEV_PASSWORD: ${{ secrets.SCREENSCRAPER_DEV_PASSWORD }}
+          SCREENSCRAPER_SOFTNAME: ${{ secrets.SCREENSCRAPER_SOFTNAME }}
+        run: |
+          set -euo pipefail
+          export SLOT_SIGNING_STORE_FILE="$RUNNER_TEMP/slot-konkr-signing.jks"
+          test -s "$SLOT_SIGNING_STORE_FILE" ||
+            (umask 077; printf '%s' "$SLOT_KEYSTORE_BASE64" | base64 -d > "$SLOT_SIGNING_STORE_FILE")
+          gradle --no-daemon -p android :app:assembleBeta
+          APK=android/app/build/outputs/apk/beta/app-beta.apk
+          "$ANDROID_SDK_ROOT/build-tools/35.0.0/aapt" dump badging "$APK" > "$RUNNER_TEMP/beta-badging.txt"
+          grep -F "package: name='fyi.slot.konkr.beta' versionCode='$VERSION_CODE'" "$RUNNER_TEMP/beta-badging.txt"
+          grep -F "application-label:'slot. beta'" "$RUNNER_TEMP/beta-badging.txt"
+          "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" verify "$APK"
+      - uses: actions/upload-artifact@v6
+        if: github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/heads/release/')
+        with:
+          name: slot-beta-beside-stable
+          path: android/app/build/outputs/apk/beta/app-beta.apk
+          if-no-files-found: error
       - name: Verify every MainActivity JNI symbol is exported in shipped ARM64 binary
         run: |
           set -euo pipefail
@@ -238,7 +270,7 @@ jobs:
           grep -F "package: name='fyi.slot.konkr.diag' versionCode='$VERSION_CODE'" "$RUNNER_TEMP/mac-lab-badging.txt"
           grep -F "versionName='$VERSION_NAME-mac-lab'" "$RUNNER_TEMP/mac-lab-badging.txt"
           "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" verify "$APK"
-          for core in slot_android mgba_libretro gpsp_libretro gambatte_libretro fceumm_libretro nestopia_libretro snes9x_libretro bsnes_libretro genesis_plus_gx_libretro picodrive_libretro gearsystem_libretro mednafen_ngp_libretro race_libretro mednafen_wswan_libretro handy_libretro mednafen_lynx_libretro pokemini_libretro pokedaisy_libretro fbneo_libretro geolith_libretro mednafen_pce_fast_libretro mednafen_pce_libretro; do
+          for core in slot_android mgba_libretro gpsp_libretro gambatte_libretro fceumm_libretro nestopia_libretro snes9x_libretro bsnes_libretro genesis_plus_gx_libretro picodrive_libretro gearsystem_libretro mednafen_ngp_libretro race_libretro mednafen_wswan_libretro handy_libretro mednafen_lynx_libretro pokemini_libretro pokedaisy_libretro fbneo_libretro geolith_libretro mednafen_pce_fast_libretro mednafen_pce_libretro mupen64plus_next_libretro parallel_n64_libretro joey64_libretro; do
             unzip -Z -1 "$APK" | grep -Fx "lib/arm64-v8a/lib${core}.so"
           done
           if unzip -Z -1 "$APK" | grep -Eq '^lib/(x86_64|x86|armeabi-v7a)/'; then
@@ -263,7 +295,7 @@ jobs:
           grep -F "versionName='$VERSION_NAME'" "$RUNNER_TEMP/badging.txt"
           "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" |
             grep -Fi '4f42b8f0ac98f6a0102804ab51020ea0e7e2de7685c6ce09400a744de0b0fa2f'
-          for core in slot_android mgba_libretro gpsp_libretro gambatte_libretro fceumm_libretro nestopia_libretro snes9x_libretro bsnes_libretro genesis_plus_gx_libretro picodrive_libretro gearsystem_libretro mednafen_ngp_libretro race_libretro mednafen_wswan_libretro handy_libretro mednafen_lynx_libretro pokemini_libretro pokedaisy_libretro fbneo_libretro geolith_libretro mednafen_pce_fast_libretro mednafen_pce_libretro; do
+          for core in slot_android mgba_libretro gpsp_libretro gambatte_libretro fceumm_libretro nestopia_libretro snes9x_libretro bsnes_libretro genesis_plus_gx_libretro picodrive_libretro gearsystem_libretro mednafen_ngp_libretro race_libretro mednafen_wswan_libretro handy_libretro mednafen_lynx_libretro pokemini_libretro pokedaisy_libretro fbneo_libretro geolith_libretro mednafen_pce_fast_libretro mednafen_pce_libretro mupen64plus_next_libretro parallel_n64_libretro joey64_libretro; do
             unzip -Z -1 "$APK" | grep -Fx "lib/arm64-v8a/lib${core}.so"
           done
           if unzip -Z -1 "$APK" | grep -Eq '^lib/(x86_64|x86|armeabi-v7a)/'; then
@@ -278,15 +310,15 @@ jobs:
               gpsp = json.loads(archive.read("assets/core-build-gpsp.json"))
               gambatte = json.loads(archive.read("assets/core-build-gambatte.json"))
           assert mgba["revision"] == "7a12d6d4b9acb14c0ae62c9166b6a2f3d08007f6"
-          assert gpsp["revision"] == "5819380c2ffb0900219d700a382ee68c464ebb99"
-          assert gambatte["revision"] == "77f2567d718b8973d02caa2daa8dce4953faf811"
+          assert gpsp["revision"] == "6d362f608b1ea758062c8a0720f921946229ecf6"
+          assert gambatte["revision"] == "c0d68b5558324305da54bd5d1a31af66c4b0bf5a"
           home = {
               "fceumm": "fb919fb6fa881aaa6279b765d480220579e5c606",
               "nestopia": "f1e02d12664834536edbf7352995a3d0cd1caef4",
-              "snes9x": "204ea1c0b851f960cbf223075eb1c25641cb483c",
-              "bsnes": "d217a2c6a465959876c142076a526dac3c9329f4",
+              "snes9x": "af870e0e46e02c64818d02db221040cc06d4aafc",
+              "bsnes": "11fa5e7608b6cc887d900541feef38a5947a8c6f",
               "genesis_plus_gx": "b9c2316441978d4015ba30e9a95d9b0e6f8ee981",
-              "picodrive": "1890c2932234c9d30f4cd3851d02228baae8f09e",
+              "picodrive": "ea492ccde64acd11eb0e492001b9274d4d410d90",
               "gearsystem": "bcf7408f1b6872016d1492536ec9c9cab7ce7b10",
               "mednafen_ngp": "a50d5ac288a81f2104ddf43195a4efdd15c72227",
               "race": "c660d9ab5aafb47aefff90182ca90d319ad9b077",
@@ -295,11 +327,14 @@ jobs:
               "mednafen_lynx": "fcdefcfb3c11d6d2e71be076a5d3df2e88ab73ed",
               "pokemini": "132111b76343559860532a1ccc094f93f1ed5650",
               "fbneo": "85c89235d5358aa3282d78d837e7682f77dee82f",
-              "geolith": "f91bfdee1e821c4078cea68187f72d7ee0f59d1b",
+              "geolith": "b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43",
               "mednafen_pce_fast": "4cf066e22533186d0cfad85a0fec2aced93e4e29",
               "mednafen_pce": "974fe085a9842be2069afc95beaf469a90e9ae44",
-              # PokeDaisy 1.7.0 (mGBA 0.10.5 inside).
-              "pokedaisy": "aa150a548c4b6f5217c5f7969a4f2e19beb0cc35",
+              "mupen64plus_next": "8623e490a8773fcb6c10f424cebbdb0ac44e88ea",
+              "parallel_n64": "df52ac47ba39cc9708ce493cd046950d8a51c886",
+              "joey64": "e64f91e496ab468c691227c582acfe5638b4484d",
+              # PokeDaisy 1.7.3 (mGBA 0.10.5 inside).
+              "pokedaisy": "2bd8f49b0caefe964336a8377e19c7341b2b351c",
           }
           for name, revision in home.items():
               with zipfile.ZipFile(sys.argv[1]) as archive:
@@ -310,7 +345,12 @@ jobs:
           assert "0001-sms-gg-state-load-tile-cache.patch" in gpgx["patches"]
           with zipfile.ZipFile(sys.argv[1]) as archive:
               fbneo = json.loads(archive.read("assets/core-build-fbneo.json"))
-          assert "neogeo-subset.patch" in fbneo["patches"]
+          assert "arcade-subset.patch" in fbneo["patches"]
+          # Without it, an HD texture pack that can't be read is emptied.
+          for name in ("mupen64plus_next", "joey64"):
+              with zipfile.ZipFile(sys.argv[1]) as archive:
+                  n64 = json.loads(archive.read(f"assets/core-build-{name}.json"))
+              assert "0037-a-pack-not-read-is-left-as-it-is.patch" in n64["patches"], name
           assert {"flash-bank-survives-mask.patch",
                   "gb-dmg-palette-follows-option.patch",
                   "543a19758-mbc2-sram-bank.patch",
@@ -323,6 +363,7 @@ jobs:
           assert "patch-mgba-gb-direct-cable.py" in mgba["patches"]
           assert "aw-session-reset.patch" in gpsp["patches"]
           assert "patch-gpsp-backend-diagnostic.py" in gpsp["patches"]
+          assert "patch-gpsp-bios-states.py" in gpsp["patches"]
           assert gpsp["native_aw_harness"] == "asan-passed"
           print("Verified shipping native-core provenance and critical patch list")
           PY
@@ -380,8 +421,12 @@ jobs:
           gradle-version: '8.7'
       - name: Test capture tools
         run: python3 -m unittest discover -s tools/emulation-lab -p 'test_*.py' -v
-      - name: Test RetroAchievements
-        run: cargo test --locked -p slot-achievements -p slot-retro
+      - name: Test RetroAchievements and libretro (hardware render on Mesa GLES 3)
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          bash .github/scripts/apt-install.sh libegl-dev libgl1-mesa-dri
+          cargo test --locked -p slot-achievements -p slot-retro
       - name: Test KONKR 3:2 scaling
         run: cargo test --locked -p slot-gfx --no-default-features --test konkr
       - name: Test interface graphics

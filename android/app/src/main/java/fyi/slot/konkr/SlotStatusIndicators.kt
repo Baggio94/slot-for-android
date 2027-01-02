@@ -491,7 +491,10 @@ internal class SlotStatusIndicators(
         if (radios) {
             val wantWifi = flags and 2 != 0
             val wantBt = flags and 4 != 0
-            val btGranted = host.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) ==
+            // Android 11 has no such permission to ask for: the manifest's
+            // old BLUETOOTH one is enough.
+            val btGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                host.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) ==
                 PackageManager.PERMISSION_GRANTED
             if (wantBt && !btGranted && !bluetoothPermissionAsked) {
                 bluetoothPermissionAsked = true

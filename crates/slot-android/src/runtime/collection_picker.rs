@@ -305,7 +305,7 @@ mod tests {
     }
 }
 
-/// What the player reads at the 12th collection.
+/// What the player reads at the last collection there is room for.
 pub(super) fn limit_text()->String {
     format!("{} collections already. Remove one to make another.",crate::organizer::MAX_COLLECTIONS)
 }

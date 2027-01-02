@@ -1,0 +1,21 @@
+diff --git a/mupen64plus-video-gliden64/src/mupenplus/Config_mupenplus.c b/mupen64plus-video-gliden64/src/mupenplus/Config_mupenplus.c
+index 88f4d92..f271f48 100644
+--- a/mupen64plus-video-gliden64/src/mupenplus/Config_mupenplus.c
++++ b/mupen64plus-video-gliden64/src/mupenplus/Config_mupenplus.c
+@@ -253,6 +253,16 @@ void Config_LoadConfig(void)
+ 		LoadCustomSettings(0);
+ 	}
+ 
++#if defined(HAVE_OPENGLES) || defined(__ANDROID__)
++	/* OpenGL ES has no way to read a depth buffer back: the games whose own
++	 * settings above ask for it (Donkey Kong 64, Turok) got garbage. Donkey
++	 * Kong 64 looks there for a wall between the camera and the player: it
++	 * saw one all the time and kept bringing the camera back. Computed
++	 * instead, as for every other game. */
++	if (config.frameBufferEmulation.copyDepthToRDRAM == cdCopyFromVRam)
++		config.frameBufferEmulation.copyDepthToRDRAM = cdSoftwareRender;
++#endif
++
+ 	/* VR: both eyes side by side, each presented into its half of the window */
+ 	config.stereo.mode = VRMode != 0 ? stereoBothEyes : stereoOff;
+ 	config.stereo.immersive = VRMode == 2 ? 1 : 0;

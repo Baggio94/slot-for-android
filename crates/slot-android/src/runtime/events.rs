@@ -133,10 +133,13 @@ impl Engine {
         self.select_physical = false;
         self.screen_hotkey_held = false;
         self.pad_held = Default::default();
+        self.stick_ways.clear();
         // Android won't tell the releases of keys held while away.
         self.buttons2 = 0;
         self.unseen2 = 0;
         self.held_releases2 = 0;
+        self.more_players.let_go_all();
+        self.touch_stick.let_go();
         self.controls_listen = None;
         self.hk_mod_down = false;
         self.hk_releases.clear();
@@ -172,6 +175,8 @@ impl Engine {
 
     /// The app goes to the background: the game is saved and paused.
     pub(super) fn on_suspend(&mut self) {
+        // No frame comes to close it while slot. is away.
+        self.close_ahead_game();
         self.collection_picker = None;
         self.collection_edit = None;
         self.organizer_hold = None;
@@ -377,6 +382,9 @@ impl Engine {
         }
         // The reversed cart animation will emit the original eject sound.
         if self.progress > 0.0 || self.inserted { self.eject_sound_armed = true; }
+        self.touch_stick.let_go();
+        // A frontend's game: back to the frontend once its save is written.
+        let to_frontend = self.frontend_ejecting(eject_saved && self.game.is_some());
         if let Some(session) = self.game.take() {
             // Only sync a successful checkpoint. A failed attempt may
             // already have written battery data before state capture.
@@ -398,16 +406,15 @@ impl Engine {
             if crate::game::state_writes_pending() {
                 *STATE_WRITTEN_FOR.lock().unwrap_or_else(|e| e.into_inner()) = self.requested_uri.clone();
             }
-            let save_ticket = crate::game::begin_eject_save();
             crate::game::after_state_writes(move |written| match written {
                 Ok(()) => {
-                    crate::game::finish_eject_save(save_ticket, true);
                     if let Some(event) = event {
                         SAVE_SYNC.lock().unwrap_or_else(|e| e.into_inner()).push_back(event);
                     }
+                    if to_frontend { Engine::frontend_saved(true); }
                 }
                 Err(error) => {
-                    crate::game::finish_eject_save(save_ticket, false);
+                    if to_frontend { Engine::frontend_saved(false); }
                     crate::game::log_launch_timing(&format!("Save & Eject's state not written: {error}"));
                     set_message("Couldn't save the game's state.".into());
                 }
@@ -434,6 +441,9 @@ impl Engine {
         self.link_mode_override = None;
         self.game_emulation = None;
         *REQUEST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        // The screen goes off from its first picture: saving and closing an
+        // N64 game takes 70 to 140 ms, which skipped a third of it.
+        self.last = Instant::now();
     }
 
     /// The app update's state, as SlotUpdater reports it.
@@ -470,6 +480,7 @@ impl Engine {
         if !self.inserted || !self.awaiting_game
             || self.requested_uri.as_deref() != Some(uri.as_str())
         {
+            super::frontend::early_missed();
             return;
         }
         // "say:" a sentence for the player as is; "quiet:" the player
@@ -479,6 +490,7 @@ impl Engine {
             set_message(text.to_string());
         } else if let Some(why) = message.strip_prefix("quiet:") {
             crate::game::log_launch_timing(&format!("Launch cancelled: {why}"));
+            self.frontend_cancelled(&uri);
         } else {
             set_error_message(game_error_text(&message), &message);
         }

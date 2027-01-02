@@ -267,6 +267,7 @@ fn audit_material_edges(surface:&TestEgl,dir:&Path) {
                 Body::Gba=>slot_ui::cart_shadow(),
                 Body::Gb(shell)=>slot_ui::gb_cart_shadow(shell),
                 Body::Home(m)=>slot_ui::home_cart_shadow(m),
+                Body::Special(m)=>slot_ui::special_cart_shadow(m),
             };
             for (finish_name,finish) in [("solid",ShellFinish::Solid),("clear",ShellFinish::Clear)] {
                 let colour=if finish==ShellFinish::Clear {[91,162,191]}

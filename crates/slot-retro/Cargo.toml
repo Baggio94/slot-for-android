@@ -7,3 +7,7 @@ license.workspace = true
 
 [dependencies]
 libloading.workspace = true
+gl = { workspace = true }
+
+[dev-dependencies]
+slot-gfx = { path = "../slot-gfx", features = ["test-support"] }

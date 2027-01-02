@@ -24,6 +24,15 @@ impl Engine {
         }
     }
 
+    /// A cart's look changed: the clear layers kept for it, drawn from the
+    /// old one, are made again on the next quiet frame. Until then its lid
+    /// and its insertion show its face.
+    pub(super) fn forget_clear_layers(&mut self, key: (usize, usize)) {
+        if let Some(material) = self.clear_material.as_mut().filter(|m| m.key == key) {
+            material.key = (usize::MAX, usize::MAX);
+        }
+    }
+
     // Upstream Slot rasterizes its artwork on worker threads. Keep the same
     // separation on Android: no slow PNG decode/embossing on the GLES thread.
     // GPU texture uploads stay on their GL owner and are bounded per frame.
@@ -31,8 +40,17 @@ impl Engine {
     /// One arrived label onto its cart, when no game is on or starting and
     /// the shelf has been still a moment (its face is drawn on this thread).
     pub(super) fn relabel_one(&mut self) {
+        // The playing game's own label came (MainLabels.fetchFrontendLabel):
+        // the in-game menu shows it at once, drawn by the raster workers.
+        if self.game.is_some() {
+            if let Some(at) = self.requested_uri.as_ref().and_then(|uri| self.relabel.iter().position(|r| r == uri)) {
+                if let Some(uri) = self.relabel.remove(at) { self.reload_cart_label(&uri); }
+            }
+        }
         if self.relabel.is_empty() || self.game.is_some() || self.inserted || self.awaiting_game
             || self.pending_game.is_some()
+            // Nor onto a cart that lies open in the core picker.
+            || self.picker.is_some()
             || self.shelves.get(self.active).is_some_and(|s| s.is_scrolling())
             || self.last_cart_navigation.elapsed() < Duration::from_millis(250)
             // Nor while a cart flies to or from Cart Studio.
@@ -46,6 +64,7 @@ impl Engine {
     /// Labels came from the slot. folder (beta19): every cart with a face
     /// drawn again over it by the raster workers, the on-screen ones first.
     pub(super) fn redraw_faces(&mut self) {
+        if let Some(material) = self.clear_material { self.forget_clear_layers(material.key); }
         for (sid, shelf) in self.shelves.iter().enumerate() {
             for index in 0..shelf.carts.len() {
                 if shelf.face(index).is_some() && !self.relabelled.contains(&(sid, index)) {
@@ -62,6 +81,12 @@ impl Engine {
         if !self.label_arrivals.contains(&rom) {
             if self.label_arrivals.len() >= 32 { self.label_arrivals.remove(0); }
             self.label_arrivals.push(rom);
+        }
+        // A clear cart's lid and insertion wore the old label from here on
+        // (the lid of Boktai showed its title by hand).
+        if let Some(key) = self.clear_material.map(|m| m.key).filter(|&(sid, index)| self.shelves.get(sid)
+            .and_then(|s| s.carts.get(index)).is_some_and(|c| c.rom.to_string_lossy() == uri)) {
+            self.forget_clear_layers(key);
         }
         for (sid, shelf) in self.shelves.iter().enumerate() {
             for (index, cart) in shelf.carts.iter().enumerate() {
@@ -80,10 +105,26 @@ impl Engine {
         }
     }
 
+    /// The playing game's cart has no face yet: it was resumed as slot.
+    /// opened, or the library changed while it ran; or its label just came.
+    /// The in-game menu and the eject show it.
+    pub(super) fn playing_cart_undrawn(&self) -> bool {
+        self.game.is_some() && self.shelves.get(self.active)
+            .is_some_and(|shelf| shelf.index < shelf.carts.len()
+                && (shelf.face(shelf.index).is_none() || self.relabelled.contains(&(self.active, shelf.index))))
+    }
+
     pub(super) fn prepare_visible(&mut self) {
-        // The other themes' bars, four a frame once the shelf is up.
+        // The other themes' bars, four a frame once the shelf is up, one
+        // beside a game.
         if !self.pending_bars.is_empty() && self.born.elapsed() >= Duration::from_millis(300) {
-            self.upload_pending_bars(4);
+            self.upload_pending_bars(if self.game.is_some() { 1 } else { 4 });
+        }
+        // So do the menus' words and the other systems' bars, half a megabyte
+        // a frame: none is left to send when a page first opens. Never while
+        // a game plays or goes in.
+        if !self.inserted && self.game.is_none() && self.born.elapsed() >= Duration::from_millis(300) {
+            self.gpu.upload_waiting(512 * 1024);
         }
         // During scrolling cap uploads to one per frame and never work on
         // background disk tasks on the OpenGL thread.
@@ -93,7 +134,8 @@ impl Engine {
             && !self.shelves[self.active].is_scrolling()
             && matches!(self.overlay,ShelfOverlay::None);
         if quiet && self.game.is_none() && self.cart_render.is_idle() {
-            self.warm_pce_picker();
+            self.warm_open_board();
+            self.warm_shelves_faces(Duration::from_millis(4));
         }
         // A cartridge transition needs the selected face, not a second
         // unrelated upload in the same frame. Keep the existing 2ms budget
@@ -184,7 +226,7 @@ impl Engine {
             // GB/GBC and transparent plastic use continuous transforms:
             // a native-size snap on only the face causes a one-frame seam.
             let cart = &self.shelves[shelf_id].carts[index];
-            self.gpu.set_texture_continuous(texture, matches!(slot_ui::body_of(cart),slot_ui::Body::Gb(_)) || slot_ui::is_clear(cart));
+            self.gpu.set_texture_continuous(texture, matches!(slot_ui::body_of(cart),slot_ui::Body::Gb(_) | slot_ui::Body::Special(_)) || slot_ui::is_clear(cart));
             self.shelves[shelf_id].set_face(index, texture);
             if let Some((kind, shadow)) = cast { self.shelves[shelf_id].set_render_shadow(index, kind, shadow); }
             self.texture_cache.push_back((shelf_id, index, texture));
@@ -309,6 +351,8 @@ impl Engine {
             self.texture_cache.make_contiguous().sort_by_key(|(sid, index, _)|
                 rank.get(&(*sid, *index)).map_or((0, 0), |rank| (1, usize::MAX - rank)));
         }
+        // A running game wants its own cart only: the rest waits for the shelf.
+        if self.playing_cart_undrawn() { priority.truncate(1); }
         for (sid, index) in priority {
             // Clear-cart composite is expensive: delay its three material
             // uploads until the carousel has settled.

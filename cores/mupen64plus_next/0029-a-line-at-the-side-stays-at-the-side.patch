@@ -1,0 +1,46 @@
+diff --git a/GLideN64/src/GraphicsDrawer.cpp b/GLideN64/src/GraphicsDrawer.cpp
+index 5fa72c8..17417af 100644
+--- a/GLideN64/src/GraphicsDrawer.cpp
++++ b/GLideN64/src/GraphicsDrawer.cpp
+@@ -1280,7 +1280,9 @@ void GraphicsDrawer::drawRect(int _ulx, int _uly, int _lrx, int _lry)
+ 	m_rect[3].bc1 = 1.0f;
+ 
+ 	DisplayWindow & wnd = dwnd();
+-	if (wnd.isAdjustScreen() && (gDP.colorImage.width > VI.width * 98 / 100) && (static_cast<u32>(_lrx - _ulx) < VI.width * 9 / 10)) {
++	if (wnd.isAdjustScreen() && (gDP.colorImage.width > VI.width * 98 / 100) && (static_cast<u32>(_lrx - _ulx) < VI.width * 9 / 10) &&
++		!wide2dSideLine(static_cast<f32>(_ulx), static_cast<f32>(_uly), static_cast<f32>(_lrx), static_cast<f32>(_lry),
++			static_cast<f32>(gDP.colorImage.width), static_cast<f32>(VI.height))) {
+ 		float scale = wnd.getAdjustScale();
+ 		float offsetx = static_cast<f32>(gDP.colorImage.width) * (1.0f - scale) / 2.0f;
+ 		_fillsPanel(static_cast<f32>(_ulx), static_cast<f32>(_lrx), scale, offsetx);
+diff --git a/GLideN64/src/WideShape/Wide2D.c b/GLideN64/src/WideShape/Wide2D.c
+index 92b2cc2..5ce60dd 100644
+--- a/GLideN64/src/WideShape/Wide2D.c
++++ b/GLideN64/src/WideShape/Wide2D.c
+@@ -103,6 +103,12 @@ void wide2dNextPicture(void)
+     memset(s_now, 0, sizeof(s_now));
+ }
+ 
++int wide2dSideLine(float left, float top, float right, float bottom, float width, float height)
++{
++    return right > left && (right - left) * 40.0f <= width && (bottom - top) * 2.0f >= height &&
++        (left <= 1.0f || right >= width - 1.0f);
++}
++
+ int wide2dKeepsWidth(float left, float top, float right, float bottom, float width, float height)
+ {
+     int x, y, x0, x1, y0, y1, cells, covered = 0, behind = 1;
+diff --git a/GLideN64/src/WideShape/WideShape.h b/GLideN64/src/WideShape/WideShape.h
+index eec57a5..bd3017c 100644
+--- a/GLideN64/src/WideShape/WideShape.h
++++ b/GLideN64/src/WideShape/WideShape.h
+@@ -39,6 +39,9 @@ float wideShapeCodeScale(float width, float height);
+ /* the scissor in use: a game that keeps the same margin on both sides has its
+  * picture between them (Super Smash Bros.: 10 .. 310) */
+ void wide2dScissor(float left, float top, float right, float bottom, float width, float height);
++/* A line down one side of the picture, drawn over what a TV hides (Turok 2):
++ * it stays at that side, not across a wide picture. */
++int wide2dSideLine(float left, float top, float right, float bottom, float width, float height);
+ int wide2dKeepsWidth(float left, float top, float right, float bottom, float width, float height);
+ /* 1 when a scissor goes from one side to the other, or keeps the same small
+  * margin on both */

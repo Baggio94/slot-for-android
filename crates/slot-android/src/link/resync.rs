@@ -30,7 +30,8 @@ pub const KIND_RESYNC: u8 = 6;
 pub const KIND_RESYNC_END: u8 = 7;
 
 const CHUNK: usize = 60_000;
-const MAX_STATE: usize = 16 * 1024 * 1024;
+// Mupen64Plus-Next's state is 16.8 MB.
+const MAX_STATE: usize = 20 * 1024 * 1024;
 // Hashes kept while the other side's hash for the same frame is on its way.
 const KEEP: usize = 16;
 
@@ -68,6 +69,19 @@ pub fn pair_hash(state: &[u8]) -> u64 {
         }
     }
     hash(&masked)
+}
+
+/// The hash of a state with its battery behind it (battery.rs), eight bytes
+/// at a time: an N64's is 17 MB, and a byte at a time would hold its frame.
+/// The other cores' states keep the hash older versions send.
+pub fn state_hash(state: &[u8], battery: bool) -> u64 {
+    if !battery { return pair_hash(state); }
+    let (words, rest) = state.as_chunks::<8>();
+    let words = words.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, word| {
+        // A rotation too: a product alone never brings high bits down.
+        (h ^ u64::from_le_bytes(*word)).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29)
+    });
+    words ^ hash(rest)
 }
 
 /// Where each console's state starts in an SLK1 pair, and its length.

@@ -74,6 +74,35 @@ fn pokemini_frame_blending_comes_second_to_last() {
 }
 
 #[test]
+fn nes_snes_mega_drive_and_pc_engine_keep_their_sprite_limit_unless_turned_off() {
+    use crate::settings::{SPRITE_LIMIT_MD_KEY, SPRITE_LIMIT_NES_KEY, SPRITE_LIMIT_PCE_KEY, SPRITE_LIMIT_SNES_KEY};
+    for (platform, key, core, option, removed) in [
+        (Platform::Nes, SPRITE_LIMIT_NES_KEY, Core::Fceumm, "fceumm_nospritelimit", "enabled"),
+        (Platform::Nes, SPRITE_LIMIT_NES_KEY, Core::Nestopia, "nestopia_nospritelimit", "enabled"),
+        (Platform::Snes, SPRITE_LIMIT_SNES_KEY, Core::Snes9x, "snes9x_reduce_sprite_flicker", "enabled"),
+        (Platform::Snes, SPRITE_LIMIT_SNES_KEY, Core::Bsnes, "bsnes_ppu_no_sprite_limit", "ON"),
+        (Platform::Md, SPRITE_LIMIT_MD_KEY, Core::GenesisPlusGx, "genesis_plus_gx_no_sprite_limit", "enabled"),
+        (Platform::Md, SPRITE_LIMIT_MD_KEY, Core::Picodrive, "picodrive_sprlim", "enabled"),
+        (Platform::Pce, SPRITE_LIMIT_PCE_KEY, Core::BeetlePceFast, "pce_fast_nospritelimit", "enabled"),
+        (Platform::Pce, SPRITE_LIMIT_PCE_KEY, Core::BeetlePce, "pce_nospritelimit", "enabled"),
+    ] {
+        let keys = Engine::system_page_keys(platform);
+        let at = keys.iter().position(|&k| k == key).unwrap();
+        assert_eq!(MENU_TEXT[Engine::system_page_rows(platform)[at]], "Sprite Limit");
+        assert!(Engine::extra_rows(platform, true).1.contains(&key), "{platform:?}: in game too");
+        let mut s = Settings::default();
+        let value = |s: &Settings| crate::settings::CoreExtras::of(s).options(platform, core)
+            .into_iter().find(|(name, _)| *name == option).map(|(_, value)| value);
+        assert_ne!(value(&s), Some(removed), "{core:?}: as on the console");
+        assert!(s.change(key, true));
+        assert_eq!(value(&s), Some(removed), "{core:?}: less flicker");
+        assert_ne!(crate::settings::CoreExtras::of(&s).for_netplay().options(platform, core)
+            .into_iter().find(|(name, _)| *name == option).map(|(_, value)| value), Some(removed),
+            "{core:?}: two consoles keep the limit");
+    }
+}
+
+#[test]
 fn the_nes_page_offers_hide_side_bars() {
     let keys = Engine::system_page_keys(Platform::Nes);
     let at = keys.iter().position(|&k| k == crate::settings::LEFT_BAR_NES_KEY).unwrap();
@@ -85,7 +114,7 @@ fn the_nes_page_offers_hide_side_bars() {
         (Core::Nestopia, "nestopia", "nestopia_audio_filter"),
     ] {
         let options = extras.options(Platform::Nes, core);
-        assert_eq!(options.len(), 3, "{core:?}: both side bars and audio filter");
+        assert_eq!(options.len(), 4, "{core:?}: both side bars, audio filter and sprite limit");
         for side in ["h_left", "h_right"] {
             let key = format!("{prefix}_overscan_{side}");
             assert_eq!(options.iter().find(|(name, _)| *name == key).map(|(_, value)| *value),
@@ -214,7 +243,7 @@ fn menu_keys() -> Vec<(String, usize, Platform)> {
         for key in GAMEPLAY_KEYS {
             keys.push(("Gameplay".into(), key, platform));
         }
-        for key in INTERFACE_KEYS.into_iter().chain([10, 11, 12]).chain(16..=20)
+        for key in INTERFACE_KEYS.into_iter().chain(EMULATION_KEYS).chain(16..=20)
             // 85 is Android's "Lock the screen" right, not a setting.
             .chain(ROTATE_KEYS.into_iter().filter(|&key| key != 85)) {
             keys.push(("Interface/Emulation/General".into(), key, platform));
@@ -231,7 +260,7 @@ fn menu_keys() -> Vec<(String, usize, Platform)> {
 
 fn face(settings: &Settings, key: usize, cart: Platform, video: VideoMode) -> Option<usize> {
     setting_face(key, settings, settings, &EmulationProfile::from_settings(settings),
-        cart, video, &Platform::ALL.map(Core::default_for))
+        cart, video, &Platform::ALL.map(|platform| Some(Core::default_for(platform))))
 }
 
 #[test]
@@ -270,6 +299,124 @@ fn home_consoles_show_vignette_and_curvature_under_their_shader() {
 }
 
 #[test]
+fn crop_black_bars_is_the_screen_pages_last_row_but_on_the_nintendo_64() {
+    use crate::settings::{CROP_BARS_KEY, N64_CROP_KEY};
+    for platform in Platform::ALL.into_iter().filter(|&platform| video_mode::home_console(platform)) {
+        let page = |crop: bool| {
+            let (mut rows, mut keys) = Engine::look_rows(platform);
+            let (extra_rows, extra_keys) = Engine::extra_rows(platform, true);
+            rows.extend(extra_rows); keys.extend(extra_keys);
+            if crop { rows.insert(0, 208); keys.insert(0, CROP_BARS_KEY); }
+            Engine::order_game_screen(&mut rows, &mut keys, true);
+            (rows, keys)
+        };
+        if platform == Platform::N64 {
+            assert_eq!(page(false).1.iter().position(|&key| key == N64_CROP_KEY), Some(1));
+            continue;
+        }
+        let ((without, _), (rows, keys)) = (page(false), page(true));
+        assert_eq!((rows.last(), keys.last()), (Some(&208), Some(&CROP_BARS_KEY)), "{platform:?}");
+        assert_eq!(rows[..rows.len() - 1], without, "{platform:?}: no other row moves");
+    }
+}
+
+#[test]
+fn hiding_the_side_bars_narrows_the_paused_picture_at_once() {
+    use crate::settings::{LEFT_BAR_NES_KEY, LEFT_BAR_SMS_KEY, SPRITE_LIMIT_NES_KEY};
+    for (platform, key, whole, left) in [(Platform::Nes, LEFT_BAR_NES_KEY, (256, 240), 240),
+        (Platform::Sms, LEFT_BAR_SMS_KEY, (256, 192), 248)] {
+        // Shown in the pause, and placed again: the columns keep their width.
+        assert!(Engine::extra_rows(platform, true).1.contains(&key), "{platform:?}");
+        assert!(Engine::previewed_extra(key) && Engine::reshapes_picture(key), "{platform:?}");
+        let shape = |frame| video_mode::home_aspect(platform, 4.0 / 3.0, frame, false);
+        let narrower = shape((left, whole.1)) / shape(whole);
+        assert!((narrower - left as f32 / 256.0).abs() < 1e-3, "{platform:?}: {narrower}");
+    }
+    assert!(!Engine::reshapes_picture(SPRITE_LIMIT_NES_KEY), "the same picture");
+}
+
+#[test]
+fn the_n64_page_offers_resolution_and_pak_read_at_game_start() {
+    use crate::settings::{N64_PAK_KEY, N64_RESOLUTION_KEY};
+    let (rows, keys) = Engine::system_page(Platform::N64);
+    assert!(rows.contains(&205) && keys.contains(&N64_RESOLUTION_KEY), "{rows:?}");
+    assert!(rows.contains(&206) && keys.contains(&N64_PAK_KEY), "{rows:?}");
+    // One order in Settings and in game (Siham 2026-12-26); in game no Pak,
+    // and Widescreen, 60 FPS and HD Textures only where a game has them.
+    let order = [120, 207, 208, 205, 124, 187, 188, 209, 219, 126];
+    // HD Textures is a page there, a value in game.
+    let of_games: Vec<_> = order.iter().copied().filter(|&row| row != 219).collect();
+    let page: Vec<_> = rows.iter().copied().filter(|row| of_games.contains(row)).collect();
+    assert_eq!(page, of_games.iter().copied().filter(|row| rows.contains(row)).collect::<Vec<_>>());
+    assert!(rows.iter().position(|&r| r == 126) < rows.iter().position(|&r| r == 206), "{rows:?}");
+    let (mut game, mut game_keys) = Engine::extra_rows(Platform::N64, true);
+    assert_eq!(game, [205, 208]);
+    for row in [209, 207, 219, 126, 188, 187, 124] { game.push(row); game_keys.push(0); }
+    Engine::order_game_screen(&mut game, &mut game_keys, true);
+    assert_eq!(game, order);
+    // A 4:3 screen the picture fills has no Screen Ratio.
+    assert!(!video_mode::sizes_offered(Platform::N64, (640, 480)));
+    assert_eq!(MENU_TEXT[219], "HD Textures");
+    assert_eq!(MENU_TEXT[205], "Resolution");
+    assert_eq!(MENU_TEXT[206], "Pak");
+    let mut s = Settings::default();
+    let name = |s: &Settings, key| SETTING_VALUE_NAMES[face(s, key, Platform::N64, VideoMode::Aspect).unwrap()];
+    assert_eq!(name(&s, N64_RESOLUTION_KEY), "2×", "640x480 unless chosen, as RetroArch");
+    assert_eq!(name(&s, N64_PAK_KEY), "CONTROLLER PAK");
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        assert!(s.change(N64_RESOLUTION_KEY, true));
+        seen.push(name(&s, N64_RESOLUTION_KEY));
+    }
+    assert_eq!(seen, ["3×", "4×", "NATIVE", "2×"]);
+    assert!(s.change(N64_PAK_KEY, true));
+    assert_eq!(name(&s, N64_PAK_KEY), "RUMBLE PAK");
+    let extras = crate::settings::CoreExtras::of(&s);
+    for core in [slot_store::Core::Mupen64PlusNext, slot_store::Core::Joey64] {
+        let options = extras.options(Platform::N64, core);
+        assert!(options.contains(&("mupen64plus-43screensize", "640x480")), "{core:?}");
+        assert!(options.contains(&("mupen64plus-pak1", "rumble")), "{core:?}");
+        assert!(options.contains(&("mupen64plus-EnableLegacyBlending", "False")), "Mario Tennis shows every player to pick");
+    }
+    let options = extras.options(Platform::N64, slot_store::Core::ParallelN64);
+    assert!(options.contains(&("parallel-n64-pak1", "rumble")));
+    assert!(options.contains(&("parallel-n64-aspectratiohint", "normal")));
+    assert_eq!(MENU_TEXT[207], "Widescreen");
+    assert_eq!(name(&s, crate::settings::N64_WIDESCREEN_KEY), "ON", "on unless turned off");
+    assert!(s.change(crate::settings::N64_WIDESCREEN_KEY, true));
+    assert_eq!(name(&s, crate::settings::N64_WIDESCREEN_KEY), "OFF");
+    assert_eq!(MENU_TEXT[208], "Crop Black Bars");
+    assert_eq!(name(&s, crate::settings::N64_CROP_KEY), "ON", "on unless turned off");
+    assert!(s.change(crate::settings::N64_CROP_KEY, true));
+    assert_eq!(name(&s, crate::settings::N64_CROP_KEY), "OFF");
+    assert_eq!(MENU_TEXT[209], "60 FPS");
+    assert_eq!(name(&s, crate::settings::N64_SIXTY_FPS_KEY), "OFF", "off unless turned on");
+    assert!(s.change(crate::settings::N64_SIXTY_FPS_KEY, true));
+    assert_eq!(name(&s, crate::settings::N64_SIXTY_FPS_KEY), "ON");
+    use crate::settings::N64_TOUCH_KEY;
+    assert_eq!(MENU_TEXT[215], "Touch Control");
+    assert!(keys.contains(&N64_TOUCH_KEY), "on a touchscreen handheld");
+    assert_eq!(name(&s, N64_TOUCH_KEY), "STICK");
+    assert!(s.change(N64_TOUCH_KEY, true));
+    assert_eq!(name(&s, N64_TOUCH_KEY), "D-PAD");
+    assert!(s.change(N64_TOUCH_KEY, true));
+    assert_eq!(name(&s, N64_TOUCH_KEY), "OFF");
+    assert!(s.touchscreen, "the rest of touch stays");
+    use crate::settings::{N64_STICK_RANGE_KEY, N64_STICK_ZONE_KEY};
+    assert_eq!((MENU_TEXT[216], MENU_TEXT[217]), ("Stick Dead Zone", "Stick Range"));
+    let mut steps = |key| (0..8).map(|_| { let now = name(&s, key); s.change(key, true); now }).collect::<Vec<_>>();
+    assert_eq!(steps(N64_STICK_ZONE_KEY), ["20%", "25%", "30%", "5%", "10%", "15%", "20%", "25%"]);
+    assert_eq!(steps(N64_STICK_RANGE_KEY), ["100%", "110%", "120%", "130%", "140%", "150%", "80%", "90%"]);
+    // A game's Overclock: OFF, 125 %, 150 %, 200 %.
+    assert_eq!(MENU_TEXT[218], "Overclock");
+    assert_eq!([100, 125, 150, 200].map(|p| SETTING_VALUE_NAMES[overclock_value(p)]), ["OFF", "125%", "150%", "200%"]);
+    assert_eq!(SETTING_VALUE_NAMES[OVERCLOCK_VALUES + 2], "OFF (TRY 200%)", "an N64 game that may run smoother");
+    // Rotate's values stay last.
+    assert_eq!(SETTING_VALUE_NAMES[ROTATE_VALUES], "INSERTED CART");
+    assert_eq!(SETTING_VALUE_NAMES[CART_SHADOW_VALUES], "SOFT");
+}
+
+#[test]
 fn every_settings_row_shows_its_value() {
     for (menu, key, platform) in menu_keys() {
         let mut settings = Settings::default();
@@ -301,6 +448,7 @@ fn every_core_and_bezel_has_a_name() {
             assert_eq!(SETTING_VALUE_NAMES[core_value(core)], core.text(), "{core:?}");
         }
     }
+    assert_eq!(SETTING_VALUE_NAMES[AUTO_VALUE], "AUTO");
     use crate::settings::Bezel;
     for bezel in Bezel::GB.into_iter().chain(Bezel::GBC).chain(Bezel::GBA)
         .chain(Bezel::NES).chain(Bezel::SNES).chain(Bezel::MD)
@@ -381,4 +529,45 @@ fn androids_page_holds_its_own_settings_only() {
     for key in [ANDROID_MODE_KEY, ANDROID_HOME_KEY] {
         assert!(!s.clone().change(key, true));
     }
+    // Frontend Animation: off (straight in) until chosen.
+    assert!(!s.frontend_animation);
+    let mut animated = s.clone();
+    assert!(animated.change(FRONTEND_ANIMATION_KEY, true));
+    assert!(animated.frontend_animation);
+}
+
+/// The rows added in 3.5.0 on the narrowest screens (the RG Rotate's square
+/// one): beside its label and the carets, a value has room at 10 % smaller
+/// at most, in its short form if it has one. Nothing scrolls.
+#[test]
+fn the_new_rows_fit_a_square_screen() {
+    let caret = |right| slot_ui::quick_caret_face(right).w as f32;
+    let pad = slot_ui::MENU_PAD as f32 * 0.79;
+    let w = |text: &str| slot_ui::quick_face_width(text) as f32 * 0.79;
+    let short = |value: &'static str| SHORT_VALUES.iter().find(|(whole, _)| *whole == value).map_or(value, |v| v.1);
+    let rows = [
+        (205, vec!["NATIVE", "2×", "3×", "4×"]), (206, vec!["CONTROLLER PAK", "RUMBLE PAK"]),
+        (207, vec!["ON", "OFF"]), (208, vec!["ON", "OFF"]), (209, vec!["ON", "OFF"]),
+        (214, vec!["ON", "OFF"]), (215, vec!["STICK", "D-PAD", "OFF"]), (216, vec!["20%"]), (217, vec!["100%"]), (219, vec!["ON", "OFF"]),
+    ];
+    let mut long = Vec::new();
+    for (text, values) in rows {
+        let label = label_on(MENU_TEXT[text], 480);
+        for value in values {
+            // draw_values' arithmetic.
+            let room = 480.0 - 34.0 - 22.0 - (37.0 + w(label) + 18.0 + caret(false) + 8.0 - pad);
+            let fits = |value: &str| w(value) * 0.9 <= room;
+            if !fits(value) && !fits(short(value)) { long.push(format!("{label} / {value}: {} > {room}", w(value) * 0.9)); }
+        }
+    }
+    // Controls > Port's row on a handheld without a stick.
+    for value in ["Stick", "N64 D-Pad"] {
+        let room = 480.0 - 34.0 - 22.0 - (37.0 + w("D-Pad") - pad + 18.0 + caret(false) + 8.0);
+        if w(value) * 0.9 > room { long.push(format!("D-Pad / {value}")); }
+    }
+    // SAVE FAILED's rows and the headings stand alone.
+    for text in [203, 204, 211, 212, 213] {
+        if w(MENU_TEXT[text]) > 480.0 - 74.0 + pad { long.push(MENU_TEXT[text].into()); }
+    }
+    assert!(long.is_empty(), "{long:#?}");
 }

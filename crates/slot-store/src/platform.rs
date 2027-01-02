@@ -33,24 +33,32 @@ pub enum Platform {
     /// The Android games installed on the device (3.5.0): no ROM, no core
     /// of slot.'s; a cart starts the game's own app.
     Android,
+    /// Sega 32X: PicoDrive only. Last, so every older index keeps its place.
+    Sega32x,
+    /// Nintendo 64: drawn by the core on slot.'s OpenGL ES (3.6.0).
+    N64,
+    /// Arcade games of every board but the Neo Geo: FinalBurn Neo's .zip
+    /// sets, known by their names (3.5.0).
+    Arcade,
 }
 
 impl Platform {
-    pub const ALL: [Platform; 16] = [
+    pub const ALL: [Platform; 19] = [
         Platform::Gba, Platform::Gb, Platform::Gbc,
         Platform::Nes, Platform::Snes, Platform::Md,
         Platform::Sms, Platform::Gg, Platform::Ngp, Platform::Ws,
         Platform::Lynx, Platform::Pokemini, Platform::Pico8,
         Platform::NeoGeo, Platform::Pce, Platform::Android,
+        Platform::Sega32x, Platform::N64, Platform::Arcade,
     ];
 
     /// The systems slot. emulates: every one but Android's games.
-    pub const EMULATED: [Platform; 15] = [
+    pub const EMULATED: [Platform; 18] = [
         Platform::Gba, Platform::Gb, Platform::Gbc,
         Platform::Nes, Platform::Snes, Platform::Md,
         Platform::Sms, Platform::Gg, Platform::Ngp, Platform::Ws,
         Platform::Lynx, Platform::Pokemini, Platform::Pico8,
-        Platform::NeoGeo, Platform::Pce,
+        Platform::NeoGeo, Platform::Pce, Platform::Sega32x, Platform::N64, Platform::Arcade,
     ];
 
     /// An Android game: its cart starts an installed app, not a ROM.
@@ -91,8 +99,9 @@ impl Platform {
         if self == Platform::Pico8 && !pico8_name(path) {
             return false;
         }
-        // The Neo Geo BIOS sets sit beside the games: never a cart.
-        if self == Platform::NeoGeo && neogeo_bios_name(path) {
+        // The BIOS sets sit beside the games: never a cart. (The arcade
+        // boards' are told apart by the app's list, ArcadeSets.)
+        if matches!(self, Platform::NeoGeo | Platform::Arcade) && neogeo_bios_name(path) {
             return false;
         }
         path.extension()

@@ -187,4 +187,62 @@ class RetroArchCompressionTest {
             RetroArchCompression.decode(badSize)
         }
     }
+
+    /** Made by the engine's pack_state (slot-store's packed.rs): a RASTATE of
+     *  300,000 MEM bytes, byte[i] = i / 4096. */
+    private val engineState = Base64.getDecoder().decode(
+        "I1JaSVB2ASMAAAIA+JMEAAAAAADEAgAAeAHt0LdxAgAABEEhIe8d3rVCQEgCdEaDlEL+JfzsdXB72B5P29NusN/tN5fz8EYECBAgQIAA" +
+            "AQIECBAgQIBAn0AeDUSAAAECBAgQIECAAAECBAjUCeTQrQgQIECAAAECBAgQIECAAIE6gRy6EwECBAgQIECAAAECBAgQIFAnkENDESBA" +
+            "gAABAgQIECBAgAABAnUCOXQvAgQIECBAgAABAgQIECBAoE4ghx5EgAABAgQIECBAgAABAgQI1Ank0KMIECBAgAABAgQIECBAgACBOoEc" +
+            "ehIBAgQIECBAgAABAgQIECBQJ5BDzyJAgAABAgQIECBAgAABAgTqBHLoRQQIECBAgAABAgQIECBAgECdQA69igABAgQIECBAgAABAgQI" +
+            "EKgTyKE3ESBAgAABAgQIECBAgAABAnUCOfQuAgQIECBAgAABAgQIECBAoE4ghz5EgAABAgQIECBAgAABAgQI1Ank0KcIECBAgAABAgQI" +
+            "ECBAgACBOoEc+hIBAgQIECBAgAABAgQIECBQJ5BD3yJAgAABAgQIECBAgAABAgTqBHLoRwQIECBAgAABAgQIECBAgECdQA79igABAgQI" +
+            "ECBAgAABAgQIEKgTyKE/ESBAgAABAgQIECBAgAABAnUCOfQvAgQIECBAgAABAgQIECBAoE4gh0YiQIAAAQIECBAgQIAAAQIE6gRyaCwC" +
+            "BAgQIECAAAECBAgQIECgTiCHJiJAgAABAgQIECBAgAABAgTqBHJoKgIECBAgQIAAAQIECBAgQKBOIIdmIkCAAAECBAgQIECAAAECBOoE" +
+            "cmguAgQIECBAgAABAgQIECBAoE4ghxYiQIAAAQIECBAgQIAAAQIE6gRyaCkCBAgQIECAAAECBAgQIECgTiCHViJAgAABAgQIECBAgAAB" +
+            "AgTqBHJoLQIECBAgQIAAAQIECBAgQKBO4AoTGQRtrwIAAHgB7dBFkQMAAARBKQdhZib/rvJfCVs9DqZ/ol8RIECAAAECBAgQIECAAAEC" +
+            "dQI59CcCBAgQIECAAAECBAgQIECgTiCH/kWAAAECBAgQIECAAAECBAjUCeTQQAQIECBAgAABAgQIECBAgECdQA4NRYAAAQIECBAgQIAA" +
+            "AQIECNQJ5NBIBAgQIECAAAECBAgQIECAQJ1ADo1FgAABAgQIECBAgAABAgQI1Ank0EQECBAgQIAAAQIECBAgQIBAnUAOTUWAAAECBAgQ" +
+            "IECAAAECBAjUCeTQTAQIECBAgAABAgQIECBAgECdQA7NRYAAAQIECBAgQIAAAQIECNQJ5NBCBAgQIECAAAECBAgQIECAQJ1ADi1FgAAB" +
+            "AgQIECBAgAABAgQI1Ank0EoECBAgQIAAAQIECBAgQIBAnUAOrUWAAAECBAgQIECAAAECBAjUCeTQRgQIECBAgAABAgQIECBAgECdQA5t" +
+            "RYAAAQIECBAgQIAAAQIECNQJ5NBOBAgQIECAAAECBAgQIECAQJ1ADu1FgAABAgQIECBAgAABAgQI1Ank0EEECBAgQIAAAQIECBAgQIBA" +
+            "nUAOHUWAAAECBAgQIECAAAECBAjUCeTQSQQIECBAgAABAgQIECBAgECdQA6dRYAAAQIECBAgQIAAAQIECNQJ5NBFBAgQIECAAAECBAgQ" +
+            "IECAQJ1ADl1FgAABAgQIECBAgAABAgQI1Ank0E0ECBAgQIAAAQIECBAgQIBAnUAO3UWAAAECBAgQIECAAAECBAjUCeTQQwQIECBAgAAB" +
+            "AgQIECBAgECdQA49RYAAAQIECBAgQIAAAQIECNQJ5NBLBAgQIECAAAECBAgQIECAQJ1ADr1FgAABAgQIECBAgAABAgQI1Ank0EcECBAg" +
+            "QIAAAQIECBAgQIBAncAX5Q4DkuMAAAB4Ae3QNxHAQAADwYdiJs6pMX847gVBs8fgdo4WESBAgAABAgQIECBAgAABAnUCObSKAAECBAgQ" +
+            "IECAAAECBAgQqBPIoU0ECBAgQIAAAQIECBAgQIBAnUAO7SJAgAABAgQIECBAgAABAgTqBHLoEAECBAgQIECAAAECBAgQIFAnkEOnCBAg" +
+            "QIAAAQIECBAgQIAAgTqBHLpEgAABAgQIECBAgAABAgQI1Ank0C0CBAgQIECAAAECBAgQIECgTiCHHhEgQIAAAQIECBAgQIAAAQJ1Ajn0" +
+            "igCBWoHzO6YxxvgBnMpiEQ=="
+    )
+
+    @Test fun aStateTheEngineCompressedReachesRetroArchAsItIs() {
+        val expected = raw.copyOfRange(0, 16) + ByteArray(300_000) { (it / 4096).toByte() } +
+            raw.copyOfRange(24, 32)
+        for (i in 0..3) expected[12 + i] = (300_000 ushr (8 * i)).toByte()
+        assertArrayEquals(expected, RetroArchCompression.decode(engineState))
+        RetroArchCompression.requireSupportedContainer(engineState)
+        assertSame(engineState, RetroArchCompression.forRetroArch(engineState))
+    }
+
+    @Test fun aStateFromBeforeTheCompressionReachesRetroArchCompressed() {
+        val sent = RetroArchCompression.forRetroArch(raw)
+        assertTrue(RetroArchCompression.isRzip(sent))
+        assertArrayEquals(raw, RetroArchCompression.decode(sent))
+        // RetroArch's zstd chunks go out as zlib, for every RetroArch.
+        assertEquals(1, RetroArchCompression.forRetroArch(zstdFixture)[6].toInt())
+    }
+
+    @Test fun aBigStateIsStillKnownAsBigOnceCompressed() {
+        val file = java.io.File.createTempFile("state", ".auto")
+        try {
+            file.writeBytes(engineState)
+            assertEquals(300_024L, RetroArchCompression.fullSize(file))
+            file.writeBytes(raw)
+            assertEquals(raw.size.toLong(), RetroArchCompression.fullSize(file))
+            file.writeBytes(byteArrayOf(1, 2))
+            assertEquals(2L, RetroArchCompression.fullSize(file))
+        } finally {
+            file.delete()
+        }
+    }
 }

@@ -22,19 +22,31 @@ internal fun RetroArchStorage.planTransfer(context: Context, root: Uri, states: 
     val missing = mutableListOf<TransferItem>()
     val different = mutableListOf<TransferItem>()
     var same = 0
-    for (core in CORES.sorted()) {
+    // The real PICO-8 shares nothing with RetroArch's folders (target()).
+    for (core in CORES.sorted() - REAL_PICO8) {
         val files = File(base, core).listFiles()?.filter { it.isFile }.orEmpty()
         for (file in files.sortedBy { it.name }) {
             val name = file.name
             if (name.startsWith(".") || !transferKind(name, states)) continue
-            val item = TransferItem(core, file, states && !name.endsWith(".png"))
+            val state = states && !name.endsWith(".png")
+            // With a folder chosen, a game's auto-state goes there alone:
+            // the last one is there, and slot.'s copy would take the game back.
+            val last = if (state) lastExportedTo(file) else null
+            if (last == root.toString()) { same++; continue }
+            val item = TransferItem(core, file, state, last?.let(Uri::parse))
+            val bytes = try { item.bytes(context) } catch (error: Exception) {
+                // That folder is away: the game resumes slot.'s own state,
+                // and the new folder gets it as the game closes.
+                SlotLog.w(TAG, "Folder transfer leaves out $core/$name", error)
+                continue
+            }
             val limit = if (item.state) MAX_STATE else MAX_SAVE
-            if (file.length() !in 1L..limit.toLong()) continue
+            if (bytes.size !in 1..limit) continue
             try {
                 val existing = readNamed(context, root, core, name, limit)
                 when {
                     existing == null -> missing.add(item)
-                    existing.contentEquals(file.readBytes()) -> same++
+                    existing.contentEquals(bytes) -> same++
                     else -> different.add(item)
                 }
             } catch (error: Exception) {
@@ -60,7 +72,7 @@ internal fun RetroArchStorage.applyTransfer(context: Context, plan: TransferPlan
     var copied = 0; var replaced = 0; var kept = 0; var failed = 0
     for (item in plan.missing) {
         try {
-            writeSaf(context, plan.root, item.core, item.name, item.file.readBytes(), item.state,
+            writeSaf(context, plan.root, item.core, item.name, item.bytes(context), item.state,
                 createOnly = true, backup = false)
             copied++
         } catch (error: Exception) {
@@ -70,7 +82,7 @@ internal fun RetroArchStorage.applyTransfer(context: Context, plan: TransferPlan
     }
     for (item in plan.different) {
         try {
-            val bytes = item.file.readBytes()
+            val bytes = item.bytes(context)
             if (keepSlot) {
                 writeSaf(context, plan.root, item.core, item.name, bytes, item.state,
                     backupAs = "${item.name}.before-transfer-$stamp")

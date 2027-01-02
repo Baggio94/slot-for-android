@@ -1,0 +1,14 @@
+diff --git a/mupen64plus-video-gliden64/src/GBI.c b/mupen64plus-video-gliden64/src/GBI.c
+index 1b7eadd..ab42ed7 100644
+--- a/mupen64plus-video-gliden64/src/GBI.c
++++ b/mupen64plus-video-gliden64/src/GBI.c
+@@ -89,6 +89,9 @@ static const SpecialMicrocodeInfo specialMicrocodes[] =
+ 	{ F3D,			false,	false,	false,	0xe01e14be }, /* Eikou no Saint Andrews */
+ 	{ F3DEX2ACCLAIM,true,	true,	false,	0xe44df568 }, /* Acclaim games: Turok2 & 3, Armories and South park */
+ 	{ F3D,			false,	true,	false,	0xe62a706d }, /* Fast3D */
++	/* slot.: Mario Kart 64's own F3DLX 0.95, for two players and more: unknown, */
++	/* its laps and its track's map were black (GLideN64's own fix, as Joey64's) */
++	{ F3DEX095,		false,	false,	true,	0xf89248e1 }, /* Mario Kart 64, F3DLX 0.95 */
+ };
+ 
+ u32 G_RDPHALF_1, G_RDPHALF_2, G_RDPHALF_CONT;

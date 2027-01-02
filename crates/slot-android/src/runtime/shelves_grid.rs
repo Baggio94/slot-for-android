@@ -1122,30 +1122,67 @@ impl Engine {
             self.shelves_grid.reset();
             return;
         }
-        if self.shelves_grid.labels.is_empty() {
-            let names = Platform::ALL.iter().map(|p|p.name()).chain(["RECENTS","FAVORITES","GBA Video"]);
-            self.shelves_grid.labels = names.map(|name| {
-                let face = quick_value_face(name, true);
-                (self.gpu.create_face(&face),face.w,face.h)
-            }).collect();
-            let clock = slot_ui::analog_clock_face(24, 10, 10, [250,250,250]);
-            let star = slot_ui::star_face(2,[246,195,44]);
-            self.shelves_grid.marks = Some([
-                (self.gpu.create_face(&clock),clock.w,clock.h),
-                (self.gpu.create_face(&star),star.w,star.h),
-            ]);
-        }
+        while self.make_shelves_face() {}
         self.tick_shelves_edit();
         if let ShelfOverlay::Shelves{rack}=self.overlay { self.follow_shelves_order(rack); }
-        if self.shelves_grid.extra.is_none() {
-            let mut make=|text:&str| {
-                let f=quick_value_face(text,true);
-                (self.gpu.create_face(&f),f.w,f.h)
-            };
-            self.shelves_grid.extra=Some([make("+"),make("NEW COLLECTION"),make("EMPTY")]);
-        }
         self.prepare_shelves_legend();
         self.prepare_showcase();
+    }
+
+    /// Shelves' words and marks made a few at a time while the shelf rests:
+    /// all at its first opening held one frame for 53 ms (RG Rotate,
+    /// 2027-01-01).
+    pub(super) fn warm_shelves_faces(&mut self, budget: Duration) {
+        let started = Instant::now();
+        while started.elapsed() < budget && self.make_shelves_face() {}
+    }
+
+    /// One more of the faces every Shelves page shows; false once all are made.
+    fn make_shelves_face(&mut self) -> bool {
+        let names = Platform::ALL.iter().map(|p| p.name()).chain(["RECENTS", "FAVORITES", "GBA Video"]);
+        if let Some(name) = names.into_iter().nth(self.shelves_grid.labels.len()) {
+            let face = quick_value_face(name, true);
+            self.shelves_grid.labels.push((self.gpu.create_face(&face), face.w, face.h));
+            return true;
+        }
+        if self.shelves_grid.marks.is_none() {
+            let clock = slot_ui::analog_clock_face(24, 10, 10, [250, 250, 250]);
+            let star = slot_ui::star_face(2, [246, 195, 44]);
+            self.shelves_grid.marks = Some([(self.gpu.create_face(&clock), clock.w, clock.h),
+                (self.gpu.create_face(&star), star.w, star.h)]);
+            return true;
+        }
+        if self.shelves_grid.extra.is_none() {
+            let mut make = |text: &str| {
+                let f = quick_value_face(text, true);
+                (self.gpu.create_face(&f), f.w, f.h)
+            };
+            self.shelves_grid.extra = Some([make("+"), make("NEW COLLECTION"), make("EMPTY")]);
+            return true;
+        }
+        if self.shelves_grid.corners.is_none() {
+            self.shelves_grid.corners = Some(quarter_discs(&mut self.gpu));
+            return true;
+        }
+        if self.shelves_grid.ring_corners.is_none() {
+            self.shelves_grid.ring_corners = Some(quarter_rings(&mut self.gpu, TILE_R / (TILE_R + RING)));
+            return true;
+        }
+        if let Some((key, word)) = [("L2 R2", "COLLECTIONS"), ("L2 R2", "SYSTEMS"), ("Y", "HIDE"), ("X", "OPTIONS")]
+            .into_iter().find(|hint| !self.controls_hint_faces.contains_key(hint)) {
+            self.controls_hint(key, word);
+            return true;
+        }
+        let racks = self.shelves.len();
+        if self.shelves_grid.counts.len() < racks { self.shelves_grid.counts.resize(racks, None); }
+        for rack in 0..racks {
+            let n = self.shelves[rack].carts.len();
+            if n == 0 || self.shelves_grid.counts[rack].is_some_and(|(said, _)| said == n) { continue; }
+            let face = quick_value_face(&n.to_string(), true);
+            self.shelves_grid.counts[rack] = Some((n, (self.gpu.create_face(&face), face.w, face.h)));
+            return true;
+        }
+        false
     }
 
     /// Only the buttons that do something on the chosen tile, in short
@@ -1554,20 +1591,7 @@ impl Engine {
     }
 
     pub(super) fn prepare_showcase(&mut self) {
-        if self.shelves_grid.corners.is_none() {
-            self.shelves_grid.corners = Some(quarter_discs(&mut self.gpu));
-        }
-        if self.shelves_grid.ring_corners.is_none() {
-            self.shelves_grid.ring_corners = Some(quarter_rings(&mut self.gpu, TILE_R / (TILE_R + RING)));
-        }
-        let racks = self.shelves.len();
-        if self.shelves_grid.counts.len() < racks { self.shelves_grid.counts.resize(racks, None); }
-        for rack in 0..racks {
-            let n = self.shelves[rack].carts.len();
-            if n == 0 || self.shelves_grid.counts[rack].is_some_and(|(said, _)| said == n) { continue; }
-            let face = quick_value_face(&n.to_string(), true);
-            self.shelves_grid.counts[rack] = Some((n, (self.gpu.create_face(&face), face.w, face.h)));
-        }
+        while self.make_shelves_face() {}
     }
 
     fn draw_showcase_inner(&self,rack:usize,alpha:f32,scroll_override:Option<f32>,
@@ -2055,7 +2079,7 @@ mod tests {
     #[test]
     fn slots_own_order_holds_every_system_once() {
         let mut order = crate::organizer::DEFAULT_SYSTEMS.to_vec();
-        assert_eq!(order[..5], [Platform::Gba, Platform::Gbc, Platform::Gb, Platform::Snes, Platform::Nes]);
+        assert_eq!(order[..6], [Platform::Gba, Platform::Gbc, Platform::Gb, Platform::N64, Platform::Snes, Platform::Nes]);
         assert_eq!(order.last(), Some(&Platform::Android));
         order.sort_by_key(|p| *p as usize);
         assert_eq!(order, Platform::ALL);
@@ -2133,6 +2157,20 @@ mod morph_tests {
         state.presented();
         assert!(state.closing.unwrap().1 > old);
         assert!(state.animating());
+    }
+
+    /// Made at the first opening, they held it for 53 ms on the RG Rotate.
+    #[test]
+    fn shelves_first_opening_finds_its_words_already_made() {
+        let _surface = slot_gfx::TestEgl::new();
+        let entries: Vec<crate::library::RomEntry> = serde_json::from_str(
+            r#"[{"title":"Game","platform":"GBA","uri":"content://shelves-test/Game.gba","code":"AFRE"}]"#).unwrap();
+        let mut engine = Engine::new(1, Some(&entries)).unwrap();
+        engine.warm_shelves_faces(Duration::ZERO);
+        assert!(engine.shelves_grid.labels.is_empty(), "never past its time");
+        engine.warm_shelves_faces(Duration::from_secs(60));
+        assert_eq!(engine.shelves_grid.labels.len(), Platform::ALL.len() + 3);
+        assert!(!engine.make_shelves_face(), "nothing left for the opening");
     }
 
     #[test]

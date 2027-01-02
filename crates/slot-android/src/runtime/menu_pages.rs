@@ -61,10 +61,20 @@ impl Engine {
             (Platform::Pico8,true)=>&[120,124,90],
             // Neo Geo as the Mega Drive, PC Engine as the SNES (Siham
             // 2026-11-27): Screen Size unless the panel fits, then Shader.
-            (Platform::NeoGeo|Platform::Pce,false) if fits=>&[124],
-            (Platform::NeoGeo|Platform::Pce,true) if fits=>&[124,90],
-            (Platform::NeoGeo|Platform::Pce,false)=>&[120,124],
-            (Platform::NeoGeo|Platform::Pce,true)=>&[120,124,90],
+            (Platform::NeoGeo|Platform::Arcade|Platform::Pce,false) if fits=>&[124],
+            (Platform::NeoGeo|Platform::Arcade|Platform::Pce,true) if fits=>&[124,90],
+            (Platform::NeoGeo|Platform::Arcade|Platform::Pce,false)=>&[120,124],
+            (Platform::NeoGeo|Platform::Arcade|Platform::Pce,true)=>&[120,124,90],
+            // The 32X as the Mega Drive (3.5.0).
+            (Platform::Sega32x,false) if fits=>&[124],
+            (Platform::Sega32x,true) if fits=>&[124,90],
+            (Platform::Sega32x,false)=>&[120,124],
+            (Platform::Sega32x,true)=>&[120,124,90],
+            // The N64 likewise (3.6.0).
+            (Platform::N64,false) if fits=>&[124],
+            (Platform::N64,true) if fits=>&[124,90],
+            (Platform::N64,false)=>&[120,124],
+            (Platform::N64,true)=>&[120,124,90],
             // An Android game draws its own screen.
             (Platform::Android,_)=>&[],
         }
@@ -117,13 +127,25 @@ impl Engine {
             (Platform::Pico8,false)=>&[SCREEN_SIZE_KEY,SHADER_PICO8_KEY],
             (Platform::Pico8,true)=>&[SCREEN_SIZE_KEY,SHADER_PICO8_KEY,BEZEL_PICO8_KEY],
             (Platform::NeoGeo,false) if fits=>&[SHADER_NEOGEO_KEY],
+            (Platform::Arcade,false) if fits=>&[SHADER_ARCADE_KEY],
             (Platform::NeoGeo,true) if fits=>&[SHADER_NEOGEO_KEY,BEZEL_NEOGEO_KEY],
+            (Platform::Arcade,true) if fits=>&[SHADER_ARCADE_KEY,BEZEL_ARCADE_KEY],
             (Platform::Pce,false) if fits=>&[SHADER_PCE_KEY],
             (Platform::Pce,true) if fits=>&[SHADER_PCE_KEY,BEZEL_PCE_KEY],
             (Platform::NeoGeo,false)=>&[SCREEN_SIZE_KEY,SHADER_NEOGEO_KEY],
+            (Platform::Arcade,false)=>&[SCREEN_SIZE_KEY,SHADER_ARCADE_KEY],
             (Platform::NeoGeo,true)=>&[SCREEN_SIZE_KEY,SHADER_NEOGEO_KEY,BEZEL_NEOGEO_KEY],
+            (Platform::Arcade,true)=>&[SCREEN_SIZE_KEY,SHADER_ARCADE_KEY,BEZEL_ARCADE_KEY],
             (Platform::Pce,false)=>&[SCREEN_SIZE_KEY,SHADER_PCE_KEY],
             (Platform::Pce,true)=>&[SCREEN_SIZE_KEY,SHADER_PCE_KEY,BEZEL_PCE_KEY],
+            (Platform::Sega32x,false) if fits=>&[SHADER_32X_KEY],
+            (Platform::Sega32x,true) if fits=>&[SHADER_32X_KEY,BEZEL_32X_KEY],
+            (Platform::Sega32x,false)=>&[SCREEN_SIZE_KEY,SHADER_32X_KEY],
+            (Platform::Sega32x,true)=>&[SCREEN_SIZE_KEY,SHADER_32X_KEY,BEZEL_32X_KEY],
+            (Platform::N64,false) if fits=>&[SHADER_N64_KEY],
+            (Platform::N64,true) if fits=>&[SHADER_N64_KEY,BEZEL_N64_KEY],
+            (Platform::N64,false)=>&[SCREEN_SIZE_KEY,SHADER_N64_KEY],
+            (Platform::N64,true)=>&[SCREEN_SIZE_KEY,SHADER_N64_KEY,BEZEL_N64_KEY],
             (Platform::Android,_)=>&[],
         }
     }
@@ -144,7 +166,7 @@ impl Engine {
             keys.extend([vignette, curve]);
         }
         if let Some(key) = Settings::look_key(platform) {
-            rows.push(if platform == Platform::Md { 132 } else { 131 });
+            rows.push(if matches!(platform, Platform::Md | Platform::Sega32x) { 132 } else { 131 });
             keys.push(key);
         }
         if !platform.external() {
@@ -167,10 +189,15 @@ impl Engine {
         let (mut rows, mut keys): (Vec<usize>, Vec<usize>) = match platform {
             Platform::Sms => (vec![164, 168], vec![SPRITE_LIMIT_SMS_KEY, LEFT_BAR_SMS_KEY]),
             Platform::Gg => (vec![164], vec![SPRITE_LIMIT_GG_KEY]),
-            Platform::Nes => (vec![175], vec![LEFT_BAR_NES_KEY]),
+            Platform::Nes => (vec![164, 175], vec![crate::settings::SPRITE_LIMIT_NES_KEY, LEFT_BAR_NES_KEY]),
+            Platform::Snes => (vec![164], vec![crate::settings::SPRITE_LIMIT_SNES_KEY]),
+            Platform::Md => (vec![164], vec![crate::settings::SPRITE_LIMIT_MD_KEY]),
+            Platform::Pce => (vec![164], vec![crate::settings::SPRITE_LIMIT_PCE_KEY]),
             Platform::Ws => (vec![171], vec![WS_PALETTE_KEY]),
             Platform::Pokemini => (vec![163, 172, 166, 170],
                 vec![POKEMINI_FILTER_KEY, POKEMINI_PALETTE_KEY, POKEMINI_LCD_MODE_KEY, POKEMINI_SHAKE_KEY]),
+            Platform::N64 => (vec![205, 208],
+                vec![crate::settings::N64_RESOLUTION_KEY, crate::settings::N64_CROP_KEY]),
             _ => (Vec::new(), Vec::new()),
         };
         if !in_game {
@@ -185,6 +212,21 @@ impl Engine {
                     rows.push(185); keys.push(crate::settings::NEOGEO_REGION_KEY);
                 }
                 Platform::Pce => { rows.push(186); keys.push(crate::settings::PCE_PAD_KEY); }
+                // Read when the game starts (3.6.0).
+                Platform::N64 => {
+                    if video_mode::widescreen_offered(panel_size()) {
+                        rows.push(207); keys.push(crate::settings::N64_WIDESCREEN_KEY);
+                    }
+                    rows.push(209); keys.push(crate::settings::N64_SIXTY_FPS_KEY);
+                    rows.push(206); keys.push(crate::settings::N64_PAK_KEY);
+                    if controls_ui::touch_plays() {
+                        rows.push(215); keys.push(crate::settings::N64_TOUCH_KEY);
+                    }
+                    if controls_ui::any_stick() {
+                        rows.push(216); keys.push(crate::settings::N64_STICK_ZONE_KEY);
+                        rows.push(217); keys.push(crate::settings::N64_STICK_RANGE_KEY);
+                    }
+                }
                 Platform::Ws => {
                     rows.push(165); keys.push(WS_LANGUAGE_KEY);
                     rows.push(176); keys.push(WS_AUDIO_FILTER_KEY);
@@ -274,6 +316,17 @@ impl Engine {
         Self::lcd_after_shader(platform, &mut rows, &mut keys);
         Self::crt_after_shader(platform, &mut rows, &mut keys);
         Self::blending_before_shake(&mut rows, &mut keys);
+        // The Nintendo 64's in the order its games show (Siham 2026-12-26).
+        if platform == Platform::N64 {
+            let mut pairs: Vec<_> = rows.into_iter().zip(keys).collect();
+            pairs.sort_by_key(|&(row, _)| (row != 118, Self::screen_rank(row)));
+            (rows, keys) = pairs.into_iter().unzip();
+        }
+        // Its games' HD textures, a page of their own (textures_page.rs).
+        if platform == Platform::N64 {
+            rows.push(super::textures_page::HD_TEXTURES);
+            keys.push(usize::MAX);
+        }
         // An Android game reads the pad itself: no Controls page.
         if !platform.external() {
             rows.push(125);
@@ -286,6 +339,22 @@ impl Engine {
     /// Blending, then Frame Blending.
     pub(super) fn pause_screen_page_rows(&self) -> Vec<usize> {
         self.pause_screen_page().0
+    }
+
+    /// The in-game Screen page, its rows settled until it is closed.
+    pub(super) fn open_screen_page(&mut self) {
+        self.screen_ratio_row = None;
+        self.screen_ratio_row = Some(self.screen_page_sizes());
+        self.overlay = ShelfOverlay::PauseScreenSettings { row: 0 };
+    }
+
+    /// The cursor stays on the option just changed, even when the change
+    /// adds or takes a row above it.
+    pub(super) fn stay_on_screen_row(&mut self, key: usize) {
+        let ShelfOverlay::PauseScreenSettings { row } = self.overlay else { return };
+        let keys = self.pause_screen_page().1;
+        let at = keys.iter().position(|&k| k == key).unwrap_or(row.min(keys.len().saturating_sub(1)));
+        self.overlay = ShelfOverlay::PauseScreenSettings { row: at };
     }
 
     pub(super) fn pause_screen_page_key(&self, row: usize) -> Option<usize> {
@@ -313,6 +382,27 @@ impl Engine {
             rows.extend(look_rows); keys.extend(look_keys);
             let (extra_rows, extra_keys) = Self::extra_rows(platform, true);
             rows.extend(extra_rows); keys.extend(extra_keys);
+            // The N64's Widescreen and 60 FPS where this game has one,
+            // taken at its next frame (Siham 2026-12-29).
+            if let Some(game) = self.game.as_ref().filter(|_| platform == Platform::N64) {
+                if game.n64_known != slot_store::n64::Widescreen::None && video_mode::widescreen_offered(panel_size()) {
+                    rows.push(207); keys.push(crate::settings::N64_WIDESCREEN_KEY);
+                }
+                // HD Textures where the player put a pack for it (Siham 2026-12-26).
+                if game.n64_texture_pack.is_some() {
+                    rows.push(219); keys.push(crate::settings::N64_TEXTURES_KEY);
+                }
+                if game.n64_sixty_fps.is_some() {
+                    rows.push(209); keys.push(crate::settings::N64_SIXTY_FPS_KEY);
+                }
+            }
+            // The other home consoles' Crop Black Bars, only in a game that
+            // leaves some now, or cuts them (Siham 2026-12-25).
+            if platform != Platform::N64 && video_mode::home_console(platform)
+                && (self.game_settings().crop_bars
+                    || self.game.as_ref().is_some_and(GameSession::leaves_black_bars)) {
+                rows.push(208); keys.push(crate::settings::CROP_BARS_KEY);
+            }
             // A 3.0 game's Bezel row only when this game has room for its
             // overlay: on the KPA a WonderSwan game held upright has, one
             // played across has none (Siham 2026-11-22).
@@ -336,23 +426,29 @@ impl Engine {
 
     /// The same relative order on every game's Screen page. Keep labels and
     /// their values together so a new core option can never shift a key.
-    /// The old system-page ordering remains independent.
+    /// The old system-page ordering remains independent, but for the N64's.
+    /// The other consoles' Crop Black Bars comes last (order_game_screen).
     pub(super) fn screen_rank(row: usize) -> usize {
         match row {
             120 => 0,                         // Screen Ratio
             181 => 1,                         // PokeDaisy Intro
-            34 | 88 | 89 | 124 | 163 => 2,    // Shader / Pokemon mini LCD Filter
-            136 => 3,                         // Upscaler
-            29 => 4,                          // Color Correction
-            36 | 167 | 171 | 172 => 5,         // Palette
-            131 => 6,                         // LCD Effect
-            166 => 7,                         // LCD Mode
-            187 => 8,                         // Vignette
-            188 => 9,                         // Curvature
-            90 | 173 => 10,                   // Bezel
-            132 => 11,                        // Dither Blending
-            126 => 12,                        // Frame Blending
-            _ => 13,                          // Other system-specific options
+            207 => 2,                         // Nintendo 64 Widescreen
+            208 => 3,                         // Nintendo 64 Crop Black Bars
+            205 => 4,                         // Nintendo 64 Resolution
+            34 | 88 | 89 | 124 | 163 => 5,    // Shader / Pokemon mini LCD Filter
+            136 => 6,                         // Upscaler
+            29 => 7,                          // Color Correction
+            36 | 167 | 171 | 172 => 8,         // Palette
+            131 => 9,                         // LCD Effect
+            166 => 10,                        // LCD Mode
+            187 => 11,                        // Vignette
+            188 => 12,                        // Curvature
+            90 | 173 => 13,                   // Bezel
+            209 => 14,                        // Nintendo 64 60 FPS
+            219 => 15,                        // Nintendo 64 HD Textures
+            132 => 16,                        // Dither Blending
+            126 => 17,                        // Frame Blending
+            _ => 18,                          // Other system-specific options
         }
     }
 
@@ -361,7 +457,9 @@ impl Engine {
         let mut pairs: Vec<_> = rows.iter().copied().zip(keys.iter().copied())
             .filter(|&(_, key)| key != SCREEN_SIZE_KEY).collect();
         if ratio { pairs.push((120, SCREEN_SIZE_KEY)); }
-        pairs.sort_by_key(|&(row, _)| Self::screen_rank(row));
+        // It comes and goes with what a game draws, and few need it: under
+        // every other row, it moves none of them (Siham 2026-12-30).
+        pairs.sort_by_key(|&(row, key)| (key == crate::settings::CROP_BARS_KEY, Self::screen_rank(row)));
         (*rows, *keys) = pairs.into_iter().unzip();
     }
 
@@ -404,13 +502,27 @@ impl Engine {
             // The Neo Geo's core is the file's (FinalBurn Neo a .zip,
             // Geolith a .neo): no Default Core row (Siham 2026-11-27).
             (Platform::NeoGeo,true,false)=>&[124],
+            (Platform::Arcade,true,false)=>&[124],
             (Platform::NeoGeo,true,true)=>&[124,90],
+            (Platform::Arcade,true,true)=>&[124,90],
             (Platform::NeoGeo,false,false)=>&[120,124],
+            (Platform::Arcade,false,false)=>&[120,124],
             (Platform::NeoGeo,false,true)=>&[120,124,90],
+            (Platform::Arcade,false,true)=>&[120,124,90],
             (Platform::Pce,true,false)=>&[118,124],
             (Platform::Pce,true,true)=>&[118,124,90],
             (Platform::Pce,false,false)=>&[118,120,124],
             (Platform::Pce,false,true)=>&[118,120,124,90],
+            // PicoDrive alone plays the 32X: no Default Core row.
+            (Platform::Sega32x,true,false)=>&[124],
+            (Platform::Sega32x,true,true)=>&[124,90],
+            (Platform::Sega32x,false,false)=>&[120,124],
+            (Platform::Sega32x,false,true)=>&[120,124,90],
+            // Mupen64Plus-Next alone plays the N64 for now: no Default Core.
+            (Platform::N64,true,false)=>&[124],
+            (Platform::N64,true,true)=>&[124,90],
+            (Platform::N64,false,false)=>&[120,124],
+            (Platform::N64,false,true)=>&[120,124,90],
             // No emulator rows: Android runs the game.
             (Platform::Android,_,_)=>&[],
         }
@@ -465,13 +577,25 @@ impl Engine {
             (Platform::Pico8,false,false)=>&[CORE_PICO8_KEY,SCREEN_SIZE_KEY,SHADER_PICO8_KEY],
             (Platform::Pico8,false,true)=>&[CORE_PICO8_KEY,SCREEN_SIZE_KEY,SHADER_PICO8_KEY,BEZEL_PICO8_KEY],
             (Platform::NeoGeo,true,false)=>&[SHADER_NEOGEO_KEY],
+            (Platform::Arcade,true,false)=>&[SHADER_ARCADE_KEY],
             (Platform::NeoGeo,true,true)=>&[SHADER_NEOGEO_KEY,BEZEL_NEOGEO_KEY],
+            (Platform::Arcade,true,true)=>&[SHADER_ARCADE_KEY,BEZEL_ARCADE_KEY],
             (Platform::NeoGeo,false,false)=>&[SCREEN_SIZE_KEY,SHADER_NEOGEO_KEY],
+            (Platform::Arcade,false,false)=>&[SCREEN_SIZE_KEY,SHADER_ARCADE_KEY],
             (Platform::NeoGeo,false,true)=>&[SCREEN_SIZE_KEY,SHADER_NEOGEO_KEY,BEZEL_NEOGEO_KEY],
+            (Platform::Arcade,false,true)=>&[SCREEN_SIZE_KEY,SHADER_ARCADE_KEY,BEZEL_ARCADE_KEY],
             (Platform::Pce,true,false)=>&[CORE_PCE_KEY,SHADER_PCE_KEY],
             (Platform::Pce,true,true)=>&[CORE_PCE_KEY,SHADER_PCE_KEY,BEZEL_PCE_KEY],
             (Platform::Pce,false,false)=>&[CORE_PCE_KEY,SCREEN_SIZE_KEY,SHADER_PCE_KEY],
             (Platform::Pce,false,true)=>&[CORE_PCE_KEY,SCREEN_SIZE_KEY,SHADER_PCE_KEY,BEZEL_PCE_KEY],
+            (Platform::Sega32x,true,false)=>&[SHADER_32X_KEY],
+            (Platform::Sega32x,true,true)=>&[SHADER_32X_KEY,BEZEL_32X_KEY],
+            (Platform::Sega32x,false,false)=>&[SCREEN_SIZE_KEY,SHADER_32X_KEY],
+            (Platform::Sega32x,false,true)=>&[SCREEN_SIZE_KEY,SHADER_32X_KEY,BEZEL_32X_KEY],
+            (Platform::N64,true,false)=>&[SHADER_N64_KEY],
+            (Platform::N64,true,true)=>&[SHADER_N64_KEY,BEZEL_N64_KEY],
+            (Platform::N64,false,false)=>&[SCREEN_SIZE_KEY,SHADER_N64_KEY],
+            (Platform::N64,false,true)=>&[SCREEN_SIZE_KEY,SHADER_N64_KEY,BEZEL_N64_KEY],
             // No emulator rows: Android runs the game.
             (Platform::Android,_,_)=>&[],
         }
@@ -515,14 +639,16 @@ impl Engine {
         }
     }
 
-    /// The Default Core row swaps between the system's two cores.
-    pub(super) fn cycle_default_core(&mut self, platform: Platform) {
+    /// The Default Core row goes through the system's cores, with Auto before
+    /// them where PokeDaisy plays the Pokemon games.
+    pub(super) fn cycle_default_core(&mut self, platform: Platform, right: bool) {
         let Some((storage,library))=PATHS.lock().unwrap_or_else(|e| e.into_inner()).clone()
             else { return };
         let at=platform as usize;
-        let core=if self.default_cores[at]==Core::primary_for(platform) {
-            Core::alternate_for(platform)
-        } else { Core::primary_for(platform) };
+        let choices=core_selection::default_choices(platform);
+        let now=choices.iter().position(|choice| *choice==self.default_cores[at]).unwrap_or(0);
+        let choice=choices[(now + if right { 1 } else { choices.len()-1 }) % choices.len()];
+        let core=choice.unwrap_or(Core::primary_for(platform));
         if !library.join(format!("lib{}_libretro.so", core.as_str())).is_file() {
             set_message(format!("{} isn't installed.", core.text()));
             return;
@@ -531,8 +657,8 @@ impl Engine {
             set_message(crate::pico8::MISSING.to_string());
             return;
         }
-        match core_selection::set_default(&storage,platform,core) {
-            Ok(()) => self.default_cores[at]=core,
+        match core_selection::set_default(&storage,platform,choice) {
+            Ok(()) => self.default_cores[at]=choice,
             Err(err) => set_error_message("Couldn't save the default core.", &err),
         }
     }
@@ -576,9 +702,20 @@ impl Engine {
         if self.current_cart_platform()==Platform::Gb &&
             !self.game.as_ref().is_some_and(GameSession::can_change_gb_palette) {
             if bezel {&[89,90]} else {&[89]}
+        } else if self.bare_arcade_game() {
+            &[120,124]
         } else {
             Self::screen_rows(self.current_cart_platform())
         }
+    }
+
+    /// An arcade game whose picture leaves no room for an overlay at any
+    /// size (a 4:3 one on a 4:3 screen): no Bezel row for it.
+    fn bare_arcade_game(&self) -> bool {
+        self.current_cart_platform()==Platform::Arcade && self.game.is_some()
+            && !video_mode::custom_offered(Platform::Arcade,panel_size())
+            && [VideoMode::Actual,VideoMode::Aspect].into_iter().all(|mode| video_mode::watomsk_fit(
+                crate::settings::Bezel::ArcadeClassics,Platform::Arcade,mode,panel_size(),self.home_shape()).is_none())
     }
 
     pub(super) fn pause_screen_key(&self,row:usize)->Option<usize> {
@@ -615,8 +752,18 @@ impl Engine {
         // Multiplayer: Show Stats alone (its input delay and ping); the
         // pacing and Run-Ahead rows would change the linked game's cadence.
         if game.is_some_and(GameSession::linked) { return (vec![51], vec![10]); }
-        pause_emulation_page(game.map(GameSession::core_kind), self.current_cart_platform(),
-            game.is_some_and(GameSession::solar), game.is_some_and(GameSession::motion))
+        let (mut rows, mut keys) = pause_emulation_page(game.map(GameSession::core_kind), self.current_cart_platform(),
+            game.is_some_and(GameSession::solar), game.is_some_and(GameSession::motion));
+        // Overclock, for every game of a system that has it; an arcade
+        // game's board decides.
+        let board_has_it = || self.requested_uri.as_deref().and_then(crate::library::arcade_board)
+            .is_some_and(|board| crate::game_fixes::arcade_overclocks(&board));
+        if game.is_some_and(|game| crate::game_fixes::offered(self.current_cart_platform(), game.core_kind()))
+            && (self.current_cart_platform() != Platform::Arcade || board_has_it()) {
+            rows.push(218);
+            keys.push(crate::settings::OVERCLOCK_KEY);
+        }
+        (rows, keys)
     }
 
     pub(super) fn pause_emulation_rows(&self) -> Vec<usize> { self.pause_emulation().0 }
@@ -631,6 +778,9 @@ impl Engine {
             // Display-only settings cannot alter GBA Link/RFU state: the
             // Screen, and Emulation with Show Stats alone.
             &[32, 49]
+        } else if self.game.as_ref().is_some_and(|game| !game.machine_switches().is_empty()) {
+            // An arcade machine's own settings (Siham 2026-12-31).
+            &[32,33,49,MACHINE_ROW,125,57]
         } else {
             &[32,33,49,125,57]
         }
@@ -714,11 +864,6 @@ impl Engine {
                 self.apply_cart_shadow();
                 self.persist_settings();
             }
-            207 => {
-                // Android turns the whole display 180 degrees on its next frame.
-                self.settings.flip_screen=!self.settings.flip_screen;
-                self.persist_settings();
-            }
             156 => {
                 self.settings.test_shelf=!self.settings.test_shelf;
                 self.rebuild_test_shelf();
@@ -760,7 +905,7 @@ impl Engine {
             return;
         }
         if let Some(platform)=Self::core_key_platform(key) {
-            self.cycle_default_core(platform);
+            self.cycle_default_core(platform, right);
             return;
         }
         if matches!(key,2|22) && self.settings.look_shader(Platform::Gba).includes_gba_color() {
@@ -832,12 +977,19 @@ impl Engine {
                 crate::pokedaisy_view::View::Expand
             } else { crate::pokedaisy_view::View::Original }));
         }
+        if key == crate::settings::OVERCLOCK_KEY {
+            // An N64 game that may run smoother faster, still OFF.
+            let suggested = self.game_emulation.and_then(|profile| profile.overclock_override).is_none()
+                && self.game.as_ref().is_some_and(|game| crate::game_fixes::suggests(game.speed(), game.core_kind()));
+            return Some(if suggested { OVERCLOCK_VALUES + 2 } else { overclock_value(self.game_overclock()) });
+        }
         let profile = if matches!(self.overlay, ShelfOverlay::PauseEmulationSettings { .. }) {
             self.current_emulation()
         } else { EmulationProfile::from_settings(&self.settings) };
         let scoped = if matches!(self.overlay,
             ShelfOverlay::PauseScreenSettings { .. } |
-            ShelfOverlay::PauseGameplaySettings { .. }) {
+            ShelfOverlay::PauseGameplaySettings { .. } |
+            ShelfOverlay::PauseEmulationSettings { .. }) {
             self.game_settings()
         } else { self.settings.clone() };
         let video = match self.overlay {
@@ -895,5 +1047,31 @@ impl Engine {
         -> (slot_gfx::TexId, u32, u32) {
         if value.1 as f32 * scale * 0.9 <= room { return value; }
         self.short_values.iter().find(|(whole, _)| *whole == value.0).map_or(value, |&(_, short)| short)
+    }
+}
+
+#[cfg(all(test, feature = "runtime-tests"))]
+mod screen_page_tests {
+    use super::*;
+
+    #[test]
+    fn the_cursor_stays_on_the_screen_option_just_changed() {
+        let _surface = slot_gfx::TestEgl::new();
+        let entries: Vec<RomEntry> = serde_json::from_str(r#"[
+            {"title":"Mario","platform":"SNES","uri":"content://screen-test/Mario.sfc"}]"#).unwrap();
+        let mut engine = Engine::new(1, Some(&entries)).unwrap();
+        engine.open_screen_page();
+        engine.screen_ratio_row = Some(true);
+        let keys = engine.pause_screen_page().1;
+        assert_eq!(keys[0], SCREEN_SIZE_KEY);
+        // The option under Screen Ratio, whose change takes that row away.
+        engine.overlay = ShelfOverlay::PauseScreenSettings { row: 1 };
+        engine.screen_ratio_row = Some(false);
+        engine.stay_on_screen_row(keys[1]);
+        assert!(matches!(engine.overlay, ShelfOverlay::PauseScreenSettings { row: 0 }));
+        assert_eq!(engine.pause_screen_page_key(0), Some(keys[1]), "not on the next one");
+        // Opened again: Screen Ratio as the picture now has it.
+        engine.open_screen_page();
+        assert_eq!(engine.screen_ratio_row, Some(engine.pokedaisy_running() || engine.game_screen_modes().offered()));
     }
 }

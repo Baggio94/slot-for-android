@@ -1,0 +1,18 @@
+slot. for Android: TEXT LOOK waits for the hero search beside the game.
+Since 1.7.3 PokeDaisy searches the ROM for the heroes on a thread of its
+own and keeps what it found (slot. did it before). TEXT LOOK writes its
+letters into that same ROM: it waits until the search is over, or what is
+kept could be wrong for good.
+diff --git a/libretro/pd_libretro.c b/libretro/pd_libretro.c
+index 6697e5819f68d3e35de564b061433ea1df5b69e2..efdb901b8c71235557f949a669cebcd18453824b 100644
+--- a/libretro/pd_libretro.c
++++ b/libretro/pd_libretro.c
+@@ -5607,6 +5607,8 @@ static void text_look_refresh(void) {
+ }
+ 
+ static void text_look_tick(void) {
++  if (lookThread.on && !lookJobEnded) // slot.: its blocks go in the ROM the look's thread is reading
++    return;
+   const int want = textHost && host.textLookName && settings.textLook ? 1 : 0;
+   if (want == textSent)
+     return;

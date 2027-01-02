@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android takes its start screen away by a growing hole, over the game
+         coming on (KONKR Pocket Advance, 2027-01-01), and from Android 14
+         shows its status bar with it (Retroid Pocket Classic, Odin 3,
+         2027-01-02): a frontend's game has none, PlayActivity's black is
+         there instead. -->
+    <bool name="slot_opens_bare">true</bool>
+</resources>

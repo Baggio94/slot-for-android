@@ -1,0 +1,145 @@
+diff --git a/GLideN64/src/FrameBuffer.cpp b/GLideN64/src/FrameBuffer.cpp
+index 1ce9c8f..c07f661 100644
+--- a/GLideN64/src/FrameBuffer.cpp
++++ b/GLideN64/src/FrameBuffer.cpp
+@@ -27,6 +27,7 @@
+ #include <Graphics/Parameters.h>
+ #include <Graphics/ColorBufferReader.h>
+ #include "DisplayWindow.h"
++#include "WideShape/WideShape.h"
+ 
+ using namespace std;
+ using namespace graphics;
+@@ -669,6 +670,7 @@ void FrameBufferList::init()
+ 	 m_prevColorImageHeight = 0;
+ 	 m_overscan.init();
+ 	 m_rdpUpdate.init();
++	 wideShapeNoPicture();
+ }
+ 
+ void FrameBufferList::destroy() {
+@@ -826,9 +828,11 @@ FrameBuffer & FrameBufferList::_addBuffer(u32 _address, u16 _format, u16 _size,
+ 	m_pCurrent = &buffer;
+ 	if (auxiliary && RDRAMtoColorBuffer::get().uploadFromRDRAM(&buffer))
+ 		return buffer;
+-	if (reused)
++	const bool resumed = !_cfb && _width == VI.width && _size >= G_IM_SIZ_16b && wideShapeResumed() != 0;
++	if (reused || resumed)
+ 		gfxContext.clearColorBuffer(0.0f, 0.0f, 0.0f, 0.0f);
+-	RDRAMtoColorBuffer::get().copyFromRDRAM(&buffer);
++	if (!resumed)
++		RDRAMtoColorBuffer::get().copyFromRDRAM(&buffer);
+ 	return buffer;
+ }
+ 
+@@ -1908,6 +1912,12 @@ bool FrameBuffer_CopyDepthBufferChunk(u32 address)
+ 
+ void FrameBuffer_CopyFromRDRAM(u32 _address, bool _bCFB)
+ {
++	/* slot.: back in a game, the memory behind a picture it draws holds no picture (wideShapeResumed) */
++	if (_bCFB && wideShapeResumed() != 0) {
++		const FrameBuffer * pBuffer = frameBufferList().findBuffer(_address);
++		if (pBuffer != nullptr && !pBuffer->m_cfb)
++			return;
++	}
+ 	RDRAMtoColorBuffer::get().copyFromRDRAM(_address, _bCFB);
+ }
+ 
+diff --git a/GLideN64/src/WideShape/WideShape.c b/GLideN64/src/WideShape/WideShape.c
+index e3dc13e..2de883c 100644
+--- a/GLideN64/src/WideShape/WideShape.c
++++ b/GLideN64/src/WideShape/WideShape.c
+@@ -23,6 +23,9 @@ static uint32_t s_origin;       /* the image shown */
+ static int s_next;              /* another one is shown since the last task */
+ static uint32_t s_width;        /* the width of the image shown behind that task */
+ 
++static int s_tasks;              /* the lists drawn since the game was opened */
++static int s_resumed;            /* the pictures left of a game that just came back */
++
+ extern int g_cheat_flat_picture; /* the core's cheat.c: Widescreen's code waits */
+ extern int g_state_loaded;       /* the core's savestates.c: a state was loaded */
+ 
+@@ -31,7 +34,7 @@ static uint32_t rdramWord(void *rdram, uint32_t address)
+     return *(const uint32_t *)((const uint8_t *)rdram + (address & 0x7ffffc));
+ }
+ 
+-void wideShapeStart(int wide)
++static void newPictures(int wide)
+ {
+     s_code = 0;
+     memset(&s_shape, 0, sizeof(s_shape));
+@@ -45,6 +48,20 @@ void wideShapeStart(int wide)
+     wide2dStart();
+ }
+ 
++void wideShapeStart(int wide)
++{
++    s_tasks = s_resumed = 0;
++    newPictures(wide);
++}
++
++int wideShapeResumed(void) { return s_resumed > 0; }
++
++void wideShapeNoPicture(void)
++{
++    if (s_tasks > 0)
++        s_resumed = 4;
++}
++
+ /* A loaded state's pictures are none of those seen before it: a title in the
+  * place of the race in memory was taken for the race standing still, and shown
+  * wide. Its last list, in the RSP's memory, tells its shape until the game
+@@ -53,9 +70,11 @@ static void stateLoaded(uint8_t *rdram, const uint8_t *dmem)
+ {
+     const uint32_t *task = dmem ? (const uint32_t *)(dmem + 0xfc0) : 0;
+     g_state_loaded = 0;
++    if (s_tasks < 600)                                  /* (not one loaded in play: its pictures are there) */
++        s_resumed = 4;
+     if (!s_on)
+         return;
+-    wideShapeStart(s_on);
++    newPictures(s_on);
+     if (task && task[0] == 1 && task[3] <= 0x1000) {
+         const int kind = ws_kind_at(rdramWord, rdram, task[6] & 0x7fffff);
+         if (kind != WS_NONE) {
+@@ -74,6 +93,7 @@ void wideShapeTask(uint8_t *rdram, uint32_t ucodeData, uint32_t list, int readab
+     int kind;
+     if (g_state_loaded)
+         stateLoaded(rdram, 0);
++    s_tasks += s_tasks < 600;
+     if (!s_on)
+         return;
+     s_quiet = 0;
+@@ -105,8 +125,12 @@ void wideShapeScanout(uint32_t origin, uint32_t width, uint8_t *rdram, const uin
+ {
+     if (g_state_loaded)
+         stateLoaded(rdram, dmem);
+-    if (!s_on)
++    if (s_resumed > 0 && origin != s_origin)
++        s_resumed--;
++    if (!s_on) {
++        s_origin = origin;
+         return;
++    }
+     s_shown = ws_shown(&s_shape, origin);
+     s_next |= origin != s_origin;
+     s_origin = origin;
+diff --git a/GLideN64/src/WideShape/WideShape.h b/GLideN64/src/WideShape/WideShape.h
+index bd3017c..f3eee50 100644
+--- a/GLideN64/src/WideShape/WideShape.h
++++ b/GLideN64/src/WideShape/WideShape.h
+@@ -16,6 +16,14 @@ void wideShapeStart(int wide);
+ void wideShapeTask(uint8_t *rdram, uint32_t ucodeData, uint32_t list, int readable);
+ /* the VI is about to show the image at origin */
+ void wideShapeScanout(uint32_t origin, uint32_t width, uint8_t *rdram, const uint8_t *dmem);
++/* 1 for the first pictures of a game that starts from a state, or whose
++ * pictures GLideN64 has just thrown away (back in the game): the console's
++ * memory holds no picture of it then, GLideN64 never wrote one there. What it
++ * does hold was seen at the sides, where Castlevania: Legacy of Darkness
++ * paints nothing. */
++int wideShapeResumed(void);
++/* GLideN64 starts again without any picture */
++void wideShapeNoPicture(void);
+ /* the picture being drawn, the picture shown: 1 wide, 0 a 4:3 one */
+ int wideShapeDrawn(void);
+ int wideShapeShown(void);

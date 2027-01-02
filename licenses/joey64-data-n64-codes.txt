@@ -1,0 +1,32 @@
+Nintendo 64 60 fps and widescreen codes taken from joey64-data
+https://github.com/JoeysRetroHandhelds/joey64-data (dist/joey64/, commit 63b35fa9da26)
+
+These codes were written and play-tested by the Joey64 project
+(JoeysRetroHandhelds) and are licensed under the GNU GPL v3.0 or later.
+slot. keeps them unchanged in crates/slot-store/data/n64_60fps.tsv.
+
+The widescreen codes in crates/slot-store/data/n64_widescreen.tsv come from
+the same place, under the same licence. The list of games with a 16:9 mode
+of their own follows Joey64's (app/.../video/GameExtras.kt, GPL-3.0).
+
+Which games keep GLideN64's "16:9 adjusted" picture follows the game list of
+the LaunchBox "N64 Widescreen Project" by Warped Polygon (names only; none
+of its files are used).
+
+Which screens keep their 4:3 shape in Widescreen (those without a 3D view)
+follows Joey64's own rule: wide.h and wide_shape.h
+(https://github.com/JoeysRetroHandhelds/joey64-core, Copyright (C) 2026 Joey64
+contributors, GNU GPL v2.0 or later). slot. adds them to GLideN64, unchanged,
+in cores/mupen64plus_next/ and cores/joey64/.
+The backgrounds and fades that keep the whole width follow the rules of its
+wide2d.h, written again for GLideN64 (Wide2D.c in the same patches).
+
+The black borders Crop Black Bars cuts (crates/slot-store/data/n64_borders.tsv
+and n64_edges.tsv) are the ones Joey64 measured, game by game:
+app/src/main/assets/gametrim.tsv and app/.../video/GameCrop.kt of
+https://github.com/JoeysRetroHandhelds/Joey64 (commit bf56028770d9), GNU GPL
+v3.0.
+
+The photos of Pokemon Snap that know their Pokemon on Mupen64Plus-Next
+(cores/mupen64plus_next/0009-*.patch) are the fix joey64-core made in GLideN64
+(GNU GPL v2.0 or later).

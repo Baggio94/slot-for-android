@@ -24,6 +24,14 @@ pub struct Spec {
     pub primary_id: usize,
     /// Home console frames keep their own size, as on the real core.
     pub native_video: bool,
+    /// The same pad as on the real core, whose state it takes each frame.
+    pub pad: u32,
+    /// Crop Black Bars of a home console game, on or off; None elsewhere.
+    pub auto_crop: Option<bool>,
+    /// How it cuts an N64 game's (set_screen_fill, set_border).
+    pub screen_fill: Option<(f32, bool)>,
+    pub border: Option<[f32; 4]>,
+    pub squashed: Option<f32>,
 }
 
 impl Spec {
@@ -71,9 +79,14 @@ pub fn open(spec: &Spec, battery: Option<&[u8]>) -> Result<Box<dyn RetroCore>, S
         return Err("dynamic linker reused the real core's library".into());
     }
     for (key, value) in &spec.options {
-        core.set_option(key, value);
+        // The best scores are the real core's to keep, in its own states.
+        core.set_option(key, if key == "fbneo-hiscores" { "disabled" } else { value.as_str() });
     }
     core.set_native_video(spec.native_video);
+    if let Some(on) = spec.auto_crop { core.set_auto_crop(on); }
+    if let Some((shape, stretched)) = spec.screen_fill { core.set_screen_fill(shape, stretched); }
+    core.set_border(spec.border, spec.squashed);
+    core.set_pad(spec.pad);
     core.load(&spec.rom).map_err(|e| e.to_string())?;
     if let Some(battery) = battery {
         core.load_save_ram(battery).map_err(|e| e.to_string())?;
@@ -83,10 +96,9 @@ pub fn open(spec: &Spec, battery: Option<&[u8]>) -> Result<Box<dyn RetroCore>, S
 
 /// Copy `state` (the real core, just after its committed frame) into the
 /// prediction copy and run one predicted frame per entry of `inputs`.
-/// Returns the predicted picture and its size; the copy's audio is discarded.
-pub fn predict<'a>(copy: &'a mut dyn RetroCore, state: &[u8],
-                   inputs: &[(ButtonMask, ButtonMask)])
-    -> Result<(&'a [u8], (u32, u32)), String>
+/// The predicted picture is the copy's last; its audio is discarded.
+pub fn predict(copy: &mut dyn RetroCore, state: &[u8],
+               inputs: &[(ButtonMask, ButtonMask)]) -> Result<(), String>
 {
     copy.unserialize(state).map_err(|e| e.to_string())?;
     // Each entry is (port 1, port 2): a second local player is predicted too.
@@ -95,8 +107,7 @@ pub fn predict<'a>(copy: &'a mut dyn RetroCore, state: &[u8],
         copy.run_speculative_frame(input);
         copy.discard_audio();
     }
-    let size = copy.video_size();
-    Ok((copy.video_xrgb8888(), size))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -112,6 +123,11 @@ mod tests {
             options: vec![("mgba_color_correction".into(), "OFF".into())],
             primary_id: 1,
             native_video: false,
+            pad: slot_retro::DEVICE_JOYPAD,
+            auto_crop: None,
+            screen_fill: None,
+            border: None,
+            squashed: None,
         }
     }
 

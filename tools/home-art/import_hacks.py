@@ -27,11 +27,12 @@ import json
 import re
 import unicodedata
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
+
+import harvest
 
 MANIFEST = Path(__file__).parent / 'hack-labels' / 'manifest.json'
 RAW = 'https://raw.githubusercontent.com/{repo}/{commit}/{file}'
@@ -73,9 +74,7 @@ def key_of(file_name, titles):
 
 
 def fetch(url):
-    req = urllib.request.Request(url, headers={'User-Agent': 'slot. art harvest'})
-    with urllib.request.urlopen(req, timeout=120) as r:
-        return r.read()
+    return harvest.download(url)
 
 
 def fill_edges(im, pale_band=0, pale=90, corner=0.08):

@@ -2,6 +2,46 @@
 //! Retroid home key.
 use super::*;
 
+/// What an N64 game's first launches tell, when nothing else is said.
+pub(super) struct LaunchTip {
+    pub own_wide: Option<&'static str>,
+    pub overclock: bool,
+    pub storage: std::path::PathBuf,
+    pub game: String,
+}
+
+impl LaunchTip {
+    /// Its words, counted as told; None after the game's first launches.
+    pub fn tell(self) -> Option<String> {
+        if let Some(place) = self.own_wide
+            .filter(|_| crate::game::tell_own_widescreen(&self.storage, &self.game)) {
+            return Some(own_wide_words(place));
+        }
+        (self.overclock && crate::game_fixes::tell_overclock(&self.storage, &self.game))
+            .then(|| "Overclock may run it smoother (Emulation)".into())
+    }
+}
+
+/// Where a game's own 16:9 mode is turned on.
+pub(super) fn own_wide_words(place: &str) -> String { format!("16:9: turn it on in the game ({place})") }
+
+/// The one message of a game that starts (Siham 2026-12-26): a problem
+/// first, alone; else what is on, together; else a tip, which waits for
+/// another launch when something else is said.
+pub(super) fn launch_words(problem: Option<String>, cheats: usize, textures: bool, tip: Option<LaunchTip>)
+    -> Option<String>
+{
+    let cheats = match cheats {
+        0 => None,
+        1 => Some("1 cheat on".to_string()),
+        n => Some(format!("{n} cheats on")),
+    };
+    let on: Vec<String> = cheats.into_iter().chain(textures.then(|| "HD textures on".into())).collect();
+    problem
+        .or_else(|| (!on.is_empty()).then(|| on.join(", ")))
+        .or_else(|| tip.and_then(LaunchTip::tell))
+}
+
 impl Engine {
     pub(super) fn ensure_ra_service(&mut self) {
         if self.ra_signing_out || self.ra_service.is_some() { return; }
@@ -13,7 +53,9 @@ impl Engine {
             if root.join("Config/retroachievements.toml").is_file() {
                 // Unlocks and their sending, in the player's exported logs.
                 slot_achievements::journal_to(|line| crate::journal('I', line));
-                self.ra_service = Some(slot_achievements::Service::start(root));
+                let service = slot_achievements::Service::start(root);
+                *bridge::RA_WORK.lock().unwrap_or_else(|e| e.into_inner()) = Some(service.work());
+                self.ra_service = Some(service);
             }
         }
     }
@@ -25,14 +67,19 @@ impl Engine {
             let platform = self.shelves[self.active].carts
                 .get(self.shelves[self.active].index)
                 .map_or(Platform::Gba, |cart|cart.platform);
-            let mut core = core_selection::selected_for(&storage, uri, platform);
+            let mut core = self.core_for_launch(&storage, uri, platform);
+            self.frontend.core_wanted(core);
             if core == Core::Gambatte && crate::game::gambatte_cannot_run(Path::new(local)) {
                 crate::game::log_launch_timing("MBC7 tilt cartridge: mGBA instead of Gambatte");
                 core = Core::Mgba;
             }
             if core == Core::Gpsp && crate::game::gpsp_cannot_run(Path::new(local)) {
-                crate::game::log_launch_timing("Sensor cartridge: mGBA instead of gpSP");
+                crate::game::log_launch_timing("Sensor or Classic NES cartridge: mGBA instead of gpSP");
                 core = Core::Mgba;
+            }
+            if core == Core::Snes9x && crate::game_fixes::snes9x_cannot_run(Path::new(local)) {
+                crate::game::log_launch_timing("Game Snes9x plays wrong: bsnes instead");
+                core = Core::Bsnes;
             }
             let core_file = library.join(format!("lib{}_libretro.so", core.as_str()));
             // The core sees a cached copy, never the cart's name.
@@ -66,6 +113,15 @@ impl Engine {
                     .core_colour(effective_settings.colour_for(platform)),
                 self.ra_service.as_ref()) {
                 Ok(session) => {
+                    // An N64 game drawn at 16:9 by its own mode: say where
+                    // the game turns it on. Else the Overclock one, gone
+                    // once Overclock is set. Told once it is on screen.
+                    let overclock = crate::game_fixes::suggests(session.speed(), core)
+                        && effective_settings.overclock.is_none();
+                    self.launch_tip = (session.n64_wide_hint.is_some() || overclock).then(|| LaunchTip {
+                        own_wide: session.n64_wide_hint, overclock,
+                        storage: storage.clone(), game: rom_stem.to_owned(),
+                    });
                     self.link_identity = if platform == Platform::Gba {
                         crate::link::rom::identify(Path::new(local)).ok()
                     } else if platform.handheld() {
@@ -96,6 +152,8 @@ impl Engine {
                         "Recents staged during cartridge hold: {}ms",
                         recents_started.elapsed().as_millis()));
                 }
+                // Tried again, and told, once the folder has been read.
+                Err(error) if self.ahead_open => crate::log_info(&format!("Game not opened ahead: {error}")),
                 Err(error) => {
                     set_error_message(&format!("Couldn't start {}.", core.text()), &error);
                     self.inserted = false;
@@ -107,6 +165,53 @@ impl Engine {
             self.inserted = false;
             self.requested_uri = None;
         }
+    }
+
+    /// The game to open while the slot. folder is still being read, or to
+    /// close because the folder brings something in, or because the player
+    /// or the frontend went on to something else (ahead.rs).
+    pub(super) fn step_ahead_game(&mut self) {
+        if let Some(local) = self.ahead_rom.take() {
+            let wanted = self.inserted && self.awaiting_game && self.pending_game.is_none();
+            if !wanted { crate::ahead::GAME.done(); }
+            else if crate::ahead::GAME.open() {
+                self.ahead_open = true;
+                crate::frame_watch::core_started();
+                let started = Instant::now();
+                self.prepare_game_core(&local);
+                crate::frame_watch::core_prepared(started.elapsed());
+                if self.pending_game.is_some() {
+                    crate::game::log_launch_timing("Game opened ahead, while its folder is read");
+                    self.ready_coming_screen();
+                }
+            }
+        }
+        if !self.ahead_open { return; }
+        let gone = self.pending_game.is_none();
+        if gone || !self.inserted || crate::ahead::GAME.let_go_asked() {
+            if !gone { crate::game::log_launch_timing("Game opened ahead closed: opened again from what the folder brings"); }
+            self.close_ahead_game();
+        }
+    }
+
+    /// The game opened ahead is closed: nothing of it holds the saves.
+    pub(super) fn close_ahead_game(&mut self) {
+        if self.ahead_rom.take().is_none() && !self.ahead_open { return; }
+        if self.ahead_open { self.pending_game = None; self.screen_ready = None; }
+        self.ahead_open = false;
+        crate::ahead::GAME.done();
+    }
+
+    /// Android says the game's files are the ones it was opened with: it goes
+    /// on screen. False when it has to be opened now.
+    pub(super) fn take_ahead_game(&mut self) -> bool {
+        if crate::ahead::GAME.let_go_asked() || !self.ahead_open || self.pending_game.is_none() {
+            self.close_ahead_game();
+            return false;
+        }
+        self.ahead_open = false;
+        crate::ahead::GAME.done();
+        true
     }
 
     /// A Retroid's centre key pressed twice in a game: Save States, as the
@@ -129,5 +234,28 @@ impl Engine {
         clear_rumble();
         self.overlay = ShelfOverlay::None;
         self.open_polaroids();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tip(dir: &Path) -> Option<LaunchTip> {
+        Some(LaunchTip { own_wide: Some("Options"), overclock: true, storage: dir.into(), game: "Perfect Dark".into() })
+    }
+
+    #[test]
+    fn a_game_that_starts_says_one_thing_the_most_useful_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let say = |problem: Option<&str>, cheats, textures| launch_words(problem.map(String::from), cheats, textures, tip(dir.path()));
+        assert_eq!(say(Some("Save folder unreadable."), 2, true).as_deref(), Some("Save folder unreadable."));
+        assert_eq!(say(None, 1, false).as_deref(), Some("1 cheat on"));
+        assert_eq!(say(None, 2, true).as_deref(), Some("2 cheats on, HD textures on"));
+        assert_eq!(say(None, 0, true).as_deref(), Some("HD textures on"));
+        // A tip kept back is not counted: it still comes at three launches.
+        for _ in 0..3 { assert_eq!(say(None, 0, false).as_deref(), Some("16:9: turn it on in the game (Options)")); }
+        assert_eq!(say(None, 0, false).as_deref(), Some("Overclock may run it smoother (Emulation)"));
+        assert_eq!(launch_words(None, 0, false, None), None);
     }
 }

@@ -4,11 +4,13 @@ HUD's cursor on L3, DARK MODE on. Everything else was already as she has
 it (HUD on, CORNERS, GLASS, NORMAL, RING, X for the companion, SCENIC,
 VISITED, BIRD, AUTO-RUN off, 5 tabs, language AUTO). A settings file
 already written keeps its values.
+HINTS ON GAME (new in 1.7.3) is off: a Game Boy battle looks as it always
+did until the player picks it.
 diff --git a/3ds/core/pd_settings.c b/3ds/core/pd_settings.c
-index 1ffa685..b76a846 100644
+index 6fd8b7c..81f0a1c 100644
 --- a/3ds/core/pd_settings.c
 +++ b/3ds/core/pd_settings.c
-@@ -21,8 +21,8 @@ void pd_settings_defaults(struct pd_settings* s) {
+@@ -30,8 +30,8 @@ void pd_settings_defaults(struct pd_settings* s) {
      s->hudLayout = PD_HUD_CORNERS;
      s->hudLook = PD_HUD_GLASS;
      s->hudSize = PD_HUD_NORMAL;
@@ -19,7 +21,7 @@ index 1ffa685..b76a846 100644
      s->scaling = PD_SCALE_INTEGER;
      s->ffAudio = false;
      s->ffMusicOff = false;
-@@ -30,9 +30,9 @@ void pd_settings_defaults(struct pd_settings* s) {
+@@ -42,10 +42,11 @@ void pd_settings_defaults(struct pd_settings* s) {
      s->runIndoors = false;
      s->quickGrid = false;
      s->lcdFilter = false;
@@ -29,14 +31,17 @@ index 1ffa685..b76a846 100644
 -    s->hudBtn = PD_BTN_NONE;
 +    s->hudBtn = PD_BTN_L3;
      s->hideHints = false;
++    s->noGameHints = true; // slot.: HINTS ON GAME off, the game's own battles as they were until it is picked
      s->oneTapMoves = false;
      s->battleGen5 = false;
-@@ -48,7 +48,7 @@ void pd_settings_defaults(struct pd_settings* s) {
+     s->noBattleInfo = false;
+@@ -78,7 +79,8 @@ void pd_settings_defaults(struct pd_settings* s) {
      s->gameVolume = 100;
      s->gameMuted = false;
      s->autoRun = false;
--    s->darkMode = false;
+-    s->darkMode = s->darkAuto = false;
 +    s->darkMode = true; // slot.: DARK MODE on
-     s->ffNormal = false;
-     s->cheats = false;
-     s->theme = 8; // POKéDAISY
++    s->darkAuto = false;
+     s->viewModern = false;
+     s->fontSmooth = s->fontRetro = 0;
+     s->fontSize = 100;

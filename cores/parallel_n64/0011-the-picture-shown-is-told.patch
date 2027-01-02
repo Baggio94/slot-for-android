@@ -1,0 +1,30 @@
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index c18558d..df06ff7 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -4955,3 +4955,13 @@ int retro_return(bool just_flipping)
+ 
+    return 0;
+ }
++
++/* slot.: the picture the console shows, by its place in memory, and the bytes
++ * of one of its lines (an interlaced picture moves by a line at every field):
++ * Show Stats counts the game's own pictures with it. */
++RETRO_API uint32_t retro_slot_picture(uint32_t *line)
++{
++    const uint32_t *vi = g_dev.vi.regs;
++    *line = (vi[VI_WIDTH_REG] & 0xfff) << ((vi[VI_STATUS_REG] & 3) == 3 ? 2 : 1);
++    return vi[VI_ORIGIN_REG] & 0xffffff;
++}
+diff --git a/libretro/link.T b/libretro/link.T
+index dd733fb..3856634 100644
+--- a/libretro/link.T
++++ b/libretro/link.T
+@@ -40,6 +40,7 @@
+       retro_set_input_poll;
+       retro_set_input_state;
+       retro_set_video_refresh;
++      retro_slot_picture;
+       retro_unload_game;
+       retro_unserialize;
+    local: *;

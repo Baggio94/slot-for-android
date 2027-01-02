@@ -19,7 +19,9 @@ The port has since grown to other Android handhelds and more systems. The goal s
 ## Highlights
 
 - **Cartridges first.** Games are cartridges on a shelf, with their real labels, insert and eject animations and sounds.
-- **15 systems, and Android.** From Game Boy to Neo Geo, PC Engine and PICO-8, with a choice of cores, and PokeDaisy for the Pokémon games. Android games have their own cartridges and shelf too.
+- **18 systems, and Android.** From Game Boy to Nintendo 64, Arcade, Neo Geo and PICO-8, with a choice of cores, and PokeDaisy for the Pokémon games. Android games have their own cartridges and shelf too.
+- **Play from a frontend.** ES-DE, Cocoon, NeoStation, iiSU and others start games straight in slot., with ready-made files in the [Wiki](https://github.com/Baggio94/slot-for-android/wiki/Frontends).
+- **Nintendo 64 in high definition.** Widescreen, resolution up to 4× and HD texture packs, changed while playing.
 - **Collections.** Custom shelves with games from any system, hidden games and systems, and an edit mode to sort everything.
 - **Cart Studio and themes.** Labels, shell colours and shapes edited on the handheld, with a theme and a wallpaper per shelf.
 - **Screen options.** LCD and CRT shaders, overlays and effects, per system or per game, plus custom RetroArch shaders and overlays.
@@ -31,13 +33,13 @@ The port has since grown to other Android handhelds and more systems. The goal s
 
 ## Getting Started
 
-1. Download the APK from [Releases](https://github.com/Baggio94/slot-for-android/releases/latest) and install it on an Android handheld (Android 12 or later).
+1. Download the APK from [Releases](https://github.com/Baggio94/slot-for-android/releases/latest) and install it on an Android handheld (Android 11 or later).
 2. Open slot., press **START → Library → Choose ROM Folder**, and select the games folder.
 3. Pick a cartridge, insert it, and play.
 
 For PICO-8, place the Raspberry Pi build (`pico-8_*_raspi.zip`) in the BIOS folder and refresh the library to unlock the Splore cartridge. Games added to favorites in Splore automatically appear on the PICO-8 shelf.
 
-The [Tour](https://github.com/Baggio94/slot-for-android/wiki/Tour) explains slot. in five ideas.
+[Getting Started](https://github.com/Baggio94/slot-for-android/wiki/Getting-Started) goes through the first steps.
 
 ## Controls
 
@@ -52,15 +54,13 @@ The **slot. cap** is the KONKR's round top button, the Retroid Pocket Classic's 
 | **SELECT** | Choose the core · edit mode | Hotkey button |
 | **START** | Main menu | **SELECT + START**: save and eject |
 | **L1 / R1** | Previous / next shelf | **SELECT + L1 / R1**: load / save a state |
-| **L2 / R2** | Systems ⇄ collections · hold both: delete | Hold: rewind / fast forward |
+| **L2 / R2** | Systems ⇄ collections · hold both: delete | Hold: rewind / fast forward (N64: L2 is Z; without a right stick R2 is the C buttons, and **SELECT + R2** fast forward) |
 
 Touch: swipe to browse, tap the middle cartridge to play, hold one finger for the edit mode, two fingers for Cart Studio, swipe two fingers up to share. Every shortcut and gesture is on [Controls & Hotkeys](https://github.com/Baggio94/slot-for-android/wiki/Controls-and-Hotkeys).
 
 ## Documentation
 
 The [Wiki](https://github.com/Baggio94/slot-for-android/wiki) covers everything, from installing to every setting, and [Troubleshooting & FAQ](https://github.com/Baggio94/slot-for-android/wiki/Troubleshooting-and-FAQ) lists common problems.
-
-[External game launch API](docs/external-launch-api.md) for Android frontends.
 
 ## Credits & License
 

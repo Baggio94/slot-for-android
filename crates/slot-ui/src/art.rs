@@ -26,11 +26,16 @@ pub(crate) fn wallpaper_cover(path: &Path, w: u32, h: u32) -> Option<Vec<u8>> {
 const LABEL_SQUEEZE: f32 = 1.45;
 
 pub(crate) fn fit_label_rgba(src: &[u8], sw: u32, sh: u32, w: u32, h: u32) -> Option<Vec<u8>> {
+    fit_label_squeezed(src, sw, sh, w, h, LABEL_SQUEEZE)
+}
+
+/// As `fit_label_rgba`, squeezed up to `squeeze`.
+pub(crate) fn fit_label_squeezed(src: &[u8], sw: u32, sh: u32, w: u32, h: u32, squeeze: f32) -> Option<Vec<u8>> {
     if sw == 0 || sh == 0 || w == 0 || h == 0 {
         return None;
     }
     let ratio = (sw as f32 / sh as f32) / (w as f32 / h as f32);
-    let keep = ratio.clamp(1.0 / LABEL_SQUEEZE, LABEL_SQUEEZE);
+    let keep = ratio.clamp(1.0 / squeeze, squeeze);
     // The part of the scan shown: centred, of aspect well * keep.
     let aspect = w as f32 / h as f32 * keep;
     let (cw, ch) = if sw as f32 / sh as f32 > aspect {

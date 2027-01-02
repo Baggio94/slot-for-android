@@ -221,16 +221,16 @@ pub fn quick_value_width(label: &str) -> u32 {
 }
 
 /// The width quick_value_face really gives `text` (its faces go up to
-/// QUICK_FACE_MAX_W, wider than quick_value_width measures on a narrow
+/// face_max_w, wider than quick_value_width measures on a narrow
 /// screen: names under carts wrapped wrong on the Rotate).
 pub fn quick_face_width(label: &str) -> u32 {
-    quick_value_width_within(label, out_w().max(QUICK_FACE_MAX_W))
+    quick_value_width_within(label, face_max_w())
 }
 
 /// quick_value_width for a face up to `max_w` pixels wide.
 pub fn quick_value_width_within(label: &str, max_w: u32) -> u32 {
     let Some(font) = text::label_font() else { return 0 };
-    let layout = text::fit(font, label, max_w as f32, 1, MENU_PX, MENU_PX);
+    let layout = one_quick_line(font, label, max_w);
     let set = layout.lines.iter()
         .map(|l| text::line_width(font, l, layout.px, layout.tracking))
         .fold(0.0, f32::max);
@@ -250,11 +250,33 @@ pub fn quick_value_face_within(text: &str, lit: bool, max_w: u32) -> UndoFace {
 fn quick_text_face(label: &str, colour: [u8; 3]) -> UndoFace {
     // Wider than the screen: a long name scrolls through its row whole
     // rather than ending mid-word (a cheat's, Siham 2026-11-15).
-    quick_text_face_within(label, colour, out_w().max(QUICK_FACE_MAX_W))
+    quick_text_face_within(label, colour, face_max_w())
 }
 
-/// The widest quick face, in pixels: a long cheat name whole.
-const QUICK_FACE_MAX_W: u32 = 1400;
+/// The widest quick face, in pixels: a long cheat name whole (all but a
+/// handful, up to 200 letters), within the 8192 texels every GPU takes.
+fn face_max_w() -> u32 {
+    let texels = (8000.0 / density::scale()) as u32;
+    out_w().max(QUICK_FACE_MAX_W.min(texels))
+}
+const QUICK_FACE_MAX_W: u32 = 3600;
+
+/// `label` on one line of at most `max_w` pixels, cut with "…" past them.
+fn one_quick_line(font: &fontdue::Font, label: &str, max_w: u32) -> text::Layout {
+    let whole = text::one_line(label, MENU_PX);
+    let wide = |line: &str| text::line_width(font, line, whole.px, whole.tracking);
+    if wide(&whole.lines[0]) <= max_w as f32 {
+        return whole;
+    }
+    let letters: Vec<char> = whole.lines[0].chars().collect();
+    let cut = |n: usize| format!("{}…", letters[..n].iter().collect::<String>().trim_end());
+    let (mut fits, mut over) = (0, letters.len());
+    while over - fits > 1 {
+        let n = (fits + over) / 2;
+        if wide(&cut(n)) <= max_w as f32 { fits = n } else { over = n }
+    }
+    text::Layout { lines: vec![cut(fits)], ..whole }
+}
 
 fn quick_text_face_within(label: &str, colour: [u8; 3], max_w: u32) -> UndoFace {
     let Some(font) = text::label_font() else {
@@ -264,7 +286,7 @@ fn quick_text_face_within(label: &str, colour: [u8; 3], max_w: u32) -> UndoFace 
             h: 0,
         };
     };
-    let layout = text::fit(font, label, max_w as f32, 1, MENU_PX, MENU_PX);
+    let layout = one_quick_line(font, label, max_w);
     let set = layout
         .lines
         .iter()
@@ -423,4 +445,95 @@ fn push(out: &mut Vec<Draw>, tex: TexId, x: f32, y: f32, w: u32, h: u32) {
         tex,
         alpha: 1.0,
     });
+}
+
+/// How much smaller a value is drawn, the same chosen or not (Siham
+/// 2026-11-19: 10 % at most): so that it fits beside its carets (`room`),
+/// else at least at rest, where their place (`carets`) is free.
+pub fn value_shrink(w: f32, room: f32, carets: f32) -> f32 {
+    [room, room + carets].into_iter().find(|&room| w * 0.9 <= room).map_or(1.0, |room| (room / w).min(1.0))
+}
+
+/// Where a chosen value may start on its row: past its label's face
+/// (`label_w`), a gap and the left caret. Faces carry clear margins
+/// (MENU_PAD): the label's right one needs no room of its own.
+pub fn value_from(label_w: f32, caret: f32) -> f32 {
+    37.0 + label_w + 18.0 + caret - MENU_PAD as f32 * 0.79
+}
+
+/// Where it may start at rest: its caret's place is free, and its own left
+/// margin lies over the gap.
+pub fn value_from_at_rest(from: f32, caret: f32) -> f32 {
+    from - caret - MENU_PAD as f32 * 0.79
+}
+
+/// How far a menu face `w` wide scrolls at `scale` in `room` px, its clear
+/// margins left out: 0 when its words fit.
+pub fn words_travel(w: f32, scale: f32, room: f32) -> f32 {
+    ((w - 2.0 * MENU_PAD as f32) * scale - room).max(0.0)
+}
+
+/// The size of a name at the right of a page's title, a clear gap from it.
+pub fn beside_title_scale(title_w: u32, w: u32, screen_w: u32) -> f32 {
+    let pad = MENU_PAD as f32 * 0.79;
+    let from = 32.0 + title_w as f32 * 0.79 - pad + 24.0;
+    let ink = (w as f32 * 0.79 - 2.0 * pad).max(1.0);
+    0.79 * ((screen_w as f32 - 32.0 - pad - from) / ink).clamp(0.4, 1.0)
+}
+
+#[cfg(test)]
+mod narrow_tests {
+    use super::*;
+
+    #[test]
+    fn a_value_is_shown_whole_at_rest_on_a_square_screen() {
+        // It fits, or nearly: as before.
+        assert_eq!(value_shrink(100.0, 120.0, 42.0), 1.0);
+        assert_eq!(value_shrink(130.0, 120.0, 42.0), 120.0 / 130.0);
+        // Responsive: whole at rest, where its carets' place is free.
+        assert_eq!(value_shrink(150.0, 120.0, 42.0), 1.0);
+        assert_eq!(value_shrink(173.0, 139.0, 20.0), 159.0 / 173.0);
+        // Far too long: its usual size, and it scrolls.
+        assert_eq!(value_shrink(400.0, 120.0, 42.0), 1.0);
+    }
+
+    #[test]
+    fn responsive_is_whole_beside_frame_pacing_on_a_square_screen() {
+        let (label, w) = (quick_value_face("Frame Pacing", true).w as f32 * 0.79,
+            quick_value_face("Responsive", true).w as f32 * 0.79);
+        let (right, caret) = (480.0 - 34.0, quick_caret_face(false).w as f32 + 8.0);
+        let from = value_from(label, caret);
+        let rest = value_from_at_rest(from, caret);
+        let room = right - 22.0 - from;
+        let drawn = w * value_shrink(w, room, right - rest - room);
+        assert!(right - drawn >= rest - 0.01, "cut: {drawn} px in {}", right - rest);
+        assert!(drawn >= w * 0.9);
+        // Clear of its label all the same.
+        let pad = MENU_PAD as f32 * 0.79;
+        assert!(right - drawn + pad - (37.0 + label - pad) >= 17.0);
+    }
+
+    #[test]
+    fn a_title_that_fits_the_closed_rotate_stays_still() {
+        // Its "1" faded in and out, for the empty edges of its picture.
+        let w = quick_value_face_within("1943: The Battle of Midway", true, 1400).w as f32;
+        assert!(w * 0.78 > 432.0, "wider than the screen with its margins");
+        assert_eq!(words_travel(w, 0.78, 432.0), 0.0);
+        let long = quick_value_face_within("1943 Kai: Midway Kaisen, the Battle of Midway", true, 1400).w as f32;
+        assert!(words_travel(long, 0.78, 432.0) > 20.0);
+    }
+
+    #[test]
+    fn the_emulator_name_never_touches_the_page_title() {
+        let ink = |w: u32, scale: f32| (w as f32 - 2.0 * MENU_PAD as f32) * scale;
+        let (title, name) = (quick_value_face("Emulation", true).w, quick_value_face("FinalBurn Neo", true).w);
+        assert_eq!(beside_title_scale(title, name, 720), 0.79, "a wide screen changes nothing");
+        for core in slot_store::Core::ALL {
+            let name = quick_value_face(core.text(), true).w;
+            let scale = beside_title_scale(title, name, 480);
+            let free = 480.0 - 64.0 - MENU_PAD as f32 * 0.79 * 2.0 - ink(title, 0.79) - ink(name, scale);
+            assert!(free >= 23.0, "{core:?}: {free} between them");
+            assert!(scale >= 0.4, "{core:?} at {scale}");
+        }
+    }
 }

@@ -137,38 +137,49 @@ pub(crate) fn resample(src:&[u8],w:u32,h:u32,tw:u32,th:u32)->Vec<u8> {
 }
 
 /// Refit a full-width slot band (`tw` x `th` texels, mouth centred) to `out`
-/// texels wide: the ends and the mouth stay as drawn, the housing between
-/// them is repeated or shortened. Identity when `out == tw`.
+/// texels wide: the ends and the mouth stay as drawn, the plain housing
+/// between them is repeated or shortened, each join faded over so that none
+/// shows. The curve beside a mouth (N64, PC Engine) is never repeated: it
+/// left a notch each side on 16:9. Identity when `out == tw`.
 pub fn refit_band(src: &[u8], tw: u32, th: u32, out: u32) -> Vec<u8> {
     let s = tw as f32 / slot_gfx::BASE_W as f32;
-    let end = (40.0 * s).round() as usize;
-    let core = (160.0 * s).round() as usize;
+    let texels = |logical: f32| (logical * s).round() as usize;
+    // From the centre: the mouth and its surround end at `plain`, the end
+    // cap is the last 40.
+    let (cap, core, plain, fade) = (texels(40.0), texels(160.0), texels(225.0), texels(20.0));
     let (tw, th, out) = (tw as usize, th as usize, out as usize);
-    if out == tw || src.len() != tw * th * 4 || out < 2 * (end + core) || tw < 2 * (end + core) {
+    if out == tw || src.len() != tw * th * 4 || out < 2 * (cap + core + fade) || tw / 2 < plain + cap + 2 * fade {
         return src.to_vec();
     }
     let (c, oc) = (tw / 2, out / 2);
-    let (left, right) = (c - core, c + core);
-    let period = left - end;
-    let column = |x: usize| -> usize {
-        if x < end {
-            x
-        } else if x < oc - core {
-            left - 1 - (oc - core - 1 - x) % period
-        } else if x < oc + core {
-            left + (x - (oc - core))
-        } else if x < out - end {
-            right + (x - (oc + core)) % (tw - end - right)
-        } else {
-            tw - (out - x)
-        }
-    };
-    let map: Vec<usize> = (0..out).map(column).collect();
     let mut dst = vec![0u8; out * th * 4];
-    for y in 0..th {
-        for (x, &from) in map.iter().enumerate() {
-            let (d, s) = ((y * out + x) * 4, (y * tw + from) * 4);
-            dst[d..d + 4].copy_from_slice(&src[s..s + 4]);
+    for left in [true, false] {
+        // One side, from the centre out: `have` columns drawn, `want` wanted.
+        let (have, want) = if left { (c, oc) } else { (tw - c, out - oc) };
+        let to = |at: usize| if left { oc - 1 - at } else { oc + at };
+        let from = |at: usize| if left { c - 1 - at } else { c + at };
+        let edge = have - cap;
+        // Each piece starts `shift` columns further out than drawn.
+        let pieces = want.saturating_sub(have).div_ceil(edge - fade - plain).max(1);
+        let shift = |k: usize| (want as i64 - have as i64) * k as i64 / pieces as i64;
+        for at in 0..want {
+            // The last piece whose first column is reached, faded in over the one before it.
+            let start = |k: usize| (edge - fade) as i64 + if want > have { shift(k - 1) } else { shift(k) };
+            let k = (1..=pieces).rev().find(|&k| at as i64 >= start(k)).unwrap_or(0);
+            let here = from((at as i64 - shift(k)) as usize);
+            let into = if k == 0 { fade } else { (at as i64 - start(k)) as usize };
+            let before = if into < fade { from((at as i64 - shift(k - 1)) as usize) } else { here };
+            let part = (into as f32 + 0.5) / fade.max(1) as f32;
+            for y in 0..th {
+                let (d, a, b) = ((y * out + to(at)) * 4, (y * tw + before) * 4, (y * tw + here) * 4);
+                if into >= fade {
+                    dst[d..d + 4].copy_from_slice(&src[b..b + 4]);
+                } else {
+                    for ch in 0..4 {
+                        dst[d + ch] = (src[a + ch] as f32 * (1.0 - part) + src[b + ch] as f32 * part).round() as u8;
+                    }
+                }
+            }
         }
     }
     dst
@@ -215,10 +226,45 @@ pub fn refit_console_mouth(src:&[u8],w:u32,h:u32,family:usize)->Vec<u8> {
     dst
 }
 
+/// The Neo Geo and PC Engine bars' housing made solid: their art has clear
+/// rows along its top and bottom, and the Neo Geo's a clear column where each
+/// end was joined on. A cart going in, or the game itself, showed through.
+/// Each takes the nearest solid texel; the opening stays as it is.
+pub fn solid_slot_housing(src: &[u8], w: u32, h: u32, family: usize) -> Vec<u8> {
+    let mut dst = src.to_vec();
+    if !matches!(family, 15 | 16) || w == 0 || h == 0 || src.len() != (w * h * 4) as usize {
+        return dst;
+    }
+    let s = w as f32 / slot_gfx::BASE_W as f32;
+    let (w, h) = (w as i64, h as i64);
+    let solid = |x: i64, y: i64| (0..w).contains(&x) && (0..h).contains(&y)
+        && src[((y * w + x) * 4 + 3) as usize] >= 250;
+    let reach = (6.0 * s).ceil() as i64;
+    for y in 0..h {
+        let foot = y as f32 >= h as f32 - 3.0 * s;
+        for x in 0..w {
+            let opening = (x as f32 + 0.5 - w as f32 / 2.0).abs() < 132.0 * s;
+            if src[((y * w + x) * 4 + 3) as usize] == 255 || (opening && !foot) {
+                continue;
+            }
+            // The diagonals for the round corners, clear along both their sides.
+            let near = (0..=reach).find_map(|d| [(x - d, y), (x + d, y), (x, y - d), (x, y + d),
+                (x - d, y - d), (x + d, y - d), (x - d, y + d), (x + d, y + d)]
+                .into_iter().find(|&(x, y)| solid(x, y)));
+            if let Some((nx, ny)) = near {
+                let (to, from) = (((y * w + x) * 4) as usize, ((ny * w + nx) * 4) as usize);
+                dst[to..to + 3].copy_from_slice(&src[from..from + 3]);
+                dst[to + 3] = 255;
+            }
+        }
+    }
+    dst
+}
+
 /// Seal only narrow enclosed alpha gaps in the Neo Geo/HuCard foreground
 /// housing, not the actual opening. A transparent run must be bracketed
 /// vertically by opaque housing and span no more than two logical pixels.
-/// The back bar and all other console art remain byte-for-byte unchanged.
+/// All other console art remains byte-for-byte unchanged.
 pub fn seal_slot_front(src:&[u8],w:u32,h:u32,family:usize)->Vec<u8> {
     if !matches!(family,15|16) || w==0 || h==0 || src.len()!=(w*h*4) as usize {
         return src.to_vec();
@@ -322,6 +368,86 @@ mod band_tests {
             assert_eq!(col(&o, out, out - 1), 959);
             assert_eq!(col(&o, out, out / 2), 480, "mouth centred at {out}");
             assert_eq!(col(&o, out, out / 2 - 213), 480 - 213);
+        }
+    }
+
+    /// A console's bar as slot. draws it, before it takes the screen's width.
+    fn bar(family: usize, theme: usize, front: bool) -> (Vec<u8>, u32, u32) {
+        use crate::bitmaps::{home_slot_png, SLOT_H, SLOT_W};
+        let (back_png, front_png) = home_slot_png(family, theme);
+        let (px, w, h) = super::native_png(if front { front_png } else { back_png }, SLOT_W, SLOT_H);
+        let px = super::solid_slot_housing(&px, w, h, family);
+        let px = super::refit_console_mouth(&px, w, h, family);
+        (if front { super::seal_slot_front(&px, w, h, family) } else { px }, w, h)
+    }
+
+    /// 3.5.0-textures29: on 16:9 the N64's bar had a notch each side, the
+    /// curve beside its opening drawn a second time.
+    #[test]
+    fn no_join_shows_on_a_console_bar_at_any_screen_shape() {
+        // The sharpest change of light from one column to the next, beside the opening.
+        let step = |px: &[u8], w: u32, h: u32| {
+            let light = |x: u32, y: u32| {
+                let k = ((y * w + x) * 4) as usize;
+                px[k] as f32 * 0.3 + px[k + 1] as f32 * 0.59 + px[k + 2] as f32 * 0.11
+            };
+            (3..w / 2 - 150).flat_map(|x| [x, w - 1 - x]).map(|x|
+                (0..h).map(|y| (light(x, y) - light(x - 1, y)).abs()).sum::<f32>() / h as f32)
+                .fold(0.0, f32::max)
+        };
+        let look = |theme: usize| for family in 0..crate::bitmaps::CONSOLE_SLOTS {
+            let (px, w, h) = bar(family, theme, false);
+            let drawn = step(&px, w, h);
+            for out in [480, 551, 640, 768, 854, 1066, 1120] {
+                let wide = (w as f32 * out as f32 / 720.0).round() as u32;
+                let seen = step(&refit_band(&px, w, h, wide), wide, h);
+                assert!(seen <= drawn * 1.05 + 0.2,
+                    "{} theme {theme} on {out}: a step of {seen}, {drawn} as drawn", crate::themes::CONSOLES[family]);
+            }
+        };
+        std::thread::scope(|all| for theme in 0..3 {
+            all.spawn(move || look(theme));
+        });
+    }
+
+    /// The arcade's bar was cut at its four corners and seven others were
+    /// rounded: the wallpaper showed there (3.5.0-arcade35).
+    #[test]
+    fn no_console_bar_has_an_empty_corner() {
+        for theme in 0..3 {
+            for family in 0..crate::bitmaps::CONSOLE_SLOTS {
+                let (px, w, h) = bar(family, theme, true);
+                let end = w / 40;
+                for y in 0..h {
+                    for x in (0..end).chain(w - end..w) {
+                        assert_eq!(px[((y * w + x) * 4 + 3) as usize], 255,
+                            "{} theme {theme} at {x},{y}", crate::themes::CONSOLES[family]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The game showed through the Neo Geo's and PC Engine's bars, along
+    /// their edges and in two fine lines near the Neo Geo's ends.
+    #[test]
+    fn nothing_shows_through_the_neo_geo_and_pc_engine_bars_but_their_opening() {
+        for theme in 0..3 {
+            for family in [15, 16] {
+                for front in [false, true] {
+                    let (px, w, h) = bar(family, theme, front);
+                    let s = w as f32 / 720.0;
+                    for (i, texel) in px.chunks_exact(4).enumerate() {
+                        let (x, y) = (i as u32 % w, i as u32 / w);
+                        let opening = (x as f32 + 0.5 - w as f32 / 2.0).abs() < 134.0 * s;
+                        let foot = y as f32 >= h as f32 - 3.0 * s;
+                        assert!((opening && !foot) || texel[3] == 255,
+                            "family {family} theme {theme} front {front}: {} at {x},{y}", texel[3]);
+                    }
+                    let middle = (((h / 4) * w + w / 2) * 4 + 3) as usize;
+                    assert_eq!(px[middle], if front { 0 } else { 255 }, "the opening stays");
+                }
+            }
         }
     }
 }

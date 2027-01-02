@@ -192,6 +192,30 @@ fn paused_game_controls_inherit_globals_until_overridden() {
 }
 
 #[test]
+fn a_game_keeps_its_own_fast_forward_sound() {
+    use crate::settings::FfSound;
+    let settings=crate::settings::Settings::default();
+    let sound=|profile| LiveGameOptions::from_profile(&settings,Some(profile)).ff_sound;
+    let mut profile=EmulationProfile::from_settings(&settings);
+    assert_eq!(sound(profile),FfSound::Steady);
+    for want in [FfSound::SpedUp,FfSound::Off,FfSound::Steady] {
+        assert!(profile.change_visual_and_gameplay(&settings,Platform::Gba,5,true));
+        assert_eq!(sound(profile),want);
+        let mut view=settings.clone();
+        profile.apply_visual_and_gameplay(&mut view,Platform::Gba);
+        let face=setting_face(5,&settings,&view,&profile,Platform::Gba,VideoMode::default(),&[]).unwrap();
+        assert_eq!(SETTING_VALUE_NAMES[face],match want {
+            FfSound::Steady=>"STEADY", FfSound::SpedUp=>"SPED-UP", FfSound::Off=>"OFF",
+        });
+    }
+    // A game's own choice from before 3.5.0, On or Off alone.
+    for (on,want) in [(true,FfSound::Steady),(false,FfSound::Off)] {
+        let old=EmulationProfile { ff_sound_override:Some(on),..EmulationProfile::from_settings(&settings) };
+        assert_eq!(sound(old),want);
+    }
+}
+
+#[test]
 fn eject_to_play_solo_is_an_action_not_a_noop() {
     assert_eq!(pause_rows(false,false,true),
         &[PauseRow::Resume,PauseRow::States,PauseRow::Multiplayer,
@@ -252,11 +276,40 @@ fn slot_select_mode_only_allows_real_gpsp_serial_hardware_changes() {
 fn link_failures_use_upstream_toasts_not_invented_link_sounds() {
     use crate::link::play::LinkError;
     assert_eq!(link_fault_toast(LinkError::BiosMismatch), Toast::BiosMismatch);
-    for fault in [LinkError::PeerEnded, LinkError::Disconnected,
-                  LinkError::InvalidState, LinkError::Timeout] {
-        assert_eq!(link_fault_toast(fault), Toast::PeerEnded);
+    assert_eq!(link_fault_toast(LinkError::PeerEnded), Toast::PeerEnded);
+    for fault in [LinkError::Disconnected, LinkError::InvalidState, LinkError::Timeout] {
+        assert_eq!(link_fault_toast(fault), Toast::LinkLost);
     }
     assert_eq!(Toast::LinkEnded.text(), "Link ended");
+}
+
+/// Siham 2026-12-24: the end of a link says why, and tells Join on a home
+/// console that their own game is back.
+#[test]
+fn the_end_of_a_link_says_why_and_whose_game_is_on_screen() {
+    let said = |end, hosts_game| link_end_toast(end, hosts_game).map(Toast::text);
+    // Host on a home console, and both players on GB, GBC and GBA.
+    assert_eq!(said(LinkEnd::Here, false), None);
+    assert_eq!(said(LinkEnd::PeerLeft, false), Some("The other player left"));
+    assert_eq!(said(LinkEnd::Lost, false), Some("Connection lost"));
+    // Join on a home console.
+    assert_eq!(said(LinkEnd::Here, true), Some("Back to your own game"));
+    assert_eq!(said(LinkEnd::PeerLeft, true), Some("Host left. Back to your own game"));
+    assert_eq!(said(LinkEnd::Lost, true), Some("Connection lost. Back to your game"));
+}
+
+#[test]
+fn the_end_of_a_link_is_said_in_game_once_the_cable_is_out() {
+    let _surface = slot_gfx::TestEgl::new();
+    let mut engine = Engine::new(0, None).unwrap();
+    engine.unplug_ended_link(LinkEnd::PeerLeft, true);
+    engine.poll_multiplayer();
+    assert_eq!(engine.hud.said(engine.link_millis()), None, "the cable is still coming out");
+    std::thread::sleep(std::time::Duration::from_millis(430));
+    engine.poll_multiplayer();
+    assert!(matches!(engine.overlay, ShelfOverlay::None));
+    assert_eq!(engine.hud.said(engine.link_millis()), Some(Toast::HostLeftOwnGameBack));
+    assert_eq!(engine.link_end_toast, None, "said once");
 }
 
 #[test]

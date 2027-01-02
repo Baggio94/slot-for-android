@@ -350,6 +350,12 @@ pub enum Bezel {
     // 3.2: PICO-8's own (Siham 2026-11-28): the PICO Pocket pack's look
     // (AnotherGlossy's), slot.'s colour logo, PICO-8's palette on black.
     Pico8Pocket, Pico8Colour, Pico8Palette,
+    // 3.5: Watomsk's Nintendo 64, and slot.'s 32X in the style of his Sega
+    // ones, with its own logos (Siham 2026-12-29).
+    N64, Sega32x,
+    // 3.5: Watomsk's arcade overlays. AUTO: the CPS-1, 2 or 3 one for a game
+    // of Capcom's boards, Arcade Classics for every other.
+    ArcadeAuto, ArcadeClassics, Cps1, Cps2, Cps3,
 }
 impl Bezel {
     /// GB and GBC also keep the slot. bezel; every system's own Watomsk
@@ -374,6 +380,10 @@ impl Bezel {
         Bezel::Pico8Palette];
     pub const NEOGEO: [Bezel; 2] = [Bezel::None, Bezel::NeoGeo];
     pub const PCE: [Bezel; 4] = [Bezel::None, Bezel::PceAuto, Bezel::PcEngine, Bezel::TurboGrafx];
+    pub const N64_LIST: [Bezel; 2] = [Bezel::None, Bezel::N64];
+    pub const ARCADE: [Bezel; 6] = [Bezel::None, Bezel::ArcadeAuto, Bezel::ArcadeClassics,
+        Bezel::Cps1, Bezel::Cps2, Bezel::Cps3];
+    pub const SEGA32X: [Bezel; 2] = [Bezel::None, Bezel::Sega32x];
     pub fn list(platform: slot_store::Platform) -> &'static [Bezel] {
         use slot_store::Platform;
         match platform {
@@ -392,8 +402,20 @@ impl Bezel {
             Platform::Pico8 => &Self::PICO8,
             Platform::NeoGeo => &Self::NEOGEO,
             Platform::Pce => &Self::PCE,
+            Platform::Sega32x => &Self::SEGA32X,
+            Platform::N64 => &Self::N64_LIST,
+            Platform::Arcade => &Self::ARCADE,
             // An Android game draws itself: no overlay.
             Platform::Android => &[Bezel::None],
+        }
+    }
+    /// The arcade overlay of a board, by its FinalBurn Neo driver.
+    pub fn of_board(driver: &str) -> Bezel {
+        match driver.rsplit('/').next().unwrap_or_default() {
+            "d_cps1" => Bezel::Cps1,
+            "d_cps2" | "d_cps2_custom" => Bezel::Cps2,
+            "d_cps3" => Bezel::Cps3,
+            _ => Bezel::ArcadeClassics,
         }
     }
     /// Its name in the menus, and in an Overlays/<system>/list.txt.
@@ -406,7 +428,7 @@ impl Bezel {
             Snes=>"SNES", SnesAlt=>"SNES ALT", SnesGrayLogo=>"SNES SILVER",
             SnesGrayLogoAlt=>"SNES SILVER ALT",
             GenesisClassic=>"GENESIS CLASSIC", Genesis=>"GENESIS", MegaDrive=>"MEGA DRIVE",
-            NgpAuto|WsAuto|PceAuto=>"AUTO",
+            NgpAuto|WsAuto|PceAuto|ArcadeAuto=>"AUTO",
             MasterSystem=>"SLOT.", GameGear=>"GAME GEAR",
             Ngp=>"NEO GEO POCKET", NgpColor=>"NGP COLOR",
             Ws=>"WONDERSWAN", WsColor=>"WONDERSWAN COLOR",
@@ -414,6 +436,8 @@ impl Bezel {
             WatomskMasterSystem=>"MASTER SYSTEM",
             NeoGeo=>"NEO GEO", PcEngine=>"PC ENGINE", TurboGrafx=>"TURBOGRAFX-16",
             Pico8Pocket=>"POCKET", Pico8Colour=>"COLOR", Pico8Palette=>"PALETTE",
+            N64=>"NINTENDO 64", Sega32x=>"SEGA 32X",
+            ArcadeClassics=>"ARCADE CLASSICS", Cps1=>"CPS-1", Cps2=>"CPS-2", Cps3=>"CPS-3",
         }
     }
     /// Which Watomsk design.
@@ -438,6 +462,9 @@ impl Bezel {
             // AUTO is resolved for the game played (runtime game_bezel).
             Bezel::PceAuto | Bezel::PcEngine => D::PcEngine,
             Bezel::TurboGrafx => D::TurboGrafx,
+            Bezel::N64 => D::N64, Bezel::Sega32x => D::Sega32x,
+            Bezel::ArcadeAuto | Bezel::ArcadeClassics => D::ArcadeClassics,
+            Bezel::Cps1 => D::Cps1, Bezel::Cps2 => D::Cps2, Bezel::Cps3 => D::Cps3,
         })
     }
     /// Which of slot.'s own 3.0 overlays; `colour`: the game is a Neo Geo
@@ -477,6 +504,9 @@ pub(super) fn bezel_pokemini_default() -> Bezel { Bezel::PokemonMini }
 pub(super) fn bezel_neogeo_default() -> Bezel { Bezel::NeoGeo }
 pub(super) fn bezel_pce_default() -> Bezel { Bezel::PceAuto }
 pub(super) fn bezel_pico8_default() -> Bezel { Bezel::Pico8Pocket }
+pub(super) fn bezel_32x_default() -> Bezel { Bezel::Sega32x }
+pub(super) fn bezel_n64_default() -> Bezel { Bezel::N64 }
+pub(super) fn bezel_arcade_default() -> Bezel { Bezel::ArcadeAuto }
 
 pub const REWIND_SPEEDS: [u8; 4] = [1, 2, 3, 5];
 
@@ -575,6 +605,13 @@ impl Shader {
         Self::CrtGdvTrinitron, Self::CrtGeomDeluxe, Self::CrtRoyale,
         Self::SuperEagle, Self::XbrLv2, Self::Sabr,
     ];
+    /// A 3D console's (Nintendo 64): no pixel art smoothers, its picture has
+    /// none and is drawn at the screen's own fineness (Siham 2026-12-30).
+    pub const HOME_3D: [Self; 10] = [
+        Self::Off, Self::ZfastCrt, Self::Fakelottes, Self::CrtPi,
+        Self::CrtEasymode, Self::CrtHyllian, Self::CrtAperture,
+        Self::CrtGdvTrinitron, Self::CrtGeomDeluxe, Self::CrtRoyale,
+    ];
     /// The 3.0 handhelds' LCDs (Game Gear, Neo Geo Pocket, WonderSwan,
     /// Lynx): the Game Boys' LCD shaders without their own colours (Siham
     /// 2026-11-21).
@@ -592,6 +629,7 @@ impl Shader {
             Pokemini => &Self::POKEMINI,
             // PICO-8 takes the handhelds' LCD shaders, Off first (Siham 2026-11-27).
             Pico8 => &Self::LCD,
+            N64 => &Self::HOME_3D,
             _ => &Self::HOME,
         }
     }

@@ -6,6 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+# Save states, compressed as RetroArch does.
+flate2 = "1"
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -1,6 +1,6 @@
 //! slot.'s Default wallpapers (2.5): a mosaic for each shelf, drawn by Siham.
 //! A theme only changes two colours, the ground and the line (its file's
-//! shelves table), so each shelf ships one 2048x2048 4-bit mask (how much
+//! shelves table), so each shelf ships one 4-bit grayscale mask (how much
 //! of the line a pixel is); the panel's own size is cut from
 //! its centre, like any wallpaper, each panel pixel weighing the mask's
 //! pixels by how much of them it covers. Blur and Halo come after, at the
@@ -13,11 +13,11 @@ use crate::themes::{Mosaic, ThemeDef};
 use crate::wallpaper_scale::{self, Crop};
 
 /// The shelves' keys, in wallpaper::SHELF_KEYS's order.
-pub const MOSAIC_KEYS: [&str; 19] =
+pub const MOSAIC_KEYS: [&str; 22] =
     ["GBA", "GB", "GBC", "NES", "SNES", "MD", "SMS", "GG", "NGP", "WS", "LYNX", "POKEMINI", "PICO8",
-     "NEOGEO", "PCE", "ANDROID", "Recents", "Favorites", "GBAV"];
+     "NEOGEO", "PCE", "ANDROID", "32X", "N64", "ARCADE", "Recents", "Favorites", "GBAV"];
 
-const MASKS: [&[u8]; 19] = [
+const MASKS: [&[u8]; 22] = [
     include_bytes!("../../../assets/wallpapers/GBA.png"),
     include_bytes!("../../../assets/wallpapers/GB.png"),
     include_bytes!("../../../assets/wallpapers/GBC.png"),
@@ -33,12 +33,18 @@ const MASKS: [&[u8]; 19] = [
     include_bytes!("../../../assets/wallpapers/POKEMINI.png"),
     // PICO-8's sprites, drawn by tools/pico8-mould/wallpaper.py.
     include_bytes!("../../../assets/wallpapers/PICO8.png"),
-    // Siham's Neo Geo and PC Engine drawings (2026-11-27), their Light
-    // versions' lines.
+    // Siham's Neo Geo and PC Engine drawings (redrawn 2027-01-01, with the
+    // Neo Geo Pocket's, the 32X's, the N64's and the Arcade's).
     include_bytes!("../../../assets/wallpapers/NEOGEO.png"),
     include_bytes!("../../../assets/wallpapers/PCE.png"),
     // The Android shelf's drawing (tools/android-mould/wallpaper.py, 3.5.0).
     include_bytes!("../../../assets/wallpapers/ANDROID.png"),
+    // The 32X shelf's own drawing.
+    include_bytes!("../../../assets/wallpapers/32X.png"),
+    // The N64 shelf's own drawing.
+    include_bytes!("../../../assets/wallpapers/N64.png"),
+    // The Arcade shelf's own drawing.
+    include_bytes!("../../../assets/wallpapers/ARCADE.png"),
     include_bytes!("../../../assets/wallpapers/Recents.png"),
     include_bytes!("../../../assets/wallpapers/Favorites.png"),
     include_bytes!("../../../assets/wallpapers/GBAV.png"),
@@ -215,6 +221,25 @@ mod tests {
                 assert!(image.chunks_exact(4).any(|p| !near(p, ground)), "{}", MOSAIC_KEYS[shelf]);
                 assert_ne!(ground, line);
             }
+        }
+    }
+
+    #[test]
+    fn the_new_shelves_have_drawings_of_their_own() {
+        let at = |key: &str| {
+            let shelf = MOSAIC_KEYS.iter().position(|k| *k == key).unwrap();
+            mask(shelf, 2048, 2048).unwrap()
+        };
+        let drawn = ["N64", "32X", "ARCADE", "NEOGEO", "NGP", "PCE"];
+        for (i, key) in drawn.into_iter().enumerate() {
+            let own = at(key);
+            for other in drawn[..i].iter().chain(&["SNES", "MD"]) {
+                assert_ne!(own, at(other), "{key} {other}");
+            }
+            let share = |of: &dyn Fn(u8) -> bool| own.iter().filter(|m| of(**m)).count() * 100 / own.len();
+            assert!(share(&|m| m == 0) > 50, "{key}: a clean ground");
+            assert!(share(&|m| m == 255) > 10, "{key}: full ink");
+            assert!(own.iter().any(|m| (1..255).contains(m)), "{key}: soft edges");
         }
     }
 

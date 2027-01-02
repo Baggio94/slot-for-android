@@ -88,6 +88,7 @@ impl VideoMode {
     /// (its game may change resolution after its first frame, where the
     /// two would differ); the menus still merge them while they match.
     pub fn at_launch(self, platform: Platform, panel: (u32, u32)) -> VideoMode {
+        if platform == Platform::N64 { return self.on(platform, panel); }
         if home_console(platform) || matches!(platform, Platform::Ws | Platform::Lynx) { self }
         else { self.on(platform, panel) }
     }
@@ -100,16 +101,19 @@ impl VideoMode {
 pub struct ModeChoices {
     pub integer_ratio: bool,
     pub ratio_stretch: bool,
+    /// No Integer: a 3D picture, drawn at the screen's own fineness.
+    pub no_integer: bool,
 }
 impl ModeChoices {
     pub fn canonical(self, mode: VideoMode) -> VideoMode {
         match mode {
             VideoMode::Stretch if self.ratio_stretch => self.canonical(VideoMode::Aspect),
-            VideoMode::Aspect if self.integer_ratio => VideoMode::Actual,
+            VideoMode::Actual if self.no_integer => VideoMode::Aspect,
+            VideoMode::Aspect if self.integer_ratio && !self.no_integer => VideoMode::Actual,
             _ => mode,
         }
     }
-    pub fn offered(self) -> bool { !(self.integer_ratio && self.ratio_stretch) }
+    pub fn offered(self) -> bool { !((self.integer_ratio || self.no_integer) && self.ratio_stretch) }
     pub fn step(self, mode: VideoMode, bigger: bool) -> VideoMode {
         let now = self.canonical(mode);
         let all = [VideoMode::Actual, VideoMode::Aspect, VideoMode::Stretch];
@@ -132,6 +136,7 @@ pub fn mode_choices(platform: Platform, panel: (u32, u32)) -> ModeChoices {
     ModeChoices {
         integer_ratio: same_size((a[2], a[3]), (b[2], b[3])),
         ratio_stretch: same_size((b[2], b[3]), (c[2], c[3])),
+        no_integer: false,
     }
 }
 fn same_size(a: (f32, f32), b: (f32, f32)) -> bool {
@@ -142,6 +147,7 @@ fn same_size(a: (f32, f32), b: (f32, f32)) -> bool {
 /// panel (the Lynx's 160x102 six times on the KPA's 960x640). A home
 /// console by its usual gameplay picture (Settings > Systems); in a game,
 /// home_mode_choices with the game's own.
+#[cfg(test)]
 pub fn integer_is_ratio(platform: Platform, panel: (u32, u32)) -> bool {
     mode_choices(platform, panel).integer_ratio
 }
@@ -215,6 +221,32 @@ pub fn write_system_mode(root: &Path, platform: Platform, mode: VideoMode) -> st
     ini::write(root, VIDEO_MODE_FILE, &system_key(platform), mode.as_str())
 }
 
+/// Whether the N64's Widescreen is worth offering: on a screen wider than
+/// 4:3, the KONKR's 3:2 included (Siham 2026-12-25), not on a 4:3 or a
+/// square one.
+pub fn widescreen_offered(panel: (u32, u32)) -> bool { screen_shape(panel) >= 1.4 }
+
+/// A screen's width for a height of 1, held with its long side across.
+fn screen_shape(panel: (u32, u32)) -> f32 {
+    panel.0.max(panel.1) as f32 / panel.0.min(panel.1).max(1) as f32
+}
+
+/// The shape of the N64's picture under Widescreen: the screen's. A code or
+/// a game's own mode (`stretched`) stretches the menus with the picture:
+/// 16:9 at most.
+pub fn wide_shape(panel: (u32, u32), stretched: bool) -> f32 {
+    screen_shape(panel).min(if stretched { 16.0 / 9.0 } else { 21.0 / 9.0 })
+}
+
+/// The N64's picture in that shape for a Resolution (Native, 2x, 3x, 4x):
+/// 4:3's own height up to 16:10; at 16:9 and wider, the sizes
+/// Mupen64Plus-Next has for it.
+pub fn wide_size(resolution: u8, shape: f32) -> (u32, u32) {
+    let heights = if shape < 1.7 { [240, 480, 720, 960] } else { [360, 360, 540, 720] };
+    let height: u32 = heights[usize::from(resolution).min(3)];
+    ((height as f32 * shape / 2.0).round() as u32 * 2, height)
+}
+
 /// Whether the panel already has this system's shape (within 1%): the
 /// picture then fills it and neither Screen Size nor a bezel is offered,
 /// as GBA on the KONKR's 3:2 screen.
@@ -255,22 +287,38 @@ pub fn pokemini_scale(panel: (u32, u32)) -> u32 {
 pub fn home_mode_choices(platform: Platform, aspect: f32, frame: (u32, u32), square: bool,
     panel: (u32, u32)) -> ModeChoices
 {
+    picture_choices(platform, &Picture { aspect, whole: frame, shown: frame }, square, panel)
+}
+
+/// The same for a game's picture, its black bars cut or not.
+pub fn picture_choices(platform: Platform, picture: &Picture, square: bool, panel: (u32, u32))
+    -> ModeChoices
+{
     let out = (panel.0.max(1) as f32, panel.1.max(1) as f32);
+    // The N64's row depends on the screen's shape and Widescreen alone: it
+    // came and went with Crop Black Bars and Resolution, for three sizes a
+    // few pixels apart (Siham 2026-12-30).
+    if platform == Platform::N64 {
+        let shape = home_aspect(platform, picture.aspect, picture.whole, false);
+        return ModeChoices { integer_ratio: false, no_integer: true,
+            ratio_stretch: (out.0 / out.1 / shape - 1.0).abs() < 0.01 };
+    }
     let size = |fit: slot_gfx::Fit| match fit {
         slot_gfx::Fit::SmartInteger(a, logical, crop) => slot_gfx::smart_integer_size(logical, a, out, crop),
         slot_gfx::Fit::Aspect(a) => if out.1 * a <= out.0 { (out.1 * a, out.1) } else { (out.0, out.0 / a) },
         _ => out,
     };
-    let a = size(home_fit(platform, VideoMode::Actual, aspect, frame, square));
-    let b = size(home_fit(platform, VideoMode::Aspect, aspect, frame, square));
-    ModeChoices { integer_ratio: same_size(a, b), ratio_stretch: same_size(b, out) }
+    let a = size(picture_fit(platform, VideoMode::Actual, picture, square));
+    let b = size(picture_fit(platform, VideoMode::Aspect, picture, square));
+    ModeChoices { integer_ratio: same_size(a, b), ratio_stretch: same_size(b, out), no_integer: false }
 }
 
 /// The consoles a television showed: the Neo Geo as the Mega Drive, the
 /// PC Engine as the Super Nintendo (3.2.0).
 pub fn home_console(platform: Platform) -> bool {
     matches!(platform, Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms
-        | Platform::NeoGeo | Platform::Pce)
+        | Platform::NeoGeo | Platform::Pce | Platform::Sega32x | Platform::N64
+        | Platform::Arcade)
 }
 
 /// Representative gameplay geometry for the system settings, before a core
@@ -307,6 +355,10 @@ pub fn launch_frame(platform: Platform, frame: (u32, u32), square: bool, pal: bo
         Platform::Md => (if square { 256 } else { 320 }, if pal { 240 } else { 224 }),
         Platform::Snes => (256, if pal { 239 } else { 224 }),
         Platform::Pce => (frame.0, PCE_LINES),
+        // 32X games draw 320 wide, as the Mega Drive's own.
+        Platform::Sega32x => (320, if pal { 240 } else { 224 }),
+        // GLideN64 draws every N64 game at 640x480 (mupen64plus-43screensize).
+        Platform::N64 => (640, 480),
         _ => frame,
     }
 }
@@ -328,22 +380,20 @@ pub fn default_mode(platform: Platform, panel: (u32, u32)) -> VideoMode {
 /// Home consoles prefer Integer only if the existing crop policy admits
 /// the next whole scale (or the picture fits exactly). A smaller Integer
 /// picture is not a good automatic default: use Original Ratio instead.
-/// Portable systems keep their existing Original Ratio default.
+/// Portable systems keep their existing Original Ratio default. So does
+/// PICO-8 (Siham 2027-01-01): Integer cuts 4 of its 128 pixels at each edge on
+/// 720, 960 and 1080 lines, where its games write scores and lives.
 pub fn game_default_mode(platform: Platform, panel: (u32, u32), square: bool,
     frame: (u32, u32)) -> VideoMode
 {
-    // PICO-8's 128x128 starts at Integer: every pixel the same size. On a
-    // screen of its own shape where Integer isn't the whole screen (the RG
-    // Rotate: 6x, edges cut), at Original Ratio: the screen filled, nothing
-    // cut (issue #140, Siham 2026-11-29).
-    if platform == Platform::Pico8 {
-        return if screen_fits(platform, panel) && !integer_is_ratio(platform, panel) {
-            VideoMode::Aspect
-        } else { VideoMode::Actual };
-    }
     // Neo Geo games start at Original Ratio, the screen's full height
     // (Siham 2026-11-28).
-    if !home_console(platform) || platform == Platform::NeoGeo { return VideoMode::Aspect; }
+    // So do the N64's: their black bars cut, the picture left fills the
+    // screen, which a whole scale of it would not (a 4:3 screen).
+    // An arcade game is any size, 4:3 or upright: at Original Ratio too.
+    if !home_console(platform) || matches!(platform, Platform::NeoGeo | Platform::N64 | Platform::Arcade) {
+        return VideoMode::Aspect;
+    }
     let mut frame = if frame.0 == 0 || frame.1 == 0 {
         default_frame(platform, square)
     } else { frame };
@@ -432,7 +482,11 @@ pub fn home_aspect(platform: Platform, core: f32, frame: (u32, u32), square: boo
         // 8 columns each side cut (Geolith is given all 320).
         Platform::NeoGeo if (288..320).contains(&frame.0) => 4.0 / 3.0 * frame.0 as f32 / 320.0,
         Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms
-        | Platform::NeoGeo | Platform::Pce if !square => 4.0 / 3.0,
+        | Platform::NeoGeo | Platform::Pce | Platform::Sega32x if !square => 4.0 / 3.0,
+        // 4:3, or 16:9 under Widescreen: the shape its cores announce.
+        // An arcade game's: 4:3, 3:4 for a screen on its side, and a few of
+        // several screens in a row.
+        Platform::N64 | Platform::Arcade => if core > 0.0 { core } else { 4.0 / 3.0 },
         Platform::Md | Platform::Sms => square_shape(platform, frame),
         // NES, SNES and PC Engine square pixels: the frame's own shape, as
         // home_fit draws it (8:7 for 256x224), whatever the core reports
@@ -455,7 +509,8 @@ pub fn home_aspect(platform: Platform, core: f32, frame: (u32, u32), square: boo
 pub fn crop_limit(platform: Platform) -> f32 {
     match platform {
         Platform::Nes | Platform::Snes | Platform::Md | Platform::Sms
-        | Platform::NeoGeo | Platform::Pce => 8.0,
+        | Platform::NeoGeo | Platform::Pce | Platform::Sega32x | Platform::N64
+        | Platform::Arcade => 8.0,
         _ => 4.0,
     }
 }
@@ -492,10 +547,57 @@ pub fn home_fit(platform: Platform, mode: VideoMode, aspect: f32, frame: (u32, u
     }
     let aspect = home_aspect(platform, aspect, frame, false);
     match mode {
+        // The N64 has no Integer (picture_choices).
+        VideoMode::Actual if platform == Platform::N64 => slot_gfx::Fit::Aspect(aspect),
         VideoMode::Actual => slot_gfx::Fit::SmartInteger(aspect, logical_frame(platform, frame), crop_limit(platform)),
         VideoMode::Aspect => slot_gfx::Fit::Aspect(aspect),
         VideoMode::Stretch => slot_gfx::Fit::Stretch,
     }
+}
+
+/// A home console game's picture: the aspect its core announces, the whole
+/// frame it draws, and what Crop Black Bars leaves of it (the same when
+/// nothing is cut). Its size and shape are chosen from the whole frame, so
+/// a cut never changes its pixels' own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Picture {
+    pub aspect: f32,
+    pub whole: (u32, u32),
+    pub shown: (u32, u32),
+}
+
+impl Picture {
+    /// Before a game's first frame.
+    pub const NONE: Self = Self { aspect: 4.0 / 3.0, whole: (256, 224), shown: (256, 224) };
+
+    /// What is left of `logical`, the whole frame in its console's pixels.
+    fn cut(&self, logical: (u32, u32)) -> (u32, u32) {
+        let part = |all: u32, whole: u32, shown: u32| if whole == shown || whole == 0 { all }
+            else { (all as f32 * shown as f32 / whole as f32).round().max(1.0) as u32 };
+        (part(logical.0, self.whole.0, self.shown.0), part(logical.1, self.whole.1, self.shown.1))
+    }
+
+    fn shape(&self, aspect: f32) -> f32 {
+        slot_retro::auto_crop::shown_aspect(aspect, self.whole, self.shown)
+    }
+}
+
+/// home_fit for a game's picture, its black bars cut or not.
+pub fn picture_fit(platform: Platform, mode: VideoMode, picture: &Picture, square: bool)
+    -> slot_gfx::Fit
+{
+    match home_fit(platform, mode, picture.aspect, picture.whole, square) {
+        slot_gfx::Fit::Aspect(a) => slot_gfx::Fit::Aspect(picture.shape(a)),
+        slot_gfx::Fit::SmartInteger(a, logical, crop) =>
+            slot_gfx::Fit::SmartInteger(picture.shape(a), picture.cut(logical), crop),
+        fit => fit,
+    }
+}
+
+/// home_aspect and logical_frame for a game's picture, for its overlay.
+pub fn picture_shape(platform: Platform, picture: &Picture, square: bool) -> (f32, (u32, u32)) {
+    (picture.shape(home_aspect(platform, picture.aspect, picture.whole, square)),
+        picture.cut(logical_frame(platform, picture.whole)))
 }
 
 /// PokeDaisy's canvas: the game at a whole scale with the map rebuilt out
@@ -686,8 +788,8 @@ pub const OWN_ROOM_ON: f32 = 0.10;
 
 /// Where `bezel`'s Watomsk overlay goes (Siham's plan, 2026-11-03):
 /// GB/GBC beside the Original Ratio picture (not on near-square screens);
-/// GBA nowhere on 3:2, beside it on wider screens in Original Ratio
-/// (Perfect_GBA's layout), at the bottom otherwise; NES/SNES/Mega Drive
+/// GBA nowhere on 3:2, beside it on wider screens (Perfect_GBA's layout;
+/// in Integer, where no band fits below), at the bottom otherwise; NES/SNES/Mega Drive
 /// beside the 4:3 picture on wider screens, nothing on 4:3, and on
 /// narrower screens only the Mega Drive, at the bottom. Never in Stretch.
 /// `home` is the console's display aspect and frame size.
@@ -695,6 +797,8 @@ pub fn watomsk_fit(bezel: Bezel, platform: Platform, mode: VideoMode, panel: (u3
     home: (f32, (u32, u32))) -> Option<WatomskFit>
 {
     if !bezel_fits(bezel, mode) || !Bezel::list(platform).contains(&bezel) { return None; }
+    // The N64 has no Integer (picture_choices).
+    let mode = if platform == Platform::N64 && mode == VideoMode::Actual { VideoMode::Aspect } else { mode };
     if bezel.own(false).is_some() {
         let (place, pic) = own_place(home.0, home.1, mode, panel, crop_limit(platform))?;
         return Some(WatomskFit::Own(place, pic));
@@ -702,8 +806,12 @@ pub fn watomsk_fit(bezel: Bezel, platform: Platform, mode: VideoMode, panel: (u3
     let design = bezel.watomsk()?;
     let a = panel_aspect(panel);
     let (pw, ph) = (panel.0 as f32, panel.1 as f32);
-    let side = |window: [f32; 4]| (window[0] >= ROOM * pw)
-        .then(|| WatomskFit::Side(watomsk::nearest_shape(design, panel), window));
+    // An Integer picture a little taller than the screen loses its top and
+    // bottom lines, not its sides: the room there is what counts, and the
+    // window stays on the screen (Siham 2026-12-29).
+    let side = |[x, y, w, h]: [f32; 4]| (x >= ROOM * pw)
+        .then(|| WatomskFit::Side(watomsk::nearest_shape(design, panel),
+            [x, y.max(0.0), w, h.min(ph)]));
     let band = |mut pic: [f32; 4]| {
         pic[1] = 0.0;
         (watomsk::has_band(design) && ph - pic[3] >= BAND_ROOM * ph).then_some(WatomskFit::Band(pic))
@@ -720,19 +828,22 @@ pub fn watomsk_fit(bezel: Bezel, platform: Platform, mode: VideoMode, panel: (u3
             if a > 1.5 && mode == VideoMode::Aspect {
                 side(picture_rect(platform, VideoMode::Aspect, panel))
             } else {
-                band(picture_rect(platform, mode, panel))
+                let pic = picture_rect(platform, mode, panel);
+                band(pic).or_else(|| if a > 1.5 { side(pic) } else { None })
             }
         }
         // Watomsk's Master System (slot.'s own is above).
         Platform::Nes | Platform::Snes | Platform::Md | Platform::NeoGeo | Platform::Pce
-        | Platform::Sms => {
+        | Platform::Sms | Platform::N64 | Platform::Sega32x => {
             if a > 4.0 / 3.0 * 1.01 {
                 // Around the picture of the mode played: in Integer, the
                 // overscaled picture's own (no frame over the game), or none
                 // when it leaves too little room (Siham 2026-11-25).
+                // A picture wider than 4:3 (the N64's Widescreen, bands cut by
+                // Crop Black Bars) is framed at its own shape, and has no
+                // frame where it fills the screen.
                 let pic = home_rect(if mode == VideoMode::Actual { mode } else { VideoMode::Aspect },
-                    4.0 / 3.0, home.1, panel, false, crop_limit(platform));
-                if pic[1] < -0.5 || pic[3] > ph + 0.5 { return None; }
+                    home.0.max(4.0 / 3.0), home.1, panel, false, crop_limit(platform));
                 side(pic)
             } else if a < home.0 * 0.99 {
                 // Under the picture of its own shape (an 8:7 one too) when
@@ -742,6 +853,19 @@ pub fn watomsk_fit(bezel: Bezel, platform: Platform, mode: VideoMode, panel: (u3
                 None
             }
         }
+        // Beside the picture, whatever its shape: an upright game leaves room on
+        // every screen. On a screen narrower than it, under the picture moved
+        // to the top (the Retroid Pocket Classic, the RG Rotate).
+        Platform::Arcade => {
+            let (shape, frame) = home;
+            let shown = |top| home_rect(mode, shape, frame, panel, top, crop_limit(platform));
+            if a > shape * 1.01 {
+                match side(shown(false)) {
+                    Some(WatomskFit::Side(_, window)) if shape < 1.0 => Some(WatomskFit::Side(Shape::Upright, window)),
+                    fit => fit,
+                }
+            } else if a < shape * 0.99 { band(shown(true)) } else { None }
+        }
         // Their own overlays, above.
         Platform::Gg | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini => None,
         // PICO-8's own overlays, above.
@@ -749,6 +873,16 @@ pub fn watomsk_fit(bezel: Bezel, platform: Platform, mode: VideoMode, panel: (u3
         // An Android game draws itself.
         Platform::Android => None,
     }
+}
+
+/// [watomsk_fit] for the game played. A game in Widescreen has none, even
+/// beside its flat screens, which stay 4:3: it came and went between a menu
+/// and the 3D (Siham 2026-12-29: gone once Widescreen is on).
+pub fn game_overlay_fit(bezel: Bezel, platform: Platform, mode: VideoMode, panel: (u32, u32),
+    home: (f32, (u32, u32)), wide: bool) -> Option<WatomskFit>
+{
+    if wide { return None; }
+    watomsk_fit(bezel, platform, mode, panel, home)
 }
 
 /// The room `bezel` has on `panel` at Original Ratio, as a share of the
@@ -794,20 +928,25 @@ pub fn builtin_bezel_offered(platform: Platform, panel: (u32, u32)) -> bool {
             pic[0] >= ROOM * panel.0 as f32 || panel.1 as f32 - pic[3] >= BAND_ROOM * panel.1 as f32
         }
         Platform::Gba => !screen_fits(platform, panel),
+        // On a screen narrower than 4:3, NES and SNES are 8:7 in every game:
+        // the Retroid Pocket Classic's has no room beside nor under them.
+        Platform::Nes | Platform::Snes if square_pixels(platform, panel) => {
+            1.0 - a / (8.0 / 7.0) >= BAND_ROOM
+        }
         // Beside a 4:3 picture, or under it on a narrower screen.
-        Platform::Nes | Platform::Snes | Platform::Md | Platform::NeoGeo | Platform::Pce => {
+        Platform::Nes | Platform::Snes | Platform::Md | Platform::NeoGeo | Platform::Pce
+        | Platform::N64 | Platform::Sega32x => {
             a > 4.0 / 3.0 * 1.01 || 1.0 - a / (4.0 / 3.0) >= BAND_ROOM
         }
+        // An upright game leaves room on every screen.
+        Platform::Arcade => true,
         // Watomsk's beside or under, or slot.'s own.
         Platform::Sms => a > 4.0 / 3.0 * 1.01 || 1.0 - a / (4.0 / 3.0) >= BAND_ROOM
             || own_place(4.0 / 3.0, platform.picture(), VideoMode::Aspect, panel, crop_limit(platform)).is_some(),
         Platform::Gg | Platform::Ngp | Platform::Ws
-        | Platform::Lynx | Platform::Pokemini => own_aspects(platform).iter().any(|&aspect|
+        | Platform::Lynx | Platform::Pokemini | Platform::Pico8 => own_aspects(platform).iter().any(|&aspect|
             [VideoMode::Aspect, VideoMode::Actual].into_iter().any(|mode|
                 own_place(aspect, platform.picture(), mode, panel, crop_limit(platform)).is_some())),
-        // PICO-8 always plays in Integer: bars of 8% beside that picture.
-        Platform::Pico8 => own_place(1.0, platform.picture(), VideoMode::Actual, panel,
-            crop_limit(platform)).is_some(),
         Platform::Android => false,
     }
 }
@@ -861,6 +1000,60 @@ pub fn source_rect(platform: Platform, mode: VideoMode) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn black_bars_cut_leave_a_larger_picture_of_the_same_pixels() {
+        use slot_gfx::Fit;
+        // Virtua Racing Deluxe on the KONKR: 196 of its 224 lines.
+        let whole = Picture { aspect: 4.0 / 3.0, whole: (320, 224), shown: (320, 224) };
+        let cut = Picture { shown: (320, 196), ..whole };
+        for mode in [VideoMode::Actual, VideoMode::Aspect, VideoMode::Stretch] {
+            assert_eq!(picture_fit(Platform::Sega32x, mode, &whole, false),
+                home_fit(Platform::Sega32x, mode, 4.0 / 3.0, (320, 224), false), "nothing cut");
+        }
+        let Fit::Aspect(a) = picture_fit(Platform::Sega32x, VideoMode::Aspect, &cut, false) else { panic!() };
+        assert!((a - 4.0 / 3.0 * 224.0 / 196.0).abs() < 1e-5, "{a}");
+        assert!(matches!(picture_fit(Platform::Sega32x, VideoMode::Actual, &cut, false),
+            Fit::SmartInteger(b, (320, 196), _) if b == a));
+        assert_eq!(picture_fit(Platform::Sega32x, VideoMode::Stretch, &cut, false), Fit::Stretch);
+        let (shape, frame) = picture_shape(Platform::Sega32x, &cut, false);
+        assert_eq!((shape, frame), (a, (320, 196)));
+        // SNES high-res: still counted in its console's pixels.
+        let hires = Picture { aspect: 4.0 / 3.0, whole: (512, 448), shown: (512, 392) };
+        assert!(matches!(picture_fit(Platform::Snes, VideoMode::Actual, &hires, false),
+            Fit::SmartInteger(_, (256, 196), _)));
+    }
+
+    #[test]
+    fn an_n64_picture_keeps_the_shape_its_core_draws() {
+        use slot_gfx::Fit;
+        // Widescreen: 16:9, not squeezed to 4:3.
+        let wide = Picture { aspect: 16.0 / 9.0, whole: (640, 360), shown: (640, 360) };
+        assert_eq!(picture_fit(Platform::N64, VideoMode::Aspect, &wide, false), Fit::Aspect(16.0 / 9.0));
+        // Bands cut above and below: wider than 4:3, circles stay round.
+        let cut = Picture { aspect: 4.0 / 3.0, whole: (640, 480), shown: (640, 432) };
+        let Fit::Aspect(a) = picture_fit(Platform::N64, VideoMode::Aspect, &cut, false) else { panic!() };
+        assert!((a - 640.0 / 432.0).abs() < 1e-5, "{a}");
+        assert_eq!(home_aspect(Platform::N64, 0.0, (640, 480), false), 4.0 / 3.0);
+    }
+
+    #[test]
+    fn n64_widescreen_is_offered_on_screens_wider_than_4_3() {
+        assert!(widescreen_offered((960, 640)), "KONKR 3:2");
+        assert!(!widescreen_offered((1240, 1080)), "Retroid Pocket Classic");
+        assert!(!widescreen_offered((720, 720)), "RG Rotate");
+        assert!(!widescreen_offered((1024, 768)), "4:3");
+        assert!(widescreen_offered((1920, 1200)), "16:10");
+        assert!(widescreen_offered((1920, 1080)), "16:9");
+        assert!(widescreen_offered((1080, 2400)), "a phone held either way");
+        // The picture takes the screen's shape, a stretched one 16:9 at most.
+        let size = |panel, resolution| wide_size(resolution, wide_shape(panel, false));
+        assert_eq!([0, 1, 2, 3].map(|r| size((960, 640), r)), [(360, 240), (720, 480), (1080, 720), (1440, 960)]);
+        assert_eq!(size((1920, 1200), 1), (768, 480), "16:10");
+        assert_eq!([0, 1, 2, 3].map(|r| size((1920, 1080), r)), [(640, 360), (640, 360), (960, 540), (1280, 720)]);
+        assert_eq!(size((2400, 1080), 1), (800, 360), "20:9");
+        assert_eq!(wide_size(1, wide_shape((2400, 1080), true)), (640, 360));
+    }
+
+    #[test]
     fn neo_geo_starts_at_original_ratio() {
         for panel in [(960, 640), (1920, 1080), (720, 720)] {
             assert_eq!(game_default_mode(Platform::NeoGeo, panel, false, (304, 224)), VideoMode::Aspect, "{panel:?}");
@@ -882,7 +1075,7 @@ mod tests {
             (352, 240), (512, 240)];
         let mut bad = Vec::new();
         for platform in [Platform::Nes, Platform::Snes, Platform::Md, Platform::Sms,
-            Platform::NeoGeo, Platform::Pce] {
+            Platform::NeoGeo, Platform::Pce, Platform::N64, Platform::Sega32x] {
             for &panel in &panels {
                 let out = (panel.0 as f32, panel.1 as f32);
                 for &frame in &frames {
@@ -925,6 +1118,51 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{} overlays over the picture:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    #[test]
+    fn the_n64_overlay_leaves_when_widescreen_fills_the_screen() {
+        use WatomskFit::*;
+        let fit = |bezel, platform, panel, home| watomsk_fit(bezel, platform, VideoMode::Aspect, panel, home);
+        // Widescreen fills the screen: the overlay is gone, on 16:9 and 3:2.
+        assert_eq!(fit(Bezel::N64, Platform::N64, (1920, 1080), (16.0 / 9.0, (640, 360))), None);
+        assert_eq!(fit(Bezel::N64, Platform::N64, (960, 640), (1.5, (720, 480))), None);
+        // A game at 4:3 has it.
+        let four_three = (4.0 / 3.0, (320, 240));
+        assert!(matches!(fit(Bezel::N64, Platform::N64, (1920, 1080), four_three), Some(Side(Shape::SixteenNine, _))));
+        assert!(matches!(fit(Bezel::N64, Platform::N64, (1240, 1080), four_three), Some(Band(_))));
+        // 16:9 on a longer phone: beside it, at its own width.
+        let Some(Side(_, w)) = fit(Bezel::N64, Platform::N64, (2400, 1080), (16.0 / 9.0, (640, 360)))
+            else { panic!() };
+        assert_eq!(w, [240.0, 0.0, 1920.0, 1080.0]);
+        // Virtua Racing Deluxe's bands cut: the window is as wide as it is.
+        let cut = (4.0 / 3.0 * 224.0 / 196.0, (320, 196));
+        let Some(Side(_, w)) = fit(Bezel::Sega32x, Platform::Sega32x, (1920, 1080), cut) else { panic!() };
+        assert!((w[2] - 1645.7).abs() < 0.1, "{w:?}");
+    }
+
+    #[test]
+    fn the_n64_overlay_does_not_come_back_in_the_menus_of_a_widescreen_game() {
+        // Spider-Man's flat menu, 4:3 between its wide 3D scenes.
+        let menu = |wide| game_overlay_fit(Bezel::N64, Platform::N64, VideoMode::Aspect, (1920, 1080),
+            (4.0 / 3.0, (320, 240)), wide);
+        assert_eq!(menu(true), None);
+        assert!(matches!(menu(false), Some(WatomskFit::Side(..))), "Widescreen off: the overlay is there");
+    }
+
+    #[test]
+    fn a_mega_drive_frame_stays_beside_a_picture_with_its_bands_cut() {
+        let cut = (4.0 / 3.0 * 224.0 / 196.0, (320, 196));
+        let Some(WatomskFit::Side(shape, w)) = watomsk_fit(Bezel::MegaDrive, Platform::Md, VideoMode::Aspect,
+            (1920, 1080), cut) else { panic!() };
+        assert!((w[2] - 1645.7).abs() < 0.1, "{w:?}");
+        let side = slot_ui::watomsk::side(slot_ui::watomsk::Design::MegaDrive, shape).unwrap();
+        let rgba = slot_ui::fit_overlay::fit_overlay(&side.art(), (1920, 1080), w);
+        for x in 0..1920u32 {
+            let a = rgba[((540 * 1920 + x) * 4 + 3) as usize];
+            let inside = (x as f32) > w[0] && ((x + 1) as f32) < w[0] + w[2];
+            assert!(if inside { a <= 94 } else { a > 94 }, "x {x}: {a}");
+        }
     }
 
     #[test]
@@ -978,8 +1216,9 @@ mod tests {
         let gba = Bezel::GbaClassic;
         assert_eq!(gb(gba, Platform::Gba, Actual, (960, 640)), None);
         assert!(matches!(gb(gba, Platform::Gba, Aspect, (1920, 1080)), Some(Side(Shape::SixteenNine, _))));
-        // Smart 7x clips fewer than four native lines; the old band no longer fits.
-        assert_eq!(gb(gba, Platform::Gba, Actual, (1920, 1080)), None);
+        // Smart 7x clips fewer than four native lines: no band fits below, the sides do.
+        assert!(matches!(gb(gba, Platform::Gba, Actual, (1920, 1080)),
+            Some(Side(Shape::SixteenNine, [120.0, 0.0, 1680.0, 1080.0]))));
         assert_eq!(gb(gba, Platform::Gba, Aspect, (1024, 768)), Some(Band([0.0, 0.0, 1024.0, 682.6667])));
         assert_eq!(gb(gba, Platform::Gba, Actual, (1240, 1080)), Some(Band([20.0, 0.0, 1200.0, 800.0])));
         assert_eq!(gb(gba, Platform::Gba, Actual, (720, 720)), Some(Band([0.0, 0.0, 720.0, 480.0])));
@@ -1003,13 +1242,14 @@ mod tests {
     }
 
     #[test]
-    fn neo_geo_pc_engine_and_master_system_take_watomsk_overlays() {
+    fn neo_geo_pc_engine_n64_and_32x_take_their_overlays() {
         use WatomskFit::*;
         use VideoMode::*;
         let home = (4.0 / 3.0, (320, 224));
         for (bezel, platform) in [(Bezel::NeoGeo, Platform::NeoGeo), (Bezel::PceAuto, Platform::Pce),
             (Bezel::PcEngine, Platform::Pce), (Bezel::TurboGrafx, Platform::Pce),
-            (Bezel::WatomskMasterSystem, Platform::Sms)]
+            (Bezel::WatomskMasterSystem, Platform::Sms), (Bezel::N64, Platform::N64),
+            (Bezel::Sega32x, Platform::Sega32x)]
         {
             assert!(matches!(watomsk_fit(bezel, platform, Aspect, (960, 640), home),
                 Some(Side(Shape::ThreeTwo, _))), "{bezel:?}");
@@ -1031,6 +1271,42 @@ mod tests {
             Some(Own(..))));
         assert!(american_name("Bonk's Adventure (USA)") && american_name("Neutopia (U)")
             && !american_name("PC Genjin (Japan)"));
+    }
+
+    #[test]
+    fn an_arcade_picture_goes_to_the_top_on_the_rpc_and_an_upright_one_is_framed_everywhere() {
+        use WatomskFit::*;
+        use VideoMode::*;
+        let wide = (4.0 / 3.0, (384, 224));
+        let upright = (3.0 / 4.0, (224, 288));
+        for bezel in [Bezel::ArcadeAuto, Bezel::ArcadeClassics, Bezel::Cps1, Bezel::Cps2, Bezel::Cps3] {
+            let fit = |mode, panel, home| watomsk_fit(bezel, Platform::Arcade, mode, panel, home);
+            assert!(matches!(fit(Aspect, (960, 640), wide), Some(Side(Shape::ThreeTwo, _))), "{bezel:?}");
+            assert!(matches!(fit(Aspect, (1920, 1080), wide), Some(Side(Shape::SixteenNine, _))), "{bezel:?}");
+            assert_eq!(fit(Aspect, (1240, 1080), wide), Some(Band([0.0, 0.0, 1240.0, 930.0])), "{bezel:?}");
+            assert_eq!(fit(Aspect, (720, 720), wide), Some(Band([0.0, 0.0, 720.0, 540.0])), "{bezel:?}");
+            // A 4:3 screen is full of a 4:3 game.
+            assert_eq!(fit(Aspect, (1280, 960), wide), None);
+            for (name, panel) in crate::systems_table_tests::SCREENS {
+                for mode in [Actual, Aspect] {
+                    let Some(Side(Shape::Upright, window)) = fit(mode, panel, upright)
+                        else { panic!("{bezel:?} on {name}") };
+                    assert!((window[2] / window[3] - 0.75).abs() < 0.03, "{name}: {window:?}");
+                }
+                assert_eq!(fit(Stretch, panel, upright), None);
+                assert!(bezel_offered(Platform::Arcade, panel), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_arcade_game_starts_at_its_screens_own_shape() {
+        for panel in [(1240, 1080), (960, 640), (1920, 1080), (720, 720), (1280, 960)] {
+            for frame in [(384, 224), (224, 288), (256, 224)] {
+                assert_eq!(game_default_mode(Platform::Arcade, panel, false, frame), VideoMode::Aspect);
+            }
+        }
+        assert_eq!(home_fit(Platform::Arcade, VideoMode::Aspect, 0.75, (224, 288), false), slot_gfx::Fit::Aspect(0.75));
     }
 
     #[test]
@@ -1077,6 +1353,47 @@ mod tests {
     }
 
     #[test]
+    fn the_n64_s_screen_ratio_never_comes_or_goes_with_the_other_options() {
+        use VideoMode::{Actual as I, Aspect as A, Stretch as S};
+        // Crop Black Bars off and on, at Native and at 4x.
+        let pictures = [((320, 240), (320, 240)), ((320, 240), (312, 237)),
+            ((1280, 960), (1280, 960)), ((1280, 960), (1250, 948))]
+            .map(|(whole, shown)| Picture { aspect: 4.0 / 3.0, whole, shown });
+        for picture in &pictures {
+            let choices = |panel| picture_choices(Platform::N64, picture, false, panel);
+            for panel in [(1280, 960), (640, 480), (1024, 768)] {
+                assert!(!choices(panel).offered(), "{panel:?} is 4:3: nothing to choose");
+                assert_eq!(choices(panel).canonical(S), A);
+            }
+            for panel in [(1240, 1080), (960, 640), (720, 720), (1920, 1080)] {
+                let choices = choices(panel);
+                assert!(choices.offered(), "{panel:?}");
+                assert_eq!((choices.canonical(I), choices.step(A, true), choices.step(S, false),
+                    choices.step(A, false)), (A, S, A, A), "{panel:?}: Original Ratio and Stretch");
+            }
+        }
+        // A game left at Integer.
+        assert_eq!(I.at_launch(Platform::N64, (1240, 1080)), A);
+        assert_eq!(S.at_launch(Platform::N64, (1240, 1080)), S);
+        // Widescreen has the screen's shape already.
+        let wide = Picture { aspect: 1.5, whole: (720, 480), shown: (720, 480) };
+        assert!(!picture_choices(Platform::N64, &wide, false, (960, 640)).offered());
+    }
+
+    #[test]
+    fn an_n64_picture_without_its_bands_fills_a_4_3_screen() {
+        use slot_gfx::Fit;
+        for panel in [(640, 480), (1024, 768), (1280, 960), (1440, 1080)] {
+            let mode = default_mode(Platform::N64, panel);
+            assert_eq!(mode, VideoMode::Aspect, "{panel:?}");
+            // Super Mario 64: 600x448 of its 640x480.
+            let cut = Picture { aspect: 4.0 / 3.0, shown: (600, 448), whole: (640, 480) };
+            let Fit::Aspect(a) = picture_fit(Platform::N64, mode, &cut, false) else { panic!() };
+            assert!((a * 0.75 - 1.0).abs() < 0.01, "{a}");
+        }
+    }
+
+    #[test]
     fn home_defaults_follow_the_real_panel_and_existing_crop_policy() {
         use VideoMode::{Actual as I, Aspect as A};
         let systems = [Platform::Nes, Platform::Snes, Platform::Md, Platform::Sms];
@@ -1098,14 +1415,8 @@ mod tests {
             ((1080, 1080), [A, A, A, A]),
         ] {
             assert_eq!(systems.map(|p| default_mode(p, panel)), expected, "{panel:?}");
-            // PICO-8 starts at Integer, but at Original Ratio on a square
-            // screen Integer doesn't fill exactly.
             for p in Platform::ALL {
-                if !home_console(p) {
-                    let pico8 = if panel.0 == panel.1 && panel.0 % 128 != 0 { A } else { I };
-                    assert_eq!(default_mode(p, panel), if p == Platform::Pico8 { pico8 } else { A },
-                        "{p:?} {panel:?}");
-                }
+                if !home_console(p) { assert_eq!(default_mode(p, panel), A, "{p:?} {panel:?}"); }
             }
         }
         // PAL 240-line games on KPA should not inherit the 224-line default.
@@ -1145,6 +1456,30 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_taller_integer_picture_keeps_the_overlay_beside_it() {
+        // Odin 3, 224 lines x5: 20 lines out above and below, 11 % free beside.
+        for (platform, bezel, frame) in [(Platform::Snes, Bezel::Snes, (256, 224)),
+            (Platform::Md, Bezel::GenesisClassic, (320, 224)), (Platform::Sega32x, Bezel::Sega32x, (320, 224)),
+            (Platform::NeoGeo, Bezel::NeoGeo, (320, 224)), (Platform::Nes, Bezel::Nes, (256, 224))]
+        {
+            match watomsk_fit(bezel, platform, VideoMode::Actual, (1920, 1080), (4.0 / 3.0, frame)) {
+                Some(WatomskFit::Side(_, [x, y, w, h])) => {
+                    assert!((x - 213.3).abs() < 0.1 && (w - 1493.3).abs() < 0.1, "{platform:?} {x} {w}");
+                    assert_eq!((y, h), (0.0, 1080.0), "{platform:?}: the window stays on the screen");
+                }
+                other => panic!("{platform:?}: {other:?}"),
+            }
+            // 3:2 screens: under 4 % beside it, still none.
+            for panel in [(960, 640), (1620, 1080)] {
+                assert_eq!(watomsk_fit(bezel, platform, VideoMode::Actual, panel, (4.0 / 3.0, frame)), None);
+            }
+        }
+        // A GBA band that fits stays below.
+        assert!(matches!(watomsk_fit(Bezel::GbaClassic, Platform::Gba, VideoMode::Actual, (1280, 720),
+            (1.5, (240, 160))), Some(WatomskFit::Band(_))));
     }
 
     #[test]
@@ -1417,6 +1752,22 @@ mod tests {
     }
 
     #[test]
+    fn nes_and_snes_have_no_bezel_row_where_no_bezel_can_show() {
+        for platform in [Platform::Nes, Platform::Snes] {
+            for panel in [(1240, 1080), (720, 720), (1280, 960), (960, 640), (1920, 1080)] {
+                let square = square_pixels(platform, panel);
+                let frame = default_frame(platform, square);
+                let aspect = if square { square_aspect(frame) } else { 4.0 / 3.0 };
+                let shows = [VideoMode::Actual, VideoMode::Aspect].into_iter().any(|mode| Bezel::list(platform)
+                    .iter().any(|&bezel| watomsk_fit(bezel, platform, mode, panel, (aspect, frame)).is_some()));
+                assert_eq!(builtin_bezel_offered(platform, panel), shows, "{platform:?} {panel:?}");
+            }
+            assert!(!builtin_bezel_offered(platform, (1240, 1080)), "the Retroid Pocket Classic");
+            assert!(builtin_bezel_offered(platform, (720, 720)), "the RG Rotate's band");
+        }
+    }
+
+    #[test]
     fn screen_size_offered_unless_integer_is_the_whole_screen() {
         // GBA on the KONKR: 4x is the whole 960x640, nothing to choose.
         assert!(!sizes_offered(Platform::Gba, (960, 640)));
@@ -1427,16 +1778,31 @@ mod tests {
         assert_eq!(picture_rect(Platform::Pico8, VideoMode::Actual, (720, 720))[2], 768.0);
         assert_eq!(picture_rect(Platform::Pico8, VideoMode::Aspect, (720, 720)), [0.0, 0.0, 720.0, 720.0]);
         assert_eq!(default_mode(Platform::Pico8, (720, 720)), VideoMode::Aspect);
-        // PICO-8 on the KONKR keeps Integer, its sizes offered as before.
         assert!(sizes_offered(Platform::Pico8, (960, 640)));
-        assert_eq!(default_mode(Platform::Pico8, (960, 640)), VideoMode::Actual);
+    }
+
+    #[test]
+    fn a_pico8_game_starts_whole_on_every_screen() {
+        let p = Platform::Pico8;
+        for panel in [(960, 640), (1240, 1080), (720, 720), (1280, 960), (1920, 1080), (1280, 720)] {
+            let [x, y, w, h] = picture_rect(p, default_mode(p, panel), panel);
+            assert!(x >= 0.0 && y >= 0.0, "nothing cut at the edges, {panel:?}");
+            assert_eq!((w, h), (panel.1 as f32, panel.1 as f32), "the screen's full height, {panel:?}");
+        }
+        // Integer stays, for who wants every pixel the same size.
+        for panel in [(1240, 1080), (720, 720), (1280, 960), (1920, 1080)] {
+            let choices = mode_choices(p, panel);
+            assert!(!choices.integer_ratio && !choices.no_integer, "{panel:?}");
+        }
+        // The KONKR's 5x is the same picture either way: one choice for both.
+        assert!(integer_is_ratio(p, (960, 640)));
     }
 
     #[test]
     fn screen_ratio_choices_are_distinct_and_keep_the_preferred_name() {
         use VideoMode::{Actual as I, Aspect as A, Stretch as S};
         let rotate = mode_choices(Platform::Pico8, (720, 720));
-        assert_eq!(rotate, ModeChoices { integer_ratio: false, ratio_stretch: true });
+        assert_eq!(rotate, ModeChoices { integer_ratio: false, ratio_stretch: true, no_integer: false });
         assert_eq!(rotate.canonical(S), A);
         assert_eq!(rotate.step(I, true), A);
         assert_eq!(rotate.step(A, true), A);
@@ -1458,7 +1824,7 @@ mod tests {
     }
 
     #[test]
-    fn pico8_overlays_go_beside_its_integer_picture() {
+    fn pico8_overlays_go_beside_its_picture() {
         use slot_ui::own_overlay::Design;
         let home = (1.0, (128, 128));
         assert_eq!(crate::settings::Settings::default().bezel_for(Platform::Pico8), Bezel::Pico8Pocket);
@@ -1471,6 +1837,12 @@ mod tests {
         // 1080 lines: 9x, 4 lines cropped top and bottom.
         assert_eq!(watomsk_fit(Bezel::Pico8Colour, Platform::Pico8, VideoMode::Actual, (1620, 1080), home),
             Some(WatomskFit::Own(Place::Side, [234.0, -36.0, 1152.0, 1152.0])));
+        // At Original Ratio, as it starts: the whole picture, wider bars.
+        for (panel, bar) in [((1280, 960), 160.0), ((1920, 1080), 420.0)] {
+            let side = panel.1 as f32;
+            assert_eq!(watomsk_fit(Bezel::Pico8Pocket, Platform::Pico8, VideoMode::Aspect, panel, home),
+                Some(WatomskFit::Own(Place::Side, [bar, 0.0, side, side])), "{panel:?}");
+        }
         assert!(bezel_offered(Platform::Pico8, (1920, 1080)) && bezel_offered(Platform::Pico8, (1280, 768)));
         // No room on the Retroid Pocket Classic nor on a square screen.
         assert!(!bezel_offered(Platform::Pico8, (1240, 1080)) && !bezel_offered(Platform::Pico8, (720, 720)));

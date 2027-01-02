@@ -6,6 +6,9 @@ use crate::controls::{self, Action, Device, HotkeyRow, LayoutRow, Listen, PortRo
 /// A Held key for a stick direction, apart from the same device's D-pad.
 const STICK_KEY: i32 = 1 << 20;
 
+/// Texts kept drawn for the pages; past it they start over.
+const CONTROLS_FACES: usize = 400;
+
 /// One prepared row of a Controls page.
 pub(super) struct ControlsLine {
     label: String,
@@ -14,6 +17,8 @@ pub(super) struct ControlsLine {
     cycles: bool,
     /// Bright: chosen on this very page. Dim: what the level below gives.
     lit: bool,
+    /// A opens a page: its › at right, as on the menus' rows.
+    opens: bool,
 }
 
 /// What a Controls page shows this frame; its faces are in `controls_faces`.
@@ -95,6 +100,9 @@ impl Engine {
         fp == BUILTIN || self.pad_devices.iter().any(|d| d.fp == fp)
     }
 
+    /// Port 1's controller is connected.
+    fn port1_here(&self) -> bool { port1_connected(&self.controls, &self.pad_devices) }
+
     /// Built-in on a square screen, where Controller and its value share
     /// too narrow a row (the RG Rotate, Siham 2026-11-19).
     fn builtin_name() -> &'static str {
@@ -134,6 +142,9 @@ impl Engine {
             Platform::Pico8 => "pico8",
             Platform::NeoGeo => "neogeo", Platform::Pce => "pce",
             Platform::Android => "android",
+            Platform::Sega32x => "32x",
+            Platform::N64 => "n64",
+            Platform::Arcade => "arcade",
         }
     }
 
@@ -175,8 +186,9 @@ impl Engine {
     /// Give the game being played its ports' Controls when they changed.
     pub(super) fn apply_layouts(&mut self, turbo: bool) {
         let Some(game) = self.game.as_ref() else { return };
-        let wanted = (self.controls_rev, turbo);
+        let wanted = (self.controls_rev, turbo, game.panel());
         if game.has_layouts() && self.layouts_for == Some(wanted) { return; }
+        self.controls.panel = game.panel();
         let system = self.game_system_key(self.current_cart_platform());
         let key = self.game_key();
         // A game's Controls filed by its URI in 2.4 move to its name.
@@ -201,7 +213,7 @@ impl Engine {
 
     /// Where B leaves a system's (or the game's) Controls for.
     fn layout_exit(&self, platform: Platform, game: bool) -> ShelfOverlay {
-        if game { ShelfOverlay::PauseSettings { row: 3 } }
+        if game { ShelfOverlay::PauseSettings { row: self.pause_settings_row(125) } }
         else { ShelfOverlay::ScreenSystemSettings { platform, row: self.page_rows(platform).len() - 1 } }
     }
 
@@ -217,9 +229,67 @@ impl Engine {
         }
     }
 
+    /// An N64 game on screen, no menu over it.
+    pub(super) fn n64_playing(&self) -> bool {
+        matches!(self.overlay, ShelfOverlay::None)
+            && self.game.as_ref().is_some_and(|game| game.core_kind().n64())
+    }
+
+    /// An arcade game on screen that plays with this trigger (a pedal).
+    fn arcade_trigger(&self, code: i32) -> bool {
+        matches!(self.overlay, ShelfOverlay::None)
+            && self.game.as_ref().is_some_and(|game| game.plays_trigger(trigger_bit(code)))
+    }
+
+    /// R2 is the game's: Fast Forward is the Hotkey Button + R2.
+    pub(super) fn r2_is_the_games(&self) -> bool { self.n64_playing() || self.arcade_trigger(105) }
+
+    /// Port 1's controller has a right stick: it was pushed once.
+    pub(super) fn right_stick(&self) -> bool {
+        self.controls.right_sticks.contains(self.controls.playing_on(0, self.port1_here()))
+    }
+
+    /// An N64 game on screen: L2 is its Z trigger, not Rewind, and R2 holds
+    /// its C buttons (game/n64.rs) unless a right stick plays them. Fast
+    /// Forward is then the Hotkey Button + R2, which a right stick doesn't
+    /// take away. True when the key went to the game so.
+    pub(super) fn n64_trigger(&mut self, code: i32, pressed: bool) -> bool {
+        if !matches!(code, 104 | 105) { return false; }
+        if self.arcade_trigger(code) {
+            self.slot_bit(trigger_bit(code), pressed);
+            return true;
+        }
+        if !self.n64_playing() { return false; }
+        if code == 105 {
+            let held = (self.buttons | self.unseen_presses) & controls::bit::Z != 0;
+            let not_the_games = if pressed { self.right_stick() } else { !held };
+            if not_the_games { return false; }
+            self.c_mode_at = pressed.then(Instant::now);
+        }
+        self.slot_bit(if code == 104 { controls::bit::C } else { controls::bit::Z }, pressed);
+        true
+    }
+
+    /// The Hotkey Button pressed with R2 on the N64, R2 a hair first: true,
+    /// and R2 is let go for the game, when both were meant together.
+    pub(super) fn r2_meant_hotkey(&mut self) -> bool {
+        const TOGETHER_MS: u128 = 80;
+        let c_mode = controls::bit::Z;
+        let faces = ButtonMask::A | ButtonMask::B | ButtonMask::X | ButtonMask::Y;
+        if !self.c_mode_at.take().is_some_and(|at| at.elapsed().as_millis() <= TOGETHER_MS)
+            || !self.n64_playing() || self.buttons & c_mode == 0 || self.buttons & faces != 0 { return false; }
+        self.buttons &= !c_mode;
+        self.unseen_presses &= !c_mode;
+        self.held_releases &= !c_mode;
+        true
+    }
+
     /// Changed hotkeys, in a game: true when the key was a hotkey's (or the
     /// Hotkey Button), so it doesn't reach the game.
     pub(super) fn custom_hotkey(&mut self, code: i32, pressed: bool) -> bool {
+        // A hotkey's key let go is never the game's.
+        let hotkey = if pressed { self.hk_mod_down && code == 105 } else { self.hk_releases.contains_key(&code) };
+        if !hotkey && self.n64_trigger(code, pressed) { return true; }
         let button = self.controls.hotkeys.hotkey_button();
         // A Hotkey Button that is also a game button (#158): its own joypad
         // bit, 0 for L3 / R3, which no game reads.
@@ -257,12 +327,18 @@ impl Engine {
             self.hk_mod_down = true;
             self.hk_chorded = false;
             self.hk_forwarded = false;
+            if self.r2_meant_hotkey() { self.custom_hotkey(105, true); }
             return true;
         }
         let boktai = self.game.as_ref().is_some_and(GameSession::dial);
         let action = self.controls.hotkeys.action_for(self.hk_mod_down, code, boktai)
             // A+B+START+SELECT is the Game Boy soft reset: leave it to the game.
             .filter(|a| !(*a == Action::SaveEject && self.buttons & (ButtonMask::A | ButtonMask::B) != 0));
+        // R2 alone is the N64's C buttons, or a pedal; those games have no
+        // palette or sun.
+        let action = if hotkey && self.r2_is_the_games() && matches!(action, None | Some(Action::PaletteNext | Action::SunUp)) {
+            Some(Action::FastForward)
+        } else { action };
         if let Some(action) = action {
             if self.hk_mod_down {
                 self.hk_chorded = true;
@@ -324,17 +400,59 @@ impl Engine {
         }
     }
 
-    /// Whether the handheld has L3 and R3: Android says so (but the KONKR's
-    /// Xbox-like pad claims them without sticks), or slot. saw one pressed.
+    /// Whether the handheld has L3 and R3: Android says so (but some claim
+    /// them without sticks, handheld_without_sticks), or slot. saw one pressed
+    /// (a button of theirs may play one).
     pub(super) fn refresh_sticks(&mut self) {
-        let reported = !is_konkr()
-            && self.pad_devices.iter().any(|d| d.fp == BUILTIN && d.sticks);
-        self.controls.hotkeys.sticks = reported || self.controls.builtin_sticks;
+        let reported = self.pad_devices.iter().any(|d| d.fp == BUILTIN && d.sticks);
+        self.controls.hotkeys.sticks =
+            sticks_here(super::handheld_without_sticks(), reported && !is_konkr(), self.controls.builtin_sticks);
+        super::HANDHELD_STICKS.store(self.controls.hotkeys.sticks, Ordering::Release);
+        super::ANY_STICK.store(self.controls.hotkeys.sticks
+            || self.pad_devices.iter().any(|d| d.fp != BUILTIN && d.sticks), Ordering::Release);
     }
 
     /// A controller with C and Z is connected (Android says so): the
     /// Systems' Controls offer a C / Z row.
     pub(super) fn six_buttons(&self) -> bool { self.pad_devices.iter().any(|d| d.cz) }
+
+    /// The controller on a port has no stick: the D-pad is the N64's stick
+    /// until its Controls say otherwise, and R2 holds its C buttons.
+    fn stickless(&self, port: usize) -> bool {
+        !has_stick(&self.controls, &self.pad_devices,
+            self.controls.playing_on(port, self.port1_here()))
+    }
+
+    /// The left stick's directions that play the D-pad's in a system's
+    /// games, or in one (a bit each, as STICKS): not where one plays
+    /// something else, where Controls turned that off, or beside the N64's
+    /// own D-pad, whose stick it is.
+    fn left_stick_ways(&self, scope: &controls::Scope, port: usize, own_dpad: bool) -> u8 {
+        if scope.system() == "n64" && own_dpad { return 0; }
+        let pad = self.controls.pad(self.controls.playing_on(port, self.port1_here()));
+        if pad.stick_off { return 0; }
+        let buttons = controls::console_buttons(scope.system()).len();
+        (0..buttons).filter_map(|button| match self.controls.source(scope, port, button).0 {
+            controls::Source::Stick(way) => Some(way),
+            controls::Source::Button(_) => None,
+        }).fold(0b1111 & !pad.stick_keys(), |ways, way| ways & !(1 << way))
+    }
+
+    /// The rows of a system's, or a game's, Port page.
+    fn layout_rows_of(&self, system: &str, port: usize, game: bool) -> Vec<LayoutRow> {
+        let mut rows = controls::layout_rows(system, self.six_buttons());
+        if touch_row(system, port, game, touch_plays()) { rows.insert(rows.len() - 1, LayoutRow::Touch); }
+        // C and Z already play the system's own buttons on a six-button handheld.
+        if self.controls.six_button_port(port) && controls::six_buttons_play_cz(system) {
+            rows.retain(|row| *row != LayoutRow::Cz);
+        }
+        // Pedals only in a game that has them.
+        if system == "arcade" && game && !self.game.as_ref().is_some_and(GameSession::pedals) {
+            rows.retain(|row| !matches!(row, LayoutRow::Button(button)
+                if matches!(controls::console_buttons(system)[*button].name, "Gas" | "Brake")));
+        }
+        rows
+    }
 
     /// A Port page's rows: C and Z only for a controller Android says has
     /// them, or one the player gave them a key (3.5.0-beta22).
@@ -362,6 +480,7 @@ impl Engine {
             match self.pad_held.release(device, held) {
                 Some(Sink::Slot(slot)) => self.handle(Input::Key(slot, false)),
                 Some(Sink::Port2(slot)) => self.release_port2(slot),
+                Some(Sink::Player34(player, slot)) => self.more_players.let_go(player, controls_mask(slot)),
                 Some(Sink::Nowhere) | None => {}
             }
             return;
@@ -402,7 +521,7 @@ impl Engine {
             self.persist_controls();
             set_message(format!("Controller 2: {}", self.pad_name(Some(fp.as_str()))));
         }
-        let port = self.controls.port_of(&fp);
+        let port = self.controls.playing_port(&fp, self.port1_here());
         let Some(slot) = self.controls.slot_code(&fp, code, stick) else {
             self.pad_held.press(device, held, Sink::Nowhere);
             return;
@@ -411,11 +530,32 @@ impl Engine {
         // shelf and the shelves grid too, as Android's pages (menu_key).
         let moment = self.controls_moment();
         let slot = controls::menu_action(slot, !moment.playing && self.controls.menu_swap_ab);
-        let sink = controls::sink(port, slot, moment);
+        let mut sink = controls::sink(port, slot, moment);
+        // A left stick's way that plays a button of this game's isn't the
+        // D-pad's too.
+        let player = port.or_else(|| self.more_players.port_of(&fp));
+        if stick && moment.playing && self.game.as_ref().zip(player)
+            .is_some_and(|(game, player)| game.stick_plays(player, (code - 19) as u8)) {
+            self.pad_held.press(device, held, Sink::Nowhere);
+            return;
+        }
+        // In an N64 game, a controller on neither port plays player 3 or 4.
+        if port.is_some() { self.more_players.release(&fp); }
+        else if moment.playing && slot != MODE
+            && self.game.as_ref().is_some_and(GameSession::takes_ports34)
+        {
+            if let Some((player, newly)) = self.more_players.player_for(&fp) {
+                if newly {
+                    set_message(format!("Controller {}: {}", player + 3, self.pad_name(Some(fp.as_str()))));
+                }
+                sink = Sink::Player34(player, slot);
+            }
+        }
         self.pad_held.press(device, held, sink);
         match sink {
             Sink::Slot(slot) => self.handle(Input::Key(slot, true)),
             Sink::Port2(slot) => self.press_port2(slot),
+            Sink::Player34(player, slot) => self.more_players.press(player, controls_mask(slot)),
             Sink::Nowhere => {
                 if port == Some(1) && self.controls_moment().playing
                     && self.game.as_ref().is_some_and(GameSession::port2_is_remote)
@@ -428,8 +568,68 @@ impl Engine {
         }
     }
 
+    /// A controller's sticks: the player on its port has them in the game
+    /// (players 3 and 4 too; a controller playing nobody, nothing), but for
+    /// the directions Settings > Controls made keys.
+    pub(super) fn pad_sticks(&mut self, device: i32, axes: [i32; 4]) {
+        let fp = self.device_fp(device);
+        self.see_right_stick(&fp, [axes[2], axes[3]]);
+        let before = self.stick_ways.get(&device).copied().unwrap_or(0);
+        let now = controls::stick_ways(axes, before);
+        if now != before {
+            self.stick_ways.insert(device, now);
+            for way in (0..controls::STICKS.len() as u8).filter(|way| (now ^ before) & 1 << way != 0) {
+                self.stick_way(device, &fp, way, now & 1 << way != 0);
+            }
+        }
+        let keys = self.controls.pads.get(&fp).map_or(0, controls::Pad::stick_keys);
+        let axes = controls::without_ways(axes, keys);
+        if let Some(port) = self.controls.playing_port(&fp, self.port1_here())
+            .or_else(|| self.more_players.port_of(&fp)) {
+            crate::game::set_port_sticks(port, axes);
+        }
+    }
+
+    /// A stick pushed in a direction, or back: the one a Map waits for, or
+    /// a key where the controller's Port page made it one.
+    fn stick_way(&mut self, device: i32, fp: &str, way: u8, pushed: bool) {
+        let code = controls::STICK_CODE + i32::from(way);
+        if pushed && self.controls_listen.is_some() {
+            if way < controls::RIGHT_STICK || self.right_stick_real(device, fp) { self.listened(fp, code); }
+            return;
+        }
+        let key = self.controls.pads.get(fp).is_some_and(|pad| pad.stick_keys() & 1 << way != 0);
+        if key || !pushed { self.pad_key(device, code, pushed, false); }
+    }
+
+    /// The controller's right stick is one, not its triggers
+    /// (see_right_stick): it was seen, or it is the handheld's own, or its
+    /// triggers are at rest.
+    fn right_stick_real(&self, device: i32, fp: &str) -> bool {
+        self.controls.right_sticks.contains(fp)
+            || (if fp == BUILTIN { self.controls.hotkeys.sticks } else { self.right_centred.contains(fp) }
+                && !self.pad_held.holds(device, 104) && !self.pad_held.holds(device, 105))
+    }
+
+    /// A right stick is one that leaves its centre upwards or to the left:
+    /// the triggers some controllers send in its place only go one way.
+    fn see_right_stick(&mut self, fp: &str, [x, y]: [i32; 2]) {
+        const NEAR: i32 = 6_500;
+        const PUSHED: i32 = -16_000;
+        if self.controls.right_sticks.contains(fp) { return; }
+        if x.abs() < NEAR && y.abs() < NEAR { self.right_centred.insert(fp.to_owned()); }
+        else if x.min(y) < PUSHED && self.right_centred.contains(fp) {
+            self.controls.right_sticks.insert(fp.to_owned());
+            self.persist_controls();
+        }
+    }
+
     /// The button pressed while a Map or Detect waited for one.
     fn listened(&mut self, fp: &str, code: i32) {
+        // A stick is no hotkey, nor a sign of a controller: a loose one
+        // moves by itself.
+        let stick = controls::stick_way(code);
+        if stick.is_some() && !matches!(self.controls_listen, Some(Listen::Key { .. } | Listen::Console { .. })) { return; }
         let Some(listen) = self.controls_listen.take() else { return };
         // The slot. button only cancels (but Hotkey Button + slot. is a hotkey).
         let hotkey_with_mod = matches!(listen, Listen::Hotkey { .. }) && self.hk_listen_mod;
@@ -455,6 +655,8 @@ impl Engine {
                 } else if let Some(holder) = holder {
                     let holder = controls::BUTTONS[holder].0;
                     set_message(format!("Menus need this key for {holder}."));
+                } else if stick.is_some() {
+                    set_message(format!("Menus need a button for {}, not a stick.", controls::BUTTONS[button].0));
                 }
             }
             Listen::Console { port, button, .. } => {
@@ -465,13 +667,24 @@ impl Engine {
                 let ShelfOverlay::LayoutPort { platform, game, .. } = self.overlay else { return };
                 // The key as slot. reads it (Settings > Controls), then its
                 // joypad bit: L2, R2, L3 and R3 are slot.'s, not the game's.
-                let slot = self.controls.slot_code(fp, code, false).map_or(0, controls_mask);
-                if slot == 0 {
+                // An arcade game can have L2 and R2 (its pedals), an N64
+                // one L2 (its Z).
+                let scope = self.layout_scope(platform, game);
+                let slot = self.controls.slot_code(fp, code, false).map_or(0, |key| {
+                    if scope.system() == "arcade" && port == 0 && matches!(key, 104 | 105) { trigger_bit(key) }
+                    else if scope.system() == "n64" && key == 104 { controls::bit::C }
+                    else { controls_mask(key) }
+                });
+                // A stick's direction with no button of slot.'s is its own.
+                let source = match stick {
+                    Some(way) if slot == 0 && self.controls.slot_code(fp, code, false).is_none() => controls::Source::Stick(way),
+                    _ => controls::Source::Button(slot),
+                };
+                if source == controls::Source::Button(0) {
                     set_message("This button can't play in games.".into());
                     return;
                 }
-                let scope = self.layout_scope(platform, game);
-                self.controls.map_console(&scope, port, button, slot);
+                self.controls.map_console(&scope, port, button, source);
                 self.persist_controls();
             }
             Listen::HotkeyButton { .. } => {
@@ -484,7 +697,7 @@ impl Engine {
                 if self.controls.hotkeys.set_button(slot) {
                     self.persist_controls();
                 } else {
-                    set_message(format!("{} can't be the Hotkey Button.", controls::hotkey_key_name(slot)));
+                    set_message(format!("{} can't be the Hotkey Button.", controls::hotkey_key_name(slot, self.controls.hotkeys.sticks)));
                 }
             }
             Listen::Hotkey { action, .. } => {
@@ -507,13 +720,13 @@ impl Engine {
                 self.hk_listen_mod = false;
                 match self.controls.hotkeys.set(action, combo) {
                     Err(owner) => set_message(format!("{} is {}'s.",
-                        controls::hotkey_key_name(slot), owner.label())),
+                        controls::hotkey_key_name(slot, self.controls.hotkeys.sticks), owner.label())),
                     Ok(lost) => {
                         if let Some(lost) = lost {
                             set_message(format!("{}: none", lost.label()));
                         } else if combo.modifier && matches!(slot, 104 | 105) {
                             set_message(format!("In Boktai, {button} + {} sets the sun.",
-                                controls::hotkey_key_name(slot)));
+                                controls::hotkey_key_name(slot, self.controls.hotkeys.sticks)));
                         }
                         self.persist_controls();
                     }
@@ -539,8 +752,15 @@ impl Engine {
     pub(super) fn controllers_changed(&mut self, devices: Vec<Device>) {
         let gone: Vec<Device> = self.pad_devices.iter()
             .filter(|old| !devices.iter().any(|d| d.id == old.id)).cloned().collect();
+        // A controller gone leaves no stick pushed (the others send theirs
+        // again as soon as they move).
+        if !gone.is_empty() { crate::game::clear_sticks(); }
+        for device in &gone { self.stick_ways.remove(&device.id); }
         let mut remembered = false;
-        for device in &devices { remembered |= self.controls.remember(device); }
+        for device in &devices {
+            if device.fp == BUILTIN { remembered |= self.controls.adopt_own(&device.own); }
+            remembered |= self.controls.remember(device);
+        }
         if remembered { self.persist_controls(); }
         let moment = self.controls_moment();
         self.pad_devices = devices;
@@ -553,6 +773,7 @@ impl Engine {
                 match sink {
                     Sink::Slot(slot) => self.handle(Input::Key(slot, false)),
                     Sink::Port2(slot) => self.release_port2(slot),
+                    Sink::Player34(player, slot) => self.more_players.let_go(player, controls_mask(slot)),
                     Sink::Nowhere => {}
                 }
             }
@@ -667,7 +888,10 @@ impl Engine {
                     },
                     96 => {
                         match (game, self.game_key()) {
-                            (true, Some(key)) => self.controls.reset_game(&key),
+                            (true, Some(key)) => {
+                                self.controls.reset_game(&key);
+                                self.reset_game_touch();
+                            }
                             _ => for port in 0..PORTS {
                                 self.controls.reset_layout(&Scope::System(system), port);
                             },
@@ -682,7 +906,7 @@ impl Engine {
             }
             ShelfOverlay::LayoutPort { platform, game, port, row } => {
                 let scope = self.layout_scope(platform, game);
-                let rows = controls::layout_rows(scope.system(), self.six_buttons());
+                let rows = self.layout_rows_of(scope.system(), port, game);
                 let line = rows.get(row).copied().unwrap_or(LayoutRow::Reset);
                 let default_xy = self.default_xy(game);
                 match (code, line) {
@@ -713,8 +937,20 @@ impl Engine {
                         self.controls.cycle_shoulders(&scope, port, code != 21);
                         self.persist_controls();
                     }
+                    (21 | 22 | 96, LayoutRow::Ax) => {
+                        self.controls.cycle_ax(&scope, port, code != 21);
+                        self.persist_controls();
+                    }
+                    (21 | 22 | 96, LayoutRow::Dpad) => {
+                        let stick = !self.stickless(port);
+                        self.controls.toggle_dpad(&scope, port, stick);
+                        self.persist_controls();
+                    }
+                    (21 | 22 | 96, LayoutRow::Touch) =>
+                        self.change_game_screen_or_gameplay(crate::settings::N64_TOUCH_KEY, code != 21),
                     (96, LayoutRow::Reset) => {
                         self.controls.reset_layout(&scope, port);
+                        if touch_row(scope.system(), port, game, touch_plays()) { self.reset_game_touch(); }
                         self.persist_controls();
                         set_message(format!("Port {} reset to default.", port + 1));
                     }
@@ -770,14 +1006,15 @@ impl Engine {
     fn controls_lines(&self) -> Option<(String, Vec<ControlsLine>, usize, Vec<(&'static str, &'static str)>)> {
         let now = self.controls_now();
         let line = |label: &str, value: String, cycles: bool| ControlsLine {
-            label: label.to_owned(), value, cycles, lit: true,
+            label: label.to_owned(), value, cycles, lit: true, opens: false,
         };
         let dim = |mut line: ControlsLine, lit: bool| { line.lit = lit; line };
+        let opening = |mut line: ControlsLine, opens: bool| { line.opens = opens; line };
         match self.overlay {
             ShelfOverlay::ControlsSettings { row } => Some(("CONTROLS".into(), [
                 line("Port 1", self.pad_name(self.controls.on_port(0)), false),
                 line("Port 2", self.pad_name(self.controls.on_port(1)), false),
-                line("Hotkeys", String::new(), false),
+                opening(line("Hotkeys", String::new(), false), true),
                 line("Swap Menu A/B", if self.controls.menu_swap_ab { "ON" } else { "OFF" }.into(), true),
             ].into_iter().chain(has_touchscreen().then(||
                 line("Touchscreen", if self.settings.touchscreen { "On" } else { "Off" }.into(), true)))
@@ -787,6 +1024,7 @@ impl Engine {
                 let fp = self.controls.on_port(port);
                 let pad = fp.map(|fp| self.controls.pad(fp)).unwrap_or_default();
                 let listen = self.controls_listen;
+                let stickless = !fp.is_some_and(|fp| has_stick(&self.controls, &self.pad_devices, fp));
                 let lines: Vec<ControlsLine> = self.port_rows_of(port).into_iter().map(|item| match item {
                     PortRow::Controller => line("Controller", match listen {
                         Some(l @ Listen::Controller { .. }) =>
@@ -796,7 +1034,7 @@ impl Engine {
                     PortRow::Button(button) => line(controls::BUTTONS[button].0, match listen {
                         Some(l @ Listen::Key { button: b, .. }) if b == button =>
                             format!("Press a button... {}", l.seconds_left(now)),
-                        _ => pad.bind(button).map_or_else(|| "None".into(), controls::key_name),
+                        _ => pad.bind(button).map_or_else(|| "None".into(), |code| controls::key_name_on(code, stickless)),
                     }, false),
                     PortRow::Stick => line("Left Stick",
                         if pad.stick_off { "Off".into() } else { "D-Pad".into() }, true),
@@ -826,15 +1064,25 @@ impl Engine {
                 let system = scope.system();
                 let listen = self.controls_listen;
                 let default_xy = self.default_xy(game);
-                let rows = controls::layout_rows(system, self.six_buttons());
+                let rows = self.layout_rows_of(system, port, game);
+                let own_dpad = self.controls.own_dpad(&scope, port).0.unwrap_or(!self.stickless(port));
                 let lines: Vec<ControlsLine> = rows.iter().map(|item| match *item {
                     LayoutRow::Button(button) => {
-                        let (slot, own) = self.controls.bind(&scope, port, button);
-                        let name = controls::console_buttons(system)[button].name;
+                        let (source, own) = self.controls.source(&scope, port, button);
+                        // Without a right stick, R2 holds the N64's C buttons.
+                        let value = match (controls::n64_c(system, button), source) {
+                            (Some(c), controls::Source::Stick(way)) if way == controls::RIGHT_STICK + c as u8
+                                && self.stickless(port) => controls::n64_c_held(c),
+                            (_, controls::Source::Button(slot)) if !self.stickless(port) =>
+                                controls::dpad_name(slot, self.left_stick_ways(&scope, port, own_dpad))
+                                    .unwrap_or_else(|| controls::source_name(system, source)),
+                            _ => controls::source_name(system, source),
+                        };
+                        let name = controls::row_name(system, button, own_dpad);
                         match listen {
                             Some(l @ Listen::Console { button: b, .. }) if b == button =>
                                 line(name, format!("Press a button... {}", l.seconds_left(now)), false),
-                            _ => dim(line(name, controls::slot_button_name(slot).into(), false), own),
+                            _ => dim(line(name, value.into(), false), own),
                         }
                     }
                     LayoutRow::Xy => {
@@ -849,12 +1097,31 @@ impl Engine {
                         let (role, own) = self.controls.shoulders(&scope, port);
                         dim(line("L1 / R1", controls::role_label(system, role.label()).into(), true), own)
                     }
+                    LayoutRow::Ax => {
+                        let (role, own) = self.controls.ax(&scope, port);
+                        dim(line("A / X", role.label().into(), true), own)
+                    }
+                    LayoutRow::Dpad => {
+                        let (_, own) = self.controls.own_dpad(&scope, port);
+                        dim(line("D-Pad", if own_dpad { "N64 D-Pad" } else { "Stick" }.into(), true), own)
+                    }
+                    LayoutRow::Touch => {
+                        use crate::settings::TouchControl;
+                        let value = match self.game_settings().n64_touch_control() {
+                            TouchControl::Stick => "Stick",
+                            TouchControl::Dpad => "D-Pad",
+                            TouchControl::Off => "Off",
+                        };
+                        let own = self.game_emulation.is_some_and(|profile| profile.n64_touch_override.is_some());
+                        dim(line("Touch Control", value.into(), true), own)
+                    }
                     LayoutRow::Reset => line("Reset to Default", String::new(), false),
                 }).collect();
                 let hints = match (listen, rows.get(row)) {
                     (Some(_), _) => vec![("SLOT", "Cancel")],
                     (None, Some(LayoutRow::Button(_))) => vec![("A", "Map"), ("Y", "Clear"), ("B", "Back")],
-                    (None, Some(LayoutRow::Xy | LayoutRow::Cz | LayoutRow::Shoulders)) => vec![("SWAP", "Change"), ("B", "Back")],
+                    (None, Some(LayoutRow::Xy | LayoutRow::Cz | LayoutRow::Shoulders
+                        | LayoutRow::Ax | LayoutRow::Dpad | LayoutRow::Touch)) => vec![("SWAP", "Change"), ("B", "Back")],
                     _ => vec![("A", "Select"), ("B", "Back")],
                 };
                 let single = !controls::takes_port2(system);
@@ -877,7 +1144,9 @@ impl Engine {
                         _ => hk.button_name().into(),
                     }, true),
                     HotkeyRow::Action(action) if action.fixed() =>
-                        dim(line(action.label(), hk.label(action), false), false),
+                        dim(line(action.label(), if action == Action::FastForward && !self.right_stick() {
+                            hk.n64_fast_forward()
+                        } else { hk.label(action) }, false), false),
                     HotkeyRow::Action(action) => line(action.label(), match listen {
                         Some(l @ Listen::Hotkey { action: a, .. }) if a == action =>
                             if self.hk_listen_mod {
@@ -900,19 +1169,40 @@ impl Engine {
             }
             ShelfOverlay::Organizer { row } => {
                 let (heading, rows, row, hints) = self.organizer_lines(row);
-                let lines = rows.into_iter().map(|(label, value, lit, cycles)| dim(line(&label, value, cycles), lit)).collect();
+                let lines = rows.into_iter().map(|(label, value, lit, cycles, opens)|
+                    opening(dim(line(&label, value, cycles), lit), opens)).collect();
                 Some((heading, lines, row, hints))
             }
+            ShelfOverlay::PauseMachineSettings { row } => {
+                use super::machine_ui::MachineRow;
+                let (Some(game), rows) = (self.game.as_ref(), self.machine_rows()) else { return None };
+                let lines = rows.iter().map(|item| match item {
+                    MachineRow::Switch(switch) => {
+                        let value = game.machine_value(switch);
+                        use crate::machine::said;
+                        dim(line(&said(&switch.name), said(value), true), value != switch.factory)
+                    }
+                    MachineRow::Factory => line("Reset to Default", String::new(), false),
+                    MachineRow::Restart => line("Restart Game", "To Apply".into(), false),
+                }).collect();
+                let hints = match rows.get(row) {
+                    Some(MachineRow::Switch(_)) => vec![("SWAP", "Change"), ("B", "Back")],
+                    _ => vec![("A", "Select"), ("B", "Back")],
+                };
+                Some(("MACHINE".to_owned(), lines, row, hints))
+            }
             ShelfOverlay::Cheats { row } => {
-                use super::cheats_ui::{short_name, CheatRow};
+                use super::cheats_ui::CheatRow;
                 let rows = self.cheat_rows();
                 let source = self.cheat_sources.get(self.cheat_source);
                 let lines: Vec<ControlsLine> = rows.iter().map(|item| match *item {
+                    CheatRow::Cheat(index) if !menu_look::row_near(index, self.menu_scroll_y, row) =>
+                        line("", String::new(), false),
                     CheatRow::Cheat(index) => {
-                        let name = source.and_then(|s| s.cheats.get(index))
-                            .map_or_else(String::new, |c| short_name(&c.desc));
+                        // The whole name: too long for its row, it scrolls.
+                        let name = source.and_then(|s| s.cheats.get(index)).map_or("", |c| &c.desc);
                         let on = self.cheat_is_on(index);
-                        dim(line(&name, if on { "ON" } else { "OFF" }.into(), false), on)
+                        dim(line(name, if on { "ON" } else { "OFF" }.into(), false), on)
                     }
                     CheatRow::Empty => dim(line("No cheats for this game", String::new(), false), false),
                 }).collect();
@@ -941,6 +1231,12 @@ impl Engine {
         if lit { text.to_owned() } else { format!("\u{1}{text}") }
     }
 
+    /// Forgets every face; the next ones reuse their textures.
+    fn spare_controls_faces(&mut self) {
+        let reuse: Vec<slot_gfx::TexId> = self.controls_faces.drain().map(|(_, (tex, _, _))| tex).collect();
+        self.controls_spare_faces.extend(reuse);
+    }
+
     /// A face up to `max_w` pixels wide (RomM's INFO card, drawn small).
     pub(super) fn wide_face_key(text: &str, lit: bool) -> String {
         format!("\u{2}{}", Self::face_key(text, lit))
@@ -948,10 +1244,7 @@ impl Engine {
     pub(super) fn controls_face_within(&mut self, text: &str, lit: bool, max_w: u32) {
         let key = Self::wide_face_key(text, lit);
         if text.is_empty() || self.controls_faces.contains_key(&key) { return; }
-        if self.controls_faces.len() > 400 {
-            let reuse: Vec<slot_gfx::TexId> = self.controls_faces.drain().map(|(_, (tex, _, _))| tex).collect();
-            self.controls_spare_faces.extend(reuse);
-        }
+        if self.controls_faces.len() > CONTROLS_FACES { self.spare_controls_faces(); }
         let face = slot_ui::quick_value_face_within(text, lit, max_w);
         let tex = match self.controls_spare_faces.pop() {
             Some(tex) => { self.gpu.update_face(tex, &face); tex }
@@ -965,10 +1258,7 @@ impl Engine {
         if text.is_empty() || self.controls_faces.contains_key(&key) { return; }
         // Countdowns and names make a few dozen faces at most; start over
         // rather than grow if a session somehow makes many more.
-        if self.controls_faces.len() > 400 {
-            let reuse: Vec<slot_gfx::TexId> = self.controls_faces.drain().map(|(_, (tex, _, _))| tex).collect();
-            self.controls_spare_faces.extend(reuse);
-        }
+        if self.controls_faces.len() > CONTROLS_FACES { self.spare_controls_faces(); }
         let face = quick_value_face(text, lit);
         let tex = match self.controls_spare_faces.pop() {
             Some(tex) => { self.gpu.update_face(tex, &face); tex }
@@ -1006,8 +1296,13 @@ impl Engine {
             self.controls_view = ControlsView::default();
             return;
         };
+        // Start over before this page's faces, never between two of them:
+        // the ones already made would be missing on screen.
+        if self.controls_faces.len() > CONTROLS_FACES - 100 { self.spare_controls_faces(); }
         self.controls_face(&heading, true);
-        for line in &lines {
+        let scroll = self.menu_scroll_y;
+        for (_, line) in lines.iter().enumerate()
+            .filter(|(i, _)| menu_look::row_near(*i, scroll, selected)) {
             self.controls_face(&line.label, true);
             self.controls_face(&line.value, line.lit);
         }
@@ -1020,6 +1315,12 @@ impl Engine {
             while let Some(i) = keys.iter().position(|&(k, _)| k == dropped) { keys.remove(i); hints.remove(i); }
         }
         self.controls_view = ControlsView { heading, lines, selected, hints };
+    }
+
+    /// What the page on screen says, "label=value" a row.
+    #[cfg(test)]
+    pub(super) fn page_words(&self) -> Vec<String> {
+        self.controls_view.lines.iter().map(|line| format!("{}={}", line.label, line.value)).collect()
     }
 
     /// The menu cursor's page kind, selected row and rows.
@@ -1035,6 +1336,7 @@ impl Engine {
             ShelfOverlay::LayoutPort { port, row, .. } if rows > 0 => Some((22 + port as u8, row, rows)),
             ShelfOverlay::Cheats { row } if rows > 0 => Some((26, row, rows)),
             ShelfOverlay::Organizer { row } if rows > 0 => Some((27, row, rows)),
+            ShelfOverlay::PauseMachineSettings { row } if rows > 0 => Some((28, row, rows)),
             _ => None,
         }
     }
@@ -1111,6 +1413,15 @@ impl Engine {
                         tex: right_tex, alpha: fade * shows });
                 }
             }
+            if line.opens {
+                let (tex, w, h) = self.menu_opens;
+                let w = w as f32 * 0.79;
+                out.push(Draw::Tex {
+                    x: (width - PILL_RIGHT - 14.0 - w).round(), y, w, h: h as f32 * 0.79, tex,
+                    alpha: fade * shows * if chosen { 1.0 } else { 0.4 },
+                });
+                label_room -= w;
+            }
             if let Some((tex, w, h)) = label_face {
                 let k = fit(w as f32, label_room);
                 let (lw, lh) = (w as f32 * k, h as f32 * k);
@@ -1145,16 +1456,120 @@ impl Engine {
 /// A slot. button's bit in a joypad mask (the same buttons as Port 1).
 fn controls_mask(slot: i32) -> u16 { super::controls(slot) }
 
+/// L2 or R2 as an arcade game reads it.
+fn trigger_bit(code: i32) -> u16 { if code == 104 { controls::bit::L2 } else { controls::bit::R2 } }
+
 /// Whether the handheld has a touchscreen (Android's input devices, read
 /// at start; true until known, so the option never hides by mistake).
 pub(super) fn has_touchscreen() -> bool {
     super::HAS_TOUCHSCREEN.load(Ordering::Acquire)
 }
 
+/// The same from what is known: a model without any (a button of its own
+/// that plays L3 or R3 gives it none), what Android says, one pressed.
+fn sticks_here(without: bool, reported: bool, pressed: bool) -> bool {
+    !without && (reported || pressed)
+}
+
+/// Whether the handheld's own controls have a stick (refresh_sticks).
+pub(super) fn handheld_sticks() -> bool {
+    super::HANDHELD_STICKS.load(Ordering::Acquire)
+}
+
+/// Whether a finger on the screen can play for the stick or the D-pad: a
+/// handheld with a stick needs none.
+pub(super) fn touch_plays() -> bool { has_touchscreen() && !handheld_sticks() }
+
+/// Touch Control's row: an N64 game's Port 1 page (a finger plays for the
+/// first player), beside its D-Pad. The system's is on its own page.
+fn touch_row(system: &str, port: usize, game: bool, plays: bool) -> bool {
+    game && port == 0 && system == "n64" && plays
+}
+
+/// Whether the handheld or a connected controller has a stick.
+pub(super) fn any_stick() -> bool {
+    super::ANY_STICK.load(Ordering::Acquire)
+}
+
+/// Whether a controller has a stick: the handheld's own (refresh_sticks),
+/// or one Android says has L3 and R3.
+fn has_stick(controls: &controls::Controls, devices: &[Device], fp: &str) -> bool {
+    if fp == BUILTIN { controls.hotkeys.sticks } else { devices.iter().any(|d| d.fp == fp && d.sticks) }
+}
+
+/// Whether Port 1's controller is connected (the handheld's own always is).
+fn port1_connected(controls: &controls::Controls, devices: &[Device]) -> bool {
+    controls.on_port(0).is_none_or(|fp| fp == BUILTIN || devices.iter().any(|d| d.fp == fp))
+}
+
+/// The N64 players (Port 1, Port 2, players 3 and 4) whose controller has
+/// a stick.
+pub(super) fn stick_pads(controls: &controls::Controls, devices: &[Device],
+    more: &more_players::MorePlayers) -> [bool; 4]
+{
+    let port1 = port1_connected(controls, devices);
+    [controls.playing_on(0, port1), controls.playing_on(1, port1),
+        more.controller(0), more.controller(1)]
+        .map(|fp| has_stick(controls, devices, fp))
+}
+
 /// Rows of Settings > Controls: two ports, Hotkeys, Touchscreen on a
 /// touchscreen handheld, Reset to Default.
 fn controls_rows() -> usize {
     if has_touchscreen() { 6 } else { 5 }
+}
+
+#[cfg(test)]
+mod touch_row_tests {
+    use super::touch_row;
+
+    #[test]
+    fn an_n64_games_port_1_controls_have_touch_control() {
+        assert!(touch_row("n64", 0, true, true));
+        assert!(!touch_row("n64", 1, true, true), "a finger plays for the first player");
+        assert!(!touch_row("n64", 0, false, true), "the system's is on its own page");
+        assert!(!touch_row("gba", 0, true, true));
+        assert!(!touch_row("n64", 0, true, false), "a stick needs no finger");
+        let (rows, _) = crate::runtime::pause_gameplay_page(None, slot_store::Platform::N64);
+        assert!(!rows.contains(&215), "not in Gameplay too");
+    }
+}
+
+#[cfg(test)]
+mod stick_pad_tests {
+    use super::{more_players::MorePlayers, stick_pads};
+    use crate::controls::{Controls, Device};
+
+    #[test]
+    fn the_d_pad_moves_the_player_on_handhelds_without_sticks() {
+        for model in ["Retroid Pocket Classic", "Retroid Pocket Classic 6 Button", "RG Rotate", "GT78-VN"] {
+            assert!(crate::runtime::stickless_model(model), "{model}");
+        }
+        for model in ["Retroid Pocket Nova", "Retroid Pocket 5", "Retroid Pocket Mini", "Odin3", ""] {
+            assert!(!crate::runtime::stickless_model(model), "{model}");
+        }
+        // Not with a button of theirs that plays L3, either.
+        assert!(!super::sticks_here(true, true, true));
+        assert!(super::sticks_here(false, true, false) && super::sticks_here(false, false, true));
+    }
+
+    #[test]
+    fn a_controller_with_a_stick_is_known_on_every_n64_port() {
+        let device = |fp: &str, sticks| Device { id: 1, name: fp.into(), fp: fp.into(), own: String::new(), sticks,
+            cz: false, vp: String::new() };
+        let devices = [device("pro", true), device("md", false)];
+        let mut controls = Controls::default();
+        controls.hotkeys.sticks = false;
+        let mut more = MorePlayers::default();
+        controls.assign(1, "pro");
+        more.player_for("md");
+        assert_eq!(stick_pads(&controls, &devices, &more), [false, true, false, false], "the KONKR has none");
+        controls.hotkeys.sticks = true;
+        assert!(stick_pads(&controls, &devices, &more)[0], "a handheld with sticks");
+        // Port 1's controller is off: the handheld's stick plays there.
+        controls.assign(0, "away");
+        assert!(stick_pads(&controls, &devices, &more)[0]);
+    }
 }
 
 #[cfg(test)]
@@ -1194,5 +1609,106 @@ mod menu_key_tests {
         assert_eq!(menu_key(99, 97), 96);
         *MENU_KEYS.lock().unwrap() = None;
         assert_eq!(menu_key(7, 97), 97, "before the engine publishes: as Android says");
+    }
+}
+
+#[cfg(test)]
+mod stick_way_tests {
+    use super::*;
+    use crate::controls::{RIGHT_STICK, STICK_CODE};
+
+    fn press(engine: &mut Engine, code: i32) {
+        engine.pad_key(1, code, true, false);
+        engine.pad_key(1, code, false, false);
+    }
+    fn row(engine: &mut Engine, name: &str) -> String {
+        engine.prepare_controls();
+        engine.page_words().into_iter().find(|row| row.starts_with(name)).unwrap()
+    }
+
+    #[test]
+    fn a_games_controls_take_a_sticks_direction_and_name_it() {
+        let _surface = slot_gfx::TestEgl::new();
+        let d = tempfile::tempdir().unwrap();
+        let mut engine = Engine::new(0, None).unwrap();
+        engine.controls.hotkeys.sticks = true;
+        engine.game = Some(crate::game::runahead_tests::idle_game(d.path(), Core::Mgba));
+        engine.overlay = ShelfOverlay::LayoutPort { platform: Platform::Gba, game: true, port: 0, row: 4 };
+        press(&mut engine, 96);
+        assert!(engine.controls_listen.is_some(), "Map waits");
+        engine.stick_way(1, BUILTIN, RIGHT_STICK + 1, true);
+        assert!(engine.controls_listen.is_none());
+        assert_eq!(row(&mut engine, "A="), "A=RS Down");
+        // The left stick too: that way is no longer the D-pad's there.
+        engine.overlay = ShelfOverlay::LayoutPort { platform: Platform::Gba, game: true, port: 0, row: 5 };
+        press(&mut engine, 96);
+        engine.stick_way(1, BUILTIN, 0, true);
+        assert_eq!(row(&mut engine, "B="), "B=LS Up");
+        // The D-pad is named, with the left stick where it still plays it.
+        assert_eq!(row(&mut engine, "Up="), "Up=D-Pad Up");
+        assert_eq!(row(&mut engine, "Down="), "Down=D-Pad / LS Down");
+        engine.controls.hotkeys.sticks = false;
+        assert_eq!(row(&mut engine, "Down="), "Down=Down", "a handheld without a stick");
+        engine.controls.hotkeys.sticks = true;
+        engine.apply_layouts(false);
+        engine.overlay = ShelfOverlay::None;
+        engine.buttons = 0;
+        engine.pad_key(1, 19, true, true);
+        assert_eq!(engine.buttons & ButtonMask::UP, 0, "B, not Up");
+        engine.pad_key(1, 20, true, true);
+        assert_ne!(engine.buttons & ButtonMask::DOWN, 0, "its down still is Down");
+    }
+
+    #[test]
+    fn a_controllers_own_page_takes_a_sticks_direction_as_a_key() {
+        let _surface = slot_gfx::TestEgl::new();
+        let mut engine = Engine::new(0, None).unwrap();
+        engine.controls.hotkeys.sticks = true;
+        // L1: the row after Controller and eight others.
+        engine.overlay = ShelfOverlay::ControlsPort { port: 0, row: 9 };
+        press(&mut engine, 96);
+        engine.stick_way(1, BUILTIN, 7, true);
+        engine.stick_way(1, BUILTIN, 7, false);
+        assert_eq!(row(&mut engine, "L1="), "L1=RS Right");
+        assert_eq!(engine.controls.slot_code(BUILTIN, STICK_CODE + 7, false), Some(102));
+        // Then it is L1, held and let go.
+        engine.overlay = ShelfOverlay::None;
+        engine.stick_way(1, BUILTIN, 7, true);
+        assert!(engine.pad_held.holds(1, STICK_CODE + 7));
+        engine.stick_way(1, BUILTIN, 7, false);
+        assert!(!engine.pad_held.holds(1, STICK_CODE + 7));
+        // Any other direction does nothing.
+        engine.stick_way(1, BUILTIN, 4, true);
+        assert!(!engine.pad_held.holds(1, STICK_CODE + 4));
+    }
+
+    #[test]
+    fn an_n64_games_c_buttons_are_named_after_what_plays_them() {
+        let _surface = slot_gfx::TestEgl::new();
+        let d = tempfile::tempdir().unwrap();
+        let mut engine = Engine::new(0, None).unwrap();
+        engine.game = Some(crate::game::runahead_tests::idle_game(d.path(), Core::Mupen64PlusNext));
+        engine.overlay = ShelfOverlay::LayoutPort { platform: Platform::N64, game: true, port: 0, row: 10 };
+        engine.controls.hotkeys.sticks = true;
+        assert_eq!([row(&mut engine, "Z="), row(&mut engine, "C Up="), row(&mut engine, "D-Pad=")],
+            ["Z=L2", "C Up=RS Up", "D-Pad=N64 D-Pad"]);
+        engine.controls.hotkeys.sticks = false;
+        assert_eq!([row(&mut engine, "C Up="), row(&mut engine, "C Right="), row(&mut engine, "D-Pad=")],
+            ["C Up=R2 + X", "C Right=R2 + A", "D-Pad=Stick"]);
+        assert_eq!(row(&mut engine, "Stick Up="), "Stick Up=Up");
+        engine.controls.hotkeys.sticks = true;
+        assert_eq!(row(&mut engine, "D-Pad Up="), "D-Pad Up=D-Pad Up");
+        engine.controls.hotkeys.sticks = false;
+        press(&mut engine, 96);
+        press(&mut engine, 99);
+        assert_eq!(row(&mut engine, "C Up="), "C Up=X");
+        // Z can have L2 back after another button.
+        engine.overlay = ShelfOverlay::LayoutPort { platform: Platform::N64, game: true, port: 0, row: 6 };
+        press(&mut engine, 96);
+        press(&mut engine, 102);
+        assert_eq!(row(&mut engine, "Z="), "Z=L1");
+        press(&mut engine, 96);
+        press(&mut engine, 104);
+        assert_eq!(row(&mut engine, "Z="), "Z=L2");
     }
 }

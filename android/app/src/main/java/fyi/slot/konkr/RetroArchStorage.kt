@@ -28,6 +28,49 @@ internal object RetroArchStorage {
     internal const val REAL_PICO8 = "PICO-8"
     class SaveConflict(message: String) : IllegalStateException(message)
     internal const val MAX_STATE = 65 * 1024 * 1024
+    private val STATE_FILE = Regex(""".*\.state(\d{0,3}|\.auto)(\.png)?(\.before-slot)?""")
+    /** The biggest file slot. reads back in RetroArch's folders. A manual
+     *  state is a state too: a Nintendo 64 one passes the saves' 2 MB. */
+    internal fun limitOf(name: String) = if (STATE_FILE.matches(name)) MAX_STATE else MAX_SAVE
+
+    /** A save as the game wrote it. RetroArch's SaveRAM Compression packs a
+     *  .srm or .rtc without changing its name: given to the core as it is,
+     *  the game found no save and started a new one over it (issue #116).
+     *  Throws on one that cannot be opened: it is then neither played nor
+     *  written over. */
+    internal fun unpackedSave(stored: ByteArray, limit: Int = MAX_SAVE): ByteArray {
+        if (!RetroArchCompression.isRzip(stored)) return stored
+        return RetroArchCompression.decode(stored).also {
+            require(it.size <= limit) { "Compressed save exceeds safety limit" }
+        }
+    }
+
+    /** The same for one of slot.'s own files, where a compressed save came
+     *  with the slot. folder: unpacked in place, with its date (the newest
+     *  save of two cores is the one carried over). The core would write over
+     *  one that cannot be opened: it is kept beside. What it did, if any. */
+    internal fun unpackOwn(file: File): String? {
+        if (!RetroArchCompression.isRzip(file)) return null
+        val stored = file.readBytes()
+        return try {
+            val at = file.lastModified()
+            stage(file, unpackedSave(stored))
+            file.setLastModified(at)
+            "RetroArch's compressed save unpacked: ${file.parentFile?.name}/${file.name}"
+        } catch (error: Exception) {
+            RommSaves.setAside(File(file.path + ".before-slot"), stored)
+            "Compressed save unreadable (${error.message}), kept beside: ${file.parentFile?.name}/${file.name}"
+        }
+    }
+
+    /** What a write meets in the folder under its own name: a save out of
+     *  its compression, a state as it is. One that cannot be opened stays
+     *  there: the write stops. */
+    internal fun heldInFolder(name: String, old: ByteArray, isState: Boolean): ByteArray = try {
+        if (isState || STATE_FILE.matches(name)) old else unpackedSave(old)
+    } catch (error: Exception) {
+        throw java.io.IOException("$name in the folder is compressed and cannot be opened: left as it is", error)
+    }
     /** RetroArch's per-core folder names: mGBA and gpSP for GBA, mGBA and
      *  Gambatte for GB/GBC, then the NES, SNES and Mega Drive pairs. */
     internal val CORES = Systems.CORE_FOLDERS
@@ -77,6 +120,13 @@ internal object RetroArchStorage {
             .trim().take(200)
         require(stem.isNotEmpty() && stem !in setOf(".", "..") &&
             stem.none { it == '/' || it == '\\' || it.code < 32 })
+        return target(context, rawUri, core, savesTree, statesTree, stem,
+            name.endsWith(".gba", ignoreCase = true), shareGbaSaves)
+    }
+
+    /** The same, its name already known: no ROM looked at. */
+    fun target(context: Context, rawUri: String, core: String, savesTree: Uri?, statesTree: Uri?,
+               stem: String, isGba: Boolean, shareGbaSaves: Boolean): Target {
         val digest = GameKeys.digest(rawUri)
         val prefix = File(context.filesDir, "Saves").apply { mkdirs() }
         // The save's folder: the core's, or the one its save is shared from.
@@ -96,7 +146,7 @@ internal object RetroArchStorage {
             File(prefix, "$digest.$coreLower.retroarch-import.state.auto"),
             File(prefix, "$digest.$coreLower.retroarch-export.state.auto"),
             savesTree.takeIf { retroArch }, statesTree.takeIf { retroArch },
-            name.endsWith(".gba", ignoreCase = true), digest, shareGbaSaves, saveCore)
+            isGba, digest, shareGbaSaves, saveCore)
     }
 
     /** The choice only exists on an actual mGBA<->gpSP switch with
@@ -201,10 +251,14 @@ internal object RetroArchStorage {
 
     internal fun digestOf(bytes: ByteArray): String = ManualStateLinks.hash(bytes)
 
+    /** [taken]: slot. wrote these bytes there, or plays on from them. */
     internal fun rememberSynced(files: File, tree: String, core: String, name: String,
-                                bytes: ByteArray, digest: String? = null) {
+                                bytes: ByteArray, digest: String? = null, taken: Boolean = false) {
         try {
-            stage(syncPrint(files, core, name), "$tree\n${digest ?: digestOf(bytes)}".toByteArray())
+            val print = digest ?: digestOf(bytes)
+            // Seen again as slot. left it: still slot.'s.
+            val still = taken || isTaken(files, tree, core, name, print)
+            stage(syncPrint(files, core, name), "$tree\n$print${if (still) "\n$TAKEN" else ""}".toByteArray())
         } catch (error: Exception) {
             SlotLog.w(TAG, "Folder sync print not kept for $core/$name", error)
         }
@@ -216,6 +270,26 @@ internal object RetroArchStorage {
     } catch (_: Exception) {
         null
     }
+
+    private const val TAKEN = "taken"
+
+    private fun isTaken(files: File, tree: String, core: String, name: String, digest: String): Boolean = try {
+        syncPrint(files, core, name).takeIf { it.isFile }?.readLines() == listOf(tree, digest, TAKEN)
+    } catch (_: Exception) {
+        false
+    }
+
+    /** Whether what a write is about to replace in the folder is kept beside
+     *  it as .before-slot: only what slot. never had. Its own files and the
+     *  saves it plays on from left a useless copy each (#187). A save state
+     *  from elsewhere is one it never had: the core may refuse it. */
+    internal fun keepsBeforeSlot(files: File, tree: String, core: String, name: String, old: ByteArray): Boolean =
+        !isTaken(files, tree, core, name, digestOf(old))
+
+    /** The folder's save is the one the game starts with: a shared GBA save
+     *  may come from the other core, or be set aside for its size. */
+    internal fun playsOnFrom(local: File, folderSave: ByteArray): Boolean =
+        local.isFile && local.readBytes().contentEquals(folderSave)
 
     /** Did the folder's .state.auto change outside slot.? Without a print
      *  (before 2.4.2), slot.'s own export says whether it is slot.'s. */
@@ -252,6 +326,23 @@ internal object RetroArchStorage {
         return if (resumable && !stateOutside) FolderSaveAction.ASK else FolderSaveAction.NONE
     }
 
+    /** This game's own saves, and the other cores' it may start from. */
+    private fun unpackOwnSaves(files: File, target: Target) {
+        val others = Systems.CORE_FOLDERS.map {
+            File(files, "Saves/$it/${target.stem}.${Systems.saveExtension(it)}")
+        }
+        for (file in listOf(target.saveLocal, target.rtcLocal) + target.companions.map { it.second } + others) {
+            unpackOwn(file)?.let { SlotLog.i(TAG, it) }
+        }
+    }
+
+    /** An N64 game's Transfer Pak changed slot.'s save since this game was
+     *  played (transfer_pak.rs): no state to resume, but a save of slot.'s
+     *  the folder's must not replace unasked. */
+    internal fun savedByTransferPak(stale: File): Boolean = try {
+        stale.isFile && stale.readText() == "transfer-pak"
+    } catch (_: java.io.IOException) { false }
+
     /** A state slot. would resume at this launch. */
     /** slot. would resume this game from its own state: a save deleted
      *  alone would come back from it (beta38). */
@@ -281,6 +372,7 @@ internal object RetroArchStorage {
                            folderChoice: FolderSaveChoice? = null) {
         val started = SystemClock.elapsedRealtime()
         val files = context.filesDir
+        unpackOwnSaves(files, target)
         applyPendingDeletes(context, target)
         val folderKept = applyFolderSaveMark(files, target.saveCore, target.stem, target.romIdentity,
             target.core)
@@ -306,7 +398,7 @@ internal object RetroArchStorage {
             stateChangedOutside(folderState, statePrint,
                 matchesSlotExport = if (folderState == null || statePrint != null) null else try {
                     activeExport(context, target).takeIf(File::isFile)?.readBytes()
-                        ?.contentEquals(RetroArchCompression.decode(folderState))
+                        ?.let(RetroArchCompression::decode)?.contentEquals(RetroArchCompression.decode(folderState))
                 } catch (_: Exception) {
                     false
                 }, digest = if (statePrint != null) stateDigest.value else null)
@@ -346,7 +438,9 @@ internal object RetroArchStorage {
                 digest = if (savePrint != null) saveDigest.value else null)
             if (changed != FolderSaveAction.ASK) changed else folderSaveAction(
                 folderSave, ownPrivate, savePrint,
-                hasResumePoint(context, target) { stateRead.value }, stateOutside.value,
+                hasResumePoint(context, target) { stateRead.value } ||
+                    savedByTransferPak(File(guardRoot, "${target.romIdentity}.$coreLower.state-stale.once")),
+                stateOutside.value,
                 shared, journal, digest = if (savePrint != null) saveDigest.value else null)
         }
         var keepSlotSave = false
@@ -371,7 +465,8 @@ internal object RetroArchStorage {
                         .format(java.util.Date())
                     writeSaf(context, target.savesTree!!, target.saveCore, "$saveName.folder-$stamp",
                         folderSave!!, isState = false, createOnly = true, backup = false)
-                    rememberSynced(files, saveTree!!, target.saveCore, saveName, folderSave, saveDigest.value)
+                    rememberSynced(files, saveTree!!, target.saveCore, saveName, folderSave, saveDigest.value,
+                        taken = true)
                     keepSlotSave = true
                     SlotLog.i(TAG, "Resuming slot.'s ${target.core}/${target.stem}; folder save kept as .folder-$stamp")
                 }
@@ -395,18 +490,22 @@ internal object RetroArchStorage {
             folderSave?.let { stage(target.saveLocal, it) }
         }
         if (folderSave != null && saveTree != null && action != FolderSaveAction.KEEP_SLOT_SAVE) {
-            rememberSynced(files, saveTree, target.saveCore, saveName, folderSave, saveDigest.value)
+            rememberSynced(files, saveTree, target.saveCore, saveName, folderSave, saveDigest.value,
+                taken = playsOnFrom(target.saveLocal, folderSave))
         }
         target.savesTree?.let { root ->
+            fun taken(name: String, bytes: ByteArray) =
+                rememberSynced(files, root.toString(), target.saveCore, name, bytes, taken = true)
             readNamed(context, root, target.saveCore, target.stem + ".rtc", 4096)
                 ?.let { bytes ->
                     require(bytes.isNotEmpty()) { "Empty RetroArch RTC" }
                     stage(target.rtcLocal, bytes)
+                    taken(target.stem + ".rtc", bytes)
                 }
             // The Neo Geo's other saves, as RetroArch left them.
             for ((name, local) in target.companions) {
                 readNamed(context, root, target.saveCore, name, MAX_SAVE)
-                    ?.takeIf { it.isNotEmpty() }?.let { stage(local, it) }
+                    ?.takeIf { it.isNotEmpty() }?.let { stage(local, it); taken(name, it) }
             }
         }
         // RetroArch's manual slots, whatever happens to its auto-state: read
@@ -554,12 +653,13 @@ internal object RetroArchStorage {
         if (export.isFile) {
             try {
                 if (guarded) backUpAutoState(context, target)
-                val bytes = export.readBytes()
+                val stored = export.readBytes()
+                val bytes = RetroArchCompression.decode(stored)
                 require(bytes.size in 16..MAX_STATE && bytes.startsWithRASTATE()) {
-                    "Invalid uncompressed RASTATE export"
+                    "Invalid RASTATE export"
                 }
                 // Keep the exact #RZIPv1# format used by this KONKR RetroArch.
-                val compressed = RetroArchCompression.encode(bytes)
+                val compressed = RetroArchCompression.forRetroArch(stored)
                 if (target.statesTree != null) {
                     folderExportMark(target).delete()
                     writeSaf(context, target.statesTree, target.core,
@@ -590,7 +690,12 @@ internal object RetroArchStorage {
      *  latest export. Null when the game has none. */
     internal fun currentAutoState(context: Context, target: Target): ByteArray? =
         listOf(target.stateImportLocal, activeExport(context, target))
-            .firstOrNull { it.isFile && it.length() > 0 }?.readBytes()
+            .firstOrNull { it.isFile && it.length() > 0 }?.readBytes()?.let { stored ->
+                try { RetroArchCompression.decode(stored) } catch (error: Exception) {
+                    SlotLog.w(TAG, "Resume state of ${target.core}/${target.stem} unreadable", error)
+                    null
+                }
+            }
 
     /** slot.'s latest export of the resume state (RASTATE), and the picture
      *  of the game the engine keeps beside it (<export>.png). */
@@ -651,7 +756,18 @@ internal object RetroArchStorage {
      *  came from (size and date), beside slot.'s own copy (a dot file:
      *  never in the slot. folder). */
     internal fun folderExportMark(target: Target): File =
-        File(target.stateDefaultLocal.parentFile, "." + target.stateDefaultLocal.name + ".slot-folder-export")
+        folderExportMark(target.stateDefaultLocal)
+
+    private fun folderExportMark(own: File): File = File(own.parentFile, "." + own.name + ".slot-folder-export")
+
+    /** The folder that got this auto-state after slot.'s [own] copy was
+     *  written, which is older then; null when slot.'s own is the last. */
+    internal fun lastExportedTo(own: File): String? = try {
+        folderExportMark(own).takeIf { it.isFile && it.lastModified() > own.lastModified() }
+            ?.readLines()?.firstOrNull()?.takeIf(String::isNotBlank)
+    } catch (_: Exception) {
+        null
+    }
 
     internal fun markFolderExport(context: Context, target: Target, tree: String, written: ByteArray) {
         val own = ownState(context, target) ?: return
@@ -874,6 +990,7 @@ internal object RetroArchStorage {
     internal val manualLock = Any()
 
     internal fun queryRomName(context: Context, uri: Uri): String {
+        copiedName(uri.toString())?.let { return it }
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME),
             null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) {
@@ -883,6 +1000,12 @@ internal object RetroArchStorage {
         }
         error("Cannot read ROM filename from Android document provider")
     }
+
+    /** The name of a file slot. copied for a frontend (FrontendFile): no
+     *  provider to ask, its address ends with it. Null for any other game. */
+    internal fun copiedName(address: String): String? =
+        address.takeIf { it.startsWith("file:///") }?.substringAfterLast('/')
+            ?.let { java.net.URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }?.takeIf { it.isNotBlank() }
 
     internal fun ByteArray.startsWithRASTATE(): Boolean =
         size >= 8 && copyOfRange(0, 7).contentEquals("RASTATE".toByteArray()) && this[7] == 1.toByte()
@@ -1008,8 +1131,15 @@ internal object RetroArchStorage {
         return false
     }
 
+    /** A file of the folder; a save comes out of RetroArch's compression. */
     internal fun readNamed(context: Context, root: Uri, core: String,
-                          name: String, limit: Int): ByteArray? {
+                          name: String, limit: Int): ByteArray? =
+        readStored(context, root, core, name, limit)?.let {
+            if (STATE_FILE.matches(name)) it else unpackedSave(it, limit)
+        }
+
+    private fun readStored(context: Context, root: Uri, core: String,
+                           name: String, limit: Int): ByteArray? {
         val direct = directDocument(root, core, name)
         if (direct != null) {
             return try {
@@ -1078,8 +1208,11 @@ internal object RetroArchStorage {
     data class Transfer(val copied: Int, val same: Int, val replaced: Int, val kept: Int, val failed: Int)
 
     /** One file slot. keeps that a newly chosen folder is to get. */
-    class TransferItem(val core: String, val file: File, val state: Boolean) {
+    class TransferItem(val core: String, val file: File, val state: Boolean, private val from: Uri? = null) {
         val name: String get() = file.name
+        /** From the folder used until now when slot.'s copy is older. */
+        fun bytes(context: Context): ByteArray = if (from == null) file.readBytes()
+            else readNamed(context, from, core, name, MAX_STATE) ?: throw java.io.IOException("$name is gone")
     }
 
     /** What a transfer would do: files the folder lacks, has the same, or
@@ -1092,6 +1225,7 @@ internal object RetroArchStorage {
                          name: String, bytes: ByteArray, isState: Boolean,
                          createOnly: Boolean = false, backup: Boolean = true,
                          backupAs: String? = null) {
+        val limit = if (isState) MAX_STATE else limitOf(name)
         val resolver = context.contentResolver
         // ExternalStorageProvider: open the core folder and the files
         // directly instead of listing folders that hold every game's saves
@@ -1122,11 +1256,14 @@ internal object RetroArchStorage {
             "Manual RetroArch slot was occupied during sync; preserved"
         }
         // What slot. leaves in the folder is what it saw last (issue #116).
-        val printed = !createOnly && (Systems.isSaveName(name) || name.endsWith(".state.auto"))
+        val printed = !createOnly && (Systems.isSaveName(name) || name.endsWith(".rtc") ||
+            name.endsWith(".state.auto"))
+        fun left() = rememberSynced(context.filesDir, root.toString(), core, name, bytes, taken = true)
         if (existing != null) {
-            val old = read(context, existing, if (isState) MAX_STATE else MAX_SAVE)
-            if (old.contentEquals(bytes)) {
-                if (printed) rememberSynced(context.filesDir, root.toString(), core, name, bytes)
+            val old = read(context, existing, limit)
+            val held = heldInFolder(name, old, isState)
+            if (held.contentEquals(bytes)) {
+                if (printed) left()
                 return
             }
             if (isState) {
@@ -1134,23 +1271,24 @@ internal object RetroArchStorage {
                 // including legacy raw files we cannot validate.
                 RetroArchCompression.requireSupportedContainer(old)
             }
-            // Never destroy the pre-Slot save on first sync. A backup is
-            // retained in a dedicated subdirectory of the same core folder.
+            // Never destroy a save slot. never had: it stays beside the new one.
             val backupName = backupAs ?: (name + ".before-slot")
-            if (backup && lookup(backupName) == null) {
+            val kept = backup && (backupAs != null ||
+                keepsBeforeSlot(context.filesDir, root.toString(), core, name, held))
+            if (kept && lookup(backupName) == null) {
                 val backup = DocumentsContract.createDocument(resolver, folder,
                     "application/octet-stream", backupName)
                     ?: error("Cannot back up existing RetroArch file")
                 resolver.openOutputStream(backup, "wt")?.use { it.write(old) }
                     ?: error("Cannot write RetroArch backup")
-                check(read(context, backup, if (isState) MAX_STATE else MAX_SAVE)
+                check(read(context, backup, limit)
                     .contentEquals(old)) {
                     "RetroArch backup verification failed; external state preserved"
                 }
             }
             // Best-effort conflict guard: abort if a sync service or RetroArch
             // modified the source while we were preparing the replacement.
-            check(read(context, existing, if (isState) MAX_STATE else MAX_SAVE)
+            check(read(context, existing, limit)
                 .contentEquals(old)) {
                 "RetroArch file changed during sync; refusing to overwrite"
             }
@@ -1171,13 +1309,14 @@ internal object RetroArchStorage {
             }
         }
         // Android SAF generally has no cross-provider atomic rename guarantee.
-        // Write with truncate, and verify contents. The untouched .before-slot
-        // copy remains recoverable if a provider fails mid-write.
+        // Write with truncate, and verify contents. If a provider fails
+        // mid-write, slot. still has these bytes, and .before-slot the ones
+        // it never had.
         resolver.openOutputStream(target, "wt")?.use { it.write(bytes); it.flush() }
             ?: error("Cannot write RetroArch save")
-        check(read(context, target, if (isState) MAX_STATE else MAX_SAVE).contentEquals(bytes)) {
-            "RetroArch sync verification failed; backup is preserved"
+        check(read(context, target, limit).contentEquals(bytes)) {
+            "RetroArch sync verification failed; slot.'s own copy is preserved"
         }
-        if (printed) rememberSynced(context.filesDir, root.toString(), core, name, bytes)
+        if (printed) left()
     }
 }

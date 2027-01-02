@@ -26,6 +26,16 @@ impl Engine {
                 || cart.rom.to_string_lossy().to_ascii_lowercase().contains("tg16"))
     }
 
+    /// The overlay AUTO gives the arcade game being played, by its board.
+    pub(super) fn arcade_overlay(&mut self) -> crate::settings::Bezel {
+        let playing=self.requested_uri.as_deref().unwrap_or_default();
+        if self.arcade_board.0!=playing {
+            let board=crate::library::arcade_board(playing).unwrap_or_default();
+            self.arcade_board=(playing.to_owned(),crate::settings::Bezel::of_board(&board));
+        }
+        self.arcade_board.1
+    }
+
     pub(super) fn current_cart_platform(&self) -> Platform {
         self.shelves[self.active].carts
             .get(self.shelves[self.active].index)
@@ -38,13 +48,13 @@ impl Engine {
         let (platform, panel) = (self.current_cart_platform(), panel_size());
         // The native 3:2 GBA canvas already draws one full-screen picture.
         if platform == Platform::Gba && !fitted_canvas() {
-            return video_mode::ModeChoices { integer_ratio: true, ratio_stretch: true };
+            return video_mode::ModeChoices { integer_ratio: true, ratio_stretch: true, no_integer: false };
         }
         match self.game.as_ref() {
             Some(session) if !platform.handheld() && session.display_aspect().is_finite()
                 && session.display_aspect() > 0.0 && session.frame_size().0 > 0
-                && session.frame_size().1 > 0 => video_mode::home_mode_choices(platform,
-                    session.display_aspect(), session.frame_size(), self.game_square(), panel),
+                && session.frame_size().1 > 0 => video_mode::picture_choices(platform,
+                    &session.picture(), self.game_square(), panel),
             _ => video_mode::mode_choices(platform, panel),
         }
     }
@@ -99,11 +109,52 @@ impl Engine {
         crate::game::log_launch_timing(&format!(
             "Coming screen ready while seated: {}ms ({effect:?}, shader {}ms)",
             started.elapsed().as_millis(), shader_at.elapsed().as_millis()));
+        self.ready_coming_overlay();
+    }
+
+    /// The coming game's overlay, drawn while the cart is seated too: drawn
+    /// with its screen coming on, it held that for up to 50 ms on a large
+    /// panel (Odin 3, 2027-01-01).
+    fn ready_coming_overlay(&mut self) {
+        let (Some(ready), Some(session)) = (self.screen_ready.as_ref(), self.pending_game.as_ref()) else { return };
+        if session.core_kind() == Core::PokeDaisy { return; }
+        let (mode, platform) = (ready.mode, self.current_cart_platform());
+        let mut picture = session.picture();
+        if Self::launch_shape_wrong(platform) { (picture.shown, picture.whole) = (ready.frame, ready.frame); }
+        let shape = video_mode::picture_shape(platform, &picture, ready.square);
+        let (colour, wide) = (session.colour(), session.n64_wide);
+        if let Some(entry) = self.game_custom_overlay() {
+            self.custom_overlay_texture(&entry, platform);
+            return;
+        }
+        let started = Instant::now();
+        let bezel = self.chosen_overlay(platform, colour);
+        let fit = video_mode::game_overlay_fit(bezel, platform, mode, panel_size(), shape, wide);
+        self.slot_overlay(bezel, fit, platform, colour, mode);
+        crate::game::log_launch_timing(&format!("Coming overlay ready while seated: {}ms", started.elapsed().as_millis()));
+    }
+
+    /// The systems whose core first announces a size no game keeps
+    /// (video_mode::launch_frame).
+    pub(super) fn launch_shape_wrong(platform: Platform) -> bool {
+        matches!(platform, Platform::Md | Platform::Sega32x | Platform::Pce)
+    }
+
+    /// The game ran [stepped] frames: whether it still shows the size its
+    /// core announced before it drew anything (launch_shape).
+    pub(super) fn launch_shape_seen(&mut self, stepped: usize) {
+        let Some((reported, _, left)) = self.launch_shape.as_mut() else { return };
+        *left = left.saturating_sub(stepped as u32);
+        let (reported, over) = (*reported, *left == 0);
+        if over || self.game.as_ref().is_none_or(|session| session.frame_size() != reported) {
+            self.launch_shape = None;
+        }
     }
 
     pub(super) fn apply_video_geometry(&mut self) {
         let platform = self.current_cart_platform();
         self.gpu.set_game_bounds(None);
+        self.gpu.set_game_any_lines(platform == Platform::N64);
         let custom = self.game_custom_overlay();
         self.custom_shown = custom.as_ref().map(|e| (e.id(), e.hole));
         if let Some(entry) = custom {
@@ -124,12 +175,11 @@ impl Engine {
             return;
         }
         if !platform.handheld() {
-            let aspect = self.game.as_ref().map_or(4.0 / 3.0, GameSession::display_aspect);
             self.gpu.set_picture(slot_gfx::WHOLE_TEXTURE);
             self.gpu.set_game_source_rect(slot_gfx::WHOLE_TEXTURE);
-            let frame = self.game.as_ref().map_or((256, 224), GameSession::frame_size);
-            self.gpu.set_game_fit(video_mode::home_fit(platform, self.video_mode, aspect,
-                frame, self.game_square()));
+            let picture = self.game.as_ref().map_or(video_mode::Picture::NONE, GameSession::picture);
+            self.gpu.set_game_fit(video_mode::picture_fit(platform, self.video_mode, &picture,
+                self.game_square()));
             self.gpu.set_game_top(self.picture_top);
             self.apply_game_look();
             return;
@@ -163,12 +213,11 @@ impl Engine {
         let align = crate::custom_overlay::align(hole);
         self.picture_top = false;
         if !platform.handheld() {
-            let aspect = self.game.as_ref().map_or(4.0 / 3.0, GameSession::display_aspect);
             self.gpu.set_picture(slot_gfx::WHOLE_TEXTURE);
             self.gpu.set_game_source_rect(slot_gfx::WHOLE_TEXTURE);
-            let frame = self.game.as_ref().map_or((256, 224), GameSession::frame_size);
-            self.gpu.set_game_fit(video_mode::home_fit(platform, self.video_mode, aspect,
-                frame, self.game_square()));
+            let picture = self.game.as_ref().map_or(video_mode::Picture::NONE, GameSession::picture);
+            self.gpu.set_game_fit(video_mode::picture_fit(platform, self.video_mode, &picture,
+                self.game_square()));
             self.gpu.set_game_top(false);
             self.gpu.set_game_bounds(Some((hole, align)));
             self.apply_game_look();
@@ -233,6 +282,8 @@ impl Engine {
         }
         // An overlay deleted from the system's list.txt gives way to its first.
         crate::custom_overlay::fix_hidden(&mut effective, self.current_cart_platform());
+        // A game whose music can't be Steady plays it sped up, and says so.
+        if self.game.as_ref().is_some_and(|game| !game.steady_offered()) { effective.ff_steady = false; }
         effective
     }
 
@@ -257,7 +308,7 @@ impl Engine {
 
     pub(super) fn game_dither(&self) -> bool {
         self.game_emulation.and_then(|p| p.dither_override)
-            .unwrap_or(self.settings.dither_blend_md)
+            .unwrap_or_else(|| self.settings.dither_for(self.current_cart_platform()))
     }
 
     pub(super) fn live_game_options(&self) -> LiveGameOptions {
@@ -527,10 +578,12 @@ impl Engine {
     /// The home console's display aspect and frame size, for its overlay.
     pub(super) fn home_shape(&self) -> (f32, (u32, u32)) {
         let platform = self.current_cart_platform();
-        self.game.as_ref().map_or((4.0 / 3.0, (256, 224)), |session| (
-            video_mode::home_aspect(platform, session.display_aspect(), session.frame_size(),
-                self.game_square()),
-            video_mode::logical_frame(platform, session.frame_size())))
+        self.game.as_ref().map_or((4.0 / 3.0, (256, 224)), |session| {
+            let mut picture = session.picture();
+            // Not the Mega Drive's size at its reset: the game's to come.
+            if let Some((_, frame, _)) = self.launch_shape { (picture.shown, picture.whole) = (frame, frame); }
+            video_mode::picture_shape(platform, &picture, self.game_square())
+        })
     }
 
     /// Once at launch: the game's or system's own overlay is gone from the
@@ -563,6 +616,14 @@ impl Engine {
         let Some(root)=root else {return};
         crate::custom_overlay::refresh(&root,panel_size());
         self.custom_failed=None;
+        // One of theirs changed since it was drawn: drawn again.
+        for kept in &mut self.fitted_bezels {
+            let Some((_,platform,_,_,id))=kept.key.filter(|key| key.4!=0) else {continue};
+            let fresh=crate::custom_overlay::entries(platform).iter().find(|e| e.id()==id)
+                .and_then(|e| std::fs::metadata(&e.png).ok()?.modified().ok())
+                .is_some_and(|changed| changed<=kept.drawn);
+            if !fresh {kept.key=None;}
+        }
         let before=self.settings.clone();
         for platform in Platform::ALL {
             crate::custom_overlay::fix_hidden(&mut self.settings,platform);
@@ -650,44 +711,62 @@ impl Engine {
         if custom.as_ref().map(|e| (e.id(),e.hole))!=self.custom_shown {
             self.apply_video_geometry();
         }
-        if let Some(entry)=custom {
-            let panel=panel_size();
-            let whole=[0.0,0.0,slot_gfx::out_w() as f32,OUT_H as f32];
-            let key=(Bezel::None,platform,panel,[0;4],entry.id());
-            if let Some((tex,fitted))=self.fitted_bezel {
-                if fitted==key {return Some((tex,whole));}
-            }
-            if self.custom_failed==Some(entry.id()) {return None;}
-            let Some(rgba)=crate::custom_overlay::load_scaled(&entry,panel) else {
-                crate::log_warn(&format!("Overlay {} could not be read", entry.name));
-                self.custom_failed=Some(entry.id());
-                return None;
-            };
-            let tex=self.bezel_texture(panel,&rgba);
-            self.fitted_bezel=Some((tex,key));
-            return Some((tex,whole));
-        }
-        // AUTO: the Neo Geo Pocket Color or WonderSwan Color logo for a
-        // Color game, the plain one otherwise.
+        if let Some(entry)=custom {return self.custom_overlay_texture(&entry,platform);}
         let colour=self.game.as_ref().is_some_and(GameSession::colour);
-        let bezel=match self.game_settings().bezel_for(platform) {
-            Bezel::NgpAuto=>if colour {Bezel::NgpColor} else {Bezel::Ngp},
-            Bezel::WsAuto=>if colour {Bezel::WsColor} else {Bezel::Ws},
-            // PC Engine AUTO: TurboGrafx-16 for an American HuCard.
-            Bezel::PceAuto=>if self.american_cart() {Bezel::TurboGrafx} else {Bezel::PcEngine},
-            bezel=>bezel,
-        };
+        let bezel=self.chosen_overlay(platform,colour);
         let panel=panel_size();
-        let fit=video_mode::watomsk_fit(bezel,platform,self.video_mode,panel,self.home_shape());
+        let wide=self.game.as_ref().is_some_and(|session| session.n64_wide);
+        let fit=video_mode::game_overlay_fit(bezel,platform,self.video_mode,panel,self.home_shape(),wide);
         let top=matches!(fit,Some(WatomskFit::Band(_)|WatomskFit::Own(slot_ui::own_overlay::Place::Band,_)));
         if top!=self.picture_top {
             self.picture_top=top;
             self.apply_video_geometry();
         }
+        self.slot_overlay(bezel,fit,platform,colour,self.video_mode)
+    }
+
+    /// The player's own overlay, over the whole screen.
+    fn custom_overlay_texture(&mut self, entry: &crate::custom_overlay::Entry, platform: Platform)
+        -> Option<(slot_gfx::TexId, [f32; 4])> {
+        let panel=panel_size();
+        let whole=[0.0,0.0,slot_gfx::out_w() as f32,OUT_H as f32];
+        let key=(crate::settings::Bezel::None,platform,panel,[0;4],entry.id());
+        if let Some(tex)=self.kept_overlay(&key) {return Some((tex,whole));}
+        if self.custom_failed==Some(entry.id()) {return None;}
+        let Some(rgba)=crate::custom_overlay::load_scaled(entry,panel) else {
+            crate::log_warn(&format!("Overlay {} could not be read", entry.name));
+            self.custom_failed=Some(entry.id());
+            return None;
+        };
+        Some((self.keep_overlay(key,&rgba),whole))
+    }
+
+    /// The system's overlay for this cart, AUTO resolved.
+    fn chosen_overlay(&mut self, platform: Platform, colour: bool) -> crate::settings::Bezel {
+        use crate::settings::Bezel;
+        // AUTO: the Neo Geo Pocket Color or WonderSwan Color logo for a
+        // Color game, the plain one otherwise.
+        match self.game_settings().bezel_for(platform) {
+            Bezel::NgpAuto=>if colour {Bezel::NgpColor} else {Bezel::Ngp},
+            Bezel::WsAuto=>if colour {Bezel::WsColor} else {Bezel::Ws},
+            // PC Engine AUTO: TurboGrafx-16 for an American HuCard.
+            Bezel::PceAuto=>if self.american_cart() {Bezel::TurboGrafx} else {Bezel::PcEngine},
+            // Arcade AUTO: Capcom's boards have their own.
+            Bezel::ArcadeAuto=>self.arcade_overlay(),
+            bezel=>bezel,
+        }
+    }
+
+    /// One of slot.'s overlays placed by [fit] (game_bezel): kept, or drawn.
+    fn slot_overlay(&mut self, bezel: crate::settings::Bezel, fit: Option<video_mode::WatomskFit>, platform: Platform,
+        colour: bool, mode: VideoMode) -> Option<(slot_gfx::TexId, [f32; 4])> {
+        use crate::settings::Bezel;
+        use video_mode::WatomskFit;
+        let panel=panel_size();
         let whole=[0.0,0.0,slot_gfx::out_w() as f32,OUT_H as f32];
         let rect=|r: [f32; 4]| r.map(|v| v.round() as i32);
         let (key,rgba)=if bezel==Bezel::Default {
-            if !video_mode::bezel_fits(bezel,self.video_mode) ||
+            if !video_mode::bezel_fits(bezel,mode) ||
                 !matches!(platform,Platform::Gb|Platform::Gbc) {return None;}
             if !fitted_canvas() {
                 let tex=if platform==Platform::Gb {self.gb_bezel_tex} else {self.gbc_bezel_tex};
@@ -697,9 +776,7 @@ impl Engine {
             if !video_mode::bezel_has_room(bezel,platform,panel) {return None;}
             let window=video_mode::bezel_window(bezel,platform,panel);
             let key=(bezel,platform,panel,rect(window),0);
-            if let Some((tex,fitted))=self.fitted_bezel {
-                if fitted==key {return Some((tex,whole));}
-            }
+            if let Some(tex)=self.kept_overlay(&key) {return Some((tex,whole));}
             use slot_ui::{bitmaps, fit_overlay::{fit_overlay, slot_bezel_sized}};
             let (master,mw,mh)=slot_ui::decode_png(bitmaps::bezel_master(platform==Platform::Gbc))?;
             (key,fit_overlay(&slot_bezel_sized(&master,(mw,mh)),panel,window))
@@ -710,9 +787,7 @@ impl Engine {
             }),0);
             // On the KONKR the 3:2 game frame is the whole panel.
             let area=if fitted_canvas() {whole} else {slot_gfx::default_area()};
-            if let Some((tex,fitted))=self.fitted_bezel {
-                if fitted==key {return Some((tex,area));}
-            }
+            if let Some(tex)=self.kept_overlay(&key) {return Some((tex,area));}
             use slot_ui::{watomsk, own_overlay, fit_overlay::{fit_band, fit_overlay}};
             let rgba=match fit {
                 WatomskFit::Side(shape,window)=>{
@@ -725,20 +800,36 @@ impl Engine {
                 }
                 WatomskFit::Own(place,pic)=>own_overlay::draw(bezel.own(colour)?,place,panel,pic)?,
             };
-            let tex=self.bezel_texture(panel,&rgba);
-            self.fitted_bezel=Some((tex,key));
-            return Some((tex,area));
+            return Some((self.keep_overlay(key,&rgba),area));
         };
-        let tex=self.bezel_texture(panel,&rgba);
-        self.fitted_bezel=Some((tex,key));
-        Some((tex,whole))
+        Some((self.keep_overlay(key,&rgba),whole))
     }
 
-    pub(super) fn bezel_texture(&mut self, panel: (u32, u32), rgba: &[u8]) -> slot_gfx::TexId {
-        match self.fitted_bezel {
-            Some((tex,_)) => { self.gpu.update_texture(tex,panel.0,panel.1,rgba); tex }
-            None => self.gpu.create_texture(panel.0,panel.1,rgba),
+    /// An overlay drawn before, the last used last.
+    fn kept_overlay(&mut self, key: &OverlayKey) -> Option<slot_gfx::TexId> {
+        let at=self.fitted_bezels.iter().position(|kept| kept.key.as_ref()==Some(key))?;
+        if at+1<self.fitted_bezels.len() {
+            let kept=self.fitted_bezels.remove(at);
+            self.fitted_bezels.push(kept);
         }
+        self.fitted_bezels.last().map(|kept| kept.tex)
+    }
+
+    /// An overlay just drawn, in place of the one unused the longest. Two: a
+    /// Mega Drive game goes from one width to the other and back.
+    fn keep_overlay(&mut self, key: OverlayKey, rgba: &[u8]) -> slot_gfx::TexId {
+        let (w,h)=key.2;
+        let tex=if self.fitted_bezels.len()<2 {
+            self.gpu.create_texture(w,h,rgba)
+        } else {
+            let tex=self.fitted_bezels.remove(0).tex;
+            self.gpu.update_texture(tex,w,h,rgba);
+            tex
+        };
+        crate::game::log_launch_timing(&format!("Overlay drawn: {:?} for {:?} at {:?}{}", key.0, key.1, key.3,
+            if self.game.is_none() {", its cart seated"} else {""}));
+        self.fitted_bezels.push(KeptOverlay {tex,key: Some(key),drawn: std::time::SystemTime::now()});
+        tex
     }
 
     /// The Pokemon mini's Frame Blending second to last, before Screen
@@ -832,9 +923,8 @@ impl Engine {
     pub(super) fn current_emulation(&self) -> EmulationProfile {
         let mut profile = self.game_emulation
             .unwrap_or_else(|| EmulationProfile::from_settings(&self.settings));
-        // Legacy per-cart profiles inherit global Show Stats. Newly
-        // customized profiles can override it explicitly per cartridge.
-        profile.show_fps = profile.show_fps_override.unwrap_or(self.settings.show_fps);
+        // What the game never changed of Settings > Emulation is the global one.
+        profile.take_globals(&self.settings);
         // Only gpSP needs the private mixer snapshot ABI. If an unexpected
         // unpatched core is loaded, do not run speculative frames with audio
         // corruption; preserve the user's requested profile on disk.
@@ -852,7 +942,7 @@ impl Engine {
         let platform = self.current_cart_platform();
         let Some(uri) = self.selected_rom_uri() else { return Core::default_for(platform); };
         PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-            .map(|(root, _)| core_selection::selected_for(root, &uri, platform))
+            .map(|(root, _)| self.core_for_launch(root, &uri, platform))
             .unwrap_or_else(|| Core::default_for(platform))
     }
 
@@ -892,13 +982,14 @@ impl Engine {
         }
         let platform = self.current_cart_platform();
         let blending = self.game_blending(platform);
-        let dither = platform == Platform::Md && self.game_dither();
+        let dither = matches!(platform, Platform::Md | Platform::Sega32x) && self.game_dither();
         let Some(session) = self.game.as_mut() else { return };
         session.set_frame_blending(blending);
         // The frames before the last one go through slot.'s Frame Blending
         // as in play: the paused picture mixes with its own game's frames,
         // not with what was shown before the change.
         let (mode, blend) = (session.slot_blending(), &mut self.frame_blend);
+        if session.take_jump() { blend.reset(); }
         if !session.redraw_paused(|frame, size| { blend.apply(mode, frame, size); }) { return; }
         if session.frame_size() == (slot_retro::GBA_W, slot_retro::GBA_H)
             && session.display_aspect() <= 0.0 {
@@ -908,6 +999,30 @@ impl Engine {
             let picture = self.frame_blend.apply(session.slot_blending(), session.frame(), size);
             let picture = if dither { self.dither_blend.apply(picture, size) } else { picture };
             self.gpu.upload_game_sized(picture, size);
+        }
+    }
+
+    /// Crop Black Bars on the paused picture at once: the same frame, cut
+    /// or whole.
+    fn crop_paused_game(&mut self, on: bool) {
+        let dither = matches!(self.current_cart_platform(), Platform::Md | Platform::Sega32x) && self.game_dither();
+        if let Some(session) = self.game.as_mut() {
+            session.set_auto_crop(on);
+            let size = session.frame_size();
+            let picture = if dither { self.dither_blend.apply(session.frame(), size) } else { session.frame() };
+            self.gpu.upload_game_sized(picture, size);
+        }
+        self.apply_video_geometry();
+    }
+
+    /// Touch Control back to the system's: Reset to Default on the game's
+    /// Port 1 page, which shows it.
+    pub(super) fn reset_game_touch(&mut self) {
+        let Some(mut profile) = self.game_emulation else { return };
+        if profile.n64_touch_override.take().is_none() { return; }
+        let Some(uri) = self.selected_rom_uri() else { return };
+        if save_profile_later(profile, &uri, self.selected_emulation_core()) {
+            self.game_emulation = Some(profile);
         }
     }
 
@@ -933,6 +1048,14 @@ impl Engine {
             set_message("This shader already corrects color.".into());
             return;
         }
+        // The N64's Crop Black Bars: the system's, on the paused picture at
+        // once. It only draws, so a linked game may change it too.
+        if key == crate::settings::N64_CROP_KEY {
+            if !self.settings.change(key,right) { return; }
+            self.persist_settings();
+            self.crop_paused_game(!self.settings.n64_keep_black_bars);
+            return;
+        }
         let linked=self.game.as_ref().is_some_and(GameSession::linked);
         let relaunch=self.game.as_ref().is_some_and(GameSession::requires_relaunch);
         // Shader and color-correction are display-only and safe while linked;
@@ -940,8 +1063,10 @@ impl Engine {
         if relaunch || (linked && !matches!(key,0|1|2|21|22|23|24|25|26|27|44|45|46|47|48|49|60..=70
             |crate::settings::SHADER_SMS_KEY..=crate::settings::BEZEL_POKEMINI_KEY
             |crate::settings::SHADER_NEOGEO_KEY..=crate::settings::BEZEL_PCE_KEY
-            |crate::settings::BEZEL_PICO8_KEY
-            |crate::settings::VIGNETTE_NES_KEY..=crate::settings::CURVATURE_PCE_KEY)
+            |crate::settings::BEZEL_PICO8_KEY | crate::settings::CROP_BARS_KEY
+            |crate::settings::VIGNETTE_NES_KEY..=crate::settings::CURVATURE_PCE_KEY
+            |crate::settings::SHADER_32X_KEY..=crate::settings::CURVATURE_N64_KEY
+            |SHADER_ARCADE_KEY..=crate::settings::CURVATURE_ARCADE_KEY)
             && Settings::lcd_effect_platform(key) != Some(platform)) {
             set_message("Not available during Multiplayer.".into());
             return;
@@ -954,6 +1079,14 @@ impl Engine {
             self.persist_settings();
             return;
         }
+        // The N64's Resolution and 60 FPS: the system's, taken at the game's
+        // next frame.
+        if matches!(key, crate::settings::N64_RESOLUTION_KEY | crate::settings::N64_SIXTY_FPS_KEY) {
+            if !self.settings.change(key,right) { return; }
+            self.persist_settings();
+            self.apply_n64_picture();
+            return;
+        }
         // This method is only called from the paused game, not the carousel.
         let mut profile=self.game_emulation
             .unwrap_or_else(|| EmulationProfile::from_settings(&self.settings));
@@ -964,7 +1097,20 @@ impl Engine {
             view.change(3,right);
             view.gb_palette
         });
-        if !profile.change_visual_and_gameplay(&self.cart_globals(),platform,key,right) { return; }
+        let globals=self.cart_globals();
+        let shown=(key==5).then(|| self.game_settings().ff_sound_choice());
+        if !profile.change_visual_and_gameplay(&globals,platform,key,right) { return; }
+        if let Some(shown)=shown.filter(|_| self.game.as_ref().is_some_and(|game| !game.steady_offered())) {
+            // Steady isn't a choice for this game: the next one that is.
+            let now=|profile: &EmulationProfile| {
+                let mut view=globals.clone();
+                profile.apply_visual_and_gameplay(&mut view,platform);
+                view.ff_sound_choice()
+            };
+            while now(&profile)==crate::settings::FfSound::Steady || now(&profile)==shown {
+                if !profile.change_visual_and_gameplay(&globals,platform,key,right) { return; }
+            }
+        }
         if let Some(index)=palette {
             if self.settings.gb_palette!=index {
                 self.settings.gb_palette=index;
@@ -973,7 +1119,16 @@ impl Engine {
         }
         if !save_profile_later(profile, &uri, core) { return; }
         self.game_emulation=Some(profile);
+        if matches!(key, crate::settings::N64_WIDESCREEN_KEY | crate::settings::N64_TEXTURES_KEY) {
+            self.apply_n64_picture();
+            return;
+        }
+        if key==crate::settings::CROP_BARS_KEY {
+            self.crop_paused_game(self.game_settings().crop_bars);
+            return;
+        }
         if (crate::settings::POKEMINI_FILTER_KEY..=crate::settings::POKEMINI_SHAKE_KEY).contains(&key)
+            || (crate::settings::SPRITE_LIMIT_NES_KEY..=crate::settings::SPRITE_LIMIT_PCE_KEY).contains(&key)
             || key == crate::settings::LEFT_BAR_NES_KEY {
             // The core takes the game's own values at its next frame.
             let extras=crate::settings::CoreExtras::of(&self.game_settings());
@@ -985,7 +1140,8 @@ impl Engine {
             crate::settings::SHADER_SMS_KEY|crate::settings::SHADER_GG_KEY
             |crate::settings::SHADER_NGP_KEY|crate::settings::SHADER_WS_KEY
             |crate::settings::SHADER_LYNX_KEY|crate::settings::SHADER_POKEMINI_KEY
-            |crate::settings::SHADER_PICO8_KEY|SHADER_NEOGEO_KEY|SHADER_PCE_KEY)
+            |crate::settings::SHADER_PICO8_KEY|SHADER_NEOGEO_KEY|SHADER_PCE_KEY|SHADER_32X_KEY
+            |crate::settings::SHADER_N64_KEY|SHADER_ARCADE_KEY)
             || Settings::crt_platform(key).is_some() {
             self.apply_game_look();
         }
@@ -1017,7 +1173,7 @@ impl Engine {
             let core = self.selected_emulation_core();
             let mut profile = self.game_emulation
                 .unwrap_or_else(|| EmulationProfile::from_settings(&self.settings));
-            profile.show_fps = profile.show_fps_override.unwrap_or(self.settings.show_fps);
+            profile.take_globals(&self.settings);
             if !profile.change(key, right) { return; }
             if !save_profile_later(profile, &uri, core) { return; }
             self.game_emulation = Some(profile);
@@ -1027,6 +1183,10 @@ impl Engine {
             // In a linked session, do not alter the effective frame cadence
             // or speculative time travel. Keep the current session in sync.
             set_message("Not available during Multiplayer.".into());
+            return;
+        }
+        if key == crate::settings::OVERCLOCK_KEY {
+            self.change_game_overclock(right);
             return;
         }
         if key == 12 && self.game.as_ref().is_some_and(|game|
@@ -1051,7 +1211,7 @@ impl Engine {
         // saved Run-Ahead preference when we change Show Stats / pacing.
         let mut profile = self.game_emulation
             .unwrap_or_else(|| EmulationProfile::from_settings(&self.settings));
-        profile.show_fps = profile.show_fps_override.unwrap_or(self.settings.show_fps);
+        profile.take_globals(&self.settings);
         if !profile.change(key, right) { return; }
         if !save_profile_later(profile, &uri, core) { return; }
         self.game_emulation = Some(profile);
@@ -1063,6 +1223,46 @@ impl Engine {
         self.ra_sync_steps.reset();
         self.frame_delay.reset();
         AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// The game's Overclock in percent: its own, else its list's (OFF,
+    /// 100, off the lists).
+    pub(super) fn game_overclock(&self) -> u8 {
+        self.game_emulation.and_then(|profile| profile.overclock_override)
+            .or_else(|| self.game.as_ref().map(|game| game.speed().percent()))
+            .unwrap_or(100)
+    }
+
+    /// The game's Overclock, one step: the core takes it at its next frame.
+    fn change_game_overclock(&mut self, right: bool) {
+        let Some(uri) = self.selected_rom_uri() else { return; };
+        let core = self.selected_emulation_core();
+        let platform = self.current_cart_platform();
+        let mut profile = self.game_emulation
+            .unwrap_or_else(|| EmulationProfile::from_settings(&self.settings));
+        profile.overclock_override = Some(crate::game_fixes::step(platform, self.game_overclock(), right));
+        if !save_profile_later(profile, &uri, core) { return; }
+        self.game_emulation = Some(profile);
+        let extras = crate::settings::CoreExtras::of(&self.game_settings());
+        if let Some(session) = self.game.as_mut() {
+            session.apply_core_extras(extras, platform);
+        }
+    }
+
+    /// Widescreen, Resolution, HD Textures or 60 FPS changed in a running N64
+    /// game.
+    fn apply_n64_picture(&mut self) {
+        let extras = crate::settings::CoreExtras::of(&self.game_settings());
+        let was = self.game.as_ref().and_then(|session| session.n64_wide_hint);
+        if !self.game.as_mut().is_some_and(|session| session.apply_n64_picture(extras)) {
+            set_message("Not available during Multiplayer.".into());
+            return;
+        }
+        // No overlay beside a wide picture.
+        self.apply_game_look();
+        if let Some(place) = self.game.as_ref().and_then(|session| session.n64_wide_hint).filter(|_| was.is_none()) {
+            set_message(super::launch::own_wide_words(place));
+        }
     }
 
     pub(super) fn sun_top(&self) -> u8 {
@@ -1155,14 +1355,19 @@ impl Engine {
         } else { return; }
         self.game_emulation = None;
         if let Some(session) = self.game.as_mut() {
+            if let Err(error) = session.reset_machine_settings() {
+                crate::log_warn(&format!("Machine settings not reset: {error}"));
+            }
             session.set_sun(crate::emulation::default_sun(light_sensor()));
         }
         apply_motion(self.game.as_ref(), crate::emulation::MOTION_DEFAULT);
         let globals=self.game_settings();
         let platform=self.current_cart_platform();
+        let extras=crate::settings::CoreExtras::of(&globals);
+        // Widescreen back to the system's, before the overlay beside it.
+        if let Some(session)=self.game.as_mut() { session.apply_n64_picture(extras); }
         self.apply_game_look();
         // The 3.0 picture options back to the system's.
-        let extras=crate::settings::CoreExtras::of(&globals);
         if let Some(session)=self.game.as_mut() { session.apply_core_extras(extras,platform); }
         if let Some(session)=self.game.as_mut() {
             session.set_colour_correction(globals.look_shader(platform)
@@ -1172,5 +1377,61 @@ impl Engine {
         FF_AUDIO_ENABLED.store(globals.ff_sound,Ordering::Release);
         self.reset_time_controls();
         AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Odin 3's screen stopped twice for 50 ms as a Mega Drive game came
+    /// on: its overlay drawn for the core's 256x192, then for the game's 320x224.
+    #[test]
+    fn a_mega_drive_games_overlay_is_drawn_once_and_before_its_screen_comes_on() {
+        let _surface = slot_gfx::TestEgl::new();
+        let entries: Vec<RomEntry> = serde_json::from_str(
+            r#"[{"title":"Game","platform":"MD","uri":"content://overlay-test/Game.md"}]"#).unwrap();
+        let mut engine = Engine::new(1, Some(&entries)).unwrap();
+        engine.size = (960, 640);
+        engine.settings.set_bezel_for(Platform::Md, crate::settings::Bezel::GenesisClassic);
+        engine.active = engine.shelves.iter().position(|s| s.carts.iter().any(|c| c.platform == Platform::Md)).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        engine.pending_game = Some(crate::game::runahead_tests::idle_game(root.path(), Core::GenesisPlusGx));
+        engine.screen_ready = Some(ScreenReady { mode: VideoMode::Aspect, source: "auto", frame: (320, 224), square: false,
+            view: Default::default(), intro: true });
+        engine.ready_coming_overlay();
+        let drawn: Vec<_> = engine.fitted_bezels.iter().map(|kept| kept.key).collect();
+        assert_eq!(drawn.len(), 1, "while its cart is seated");
+        // Its screen comes on, the core still at its first size.
+        let ready = engine.screen_ready.take().unwrap();
+        engine.video_mode = ready.mode;
+        engine.game = engine.pending_game.take();
+        let reported = engine.game.as_ref().unwrap().frame_size();
+        assert_ne!(reported, ready.frame);
+        engine.launch_shape = Some((reported, ready.frame, 60));
+        assert!(engine.game_bezel().is_some());
+        assert_eq!(engine.fitted_bezels.iter().map(|kept| kept.key).collect::<Vec<_>>(), drawn, "not drawn again");
+        // A game that keeps that size has its own after a second.
+        engine.launch_shape_seen(59);
+        assert!(engine.launch_shape.is_some());
+        engine.launch_shape_seen(1);
+        assert!(engine.launch_shape.is_none());
+    }
+
+    #[test]
+    fn a_game_going_back_to_its_first_width_finds_its_overlay_kept() {
+        let _surface = slot_gfx::TestEgl::new();
+        let mut engine = Engine::new(1, None).unwrap();
+        let panel = (64, 36);
+        let key = |x: i32| (crate::settings::Bezel::GenesisClassic, Platform::Md, panel, [x, 0, 40, 36], 0);
+        let pixels = vec![255u8; 64 * 36 * 4];
+        let (wide, narrow) = (engine.keep_overlay(key(1), &pixels), engine.keep_overlay(key(2), &pixels));
+        assert_eq!(engine.kept_overlay(&key(1)), Some(wide));
+        assert_eq!(engine.kept_overlay(&key(2)), Some(narrow));
+        // A third takes the place of the one unused the longest.
+        assert_eq!(engine.kept_overlay(&key(1)), Some(wide));
+        assert_eq!(engine.keep_overlay(key(3), &pixels), narrow);
+        assert_eq!(engine.kept_overlay(&key(1)), Some(wide));
+        assert_eq!(engine.kept_overlay(&key(2)), None);
     }
 }

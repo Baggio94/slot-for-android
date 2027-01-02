@@ -2,6 +2,20 @@
 //! falling back to one player.
 use super::*;
 
+/// What Join changes to meet the host that refused it.
+fn refusal_words(difference: crate::link::multiplayer::Difference) -> String {
+    use crate::link::multiplayer::Difference;
+    match difference {
+        Difference::Core(core) => format!(
+            "Host plays on {}. Choose the same core with SELECT on the shelf.", core.text()),
+        Difference::Version => "Host has another version of slot. Update both consoles.".into(),
+        Difference::File => "Host has another file of this game. Use the very same file.".into(),
+        Difference::Adapter(LinkKind::Wireless) => "Host uses the Wireless Adapter. Choose it here too.".into(),
+        Difference::Adapter(LinkKind::Cable) => "Host uses the Link Cable. Choose it here too.".into(),
+        Difference::Settings => "Host has another BIOS, settings or soundtrack. Use the same ones.".into(),
+    }
+}
+
 impl Engine {
     pub(super) fn link_millis(&self) -> u64 {
         self.born.elapsed().as_millis() as u64
@@ -79,7 +93,7 @@ impl Engine {
             set_message("WAN Multiplayer not in this build.".into());
             return;
         };
-        if let Err(error) = self.ensure_gpsp_link_serial() {
+        if let Err(error) = self.ensure_gpsp_link_serial().and_then(|()| self.reopen_n64(true)) {
             self.link_worked_at = self.link_millis();
             self.fail_multiplayer(&error, LinkFail::Radio);
             return;
@@ -159,6 +173,12 @@ impl Engine {
             set_message("Multiplayer needs Genesis Plus GX.".into());
             return;
         }
+        // Said here, before any search: the other console would only see
+        // this one leave.
+        if game.needs_a_first_save_to_link() {
+            set_message("Save once in your game first.".into());
+            return;
+        }
         if game.core_kind() != Core::Gpsp {
             // Slot original lockstep uses Cable only. mGBA is reopened in
             // dual-GBA (or dual-Game Boy) mode after the network connection
@@ -188,6 +208,7 @@ impl Engine {
         self.cancel_link_discovery();
         self.link_role = LinkRow::Host;
         self.link_phase = LinkMenu::Pick(self.link_role);
+        self.arcade_link.reset_motion();
         self.game_accum = 0.0;
         self.buttons = 0;
         self.overlay = ShelfOverlay::Multiplayer;
@@ -265,10 +286,59 @@ impl Engine {
         Ok(())
     }
 
+    /// An N64 game opens again with Multiplayer's options (`netplay`) or
+    /// its player's own, where it plays: its core reads them only as it
+    /// opens (settings::N64_NETPLAY, as NX Redux's netplay relaunch).
+    /// Nothing to do for another core, or one already so.
+    pub(super) fn reopen_n64(&mut self, netplay: bool) -> Result<(), String> {
+        let game = self.game.as_mut().ok_or("No game active")?;
+        let core = game.core_kind();
+        if !(core.n64() && core.netplay()) || game.opened_for_n64_netplay() == netplay {
+            return Ok(());
+        }
+        let (storage, library) = PATHS.lock().unwrap_or_else(|e| e.into_inner())
+            .clone().ok_or("Slot storage not mounted")?;
+        let (rom, stem) = (game.rom_path().to_path_buf(), game.rom_stem().to_owned());
+        let core_file = library.join(format!("lib{}_libretro.so", core.as_str()));
+        // The game as it is now, kept on disk with its save: the core that
+        // opens next resumes it (the one-shot solo guard), as gpSP does.
+        game.preserve_solo_for_link()?;
+        drop(self.game.take());
+        let reopen = |netplay| GameSession::open_n64(&rom, &core_file, core, &storage, &stem,
+            self.ra_service.as_ref(), netplay);
+        let game = match reopen(netplay) {
+            Ok(game) => game,
+            Err(error) => match reopen(!netplay) {
+                Ok(game) => {
+                    SAMPLE_RATE.store(game.sample_rate, Ordering::Release);
+                    self.game = Some(game);
+                    crate::game::log_launch_timing(&format!("N64 reopen (netplay={netplay}) failed: {error}"));
+                    return Err("Couldn't get the game ready for Multiplayer. Your game is unchanged.".into());
+                }
+                Err(recovery) => {
+                    SAMPLE_RATE.store(0, Ordering::Release);
+                    PLAYING.store(false, Ordering::Release);
+                    self.handle(Input::Exit);
+                    crate::game::log_launch_timing(&format!(
+                        "N64 reopen failed: {error}; recovery requires cartridge relaunch ({recovery})"));
+                    return Err("Couldn't reopen the game. Reinsert the cartridge; your saves are safe.".into());
+                }
+            },
+        };
+        SAMPLE_RATE.store(game.sample_rate, Ordering::Release);
+        AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        clear_rumble();
+        self.game_accum = 0.0;
+        self.buttons = 0;
+        self.game = Some(game);
+        crate::game::log_launch_timing(&format!("N64 core reopened, Multiplayer options {netplay}"));
+        Ok(())
+    }
+
     pub(super) fn request_multiplayer_network(&mut self) {
         if !matches!(self.overlay, ShelfOverlay::Multiplayer) { return; }
         if matches!(self.link_phase, LinkMenu::Working {..} | LinkMenu::Linked {..}) { return; }
-        if let Err(error) = self.ensure_gpsp_link_serial() {
+        if let Err(error) = self.ensure_gpsp_link_serial().and_then(|()| self.reopen_n64(true)) {
             if self.game.is_some() {
                 self.link_worked_at = self.link_millis();
                 self.fail_multiplayer(&error, LinkFail::Radio);
@@ -316,18 +386,26 @@ impl Engine {
             mode: self.link_mode,
             trusted_dir: storage.join("TrustedLinkDevices"),
             home_bios: match kind {
+                // An arcade game's original and its board's BIOS, wherever
+                // the core takes them from.
+                Core::FbNeo if self.current_cart_platform() == Platform::Arcade =>
+                    crate::game::arcade_files(&storage, session.rom_stem()),
                 Core::FbNeo | Core::Geolith => vec![storage.join("BIOS/neogeo.zip"), storage.join("BIOS/aes.zip")],
                 _ => Vec::new(),
             },
             home_options: {
                 let extras = crate::settings::CoreExtras::current();
                 match kind {
+                    // The Neo Geo's BIOS and Region mean nothing to it.
+                    Core::FbNeo if self.current_cart_platform() == Platform::Arcade => "arcade".into(),
                     Core::FbNeo => format!("neogeo bios={} region={}",
                         extras.neogeo_bios, extras.neogeo_region),
                     // Geolith: another core, never the same as FinalBurn Neo's.
                     Core::Geolith => format!("geolith bios={} region={}",
                         extras.neogeo_bios, extras.neogeo_region),
                     Core::BeetlePceFast | Core::BeetlePce => format!("pce six={}", extras.pce_six_buttons),
+                    // An MSU-1 hack finds the chip only with its soundtrack.
+                    Core::Snes9x if slot_retro::has_companions() => "snes msu-1".into(),
                     _ => String::new(),
                 }
             },
@@ -352,7 +430,9 @@ impl Engine {
         let game = self.game.as_ref().ok_or("No game active")?;
         if game.core_kind().netplay() {
             let (platform, core) = (self.current_cart_platform(), game.core_kind());
-            let own = crate::settings::CoreExtras::of(&self.game_settings());
+            let mut own = crate::settings::CoreExtras::of(&self.game_settings());
+            own.n64_netplay = game.opened_for_n64_netplay();
+            own.speed = game.speed();
             let (shared, own) = (own.for_netplay().options(platform, core), own.options(platform, core));
             self.game.as_mut().ok_or("No game active")?
                 .begin_home_netplay(role, Box::new(wire), shared, own)?;
@@ -475,7 +555,8 @@ impl Engine {
             }
             self.game_accum = 0.0;
             self.buttons = 0;
-            return Ok(());
+            // The N64 goes on with its player's own options.
+            return self.reopen_n64(false);
         }
         let serial = linked.loaded_serial();
         let rom = linked.rom_path().to_path_buf();
@@ -634,7 +715,12 @@ impl Engine {
                         crate::link::multiplayer::Failure::WrongCode => LinkFail::WrongCode,
                         crate::link::multiplayer::Failure::NoRelay => LinkFail::Radio,
                         crate::link::multiplayer::Failure::OtherFile => LinkFail::NobodyCame,
+                        crate::link::multiplayer::Failure::Refused(_) => LinkFail::NobodyCame,
                     };
+                    if let crate::link::multiplayer::Failure::Refused(difference) = reason {
+                        self.fail_multiplayer(&refusal_words(difference), fail);
+                        return;
+                    }
                     let details = if reason == crate::link::multiplayer::Failure::OtherFile {
                         "A host is waiting with another file of a game. Use the very same file on both consoles."
                     } else if reason == crate::link::multiplayer::Failure::IncompatiblePeer {
@@ -659,6 +745,10 @@ impl Engine {
                 }
             }
         }
+        if link_arcade::uses(self.current_cart_platform()) {
+            let now = self.link_millis();
+            self.arcade_link.advance(self.link_phase, now);
+        }
         if link_menu_auto_closes(self.link_phase, self.link_millis()) {
             self.overlay = ShelfOverlay::None;
             self.game_accum = 0.0;
@@ -672,6 +762,9 @@ impl Engine {
             // only B on the picker leaves Multiplayer.
             let relaunch = self.game.as_ref().is_some_and(GameSession::requires_relaunch);
             let seated = matches!(self.link_phase, LinkMenu::Unplug { from: ReleaseFrom::Seated, .. });
+            if let Some(toast) = self.link_end_toast.take().filter(|_| seated && !relaunch) {
+                self.hud.toast(toast, self.link_millis());
+            }
             self.overlay = if relaunch { ShelfOverlay::GameMenu { row: 0 } }
                 else if seated { ShelfOverlay::None }
                 else {
@@ -685,13 +778,27 @@ impl Engine {
 
     pub(super) fn show_unplug(&mut self, from: ReleaseFrom) {
         self.link_phase = LinkMenu::Unplug { role: self.link_role, since: self.link_millis(), from };
+        self.link_end_toast = None;
         self.overlay = ShelfOverlay::Multiplayer;
         self.game_accum = 0.0;
         self.buttons = 0;
     }
 
+    /// The link is over and the game goes on solo: the cable comes out, then
+    /// the game says why, if the player needs it.
+    pub(super) fn unplug_ended_link(&mut self, end: LinkEnd, played_hosts_game: bool) {
+        self.hud.set_link(LinkBadge::Off);
+        self.show_unplug(ReleaseFrom::Seated);
+        self.link_end_toast = link_end_toast(end, played_hosts_game);
+    }
+
     pub(super) fn dismiss_link(&mut self) {
         self.cancel_link_discovery();
+        // Nobody played: an N64 opened for Multiplayer goes back to its
+        // player's own options.
+        if !self.game.as_ref().is_some_and(|game| game.linked() || game.home_netplay()) {
+            if let Err(error) = self.reopen_n64(false) { set_message(error); }
+        }
         match self.link_phase {
             LinkMenu::Working { since, .. } => self.show_unplug(ReleaseFrom::Search { worked: since }),
             LinkMenu::Failed { worked, since, .. } => self.show_unplug(ReleaseFrom::Failure { worked, failed: since }),
@@ -715,18 +822,21 @@ impl Engine {
     }
 
     pub(super) fn peer_link_stopped(&mut self, fault: crate::link::play::LinkError) {
-        use crate::link::play::LinkError::{Disconnected, PeerEnded};
+        use crate::link::play::LinkError::{BiosMismatch, Disconnected, PeerEnded};
         self.ff_held = false;
         self.ff_latched = false;
         self.rewind_held = false;
         self.hud.set_ff(FfState::Off);
         AUDIO_SPEED_PERMILLE.store(1000, Ordering::Release);
-        if matches!(fault, PeerEnded | Disconnected) {
+        let (home, hosts_game) = self.game.as_ref()
+            .map_or((false, false), |game| (game.home_netplay(), game.plays_hosts_game()));
+        // A home console never needs its cartridge back in to go on solo, so
+        // a link that timed out or fell out of step ends as a cut one does.
+        if matches!(fault, PeerEnded | Disconnected) || (home && fault != BiosMismatch) {
+            crate::game::log_launch_timing(&format!("Multiplayer ended: {fault:?}"));
+            let end = if fault == PeerEnded { LinkEnd::PeerLeft } else { LinkEnd::Lost };
             match self.return_link_to_solo() {
-                Ok(()) => {
-                    self.hud.set_link(LinkBadge::Off);
-                    self.show_unplug(ReleaseFrom::Seated);
-                }
+                Ok(()) => self.unplug_ended_link(end, hosts_game),
                 Err(reason) => self.link_recovery_failed("Connection lost with the other console.", &reason),
             }
         } else {
@@ -747,6 +857,10 @@ impl Engine {
     pub(super) fn prepare_link_art(&mut self) {
         let shelf = &self.shelves[self.active];
         let Some(cart) = shelf.carts.get(shelf.index) else { return };
+        if link_arcade::uses(cart.platform) {
+            self.arcade_link.prepare(&mut self.gpu, self.settings.appearance.bar_theme());
+            return;
+        }
         let key = Hardware::new(slot_ui::bitmaps::console_slot_family(cart),
             self.settings.appearance.bar_theme(), self.link_mode == LinkKind::Wireless);
         let previous = self.link_art.as_ref();
@@ -783,15 +897,25 @@ impl Engine {
     }
 
     pub(super) fn draw_multiplayer(&self, out: &mut Vec<Draw>) {
+        self.draw_link_panel(out, link_arcade::uses(self.current_cart_platform()));
+    }
+
+    pub(super) fn draw_link_panel(&self, out: &mut Vec<Draw>, arcade: bool) {
         out.push(Draw::Rect {
             x: 0.0, y: 0.0, w: out_w() as f32, h: OUT_H as f32,
             // Its cables and plugs are drawn for a dark ground, in every theme.
             colour: menu_style::dark_ground(),
         });
-        let Some(art) = &self.link_art else { return };
-        link_screen::draw_link_art_with(self.link_phase, self.link_millis(), art, &self.link_marks,
-            self.link_inet.entry.is_none(), out);
-        let ink = usize::from(art.key.dark_ink());
+        let ink = if arcade {
+            let arrows = self.link_inet.entry.is_none() && matches!(self.link_phase, LinkMenu::Pick(_));
+            self.arcade_link.draw(out, &self.link_marks, arrows);
+            usize::from(self.settings.appearance.bar_theme() == 2)
+        } else {
+            let Some(art) = &self.link_art else { return };
+            link_screen::draw_link_art_with(self.link_phase, self.link_millis(), art, &self.link_marks,
+                self.link_inet.entry.is_none(), out);
+            usize::from(art.key.dark_ink())
+        };
         // While the Internet tab has its own heading, never fall back to the
         // Local text: if its face is not rendered yet, draw no heading.
         let wanted = self.link_inet.heading(self.link_phase, self.link_millis());
@@ -801,6 +925,8 @@ impl Engine {
         let text = if wanted.is_some() { internet_heading } else { match self.link_phase {
             LinkMenu::Pick(role) => Some(self.link_role_faces[role.index()]),
             LinkMenu::Working { step, .. } => Some(self.link_step_faces[step.index()]),
+            LinkMenu::Linked { opened: false, .. } if arcade && self.arcade_link.confirming() =>
+                Some(self.link_step_faces[LinkStep::Waiting.index()]),
             LinkMenu::Linked { .. } => Some(self.link_connected_face),
             LinkMenu::Failed { fail, .. } => fail.shown()
                 .and_then(|i| self.link_fail_faces.get(i).copied()),
@@ -855,13 +981,14 @@ impl Engine {
         }
         // Too wide for the screen (GBA's five keycaps on a 4:3 or narrower
         // screen): closer together, then the arrows without "Swap".
-        let mut gap = link_legend_gap(&hints);
+        let margin = if arcade { 48.0 } else { 12.0 };
+        let mut gap = link_legend_gap(&hints, margin);
         if gap.is_none() {
             let swap = self.link_switch_hints[ink][2].0;
             for hint in hints.iter_mut().filter(|hint| hint.0 == swap) {
                 *hint = self.link_swap_icon[ink];
             }
-            gap = link_legend_gap(&hints);
+            gap = link_legend_gap(&hints, margin);
         }
         let gap = gap.unwrap_or(LINK_LEGEND_MIN_GAP);
         let hints = hints.as_slice();
@@ -871,7 +998,7 @@ impl Engine {
             out.push(Draw::Tex {
                 x, y: LINK_LEGEND_Y,
                 w: w as f32, h: HINT_H as f32,
-                tex, alpha: 1.0,
+                tex, alpha: self.menu_feedback_alpha(),
             });
             x += (seen(w) + gap).round();
         }

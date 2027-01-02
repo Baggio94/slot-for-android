@@ -1,13 +1,13 @@
 //! Native libretro mGBA / gpSP game session. All core calls occur on GLSurfaceView's GL thread.
 //! Android's SAF bridge materializes a **bounded private cache** copy of each selected ROM.
 #[cfg(test)]
-mod runahead_tests;
-use crate::pokemon_flash::pokemon_flash_complete_bank_count;
+pub(crate) mod runahead_tests;
+use crate::pokemon_flash::{pokemon_flash_complete_bank_count, pokemon_flash_never_saved};
 use slot_retro::{ButtonMask, LibretroCore, RetroCore, LinkChannel};
 use crate::link::kind::LinkKind;
 use crate::link::play::{Frame as LinkFrame, LinkError, LinkPlay};
 use crate::link::multiplayer::Role;
-use slot_store::{atomic_write, Core, Platform, StateEntry, StateRing, stamp_now, format_stamp, RING_MAX};
+use slot_store::{atomic_write, pack_state, unpack_state, Core, Platform, StateEntry, StateRing, stamp_now, format_stamp, RING_MAX};
 use crate::thumb;
 use crate::retroarch_state;
 use crate::rewind::{RewindThread, REWIND_BYTES};
@@ -49,6 +49,16 @@ const UNDO_WINDOW: Duration = Duration::from_secs(30);
 /// Frames a paused redraw runs before showing its picture (see
 /// `redraw_paused`): enough for every 3.0 core to show its new look.
 const PAUSED_REDRAW_FRAMES: usize = 4;
+/// A Nintendo 64 game draws a picture every two or three frames, and shows it
+/// once the next one is begun.
+const PAUSED_REDRAW_FRAMES_N64: usize = 8;
+/// Its new look is whole on the fourth picture from the change: the first are
+/// from before it, and the backdrop of Super Mario 64's title reaches both
+/// sides only in the picture after its first wide one. That title draws 20
+/// pictures a second: the game's own pictures are counted, not the frames.
+const PAUSED_REDRAW_PICTURES: usize = 4;
+/// A screen that stands still is waited for no longer than this.
+const PAUSED_REDRAW_LONGEST: usize = 18;
 
 /// Read/reset on the renderer's GL thread only; no extra ROM/core work.
 #[derive(Clone, Copy, Default, Debug)]
@@ -86,26 +96,41 @@ fn pokemon_gen3_flash_code(code: &[u8; 4]) -> bool {
 /// Limit the experimental bypass to physical cartridge header V49*, not titles
 /// or filenames; gpSP and all other mGBA games retain their current options.
 ///
-/// GBA Video carts (game code M...) show the Game Boy Player screen and wait
-/// there forever when mGBA says it is one: they never get it (Siham
-/// 2026-11-10, Pokémon Vol. 1), and they have no rumble to lose.
+/// GBA Video carts show the Game Boy Player screen and wait there forever
+/// when mGBA says it is one: they never get it (Siham 2026-11-10, Pokémon
+/// Vol. 1), and they have no rumble to lose. One is known as the shelf
+/// knows it (slot_store::gba_video): an M code and a known dump, whose
+/// CRC is read only for M codes.
 fn drill_dozer_mgba_gbp_bypass(rom: &Path, which: Core, platform: Platform) -> bool {
     if which != Core::Mgba || platform != Platform::Gba { return false; }
     let Ok(mut file) = std::fs::File::open(rom) else { return false; };
     if file.seek(SeekFrom::Start(0xAC)).is_err() { return false; }
     let mut code = [0u8; 4];
-    file.read_exact(&mut code).is_ok() && no_game_boy_player(&code)
+    if file.read_exact(&mut code).is_err() { return false; }
+    if drill_dozer(&code) { return true; }
+    let code = String::from_utf8_lossy(&code);
+    slot_store::gba_video::video_code(&code) && file_crc(rom).is_some_and(slot_store::gba_video::known_crc)
 }
-fn no_game_boy_player(code: &[u8; 4]) -> bool {
-    let video = code[0] == b'M' && code[1..].iter().all(u8::is_ascii_alphanumeric);
-    video || (code.starts_with(b"V49") && code[3].is_ascii_uppercase())
+fn drill_dozer(code: &[u8; 4]) -> bool {
+    code.starts_with(b"V49") && code[3].is_ascii_uppercase()
+}
+/// The CRC32 of a whole file, read in pieces.
+fn file_crc(path: &Path) -> Option<u32> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut crc = flate2::Crc::new();
+    let mut buffer = vec![0u8; 256 * 1024];
+    loop {
+        let n = file.read(&mut buffer).ok()?;
+        if n == 0 { return Some(crc.sum()); }
+        crc.update(&buffer[..n]);
+    }
 }
 
 /// The core's own PCM rate, never altered except for absurd values. mGBA
 /// emits Game Boy / Color audio at 131072Hz: the old 96kHz ceiling played it
 /// 27% slow (and, once the queue filled, chopped) in every pacing mode, and
 /// made RETROARCH resample it for the wrong rate. AudioTrack takes up to
-/// 192kHz on every Android this app supports (minSdk 31).
+/// 192kHz on every Android this app supports (minSdk 30).
 pub(crate) fn core_sample_rate(reported: i32) -> i32 {
     reported.clamp(8_000, 192_000)
 }
@@ -121,13 +146,20 @@ pub fn gambatte_cannot_run(rom: &Path) -> bool {
 
 /// gpSP emulates no cartridge sensor: Boktai's solar sensor, the tilt
 /// of Yoshi Topsy-Turvy and Koro Koro Puzzle, WarioWare: Twisted!'s gyro.
-/// These games only run on mGBA.
+/// Nor does it run the Classic NES Series and Famicom Mini cartridges (game
+/// codes in F), whose copy protection leaves it on a black screen or crashes
+/// it. These games only run on mGBA.
 pub fn gpsp_cannot_run(rom: &Path) -> bool {
-    const SENSOR_GAMES: [&[u8; 3]; 6] = [b"U3I", b"U32", b"U33", b"KYG", b"KHP", b"RZW"];
+    const SENSOR_GAMES: [&[u8]; 6] = [b"U3I", b"U32", b"U33", b"KYG", b"KHP", b"RZW"];
     let Ok(mut file) = std::fs::File::open(rom) else { return false; };
     if file.seek(SeekFrom::Start(0xAC)).is_err() { return false; }
-    let mut code = [0u8; 3];
-    file.read_exact(&mut code).is_ok() && SENSOR_GAMES.contains(&&code)
+    // The game code, the maker's (0xB0) and the header's fixed 0x96 (0xB2).
+    let mut header = [0u8; 7];
+    if file.read_exact(&mut header).is_err() { return false; }
+    let code = &header[..4];
+    let classic_nes = code[0] == b'F' && header[6] == 0x96
+        && code.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+    classic_nes || SENSOR_GAMES.contains(&&code[..3])
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -149,7 +181,8 @@ fn solar_cart(rom: &Path, which: Core, platform: Platform) -> Option<Solar> {
 /// A Neo Geo Pocket Color game (byte 0x23 of its header is 0x10, 0x00 for
 /// the black and white Neo Geo Pocket) or a WonderSwan Color one (the
 /// footer's second byte, the console it needs, is 1). Read from the ROM,
-/// whatever its file is called.
+/// whatever its file is called. Dicing Knight. and Judgement Silversword
+/// were made for the Color and leave that byte at 0: their .wsc says it.
 pub fn colour_cart(platform: Platform, rom: &Path) -> bool {
     let read = |from: SeekFrom| -> std::io::Result<u8> {
         let mut file = std::fs::File::open(rom)?;
@@ -160,7 +193,8 @@ pub fn colour_cart(platform: Platform, rom: &Path) -> bool {
     };
     match platform {
         Platform::Ngp => read(SeekFrom::Start(0x23)).is_ok_and(|b| b == 0x10),
-        Platform::Ws => read(SeekFrom::End(-9)).is_ok_and(|b| b & 1 != 0),
+        Platform::Ws => rom.extension().is_some_and(|e| e.eq_ignore_ascii_case("wsc"))
+            || read(SeekFrom::End(-9)).is_ok_and(|b| b & 1 != 0),
         _ => false,
     }
 }
@@ -238,6 +272,35 @@ fn active_state_generation(root: &Path, id: &str, which: Core) -> Result<Option<
         return Err("Protected state-generation journal is corrupt; refusing stale auto-state".into());
     }
     Ok(Some(key))
+}
+
+/// slot.'s own state from its file. One that no longer decompresses goes to
+/// the core as it is: refused there, it is set aside as any damaged state.
+fn own_state(path: &Path) -> std::io::Result<Vec<u8>> {
+    unpack_state(std::fs::read(path)?).or_else(|error| {
+        crate::log_warn(&format!("slot.'s state not decompressed: {error}"));
+        std::fs::read(path)
+    })
+}
+
+/// A game's own state, read and decompressed while its core loads (an N64
+/// one is 17 MB, the player's PICO-8's 33 MB).
+struct ComingState { path: PathBuf, reading: std::thread::JoinHandle<std::io::Result<Vec<u8>>> }
+
+impl ComingState {
+    fn read(path: PathBuf) -> Option<Self> {
+        let from = path.clone();
+        std::thread::Builder::new().name("slot-state-read".into()).spawn(move || own_state(&from)).ok()
+            .map(|reading| Self { path, reading })
+    }
+
+    /// The state at `path`, from `coming` when that is the one it read.
+    fn take(coming: Option<Self>, path: &Path) -> std::io::Result<Vec<u8>> {
+        match coming {
+            Some(coming) if coming.path == path => coming.reading.join().unwrap_or_else(|_| own_state(path)),
+            _ => own_state(path),
+        }
+    }
 }
 
 /// Preserve a rejected FBNeo state and start a new private generation.
@@ -318,8 +381,8 @@ fn adopt_retroarch_manual_states(ring: &StateRing, staged: &Path) {
                 for twin in ring.list().map_err(|e| e.to_string())? {
                     // Only a state of the same size can be its twin: no
                     // 33 MB read for every other one.
-                    let same_size = std::fs::metadata(&twin.state).is_ok_and(|m| m.len() == state.len() as u64);
-                    if same_size && std::fs::read(&twin.state).is_ok_and(|b| b == state) {
+                    let same_size = slot_store::state_len(&twin.state).is_ok_and(|len| len == state.len() as u64);
+                    if same_size && ring.read(&twin.stamp).is_ok_and(|(b, _)| b == state) {
                         if thumb.is_empty() {
                             thumb = std::fs::read(&twin.thumb).unwrap_or_default();
                         }
@@ -351,8 +414,17 @@ fn export_path_matches_snapshot(path: &Path, expected: &str) -> bool {
     path.file_name().and_then(|name| name.to_str()) == Some(expected)
 }
 
+/// A Polaroid out of the full ring: its stamp, state and picture.
+type Evicted = (String, Vec<u8>, Vec<u8>);
+
+/// A state saved in the game, still going to the storage.
+struct ManualWrite {
+    stamp: String,
+    writer: std::thread::JoinHandle<Result<Option<Evicted>, String>>,
+}
+
 enum PendingUndo {
-    Saved { stamp: String, evicted: Option<(String, Vec<u8>, Vec<u8>)> },
+    Saved { stamp: String, evicted: Option<Evicted> },
     Loaded { prior: Vec<u8> },
 }
 
@@ -382,6 +454,32 @@ mod linked;
 mod ahead;
 mod options;
 mod saves;
+mod n64;
+mod arcade_pad;
+mod transfer_pak;
+
+/// Android's latest reading of the sticks of the controller on `port`
+/// (nativeSticks), for that N64 player's analog stick and C buttons.
+pub(crate) fn set_port_sticks(port: usize, axes: [i32; 4]) {
+    let Some(sticks) = n64::PORT_STICKS.get(port) else { return };
+    for (stored, value) in sticks.iter().zip(axes) {
+        stored.store(value, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Say at this launch where the N64 game turns its own 16:9 mode on?
+pub(crate) fn tell_own_widescreen(storage: &Path, game: &str) -> bool { n64::tell_own_widescreen(storage, game) }
+
+/// The players' Stick Dead Zone and Stick Range, in percent.
+pub(crate) fn tune_sticks(zone: u8, range: u8) { n64::tune_sticks(zone, range); }
+
+/// What the finger on the picture plays (runtime/touch_stick.rs).
+pub(crate) use n64::{set_touch, Touch};
+
+/// Every port's sticks back to the centre (input reset, a controller gone).
+pub(crate) fn clear_sticks() {
+    for port in 0..n64::PORT_STICKS.len() { set_port_sticks(port, [0; 4]); }
+}
 
 pub struct GameSession {
     /// An incompatible FBNeo auto-state was kept aside; notify on CRT-on.
@@ -433,6 +531,10 @@ pub struct GameSession {
     runahead_video: Vec<u8>,
     /// Width and height of `runahead_video`.
     runahead_size: (u32, u32),
+    /// The size of the frame it was cut from (Crop Black Bars).
+    runahead_whole: (u32, u32),
+    /// The shape of the last picture (take_shape_change).
+    shape_seen: PictureShape,
     // Preserve the libretro state allocation across speculative frames.
     runahead_state: Vec<u8>,
     runahead_unavailable: bool,
@@ -478,6 +580,18 @@ pub struct GameSession {
     second_player: bool,
     /// Port 2's buttons as slot. read them (Settings > Controls).
     port2: u16,
+    /// The N64's third and fourth local players' buttons (3.6.0).
+    ports34: [u16; 2],
+    /// The N64 players whose D-pad is the N64's own (set_stick_pads).
+    n64_dpads: [n64::Dpad; n64::PLAYERS],
+    /// The directions each player's sticks are pushed in for the next
+    /// frames (controls::STICKS, a bit each).
+    stick_ways: [u8; n64::PLAYERS],
+    /// What the arcade game's panel has, from the core.
+    arcade_pad: Option<arcade_pad::ArcadePad>,
+    /// An arcade game: FinalBurn Neo says what its panel has as it plays
+    /// its first frame.
+    arcade: bool,
     /// Each port's Controls (system, then game): which slot. button plays
     /// which console button. None: the X/Y Buttons setting alone, as before.
     layouts: [Option<crate::controls::Resolved>; 2],
@@ -485,11 +599,55 @@ pub struct GameSession {
     /// mixing slot. does itself for cores without an option for it.
     blending: Option<crate::settings::Blending>,
     slot_blending: crate::frame_blend::Mode,
+    /// The game jumped to another moment (a state loaded, or its undo): the
+    /// next picture must not mix with the one shown before the jump.
+    jumped: bool,
+    /// The next frame isn't shown (hide_next).
+    hide_next: bool,
     pending_undo: Option<(Instant, PendingUndo)>,
+    manual_write: Option<ManualWrite>,
     /// Solo only: where this game's cheats turned on are kept.
     cheat_file: Option<PathBuf>,
+    /// An arcade machine's settings chosen for this game, and their file.
+    machine_file: PathBuf,
+    machine: crate::machine::Choices,
+    /// One was changed since the machine started: some are read only then.
+    machine_changed: bool,
     /// The cheats turned on (kept off during Multiplayer).
     cheats: Vec<crate::cheats::Cheat>,
+    /// Codes the game gets beside the player's cheats, never listed with
+    /// them: the N64's 60 FPS code (Settings > Systems > Nintendo 64).
+    built_in_codes: Vec<String>,
+    /// The N64 game has a known way to 16:9 / a 60 fps code: the game
+    /// menu offers Widescreen / 60 FPS only then.
+    pub n64_known: slot_store::n64::Widescreen,
+    /// What Widescreen's code waits for (n64::own_codes).
+    n64_wide_while: Option<&'static str>,
+    pub n64_sixty_fps: Option<&'static str>,
+    /// It runs with it.
+    n64_sixty_on: bool,
+    /// The player put an HD texture pack for this N64 game in Textures/N64:
+    /// the game menu offers HD Textures.
+    pub(crate) n64_texture_pack: Option<n64::TexturePack>,
+    /// It plays with that pack.
+    pub n64_textures_on: bool,
+    /// It is played in Widescreen: no overlay beside it, its flat screens
+    /// at 4:3 included.
+    pub n64_wide: bool,
+    /// Where the game's own 16:9 mode is turned on, told at launch.
+    pub n64_wide_hint: Option<&'static str>,
+    /// The N64 ROM whose Transfer Pak holds a Game Boy cart: its save goes
+    /// back to the Game Boy game when the session ends.
+    transfer_pak: Option<PathBuf>,
+    /// The music at its own speed under Fast Forward: GBA games on mGBA and
+    /// gpSP (PokeDaisy plays its own, and is only told of the choice).
+    steady: Option<crate::steady_music::Player>,
+    /// PokeDaisy's pokedaisy_ff_music as last set.
+    ff_music: Option<&'static str>,
+    /// Opened for N64 Multiplayer (GameSession::open_n64).
+    n64_netplay: bool,
+    /// The game's Overclock list (game_fixes::Speed), None off them.
+    speed: crate::game_fixes::Speed,
     last_sram: Instant,
     // F7: owns at most one immutable periodic SRAM/RTC write per solo session.
     battery_writer: Option<BatteryWriter>,
@@ -545,83 +703,6 @@ const EJECT_STATE_WAIT: Duration = Duration::from_millis(150);
 static STATE_WRITER: std::sync::Mutex<Option<std::thread::JoinHandle<Result<(), String>>>> =
     std::sync::Mutex::new(None);
 static STATE_WRITES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-#[derive(Default)]
-struct EjectSaveOutcome {
-    ticket: u64,
-    status: i32,
-}
-
-impl EjectSaveOutcome {
-    fn begin(&mut self) -> u64 {
-        self.ticket = self.ticket.wrapping_add(1).max(1);
-        self.status = 0;
-        self.ticket
-    }
-
-    fn finish(&mut self, ticket: u64, saved: bool) {
-        if self.ticket == ticket {
-            self.status = if saved { 1 } else { -1 };
-        }
-    }
-
-    fn poll(&mut self) -> i32 {
-        let status = self.status;
-        if status != 0 { self.status = 0; }
-        status
-    }
-}
-
-static EJECT_SAVE_RESULT: std::sync::Mutex<EjectSaveOutcome> =
-    std::sync::Mutex::new(EjectSaveOutcome {
-        ticket: 0,
-        status: 0,
-    });
-
-/// Start tracking a successful eject's synchronous or background save.
-pub(crate) fn begin_eject_save() -> u64 {
-    let mut result = EJECT_SAVE_RESULT.lock().unwrap_or_else(|e| e.into_inner());
-    result.begin()
-}
-
-/// Publish an outcome only for the latest eject; an earlier writer can finish later.
-pub(crate) fn finish_eject_save(ticket: u64, saved: bool) {
-    let mut result = EJECT_SAVE_RESULT.lock().unwrap_or_else(|e| e.into_inner());
-    result.finish(ticket, saved);
-}
-
-/// 0 while pending, 1 once saved, or -1 when the background save failed.
-pub(crate) fn poll_eject_save_result() -> i32 {
-    let mut result = EJECT_SAVE_RESULT.lock().unwrap_or_else(|e| e.into_inner());
-    result.poll()
-}
-
-#[cfg(test)]
-mod eject_save_status_tests {
-    use super::EjectSaveOutcome;
-
-    #[test]
-    fn waits_for_latest_eject_save_and_consumes_success_once() {
-        let mut outcome = EjectSaveOutcome::default();
-        let previous = outcome.begin();
-        let current = outcome.begin();
-
-        outcome.finish(previous, true);
-        assert_eq!(outcome.poll(), 0);
-        outcome.finish(current, true);
-        assert_eq!(outcome.poll(), 1);
-        assert_eq!(outcome.poll(), 0);
-    }
-
-    #[test]
-    fn reports_failed_save_separately_from_pending() {
-        let mut outcome = EjectSaveOutcome::default();
-        let ticket = outcome.begin();
-
-        assert_eq!(outcome.poll(), 0);
-        outcome.finish(ticket, false);
-        assert_eq!(outcome.poll(), -1);
-    }
-}
 
 /// The game whose state is being written in the background: its ROM id,
 /// the start of its state's file name.
@@ -779,6 +860,35 @@ fn named_rom_alias(storage: &Path, rom: &Path, rom_stem: &str, fbneo: bool) -> R
     Ok(alias)
 }
 
+/// The other ZIPs FinalBurn Neo reads for an arcade game, where it finds
+/// them: beside the game's own copy, else in the BIOS folder.
+pub(crate) fn arcade_files(storage: &Path, set: &str) -> Vec<PathBuf> {
+    crate::library::arcade_needs(set).iter().map(|needed| {
+        let zip = format!("{needed}.zip");
+        let beside = storage.join("RomNames").join(&zip);
+        if beside.is_file() { beside } else { storage.join("BIOS").join(zip) }
+    }).collect()
+}
+
+/// Why FinalBurn Neo refused an arcade game: a ZIP it also reads isn't
+/// there, else its own files aren't this FinalBurn Neo's.
+fn unplayable_arcade(set: &str, needs: &[String], there: impl Fn(&str) -> bool) -> String {
+    let missing: Vec<_> = needs.iter().map(|set| format!("{set}.zip")).filter(|zip| !there(zip)).collect();
+    if missing.is_empty() {
+        format!("{set}.zip isn't FinalBurn Neo's version of this game")
+    } else {
+        format!("{set}.zip needs {} (next to it or in the BIOS folder)", missing.join(" and "))
+    }
+}
+
+/// The cores that can leave out a hidden frame's drawing without the game
+/// noticing. Genesis Plus GX can too, but sets the sprite collision and
+/// overflow flags its games read while it draws: it draws every frame.
+/// (PicoDrive decides for itself: plain Mega Drive games only.)
+fn draws_apart(core: Core) -> bool {
+    matches!(core, Core::FbNeo | Core::Snes9x | Core::Race | Core::Picodrive)
+}
+
 /// SNES and Mega Drive pads use X and Y (and L/R) as real buttons; the
 /// X/Y Buttons setting (turbo or a second A/B) is for the two-button ones.
 fn pad_buttons(full_pad: bool, buttons: ButtonMask, turbo: bool, frame: u32) -> ButtonMask {
@@ -786,6 +896,9 @@ fn pad_buttons(full_pad: bool, buttons: ButtonMask, turbo: bool, frame: u32) -> 
 }
 
 impl GameSession {
+    /// The next frame won't be shown: another follows before the screen's
+    /// next refresh (Fast Forward).
+    pub fn hide_next(&mut self, hidden: bool) { self.hide_next = hidden; }
 
     /// False while cable lockstep is awaiting the other player. The caller
     /// must not subtract an emulated-frame budget until this returns true.
@@ -803,22 +916,49 @@ impl GameSession {
         self.runahead_video.clear();
         self.follow_light_sensor();
         if self.link.is_none() && !self.preempt_before_frame(buttons, turbo) { return false; }
-        let pressed = ButtonMask(buttons);
-        let mapped = self.pad(0, pressed, turbo, self.frame_count);
-        let port2 = self.port2_at(turbo, self.frame_count);
+        let n64 = self.core_kind.n64();
+        let mapped = if n64 {
+            let (core, axes) = n64::with_touch(self.n64_player(0, buttons, n64::port_sticks(0), turbo));
+            self.core.set_analog(0, axes);
+            // Multiplayer: the link plays both consoles' sticks itself.
+            if let Some(link) = self.link.as_mut() { link.hold_sticks(axes); }
+            ButtonMask(core)
+        } else {
+            let mut mapped = self.pad(0, ButtonMask(buttons), turbo, self.frame_count);
+            if let Some(pad) = self.arcade_pad {
+                // Multiplayer sends buttons alone: the D-pad turns the wheel.
+                let (core, axes) = if self.in_multiplayer() { (mapped.0, [0; 4]) }
+                    else { pad.sticks(mapped.0, self.free_sticks(0), &mut self.n64_dpads[0]) };
+                mapped = ButtonMask(core);
+                self.core.set_analog(0, axes);
+            }
+            mapped
+        };
+        let port2 = if n64 { self.n64_port2(turbo) } else { self.port2_at(turbo, self.frame_count) };
+        if n64 { self.n64_ports34(turbo); }
         self.core.set_port2(port2);
         let core_started = Instant::now();
         let advanced = if let Some(link) = self.link.as_mut() {
             matches!(link.frame(self.core.as_mut(), mapped), LinkFrame::Advanced)
         } else {
+            // Fast Forward's frames between two pictures, never one played
+            // with another console.
+            let hidden = std::mem::take(&mut self.hide_next) && draws_apart(self.core_kind);
+            if hidden { self.core.set_hidden(true); }
             self.core.run_frame(mapped);
+            if hidden { self.core.set_hidden(false); }
             true
         };
         self.last_step_timings.core_us = core_started.elapsed().as_micros() as u64;
         if !advanced { return false; }
+        if self.arcade && self.arcade_pad.is_none() {
+            self.arcade_pad = arcade_pad::ArcadePad::of(self.core.input_names());
+        }
         self.frame_count = self.frame_count.wrapping_add(1);
-        // The player's own PICO-8's state is 33 MB: no rewind history.
-        if record_rewind && !self.in_multiplayer() && self.core_kind != Core::Pico8 {
+        // The player's own PICO-8's state is 33 MB, an N64's over 16 MB:
+        // no rewind history.
+        if record_rewind && !self.in_multiplayer()
+            && self.core_kind != Core::Pico8 && !self.core_kind.n64() {
             self.rewind_frames += 1;
             if self.rewind_frames >= REWIND_CAPTURE_FRAMES {
                 self.rewind_frames = 0;
@@ -847,6 +987,22 @@ impl GameSession {
     /// A second local player plays now: a home console game outside
     /// Multiplayer (Settings > Controls, Port 2).
     pub fn takes_port2(&self) -> bool { self.second_player && !self.in_multiplayer() }
+    /// The core runs with N64 Multiplayer's options (GameSession::open_n64).
+    pub fn opened_for_n64_netplay(&self) -> bool { self.n64_netplay }
+    /// The game's Overclock list (game_fixes::Speed), None off them.
+    pub fn speed(&self) -> crate::game_fixes::Speed { self.speed }
+    /// An N64 game played here: players 3 and 4 (runtime/more_players.rs).
+    /// The N64 players whose controller has a stick: their D-pad is the
+    /// N64's own unless their Controls say otherwise (players 3 and 4 have
+    /// Port 2's).
+    pub fn set_stick_pads(&mut self, sticks: [bool; n64::PLAYERS]) {
+        for (player, stick) in sticks.into_iter().enumerate() {
+            let chosen = self.layouts[player.min(1)].as_ref().and_then(|layout| layout.own_dpad);
+            self.n64_dpads[player].own = chosen.unwrap_or(stick);
+        }
+    }
+
+    pub fn takes_ports34(&self) -> bool { self.takes_port2() && self.core_kind.n64() }
 
     /// A WonderSwan game held upright (turned on screen).
     pub fn upright(&self) -> bool { self.upright }
@@ -857,6 +1013,33 @@ impl GameSession {
     pub fn square_listed(&self) -> bool { self.square_listed }
 
     pub fn core_kind(&self) -> Core { self.core_kind }
+
+    /// The arcade game's panel, as a six-button handheld lays it out.
+    pub fn panel(&self) -> crate::controls::Panel {
+        self.arcade_pad.map(|pad| pad.panel).unwrap_or_default()
+    }
+
+    /// An arcade game with pedals.
+    pub fn pedals(&self) -> bool { self.arcade_pad.is_some_and(|pad| pad.pedals()) }
+
+    /// L2 or R2 (its slot. bit) plays something of the arcade game's.
+    pub fn plays_trigger(&self, slot: u16) -> bool {
+        self.arcade_pad.is_some_and(|pad| self.layouts[0].as_ref().is_some_and(|layout|
+            layout.pairs.iter().any(|&(from, to)| from == slot && pad.uses(to))))
+    }
+
+    /// The rate the core's sound comes at now. ParaLLEl N64 only knows a
+    /// game's once it plays: opened at 32 kHz, Banjo-Kazooie's 22 kHz left
+    /// a third of each second empty, its sound chopped (Odin 3, 2026-12-29).
+    pub fn follow_sample_rate(&mut self) {
+        // Steady's player is made for the rate the game opened at.
+        if self.steady.is_some() { return; }
+        let rate = core_sample_rate(self.core.av_info().sample_rate.round() as i32);
+        if rate == self.sample_rate { return; }
+        crate::log_info(&format!("{}'s sound now at {rate} Hz, not {}",
+            self.core_kind.text(), self.sample_rate));
+        self.sample_rate = rate;
+    }
     pub fn resume_refused(&self) -> bool { self.resume_refused }
     pub fn loaded_serial(&self) -> &'static str { self.gpsp_serial }
     pub fn rom_path(&self) -> &Path { &self.rom_path }
@@ -881,23 +1064,53 @@ impl GameSession {
         let pokedaisy_once = self.core_kind == Core::PokeDaisy && !self.mgba_flash_runahead_guard
             && !self.sma4_runahead_guard && !self.in_multiplayer() && self.link.is_none()
             && !self.runahead_unavailable && self.core.speculative_audio_supported();
-        if !(self.runahead_supported() || pokedaisy_once) || self.runahead_rollback_failed { return false; }
+        // The N64's cores never run ahead (game/open.rs), for their speed:
+        // a paused game has the time.
+        let n64 = self.core_kind.n64();
+        let n64_once = n64 && !self.in_multiplayer() && self.link.is_none();
+        if !(self.runahead_supported() || pokedaisy_once || n64_once) || self.runahead_rollback_failed { return false; }
+        let started = Instant::now();
+        self.core.set_gpu_video(false);
         if self.core.serialize_into(&mut self.runahead_state).is_err()
             || self.core.capture_speculative_audio().is_err() { return false; }
+        // A Nintendo 64 state leaves the cartridge's save out: whatever these
+        // frames write there goes too.
+        let battery = if n64 { self.core.whole_battery() } else { None };
+        let mut picture = if n64 { self.core.shown_picture() } else { None };
+        let mut pictures = 0;
+        let mut frames = if picture.is_some() { PAUSED_REDRAW_LONGEST }
+            else if n64 { PAUSED_REDRAW_FRAMES_N64 } else { PAUSED_REDRAW_FRAMES };
         self.core.set_frame_skip(false);
         self.core.set_port2(ButtonMask::default());
-        for frame in 0..PAUSED_REDRAW_FRAMES {
+        let mut frame = 0;
+        while frame < frames {
+            // Only the last two are looked at: an N64's others stay on the GPU.
+            if n64 { self.core.set_gpu_video(frame + 2 < frames); }
             self.core.run_speculative_frame(ButtonMask(0));
-            if frame + 1 < PAUSED_REDRAW_FRAMES {
+            if frame + 1 < frames && (!n64 || frame + 2 == frames) {
                 before_last(self.core.video_xrgb8888(), self.core.video_size());
+            }
+            frame += 1;
+            if let (Some((before, _)), Some((at, line))) = (picture, self.core.shown_picture()) {
+                // (an interlaced picture moves by a line at every field)
+                if at.abs_diff(before) > line * 2 {
+                    picture = Some((at, line));
+                    pictures += 1;
+                    // Two more, read back: the last two are looked at.
+                    if pictures == PAUSED_REDRAW_PICTURES {
+                        frames = (frame + 2).clamp(PAUSED_REDRAW_FRAMES_N64, frames);
+                    }
+                }
             }
         }
         self.core.discard_audio();
         self.runahead_video.clear();
         self.runahead_video.extend_from_slice(self.core.video_xrgb8888());
         self.runahead_size = self.core.video_size();
+        self.runahead_whole = self.core.whole_video_size();
         let restored = self.core.restore_speculative_state(&self.runahead_state)
-            .and_then(|_| self.core.restore_speculative_audio());
+            .and_then(|_| self.core.restore_speculative_audio())
+            .and_then(|_| battery.map_or(Ok(()), |battery| self.core.load_whole_battery(&battery)));
         if let Err(error) = restored {
             // As a failed Run-Ahead rollback: the core has moved on, so no
             // save may be written from this timeline.
@@ -908,12 +1121,55 @@ impl GameSession {
                 "Paused redraw ROLLBACK FAILED: session quarantined, ALL saves disabled: {error}"));
             return false;
         }
+        if n64 {
+            log_launch_timing(&format!("Paused redraw: {frames} frames, {}x{}, in {}ms",
+                self.runahead_size.0, self.runahead_size.1, started.elapsed().as_millis()));
+        }
         true
     }
 
-    /// Fast-forward or rewind, for PokeDaisy (its map past the edges).
+    /// Fast-forward or rewind, for PokeDaisy (its map past the edges) and
+    /// for the music at its own speed.
     pub fn set_throttle(&mut self, throttle: slot_retro::Throttle) {
+        if let Some(steady) = self.steady.as_mut() {
+            steady.throttle(match throttle {
+                slot_retro::Throttle::FastForward { frames_per_second } => Some(frames_per_second),
+                _ => None,
+            });
+        }
         if self.core_kind == Core::PokeDaisy { self.core.set_throttle(throttle); }
+    }
+
+    /// Fast Forward Sound, as this game is played.
+    pub fn set_ff_sound(&mut self, sound: crate::settings::FfSound) {
+        use crate::settings::FfSound;
+        if let Some(steady) = self.steady.as_mut() { steady.want(sound == FfSound::Steady); }
+        if self.core_kind != Core::PokeDaisy { return; }
+        let option = match sound {
+            FfSound::Steady => "steady",
+            FfSound::SpedUp => "sped_up",
+            FfSound::Off => "off",
+        };
+        if self.ff_music.replace(option) != Some(option) { self.core.set_option("pokedaisy_ff_music", option); }
+    }
+
+    /// Whether this game's music can keep its own speed under Fast Forward
+    /// (true until that is known, a few seconds after it starts).
+    pub fn steady_offered(&self) -> bool {
+        self.link.is_none() && self.steady.as_ref().is_some_and(|steady| steady.offered())
+    }
+
+    /// The core or the recorded music says at each frame whether the sound
+    /// lasts the time it plays for (audio_realtime).
+    pub fn paces_ff_sound(&self) -> bool {
+        self.core_kind == Core::PokeDaisy || self.steady.as_ref().is_some_and(|steady| steady.paces())
+    }
+
+    /// Under Fast Forward the music is at its own speed (ff_music,
+    /// steady_music), so the sound is played whole.
+    pub fn audio_realtime(&self) -> bool {
+        if self.core_kind == Core::PokeDaisy { return self.core.audio_realtime(); }
+        self.steady.as_ref().is_some_and(|steady| steady.realtime())
     }
 
     /// PokeDaisy's paused game drawn again as it is, without running it: a
@@ -936,19 +1192,55 @@ impl GameSession {
         else { self.core.video_xrgb8888() }
     }
 
+    /// The game's pictures stay on the GPU from the next one on, for a core
+    /// that draws there, or come as pixels again, this one at once.
+    pub fn show_from_gpu(&mut self, on: bool) { self.core.set_gpu_video(on && self.runahead_video.is_empty()); }
+
+    /// The last picture, when it stayed on the GPU: [`Self::frame`] isn't it.
+    pub fn gpu_frame(&self) -> Option<slot_retro::hw_render::GpuPicture> {
+        if self.runahead_video.is_empty() { self.core.gpu_video() } else { None }
+    }
+
+    /// Android gave a new GL context, still empty: the game's core draws
+    /// there from now on.
+    pub fn graphics_lost(&mut self) -> bool { self.core.graphics_lost() }
+
     /// Width and height of [`Self::frame`].
     pub fn frame_size(&self) -> (u32, u32) {
         if !self.runahead_video.is_empty() { self.runahead_size }
         else { self.core.video_size() }
     }
 
-    /// The core's display aspect (0 when it reports none).
+    /// The picture the console shows (Core::shown_picture), for Show Stats.
+    pub fn shown_picture(&self) -> Option<(u32, u32)> { self.core.shown_picture() }
+
+    /// The picture of [`Self::frame`]: its shape, whole and as shown.
+    pub fn picture(&self) -> crate::video_mode::Picture {
+        crate::video_mode::Picture { aspect: self.core.display_aspect(), shown: self.frame_size(),
+            whole: if !self.runahead_video.is_empty() { self.runahead_whole }
+                else { self.core.whole_video_size() } }
+    }
+
+    /// True once when the picture takes another shape, so its overlay is
+    /// placed again: Crop Black Bars cuts something else, or a Nintendo 64
+    /// game in Widescreen goes from a flat screen to a 3D one.
+    pub fn take_shape_change(&mut self) -> bool {
+        let shape = PictureShape::of(&self.picture());
+        std::mem::replace(&mut self.shape_seen, shape) != shape
+    }
+
+    /// The core's display aspect (0 when it reports none), for its whole frame.
     pub fn display_aspect(&self) -> f32 {
         self.core.display_aspect()
     }
 
     pub fn take_audio(&mut self) -> Vec<i16> {
-        self.core.take_audio()
+        let mut samples = self.core.take_audio();
+        if let Some(steady) = self.steady.as_mut() {
+            if self.core_kind == Core::PokeDaisy { steady.count(); }
+            else { steady.sound(self.core.as_ref(), &mut samples); }
+        }
+        samples
     }
 
     /// Caller consumed the REAL frame's PCM (or muted fast-forward PCM).
@@ -960,13 +1252,76 @@ impl GameSession {
 
 }
 
+/// What an overlay is placed around: what is cut off the picture, and the
+/// core's aspect in thousandths.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PictureShape {
+    cut: (u32, u32),
+    aspect: u32,
+}
+
+impl PictureShape {
+    fn of(picture: &crate::video_mode::Picture) -> Self {
+        Self {
+            cut: (picture.whole.0.saturating_sub(picture.shown.0), picture.whole.1.saturating_sub(picture.shown.1)),
+            aspect: (picture.aspect.max(0.0) * 1000.0).round() as u32,
+        }
+    }
+}
+
 impl Drop for GameSession {
     fn drop(&mut self) {
         // Closed as it should: cheats being tried worked.
         crate::cheats::end_trial(true);
+        if let Some(rom) = self.transfer_pak.take() {
+            transfer_pak::close(&rom);
+        }
         // Ejection, Android lifecycle teardown and failed launches must tell
         // the remote console the link ended, not leave an orphaned TCP session.
         self.end_multiplayer();
+    }
+}
+
+#[cfg(test)]
+mod colour_cart_tests {
+    use super::colour_cart;
+    use slot_store::Platform;
+
+    #[test]
+    fn a_wonderswan_color_game_that_does_not_say_so_still_gets_the_color_overlay() {
+        let dir = std::env::temp_dir().join(format!("slot-colour-cart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let game = |name: &str, colour: u8| {
+            let rom = dir.join(name);
+            // Dicing Knight.'s footer, its second byte the console it needs.
+            std::fs::write(&rom, [0, colour, 0, 0x80, 2, 4, 4, 1, 0, 0]).unwrap();
+            colour_cart(Platform::Ws, &rom)
+        };
+        assert!(game("dicing.wsc", 0));
+        assert!(game("dicing.WSC", 0));
+        assert!(!game("gunpey.ws", 0));
+        assert!(game("named-as-the-old-one.ws", 1));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod picture_shape_tests {
+    use super::PictureShape;
+    use crate::video_mode::Picture;
+
+    #[test]
+    fn the_overlay_follows_a_widescreen_game_from_its_title_to_its_3d() {
+        let at = |aspect| PictureShape::of(&Picture { aspect, shown: (720, 480), whole: (720, 480) });
+        assert_ne!(at(4.0 / 3.0), at(1.5));
+        assert_eq!(at(1.5), at(1.5));
+    }
+
+    #[test]
+    fn the_overlay_follows_what_crop_black_bars_cuts() {
+        let cut = |rows: u32| PictureShape::of(&Picture { aspect: 4.0 / 3.0, shown: (320, 240 - rows), whole: (320, 240) });
+        assert_ne!(cut(0), cut(16));
+        assert_eq!(cut(16), cut(16));
     }
 }
 
@@ -1021,7 +1376,9 @@ mod pokemon_flash_guard_tests {
             assert!(!drill_dozer_mgba_gbp_bypass(&path, Core::Gpsp, Platform::Gba));
             assert!(!drill_dozer_mgba_gbp_bypass(&path, Core::Mgba, Platform::Gb));
         }
-        for code in [*b"AX4E", *b"BPGE", *b"V48E", *b"V49-"] {
+        // A ROM hack's made-up M code is not a GBA Video: the Game Boy
+        // Player stays on (only a known GBA Video dump turns it off).
+        for code in [*b"AX4E", *b"BPGE", *b"V48E", *b"V49-", *b"MHAK"] {
             let mut rom = vec![0u8; 192];
             rom[0xAC..0xB0].copy_from_slice(&code);
             std::fs::write(&path, rom).unwrap();
@@ -1087,6 +1444,40 @@ mod a13r3_generation_rejoin_tests {
                 .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         fs::create_dir(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_game_resumes_from_its_state_compressed_or_from_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("game.mgba.state");
+        let raw: Vec<u8> = (0..400_000).map(|i| (i / 1000) as u8).collect();
+        for stored in [pack_state(&raw), raw.clone()] {
+            fs::write(&file, stored).unwrap();
+            assert_eq!(own_state(&file).unwrap(), raw);
+        }
+        // Damaged: the core sees it and refuses it, nothing is guessed.
+        let mut damaged = pack_state(&raw);
+        damaged.pop();
+        fs::write(&file, &damaged).unwrap();
+        assert_eq!(own_state(&file).unwrap(), damaged);
+        assert!(own_state(&dir.path().join("none")).is_err());
+    }
+
+    /// Decompressed before the core went on, a state held the N64's launches
+    /// (Retroid Pocket Nova 2026-12-31).
+    #[test]
+    fn a_state_read_while_the_core_loads_is_the_one_the_game_resumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (last, set_aside) = (dir.path().join("a.state"), dir.path().join("a.gen-1.state"));
+        let raw: Vec<u8> = (0..300_000u32).map(|i| (i / 97) as u8).collect();
+        std::fs::write(&last, pack_state(&raw)).unwrap();
+        std::fs::write(&set_aside, pack_state(&[7; 9_000])).unwrap();
+        assert_eq!(ComingState::take(ComingState::read(last.clone()), &last).unwrap(), raw);
+        assert_eq!(ComingState::take(ComingState::read(last.clone()), &set_aside).unwrap(), vec![7; 9_000]);
+        assert_eq!(ComingState::take(None, &last).unwrap(), raw);
+        let none = dir.path().join("none.state");
+        assert_eq!(ComingState::take(ComingState::read(none.clone()), &none).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound);
     }
 
     #[test]
@@ -1290,17 +1681,45 @@ mod xy_mapping_tests {
     }
 
     #[test]
-    fn gba_video_and_drill_dozer_are_not_told_of_a_game_boy_player() {
-        assert!(super::no_game_boy_player(b"MPAE"));
-        assert!(super::no_game_boy_player(b"MCNF"));
-        assert!(super::no_game_boy_player(b"V49E"));
-        assert!(!super::no_game_boy_player(b"AXVE"));
-        assert!(!super::no_game_boy_player(b"M\0\0\0"));
+    fn sensor_and_classic_nes_cartridges_leave_gpsp_for_mgba() {
+        let root = tempfile::tempdir().unwrap();
+        let leaves = |code: &[u8; 4], fixed: u8| {
+            let mut rom = vec![0u8; 0xC0];
+            rom[0xAC..0xB0].copy_from_slice(code);
+            rom[0xB2] = fixed;
+            let path = root.path().join("game.gba");
+            std::fs::write(&path, rom).unwrap();
+            super::gpsp_cannot_run(&path)
+        };
+        assert!(leaves(b"FZLE", 0x96), "Classic NES Series: The Legend of Zelda");
+        assert!(leaves(b"FSMJ", 0x96), "Famicom Mini: Super Mario Bros.");
+        assert!(leaves(b"U3IE", 0x96), "Boktai");
+        assert!(!leaves(b"BPRE", 0x96), "Pokemon FireRed stays on gpSP");
+        assert!(!leaves(b"F\0\0\0", 0x96), "not a game code");
+        assert!(!leaves(b"FZLE", 0), "not a GBA header");
+    }
+
+    #[test]
+    fn drill_dozer_is_not_told_of_a_game_boy_player() {
+        assert!(super::drill_dozer(b"V49E"));
+        assert!(!super::drill_dozer(b"AXVE"));
+        assert!(!super::drill_dozer(b"MCNF"));
     }
 }
 
 #[cfg(test)]
 mod neogeo_bios_tests {
+    #[test]
+    fn an_arcade_game_without_its_original_s_files_says_which_zip_to_add() {
+        let needs = ["sf2ce".to_string(), "pgm".to_string()];
+        assert_eq!(super::unplayable_arcade("sf2cej", &needs, |zip| zip == "pgm.zip"),
+            "sf2cej.zip needs sf2ce.zip (next to it or in the BIOS folder)");
+        assert_eq!(super::unplayable_arcade("sf2cej", &needs, |_| false),
+            "sf2cej.zip needs sf2ce.zip and pgm.zip (next to it or in the BIOS folder)");
+        assert_eq!(super::unplayable_arcade("sf2ce", &[], |_| true),
+            "sf2ce.zip isn't FinalBurn Neo's version of this game");
+    }
+
     #[test]
     fn fbneo_named_alias_keeps_set_name_and_tracks_the_current_cache() {
         let root = std::env::temp_dir().join(format!("slot-fbneo-alias-{}", std::process::id()));

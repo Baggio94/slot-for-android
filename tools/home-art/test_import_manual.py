@@ -24,7 +24,8 @@ class TestManual(unittest.TestCase):
         self.assertEqual(count, 1)
         self.assertEqual(m.merge(self.out)['added'], self.count)
         self.assertEqual(m.merge(self.out)['unchanged'], self.count)
-        self.assertEqual(len(list((self.out/'files').rglob('*.png'))), self.count)
+        self.assertEqual(len(list((self.out/'files').rglob('*.png'))),
+                         len({r['sha1'] for r in json.loads(m.MANIFEST.read_text())}))
         p = self.out/'GBC.names.json'
         data = m.read_map(p); del data['A1378C6B']; m.write_map(p, data)
         m.merge(self.out)
@@ -46,6 +47,21 @@ class TestManual(unittest.TestCase):
         m.write_map(state, {'A1378C6B':'00000001'})
         self.assertEqual(m.merge(self.out)['added'], self.count)
         self.assertNotIn('A1378C6B',m.read_map(state))
+
+    def test_a_strip_is_kept_beside_the_square_label(self):
+        p = self.out/'GBC.json'; data = m.read_map(p)
+        square = [['support-texture','us','files/aa/square.png'], ['wheel','wor','files/aa/logo.png']]
+        data['39C432A4'] = square; data['13C70DE9'] = square; m.write_map(p, data)
+        state = self.out/'.state/GBC.derived.json'
+        m.write_map(state, {'13C70DE9': '39C432A4'})
+        for _ in range(2):
+            self.assertEqual(m.merge(self.out)['conflicts'], 0)
+            for crc in ('39C432A4', '13C70DE9'):
+                entries = m.read_map(p)[crc]
+                self.assertEqual(entries[:2], square)
+                self.assertEqual([e[0] for e in entries[2:]], ['support-strip'])
+        # Its square label is still another dump's, asked for again as before.
+        self.assertIn('13C70DE9', m.read_map(state))
 
     def test_dry_run(self):
         self.assertEqual(m.merge(self.out,dry_run=True)['added'], self.count)

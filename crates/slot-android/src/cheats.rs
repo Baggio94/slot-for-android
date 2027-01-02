@@ -35,19 +35,27 @@ fn pack(platform: Platform) -> &'static [u8] {
         Platform::Sms => include_bytes!("../cheats/sms.cht.z"),
         Platform::Gg => include_bytes!("../cheats/gg.cht.z"),
         Platform::Ws => include_bytes!("../cheats/ws.cht.z"),
-        // Neither NeoPop nor RACE applies cheats (retro_cheat_set does
-        // nothing): no pack, so no game offers any.
-        Platform::Ngp => &[],
-        // Handy, Beetle Lynx, PokeMini and fake-08 apply none either.
-        Platform::Lynx | Platform::Pokemini | Platform::Pico8 => &[],
+        // NeoPop, RACE, Handy and Beetle Lynx apply none (retro_cheat_set
+        // does nothing): slot. writes these itself, as RetroArch does with
+        // its memory cheats (slot_retro::MEMORY_CHEAT).
+        Platform::Ngp => include_bytes!("../cheats/ngp.cht.z"),
+        Platform::Lynx => include_bytes!("../cheats/lynx.cht.z"),
+        // PokeMini and fake-08 apply none either, and nobody wrote any.
+        Platform::Pokemini | Platform::Pico8 => &[],
         // PC Engine: Beetle PCE Fast's codes (Beetle PCE, the SuperGrafx
         // games' core, applies none).
         Platform::Pce => include_bytes!("../cheats/pce.cht.z"),
         // FinalBurn Neo and Geolith apply no libretro cheats (FinalBurn Neo
         // reads its own cheat files as core options).
-        Platform::NeoGeo => &[],
+        Platform::NeoGeo | Platform::Arcade => &[],
         // An Android game is its own app: slot. has no cheats for it.
         Platform::Android => &[],
+        // 32X: PicoDrive's codes (Game Genie, Action Replay), from
+        // libretro-database's Sega - 32X cheats.
+        Platform::Sega32x => include_bytes!("../cheats/32x.cht.z"),
+        // N64: GameShark codes for Mupen64Plus-Next, from libretro-database's
+        // Nintendo - Nintendo 64 cheats.
+        Platform::N64 => include_bytes!("../cheats/n64.cht.z"),
     }
 }
 
@@ -109,10 +117,14 @@ fn file_safe(name: &str) -> String {
 }
 
 /// The checksums the game may have in No-Intro: the whole file, and
-/// without a NES (iNES), SNES or PC Engine copier header.
+/// without a NES (iNES), SNES or PC Engine copier header; an N64 dump in
+/// the console's own byte order (.z64).
 pub fn rom_checksums(platform: Platform, rom: &[u8]) -> Vec<u32> {
     let crc = |data: &[u8]| { let mut c = flate2::Crc::new(); c.update(data); c.sum() };
     let mut sums = vec![crc(rom)];
+    if platform == Platform::N64 {
+        if let Some(z64) = slot_store::n64::to_z64(rom) { sums.push(crc(&z64)); }
+    }
     if platform == Platform::Nes && rom.len() > 16 && rom.starts_with(b"NES\x1a") {
         sums.push(crc(&rom[16..]));
     }
@@ -190,26 +202,34 @@ pub fn lookup(platform: Platform, checksums: &[u32], rom_stem: &str) -> Vec<Sour
     sources.into_iter().map(|(_, s)| s).filter(|s| !s.cheats.is_empty()).collect()
 }
 
-/// FinalBurn Neo's own cheat file for a Neo Geo set (<set>.ini, as in
-/// finalburnneo/FBNeo-cheats, packed by tools/cheats/pack_fbneo.py).
+/// FinalBurn Neo's own cheat file for a Neo Geo or arcade set (<set>.ini,
+/// as in finalburnneo/FBNeo-cheats), its original's for a version with none.
+/// tools/cheats/pack_fbneo.py describes the pack.
 pub fn fbneo_ini(set: &str) -> Option<String> {
-    let mut text = String::new();
-    flate2::read::ZlibDecoder::new(FBNEO_PACK)
-        .read_to_string(&mut text).ok()?;
+    let unpack = |data: &[u8]| {
+        let mut text = String::new();
+        flate2::read::ZlibDecoder::new(data).read_to_string(&mut text).ok().map(|_| text)
+    };
     let set = set.to_ascii_lowercase();
-    let mut lines = text.lines();
-    if lines.next() != Some("slot-fbneo-cheats 1") { return None; }
-    let mut ini: Option<String> = None;
-    for line in lines {
-        if let Some(name) = line.strip_prefix("S ") {
-            if ini.is_some() { break; }
-            if name == set { ini = Some(String::new()); }
-        } else if let (Some(ini), Some(body)) = (ini.as_mut(), line.strip_prefix("L ").or((line == "L").then_some(""))) {
-            ini.push_str(body);
-            ini.push('\n');
-        }
+    let rest = FBNEO_PACK.strip_prefix(b"slot-fbneo-cheats 2\n")?;
+    let (length, rest) = rest.split_at_checked(4)?;
+    let (index, games) = rest.split_at_checked(u32::from_le_bytes(length.try_into().ok()?) as usize)?;
+    let index = unpack(index)?;
+    let (at, length) = index.lines().find_map(|line| {
+        let mut words = line.split(' ');
+        let (at, length) = (words.next()?.parse::<usize>().ok()?, words.next()?.parse::<usize>().ok()?);
+        words.any(|name| name == set).then_some((at, length))
+    })?;
+    let text = unpack(games.get(at..at.checked_add(length)?)?)?;
+    let mut lines = text.lines()
+        .skip_while(|line| !line.strip_prefix("S ").is_some_and(|names| names.split(' ').any(|name| name == set)));
+    lines.next()?;
+    let mut ini = String::new();
+    for body in lines.map_while(|line| line.strip_prefix("L ").or((line == "L").then_some(""))) {
+        ini.push_str(body);
+        ini.push('\n');
     }
-    ini
+    Some(ini)
 }
 
 /// "3 - Mission 4" -> "Mission 4" (FinalBurn Neo numbers its values).
@@ -223,7 +243,7 @@ pub fn option_key(code: &str) -> Option<&str> {
     code.strip_prefix("option:")?.split_once('=').map(|(key, _)| key)
 }
 
-const FBNEO_PACK: &[u8] = include_bytes!("../cheats/neogeo-fbneo.cht.z");
+const FBNEO_PACK: &[u8] = include_bytes!("../cheats/fbneo.cht.z");
 
 /// Write the set's cheat file where FinalBurn Neo reads it
 /// (<system>/fbneo/cheats/<set>.ini) before the game starts. A file
@@ -356,7 +376,8 @@ pub fn read_saved(path: &Path) -> Vec<Cheat> {
 }
 
 fn parse_cht(text: &str) -> Vec<(Cheat, bool)> {
-    let mut entries: std::collections::BTreeMap<usize, (String, String, bool)> = Default::default();
+    let mut entries: std::collections::BTreeMap<usize, std::collections::HashMap<String, String>>
+        = Default::default();
     for line in text.lines() {
         let Some((key, value)) = line.split_once('=') else { continue };
         let key = key.trim();
@@ -364,16 +385,45 @@ fn parse_cht(text: &str) -> Vec<(Cheat, bool)> {
         let Some((index, field)) = rest.split_once('_') else { continue };
         let Ok(index) = index.parse::<usize>() else { continue };
         let value = value.trim().trim_matches('"').to_owned();
-        let entry = entries.entry(index).or_default();
-        match field {
-            "desc" => entry.0 = value,
-            "code" => entry.1 = value,
-            "enable" => entry.2 = value == "true",
-            _ => {}
-        }
+        entries.entry(index).or_default().insert(field.to_owned(), value);
     }
-    entries.into_values().filter(|(_, code, _)| !code.is_empty())
-        .map(|(desc, code, on)| (Cheat { desc, code }, on)).collect()
+    entries.into_values().filter_map(|mut fields| {
+        // One found with RetroArch's own search: an address and its value.
+        let code = if fields.get("handler").is_some_and(|h| h == "1") { memory_code(&fields)? }
+            else { fields.remove("code")? };
+        let on = fields.get("enable").is_some_and(|on| on == "true");
+        (!code.is_empty()).then(|| (Cheat { desc: fields.remove("desc").unwrap_or_default(), code }, on))
+    }).collect()
+}
+
+/// A RetroArch memory cheat (handler 1) as the code slot. applies itself
+/// (slot_retro::MEMORY_CHEAT), as tools/cheats/pack.py writes them. None for
+/// one that only tests a value, or repeats inside a byte.
+fn memory_code(fields: &std::collections::HashMap<String, String>) -> Option<String> {
+    let number = |name: &str, default: u32| match fields.get(name) {
+        Some(text) => text.trim().parse::<u32>().ok(),
+        None => Some(default),
+    };
+    let change = match number("cheat_type", 1)? { 1 => "", 2 => ",inc", 3 => ",dec", _ => return None };
+    let size = number("memory_search_size", 3)?;
+    let mut code = format!("{}{:X}={:X}", slot_retro::MEMORY_CHEAT,
+        fields.get("address")?.trim().parse::<u32>().ok()?, number("value", 0)?);
+    match size {
+        0..=2 => code.push_str(&format!(",m{:X}", number("address_bit_position", 255)? & 0xff)),
+        3 => {}
+        4 | 5 => {
+            code.push_str(if size == 4 { ",w2" } else { ",w4" });
+            if fields.get("big_endian").is_some_and(|big| big == "true") { code.push_str(",be"); }
+        }
+        _ => return None,
+    }
+    let count = number("repeat_count", 1)?;
+    if count > 1 {
+        if size < 3 { return None; }
+        code.push_str(&format!(",x{count}:{}:{}", number("repeat_add_to_address", 1)?,
+            number("repeat_add_to_value", 0)?));
+    }
+    Some(code + change)
 }
 
 fn quoted(text: &str) -> String { text.replace('"', "'") }
@@ -435,6 +485,73 @@ mod tests {
     }
 
     #[test]
+    fn lynx_and_neo_geo_pocket_games_have_cheats_slot_writes_itself() {
+        for (platform, stem, desc, code) in [
+            (Platform::Lynx, "Rygar (World)", "Infinite Lives", "mem:1A=5"),
+            (Platform::Lynx, "Batman Returns (USA, Europe)", "Enemies die in 1 hit", "mem:722C=0,x9:1:0"),
+            (Platform::Ngp, "Cool Boarders Pocket (Japan, Europe) (En,Ja)", "Invincibility", "mem:21AB=25"),
+            (Platform::Pce, "Soldier Blade (Japan) (En)", "", ""),
+        ] {
+            let sources = lookup(platform, &[], stem);
+            let cheats: Vec<&Cheat> = sources.iter().flat_map(|s| &s.cheats).collect();
+            assert!(!cheats.is_empty(), "{stem}");
+            assert!(cheats.iter().all(|c| !c.code.contains('?')), "{stem}");
+            if !code.is_empty() {
+                assert!(cheats.iter().any(|c| c.desc == desc && c.code == code), "{stem}: {cheats:?}");
+            }
+        }
+    }
+
+    /// Siham 2026-12-26: names in English, and no line that does nothing.
+    #[test]
+    fn nintendo_64_cheats_all_do_something_and_have_english_names() {
+        let banjo = lookup(Platform::N64, &[], "Banjo-Kazooie (USA)");
+        let cheat = |code: &str| banjo.iter().flat_map(|s| &s.cheats)
+            .find(|c| c.code == code).map(|c| c.desc.as_str());
+        assert_eq!(cheat("8038696B 0009"), Some("Infinite Lives"));
+        assert_eq!(cheat("8038696E 0064"), Some("Infinite Air"));
+        for stem in ["Banjo-Kazooie (USA)", "GoldenEye 007 (USA)", "Mario Kart 64 (USA)", "Doom 64 (Europe)"] {
+            let sources = lookup(Platform::N64, &[], stem);
+            let cheats: Vec<&Cheat> = sources.iter().flat_map(|s| &s.cheats).collect();
+            assert!(!cheats.is_empty(), "{stem}");
+            for c in cheats {
+                assert!(!c.code.contains('X'), "a value to choose: {c:?}");
+                assert!(c.code.split(['+', ';']).any(|line| !["D0", "D1", "D2", "D3"].iter().any(|k| line.starts_with(k))),
+                    "only waits for a button: {c:?}");
+                assert!(!c.desc.contains("<u>") && !c.desc.contains("&amp;"), "a web page's marks: {c:?}");
+                assert!(!c.desc.starts_with("Unendlich") && !c.desc.starts_with("Habe "), "{c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_players_file_may_hold_retroarchs_memory_cheats() {
+        let text = "cheats = 5\n\
+            cheat0_desc = \"Lives\"\ncheat0_code = \"\"\ncheat0_handler = \"1\"\ncheat0_enable = \"true\"\n\
+            cheat0_address = \"26\"\ncheat0_value = \"5\"\ncheat0_cheat_type = \"1\"\ncheat0_memory_search_size = \"3\"\n\
+            cheat1_desc = \"Score\"\ncheat1_handler = \"1\"\ncheat1_address = \"512\"\ncheat1_value = \"4660\"\n\
+            cheat1_memory_search_size = \"4\"\ncheat1_big_endian = \"true\"\ncheat1_cheat_type = \"2\"\n\
+            cheat2_desc = \"If\"\ncheat2_handler = \"1\"\ncheat2_address = \"1\"\ncheat2_cheat_type = \"4\"\n\
+            cheat3_desc = \"Code\"\ncheat3_code = \"SXIOPO\"\ncheat3_handler = \"0\"\ncheat3_enable = false\n\
+            cheat4_desc = \"Bit\"\ncheat4_handler = \"1\"\ncheat4_address = \"16\"\ncheat4_value = \"1\"\n\
+            cheat4_memory_search_size = \"0\"\ncheat4_address_bit_position = \"1\"\n";
+        let read: Vec<(String, bool)> = parse_cht(text).into_iter().map(|(c, on)| (c.code, on)).collect();
+        assert_eq!(read, [("mem:1A=5".into(), true), ("mem:200=1234,w2,be,inc".into(), false),
+            ("SXIOPO".into(), false), ("mem:10=1,m1".into(), false)]);
+    }
+
+    #[test]
+    fn arcade_games_have_final_burn_neos_own_cheats_and_a_version_its_originals() {
+        for set in ["sf2", "1941", "pacman", "dino", "xmvsf", "sfiii3"] {
+            assert!(fbneo_ini(set).is_some_and(|ini| ini.contains("cheat \"")), "{set}");
+        }
+        // A file that only names another has that one's cheats.
+        let whole = fbneo_ini("knightsh").expect("knightsh");
+        assert!(whole.contains("cheat \"") && !whole.contains("include"));
+        assert!(fbneo_ini("pgm").is_none());
+    }
+
+    #[test]
     fn neo_geo_sets_have_final_burn_neos_own_cheats() {
         let ini = fbneo_ini("mslug").expect("mslug");
         assert!(ini.contains("cheat \"Infinite Time\""));
@@ -480,15 +597,13 @@ mod tests {
 
     #[test]
     fn every_pack_opens() {
-        // No Neo Geo Pocket pack: its cores apply no cheats.
-        assert!(pack(Platform::Ngp).is_empty());
-        assert!(lookup(Platform::Ngp, &[0], "Metal Slug - 1st Mission (World)").is_empty());
-        assert!(pack(Platform::Lynx).is_empty() && pack(Platform::Pokemini).is_empty());
+        assert!(!lookup(Platform::Ngp, &[0], "Metal Slug - 1st Mission (World)").is_empty());
+        assert!(pack(Platform::Pokemini).is_empty());
         // An Android game is no ROM: nothing to cheat with.
         assert!(pack(Platform::Android).is_empty());
         for platform in Platform::ALL.into_iter()
-            .filter(|p| !matches!(p, Platform::Ngp | Platform::Lynx | Platform::Pokemini | Platform::Pico8
-                | Platform::NeoGeo | Platform::Android)) {
+            .filter(|p| !matches!(p, Platform::Pokemini | Platform::Pico8
+                | Platform::NeoGeo | Platform::Arcade | Platform::Android)) {
             let mut text = String::new();
             flate2::read::ZlibDecoder::new(pack(platform)).read_to_string(&mut text).unwrap();
             assert!(text.starts_with("slot-cheats 1\n"), "{platform:?}");

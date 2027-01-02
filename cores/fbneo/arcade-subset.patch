@@ -1,0 +1,77 @@
+# license: modifies FB Neo (https://github.com/libretro/FBNeo), FB Neo license (src/license.txt); this patch is distributed under the same license.
+diff --git a/src/burner/libretro/Makefile.arcade b/src/burner/libretro/Makefile.arcade
+new file mode 100644
+index 0000000..7e11af9
+--- /dev/null
++++ b/src/burner/libretro/Makefile.arcade
+@@ -0,0 +1,14 @@
++# slot.: every arcade board and the Neo Geo, without the home consoles and
++# computers slot. plays on their own cores. The NES folder stays for the
++# VS. System, the Mega Drive's for the arcade boards made from one.
++SLOT_LEFT_OUT := $(CHANNELF_DIR) $(COLECO_DIR) $(GBA_DIR) $(MSX_DIR) $(PCE_DIR) \
++	$(SG1000_DIR) $(SMS_DIR) $(SNES_DIR) $(SPECTRUM_DIR)
++FBNEO_BURN_DIRS := $(filter-out $(SLOT_LEFT_OUT),$(FBNEO_BURN_DIRS))
++BURN_BLACKLIST := $(MD_DIR)/d_megadrive.cpp $(MD_DIR)/d_sega32x.cpp
++include $(FBNEO_BURNER_DIR)/libretro/Makefile.all
++SOURCES_CXX += $(FBNEO_BURNER_DIR)/libretro/slot_arcade.cpp
++
++SLOT_BUILDS := ATARI CAPCOM CAVE CPS3 DATAEAST GALAXIAN IREM KONAMI MEGADRIVE \
++	MIDWAY NEOGEO NES PGM PGM2 PRE90S PSIKYO PST90S SEGA TAITO TOAPLAN
++CFLAGS += -DSUPPORT_SPLIT_DRIVER $(addprefix -DBUILD_,$(SLOT_BUILDS))
++CXXFLAGS += -DSUPPORT_SPLIT_DRIVER $(addprefix -DBUILD_,$(SLOT_BUILDS))
+diff --git a/src/burner/libretro/jni/Android.mk b/src/burner/libretro/jni/Android.mk
+index edba6fe..339da4d 100644
+--- a/src/burner/libretro/jni/Android.mk
++++ b/src/burner/libretro/jni/Android.mk
+@@ -33,8 +33,10 @@ SOURCES_C   :=
+ SOURCES_CXX :=
+ FBNEO_DEFINES :=
+ 
++# slot.: the arcade boards and the Neo Geo (Makefile.arcade); its driverlist.h
++# is generated before ndk-build (build-home-core-android.sh).
+ include $(LOCAL_PATH)/../Makefile.common
+-include $(LOCAL_PATH)/../Makefile.all
++include $(LOCAL_PATH)/../Makefile.arcade
+ 
+ COMMON_FLAGS := -DUSE_SPEEDHACKS -D__LIBRETRO__ -DANDROID -Wno-write-strings -DLSB_FIRST $(FBNEO_DEFINES)
+ 
+@@ -45,7 +47,7 @@ LOCAL_SRC_FILES    := $(SOURCES_C) $(SOURCES_S) $(SOURCES_CXX)
+ LOCAL_C_INCLUDES   := $(INCLUDE_DIRS)
+ LOCAL_CFLAGS       := $(CFLAGS) $(COMMON_FLAGS)
+ LOCAL_CPPFLAGS     := $(CXXFLAGS) $(COMMON_FLAGS)
+-LOCAL_LDFLAGS      := -Wl,-version-script=$(MAIN_FBNEO_DIR)/burner/libretro/link.T,-z,max-page-size=16384
++LOCAL_LDFLAGS      := -Wl,-version-script=$(MAIN_FBNEO_DIR)/burner/libretro/link.T,-z,max-page-size=16384,--pack-dyn-relocs=android+relr
+ LOCAL_LDLIBS       := $(LDFLAGS)
+ LOCAL_CPP_FEATURES := exceptions rtti
+ LOCAL_DISABLE_FORMAT_STRING_CHECKS := true
+diff --git a/src/burner/libretro/slot_arcade.cpp b/src/burner/libretro/slot_arcade.cpp
+new file mode 100644
+index 0000000..6aa65bb
+--- /dev/null
++++ b/src/burner/libretro/slot_arcade.cpp
+@@ -0,0 +1,6 @@
++// slot.: the PC Engine driver is left out of the arcade build, but the arcade
++// boards with its video chip read this DIP switch of its: 0, the PC Engine's
++// own default (sixteen sprites on a line).
++#include "burnint.h"
++
++UINT8 PCEDips[4] = { 0, 0, 0, 0 };
+diff --git a/src/dep/scripts/gamelist.pl b/src/dep/scripts/gamelist.pl
+index b8fe94c..7e23e08 100755
+--- a/src/dep/scripts/gamelist.pl
++++ b/src/dep/scripts/gamelist.pl
+@@ -225,6 +225,14 @@ foreach my $filename ( @Filelist ) {
+ 	close( INFILE );
+ }
+ 
++# slot.: the home console and computer games of the folders it keeps (the NES
++# beside the VS. System...) are left out: slot. plays them on their own cores.
++foreach my $name ( keys %Drivers ) {
++	if ( $Drivers{$name}[1] =~ /^(a26|astro|chf|cv|fds|gba|gg|md|msx|nes|ngpc?|pce|s32x|sg1k|sgx|sms|snes|spec|tg)_/ ) {
++		delete $Drivers{$name};
++	}
++}
++
+ # Sort the list of drivers using the decorated game name as the key
+ # Make the sort order more predictive by adding the driver name
+ @Driverlist = sort {

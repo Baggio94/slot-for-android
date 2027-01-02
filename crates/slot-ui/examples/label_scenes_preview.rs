@@ -255,7 +255,7 @@ impl Page {
         let mut value = [0.0; 4];
         let carets = [false, true].map(|right| Image::text(&quick_caret_face(right)));
         for (slot, (label, val, lit)) in [("LABEL", "REAL LABEL", true), ("BACKGROUND", "—", false),
-            ("COLOUR", "ORIGINAL", true), ("FINISH", "ORIGINAL", true)].into_iter().enumerate() {
+            ("COLOR", "ORIGINAL", true), ("FINISH", "ORIGINAL", true)].into_iter().enumerate() {
             let y = rows_top + slot as f32 * QUICK_PITCH + 8.0;
             let chosen = slot == 0;
             put(&mut texts, quick_value_face(label, lit || slot != 1), x0, y, TEXT, if lit || slot != 1 { 1.0 } else { 0.45 });

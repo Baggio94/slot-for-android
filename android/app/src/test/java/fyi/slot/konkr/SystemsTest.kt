@@ -1,5 +1,6 @@
 package fyi.slot.konkr
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -123,7 +124,7 @@ class SystemsTest {
 
     @Test fun everySystemHasOneCompleteRow() {
         assertEquals(listOf("GBA", "GB", "GBC", "NES", "SNES", "MD", "SMS", "GG", "NGP", "WS", "LYNX", "POKEMINI", "PICO8",
-            "NEOGEO", "PCE"), Systems.PLATFORMS)
+            "NEOGEO", "PCE", "32X", "N64", "ARCADE"), Systems.PLATFORMS)
         for (row in Systems.TABLE) {
             val p = row.platform
             assertTrue(p, row.extensions.isNotEmpty() && row.folders.isNotEmpty() && row.romm.isNotEmpty())
@@ -136,8 +137,70 @@ class SystemsTest {
             // PICO-8 has no RetroAchievements set (0).
             assertTrue(p, (row.retroAchievements > 0 || p == Systems.PICO8) && row.screenScraper > 0)
         }
-        assertEquals(Systems.TABLE.size, Systems.TABLE.map { it.retroAchievements }.toSet().size)
+        // RetroAchievements files the Neo Geo under Arcade: 27 for both.
+        assertEquals(Systems.TABLE.size - 1, Systems.TABLE.map { it.retroAchievements }.toSet().size)
         assertEquals(Systems.TABLE.size, Systems.TABLE.map { it.screenScraper }.toSet().size)
+    }
+
+    @Test fun a32xCartIsReadLikeAMegaDriveOneAndOnlyFiveHadABattery() {
+        assertEquals("32X", Systems.platformFor("32x"))
+        assertEquals(0x200, Systems.headerBytes("32x"))
+        val header = ByteArray(0x200) { ' '.code.toByte() }
+        "SEGA 32X".toByteArray().copyInto(header, 0x100)
+        "KNUCKLES CHAOTIX".toByteArray().copyInto(header, 0x150)
+        "JUE".toByteArray().copyInto(header, 0x1f0)
+        // A header claiming SRAM doesn't draw a battery: only the five carts that had one.
+        "RA".toByteArray().copyInto(header, 0x1b0); header[0x1b2] = 0xf8.toByte()
+        val chaotix = Systems.homeHeader("32x", header, "Knuckles' Chaotix (Japan, USA).32x")
+        assertEquals("KNUCKLES CHAOTIX", chaotix.title)
+        assertTrue(chaotix.battery)
+        assertFalse(Systems.homeHeader("32x", header, "Star Wars Arcade (USA).32x").battery)
+        assertTrue(Systems.sega32xBattery("Virtua Racing Deluxe (USA).32x"))
+        assertTrue(Systems.sega32xBattery("Golf Magazine Presents 36 Great Holes Starring Fred Couples (Japan, USA).32x"))
+        assertEquals(listOf("picodrive", "picodrive"), Systems.row("32X")!!.cores)
+        assertEquals("32X", Romm.platformOf("sega32"))
+    }
+
+    /** An N64 header as the console reads it (.z64 order). */
+    private fun n64Header(title: String, country: Char, crc1: Long): ByteArray {
+        val h = ByteArray(0x40) { ' '.code.toByte() }
+        h[0] = 0x80.toByte(); h[1] = 0x37; h[2] = 0x12; h[3] = 0x40
+        for (i in 0 until 4) h[0x10 + i] = (crc1 shr (24 - 8 * i)).toByte()
+        title.toByteArray(Charsets.US_ASCII).copyInto(h, 0x20)
+        h[0x3e] = country.code.toByte()
+        return h
+    }
+
+    private fun swapped(bytes: ByteArray, size: Int) = ByteArray(bytes.size) { i ->
+        bytes[i - i % size + size - 1 - i % size]
+    }
+
+    @Test fun anN64CartIsReadInAnyOfItsThreeByteOrders() {
+        assertEquals("N64", Systems.platformFor("v64"))
+        assertEquals(listOf("mupen64plus_next", "parallel_n64"), Systems.row("N64")!!.cores)
+        assertEquals("Mupen64Plus-Next", Systems.coreFolder("", "z64"))
+        assertEquals("ParaLLEl N64", Systems.coreFolder("parallel_n64", "n64"))
+        assertEquals("Joey64", Systems.coreFolder("joey64", "v64"))
+        assertEquals("Mupen64Plus-Next", Systems.coreFolder("pokedaisy", "z64"))
+        assertEquals("N64", Romm.platformOf("n64"))
+        assertEquals("N64", Romm.platformOf("64dd"))
+        assertEquals("n64dd", Romm.folderNames("64dd", Systems.N64).first())
+        assertEquals("n64", Romm.folderNames("n64", Systems.N64).first())
+        assertEquals("sega32x", Romm.folderNames("sega32", Systems.SEGA32X).first())
+        // Zelda: Ocarina of Time (USA) keeps its save on battery-backed SRAM.
+        val zelda = n64Header("THE LEGEND OF ZELDA", 'E', 0xEC7011B7)
+        for ((ext, bytes) in listOf("z64" to zelda, "v64" to swapped(zelda, 2), "n64" to swapped(zelda, 4))) {
+            val header = Systems.homeHeader(ext, bytes, "The Legend of Zelda - Ocarina of Time.$ext")
+            assertEquals(ext, "THE LEGEND OF ZELDA", header.title)
+            assertEquals(ext, "U", header.region)
+            assertTrue(ext, header.battery)
+            assertArrayEquals(ext, zelda, N64Rom.bigEndian(bytes))
+            assertArrayEquals(ext, zelda, N64Rom.bigEndian(java.io.ByteArrayInputStream(bytes)).readBytes())
+        }
+        // The file name's region wins; EEPROM carts have no battery.
+        val mario = Systems.homeHeader("z64", n64Header("SUPER MARIO 64", 'P', 0x635A2BFF), "Super Mario 64 (Japan).z64")
+        assertEquals("J", mario.region)
+        assertFalse(mario.battery)
     }
 
     @Test fun theFileDecidesTheNeoGeoAndSuperGrafxCore() {
@@ -169,20 +232,20 @@ class SystemsTest {
 
     @Test fun theTableKeepsTheSixSystemsAsTheyWere() {
         assertEquals(setOf("gba", "gb", "gbc", "nes", "fc", "unf", "unif", "sfc", "smc", "md", "gen", "smd", "bin",
-            "sms", "gg", "ngp", "ngc", "ngpc", "ws", "wsc", "lnx", "lyx", "min", "p8", "png", "neo", "pce", "sgx"),
+            "sms", "gg", "ngp", "ngc", "ngpc", "ws", "wsc", "lnx", "lyx", "min", "p8", "png", "neo", "pce", "sgx", "32x", "z64", "n64", "v64", "ndd"),
             Systems.ROM_EXTENSIONS)
-        assertEquals(setOf("NES", "SNES", "MD", "SMS", "GG", "NGP", "WS", "LYNX", "POKEMINI", "PICO8", "NEOGEO", "PCE"),
+        assertEquals(setOf("NES", "SNES", "MD", "SMS", "GG", "NGP", "WS", "LYNX", "POKEMINI", "PICO8", "NEOGEO", "PCE", "32X", "N64", "ARCADE"),
             Systems.HOME_PLATFORMS)
         assertEquals("GBA", Systems.platformFor("GBA"))
         assertEquals("GBC", Systems.platformFor("gbc"))
         assertEquals("MD", Systems.platformFor("bin"))
         assertEquals(mapOf("GB" to 4, "GBA" to 5, "GBC" to 6, "NES" to 7, "SNES" to 3, "MD" to 1,
             "SMS" to 11, "GG" to 15, "NGP" to 14, "WS" to 53, "LYNX" to 13, "POKEMINI" to 24, "PICO8" to null,
-            "NEOGEO" to 27, "PCE" to 8),
+            "NEOGEO" to 27, "PCE" to 8, "32X" to 10, "N64" to 2, "ARCADE" to 27),
             Systems.PLATFORMS.associateWith { Systems.retroAchievementsId(it) })
         assertEquals(mapOf("GB" to null, "GBA" to null, "GBC" to null, "NES" to 3, "SNES" to 4, "MD" to 1,
             "SMS" to 2, "GG" to 21, "NGP" to 25, "WS" to 45, "LYNX" to 28, "POKEMINI" to 211, "PICO8" to 234,
-            "NEOGEO" to 142, "PCE" to 31),
+            "NEOGEO" to 142, "PCE" to 31, "32X" to 19, "N64" to 14, "ARCADE" to 75),
             Systems.PLATFORMS.associateWith { HomeCartLabels.systemId(it) })
         assertEquals("MD", Romm.platformOf("Sega-Mega-Drive"))
         assertEquals("GG", Romm.platformOf("gamegear"))

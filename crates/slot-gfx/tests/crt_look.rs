@@ -72,3 +72,90 @@ fn vignette_and_curvature_darken_and_bend_every_home_shader() {
         let _ = x1;
     }
 }
+
+/// A Nintendo 64 game at 2x to 4x: as many scanlines as the screen shows all
+/// alike, not one per row of the picture (the Retroid Pocket Nova showed
+/// bands fifteen pixels wide), nor 237 of 4.05 pixels once Crop Black Bars
+/// cut it (one in twenty was thicker, 3.5.0-carts4).
+#[test]
+fn a_nintendo_64_games_scanlines_are_even_black_bars_cut_or_not() {
+    let surface = TestEgl::new();
+    for panel in [(1280, 960), (960, 640)] {
+        let mut gpu = Compositor::new(&surface).unwrap();
+        gpu.fit(panel);
+        gpu.set_game_any_lines(true);
+        let (w, h) = canvas_size(panel);
+        let (w, h) = (w as usize, h as usize);
+        for lines in [240u32, 237, 224] {
+            // The pixels of a scanline, whole: 960/4, 640/3.
+            let each = (h as f32 / lines as f32).round() as usize;
+            gpu.set_game_fit(Fit::Aspect(320.0 / lines as f32));
+            for effect in HOME.into_iter().filter(|effect| effect.scanlines()) {
+                gpu.set_screen_effect(effect);
+                for times in 2..=4 {
+                    let size = (320 * times, lines * times);
+                    let grey = [150u8, 150, 150, 0].repeat((size.0 * size.1) as usize);
+                    for _ in 0..2 {
+                        gpu.upload_game_sized(&grey, size);
+                        gpu.begin_frame();
+                        gpu.draw_list(&[Draw::Game]);
+                    }
+                    assert_eq!(gpu.gl_error(), 0, "{effect:?}: no GL error");
+                    let shot = gpu.read_frame();
+                    // Each scanline's light, in the middle of the picture.
+                    let row = |y: usize| (w * 2 / 5..w * 3 / 5).map(|x| {
+                        let o = (y * w + x) * 4;
+                        shot[o] as f64 + shot[o + 1] as f64 + shot[o + 2] as f64
+                    }).sum::<f64>();
+                    let light: Vec<f64> = (h / 4 / each..h * 3 / 4 / each)
+                        .map(|line| (0..each).map(|y| row(line * each + y)).sum()).collect();
+                    let mean = light.iter().sum::<f64>() / light.len() as f64;
+                    let off = light.iter().map(|one| (one / mean - 1.0).abs()).fold(0.0, f64::max);
+                    assert!(off < 0.05, "{effect:?}, {lines} lines at {times}x on {panel:?}: {off}");
+                }
+            }
+        }
+    }
+}
+
+/// CRT Geom Deluxe's halo is as high at 4x as at 1x: a bright line (letters)
+/// left copies of itself five lines above and below (3.5.0-carts4).
+#[test]
+fn a_bright_line_has_no_copies_above_and_below_in_high_resolution() {
+    let surface = TestEgl::new();
+    let panel = (1280, 960);
+    let mut gpu = Compositor::new(&surface).unwrap();
+    gpu.fit(panel);
+    gpu.set_game_fit(Fit::Aspect(4.0 / 3.0));
+    gpu.set_game_any_lines(true);
+    let (w, h) = canvas_size(panel);
+    let (w, h) = (w as usize, h as usize);
+    for effect in HOME.into_iter().filter(|effect| effect.scanlines()) {
+        gpu.set_screen_effect(effect);
+        // How bright the picture is four to seven lines from a white one.
+        let mut near = |times: u32| {
+            let size = (320 * times, 240 * times);
+            let game: Vec<u8> = (0..size.1).flat_map(|y| {
+                let v = if y / times == 120 { 255 } else { 40 };
+                [v, v, v, 0].repeat(size.0 as usize)
+            }).collect();
+            for _ in 0..2 {
+                gpu.upload_game_sized(&game, size);
+                gpu.begin_frame();
+                gpu.draw_list(&[Draw::Game]);
+            }
+            let shot = gpu.read_frame();
+            // Their light over two lines, against the background's.
+            let row = |y: usize| shot[(y * w + w / 2) * 4 + 1] as f64;
+            let line = h as f64 / 240.0;
+            let light = |from: f64, lines: f64| {
+                let rows = (from * line) as usize..((from + lines) * line) as usize;
+                rows.clone().map(row).sum::<f64>() / rows.len() as f64
+            };
+            let near = [113.0, 114.0, 115.0, 124.0, 125.0, 126.0].map(|at| light(at, 2.0));
+            near.into_iter().fold(0.0, f64::max) - light(60.0, 40.0)
+        };
+        let (plain, high) = (near(1), near(4));
+        assert!(high <= plain + 3.0, "{effect:?}: {high:.1} beside the line at 4x, {plain:.1} at 1x");
+    }
+}

@@ -52,8 +52,15 @@ impl Engine {
         p.set_title_face(Some(tex));
     }
 
+    /// A state's picture shows its game where it plays. A home console's took
+    /// the place of the last handheld game played, at its shape.
+    pub(super) fn place_state_picture(&mut self) {
+        let area=self.gpu.game_rect().zip(self.game.as_ref()).map(|(rect,game)| game.state_picture_area(rect));
+        self.gpu.set_still_area(area);
+    }
+
     pub(super) fn open_polaroids(&mut self) {
-        let Some(game)=self.game.as_ref() else {return;};
+        let Some(game)=self.game.as_mut() else {return;};
         let entries=game.history();
         if entries.is_empty() {
             set_message("No states yet. SELECT + R1 saves one.".into());
@@ -74,20 +81,48 @@ impl Engine {
             faces.push(tex);
         }
         polaroids.set_faces(faces);
-        let hints=[("B","Back"),("Y","Delete"),("A","Load"),("X","Undo")];
-        let hint_faces=hints.map(|(key,label)| {
-            let face=hint_face(crate::controls::menu_keycap(key, self.controls.menu_swap_ab),label);
-            self.gpu.create_face(&face)
-        });
-        polaroids.set_hint_faces(hint_faces.to_vec());
-        let confirm_faces=slot_ui::CONFIRM_LEGEND.map(|(key,label)| {
-            let face=hint_face(crate::controls::menu_keycap(key, self.controls.menu_swap_ab),label);
-            self.gpu.create_face(&face)
-        });
-        polaroids.set_confirm_faces(confirm_faces.to_vec());
+        // Made once: new ones at each opening were never given back.
+        let swapped=self.controls.menu_swap_ab;
+        if self.states_legend.as_ref().is_none_or(|(made,..)| *made!=swapped) {
+            let gpu=&mut self.gpu;
+            let mut made=|(key,label)| gpu.create_face(&hint_face(crate::controls::menu_keycap(key,swapped),label));
+            let hints=[("B","Back"),("Y","Delete"),("A","Load"),("X","Undo")].map(&mut made);
+            let confirm=slot_ui::CONFIRM_LEGEND.map(&mut made);
+            self.states_legend=Some((swapped,hints.to_vec(),confirm.to_vec()));
+        }
+        if let Some((_,hints,confirm))=&self.states_legend {
+            polaroids.set_hint_faces(hints.clone());
+            polaroids.set_confirm_faces(confirm.clone());
+        }
         if game.undo_available() {polaroids.set_undo(Some("undo"));}
         self.polaroids=Some(polaroids);
         self.update_polaroid_title();
         self.overlay=ShelfOverlay::States;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_home_consoles_state_shows_at_its_games_place_whatever_was_played_before() {
+        let _surface = slot_gfx::TestEgl::new();
+        let mut engine = Engine::new(1, None).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        engine.game = Some(crate::game::runahead_tests::idle_game(root.path(), Core::Snes9x));
+        let mut shown = Vec::new();
+        for left_by_a_handheld_game in [[0.0, 0.0, 240.0, 160.0], [90.0, 40.0, 300.0, 270.0]] {
+            engine.gpu.set_game_area(left_by_a_handheld_game);
+            engine.gpu.set_game_fit(slot_gfx::Fit::Stretch);
+            engine.place_state_picture();
+            shown.push(engine.gpu.still_area());
+        }
+        assert_eq!(shown[0], shown[1]);
+        assert_eq!(Some(shown[0]), engine.gpu.game_rect().map(|rect| engine.game.as_ref().unwrap().state_picture_area(rect)));
+        // A handheld's own canvas keeps its area.
+        engine.gpu.set_game_fit(slot_gfx::Fit::Canvas);
+        engine.place_state_picture();
+        assert_eq!(engine.gpu.still_area(), [90.0, 40.0, 300.0, 270.0]);
     }
 }

@@ -56,6 +56,10 @@ internal fun MainActivity.drainPendingSaveFlush() {
                 val exportQueuedAt = SystemClock.elapsedRealtime()
                 val key = exportKey(target)
                 exportQueued(key)
+                // Counted until rommLater has it: no moment between the two.
+                val toRomm = payload.optString("manual_stamp", "").isEmpty() &&
+                    payload.optString("deleted_stamp", "").isEmpty() && savesGoToRomm()
+                if (toRomm) SleepWork.begin(SleepWork.Kind.SAVE)
                 try { saveExports.execute {
                     try {
                     val exportAt = SystemClock.elapsedRealtime()
@@ -70,7 +74,8 @@ internal fun MainActivity.drainPendingSaveFlush() {
                         // copied once the next game's first seconds are
                         // over, or back on the shelf (3.4.0-beta8: a Neo Geo
                         // game after PICO-8 stuttered and its sound broke up).
-                        if (RetroArchStorage.activeExport(this@drainPendingSaveFlush, target).length() >= BIG_EXPORT) {
+                        if (RetroArchCompression.fullSize(
+                                RetroArchStorage.activeExport(this@drainPendingSaveFlush, target)) >= BIG_EXPORT) {
                             val heldAt = SystemClock.elapsedRealtime()
                             while (gameHoldsCopies() && SystemClock.elapsedRealtime() - heldAt < COPY_HOLD_MS) {
                                 Thread.sleep(200L)
@@ -88,23 +93,20 @@ internal fun MainActivity.drainPendingSaveFlush() {
                             // on its own queue, the next launch doesn't wait.
                             // The resume state follows its save (Sync States, 3.0).
                             if (RommSaves.enabled(this@drainPendingSaveFlush)) rommLater(target, upload = true) {
-                                var saveUploaded = false
-                                var stateUploaded = false
-                                val save = RommSaves.afterSave(this@drainPendingSaveFlush, target) { saveUploaded = true }
-                                val state = RommStates.afterSave(this@drainPendingSaveFlush, target) { stateUploaded = true }
-                                // Both transfers use this one worker. Report them only after
-                                // both finished; an unchanged or deferred file never counts.
-                                TaskPill.rommSyncWords(saveUploaded, stateUploaded)?.let { TaskPill.confirm(it) }
-                                save ?: state
+                                RommUnsent.send(this@drainPendingSaveFlush, target)
                             }
                         }
                     }
                     SlotLog.i(TAG, "Save export: ${SystemClock.elapsedRealtime() - exportAt}ms for " +
                         "${target.core}/${target.stem} (waited ${exportAt - exportQueuedAt}ms to start)")
                     handleExportFailures(failures)
-                    } finally { exportDone(key) }
+                    } finally {
+                        exportDone(key)
+                        if (toRomm) SleepWork.end(SleepWork.Kind.SAVE)
+                    }
                 } } catch (error: java.util.concurrent.RejectedExecutionException) {
                     exportDone(key)
+                    if (toRomm) SleepWork.end(SleepWork.Kind.SAVE)
                 }
             }
         } catch (error: Exception) {
@@ -113,6 +115,9 @@ internal fun MainActivity.drainPendingSaveFlush() {
         completed = nativePollSaveFlush()
     }
 }
+
+/** A game's saves are sent to the player's RomM server. */
+internal fun MainActivity.savesGoToRomm() = RommSaves.enabled(this) && Romm.signedIn(this)
 
 internal fun MainActivity.handleExportFailures(failures: List<String>) {
     if (failures.isEmpty()) return
@@ -233,9 +238,7 @@ internal fun MainActivity.settleDeletedOutside(target: RetroArchStorage.Target):
     when (askDeleted(SaveDeletes.message(target.stem, gone, withState))) {
         null -> return false
         SaveDeletes.Choice.PUT_BACK -> {
-            if (retroArch.isNotEmpty()) {
-                RetroArchStorage.exportAfterSave(this, target).forEach { SlotLog.w(TAG, "Put back: $it") }
-            }
+            if (retroArch.isNotEmpty()) RetroArchStorage.putBackInRetroArch(this, target, retroArch)
             slotFolder.putBack(inFolder.keys)
         }
         SaveDeletes.Choice.DELETE -> {

@@ -1,0 +1,113 @@
+diff --git a/GLideN64/src/DisplayWindow.h b/GLideN64/src/DisplayWindow.h
+index 4bbd81f..4c40fc3 100644
+--- a/GLideN64/src/DisplayWindow.h
++++ b/GLideN64/src/DisplayWindow.h
+@@ -40,6 +40,8 @@ public:
+ 	u32 getHeightOffset() const { return m_heightOffset; }
+ 	bool isFullscreen() const { return m_bFullscreen; }
+ 	/* slot.: a screen without a 3D view is drawn as the N64 has it (WideShape.h) */
++	/* slot.: the same, where the game's own code widens the 3D (WideShape.c) */
++	f32 getCodeScale() const { return wideShapeCodeScale(static_cast<f32>(m_width), static_cast<f32>(m_height)); }
+ 	bool isAdjustScreen() const { return m_bAdjustScreen && wideShapeDrawn(); }
+ 	bool isResizeWindow() const { return m_bResizeWindow; }
+ 
+diff --git a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp
+index 2e20239..ad14268 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp
+@@ -501,6 +501,9 @@ public:
+ 				adjustScale[0] = dwnd().getAdjustScale();
+ 				adjustTrans[0] = static_cast<f32>(gDP.colorImage.width) * (1.0f - adjustScale[0]) / 2.0f;
+ 			}
++		} else if (flatShape == GraphicsDrawer::FlatShape::Narrow) {
++			adjustScale[0] = dwnd().getCodeScale();
++			adjustTrans[0] = static_cast<f32>(gDP.colorImage.width) * (1.0f - adjustScale[0]) / 2.0f;
+ 		}
+ 		uVTrans.set(gSP.viewport.vtrans[0], gSP.viewport.vtrans[1], _force);
+ 		uVScale.set(gSP.viewport.vscale[0], -gSP.viewport.vscale[1], _force);
+diff --git a/GLideN64/src/GraphicsDrawer.cpp b/GLideN64/src/GraphicsDrawer.cpp
+index 0f04eed..2a3f86c 100644
+--- a/GLideN64/src/GraphicsDrawer.cpp
++++ b/GLideN64/src/GraphicsDrawer.cpp
+@@ -889,7 +889,8 @@ static bool _keepsWidth(f32 _left, f32 _top, f32 _right, f32 _bottom)
+  * Those of an orthographic view (w is 1 all over) are 2D. */
+ GraphicsDrawer::FlatShape GraphicsDrawer::_flatShape()
+ {
+-	if (!dwnd().isAdjustScreen() || gDP.colorImage.width <= VI.width * 98 / 100 || triangles.num < 3)
++	if ((!dwnd().isAdjustScreen() && dwnd().getCodeScale() == 1.0f) ||
++		gDP.colorImage.width <= VI.width * 98 / 100 || triangles.num < 3)
+ 		return FlatShape::None;
+ 
+ 	const f32 big = 1.0e6f;
+diff --git a/GLideN64/src/WideShape/WideShape.c b/GLideN64/src/WideShape/WideShape.c
+index 618fe4c..77450e2 100644
+--- a/GLideN64/src/WideShape/WideShape.c
++++ b/GLideN64/src/WideShape/WideShape.c
+@@ -16,6 +16,7 @@ static struct ws_state s_shape;
+ static int s_on;                /* the game's picture is wide */
+ static int s_drawn = 1;         /* the picture being drawn is */
+ static int s_shown = 1;         /* the picture shown is */
++static int s_code;              /* the game's own code narrows its rectangles */
+ static int s_read;              /* tasks since a list was read: a part of its picture in another microcode has its shape */
+ static int s_quiet;             /* refreshes since the last task */
+ static uint32_t s_origin;       /* the image shown */
+@@ -32,6 +33,7 @@ static uint32_t rdramWord(void *rdram, uint32_t address)
+ 
+ void wideShapeStart(int wide)
+ {
++    s_code = 0;
+     memset(&s_shape, 0, sizeof(s_shape));
+     s_on = wide;
+     s_drawn = s_shown = 1;
+@@ -119,5 +121,11 @@ void wideShapeScanout(uint32_t origin, uint32_t width, uint8_t *rdram, const uin
+ }
+ 
+ int wideShapeDrawn(void) { return !s_on || s_drawn; }
++void wideShapeByCode(int narrowed) { s_code = narrowed; }
++float wideShapeCodeScale(float width, float height)
++{
++    const float narrow = width > 0.0f ? height * 4.0f / 3.0f / width : 1.0f;    /* 4:3 in the picture's shape */
++    return s_code && s_on && s_drawn && narrow < 1.0f ? narrow : 1.0f;
++}
+ int wideShapeOn(void) { return s_on && s_drawn; }
+ int wideShapeShown(void) { return !s_on || s_shown; }
+diff --git a/GLideN64/src/WideShape/WideShape.h b/GLideN64/src/WideShape/WideShape.h
+index 82c44f5..c779349 100644
+--- a/GLideN64/src/WideShape/WideShape.h
++++ b/GLideN64/src/WideShape/WideShape.h
+@@ -21,6 +21,11 @@ int wideShapeDrawn(void);
+ int wideShapeShown(void);
+ /* 1 only while a wide game draws a wide picture */
+ int wideShapeOn(void);
++/* The game's own code widens the 3D and narrows the rectangles, but not the 2D
++ * drawn with triangles: that is left to GLideN64 (Paper Mario's battle menu:
++ * its icons lay beside the discs behind them). By 1 when nothing is to do. */
++void wideShapeByCode(int narrowed);
++float wideShapeCodeScale(float width, float height);
+ 
+ /* The 2D of a wide picture (Wide2D.c), in N64 pixels of a picture width x
+  * height: 1 when it keeps the whole width, 0 when it is narrowed. */
+diff --git a/mupen64plus-core/src/main/cheat.c b/mupen64plus-core/src/main/cheat.c
+index 752b3dd..0e2424a 100644
+--- a/mupen64plus-core/src/main/cheat.c
++++ b/mupen64plus-core/src/main/cheat.c
+@@ -67,6 +67,7 @@ int g_cheat_flat_picture = 0;
+ 
+ /* GLideN64's WideShape.c: the picture being drawn is a wide one */
+ extern int wideShapeDrawn(void);
++extern void wideShapeByCode(int narrowed);
+ 
+ /* private functions */
+ static uint16_t read_address_16bit(struct r4300_core* r4300, uint32_t address)
+@@ -295,8 +296,10 @@ static int prepare_own(cheat_t *cheat, struct r4300_core* r4300)
+     }
+     /* It also narrows the 2D, for a picture shown wide: a screen without 3D is
+      * shown at 4:3 (WideShape.c), and has its 2D as the game made it. */
+-    if (cheat->own == CHEAT_OWN_WIDE)
++    if (cheat->own == CHEAT_OWN_WIDE) {
+         waits = !wideShapeDrawn();
++        wideShapeByCode(1);
++    }
+ 
+     for (pass = 0; pass < 3; pass++) {
+         if ((pass == 1 && !any) || (pass == 2 && !waits))

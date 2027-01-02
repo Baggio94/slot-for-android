@@ -532,6 +532,32 @@ fn game_boy_wram_is_tracked_but_unmapped_echo_ram_never_awards() {
     }
 }
 
+/// Sets such as Pokémon's follow pointers that are empty for a while: one
+/// read through them held back every other achievement of the game (#183).
+#[test]
+fn an_achievement_unlocks_while_another_follows_an_empty_pointer() {
+    // Empty, into the cartridge (never mapped), and at the work RAM.
+    for pointer in [0u32, 0x0812_3456, 0x0200_0100] {
+        let mut runtime = runtime::Runtime::new().unwrap();
+        assert!(runtime.activate(1, "0xH000010=1"));
+        // 0x02000000 on the console is 0x8000 for RetroAchievements.
+        assert!(runtime.activate(2, "I:0xX008000_0xHfe008004=77"));
+        assert!(runtime.activate_presence("Display:\n?I:0xX008000_0xHfe008004=9?Nine\nIn Hoenn"));
+        let mut ram = vec![0; RAM_SIZE + COVERAGE_SIZE];
+        ram[0x8000..0x8004].copy_from_slice(&pointer.to_le_bytes());
+        let valid = [0x8000, 0x40000, 0x10000];
+        assert!(runtime.frame(&ram, &valid, 5).is_empty());
+        ram[0x10] = 1;
+        assert_eq!(runtime.frame(&ram, &valid, 5), &[1], "pointer {pointer:#x}");
+        assert_eq!(runtime.presence(), "In Hoenn");
+        // The pointer's own achievement still unlocks once it leads there.
+        ram[0x8000..0x8004].copy_from_slice(&0x0200_0100u32.to_le_bytes());
+        assert!(runtime.frame(&ram, &valid, 5).is_empty());
+        ram[0x8104] = 77;
+        assert_eq!(runtime.frame(&ram, &valid, 5), &[2], "pointer {pointer:#x}");
+    }
+}
+
 #[test]
 fn game_boy_color_extended_bank_is_valid_only_when_core_exposes_it() {
     let mut runtime = runtime::Runtime::new().unwrap();
@@ -805,7 +831,7 @@ fn dropped_frames_and_rewinds_reset_partial_hit_counts() {
             generation: 1,
             hash: "hash".into(),
             console: 5,
-            runtime,
+            runtime: Arc::new(Mutex::new(runtime)),
             achievements: [(7, a)].into(),
             previous: None,
             warned_gap: false,
@@ -930,7 +956,7 @@ fn unsaved_unlocks_retry_with_the_original_time_after_storage_recovers() {
         generation: 1,
         hash: "hash".into(),
         console: 5,
-        runtime,
+        runtime: Arc::new(Mutex::new(runtime)),
         achievements: [(7, a)].into(),
         previous: None,
         warned_gap: false,
@@ -1141,7 +1167,7 @@ fn home_console_hashes_skip_dump_headers_like_rcheevos() {
     assert_eq!(library::content_hash(&root.path().join("a.md")).unwrap(),
         format!("{:x}", md5::compute(&snes)));
     assert!(supported_console(7) && supported_console(3) && supported_console(1));
-    assert!(!supported_console(2) && !supported_console(9));
+    assert!(supported_console(2) && !supported_console(9));
     // A .lnx Lynx cart without its 64-byte header; a raw .lyx, a Game Gear,
     // Master System, Neo Geo Pocket, WonderSwan or Pokemon mini cart whole.
     let mut lnx = b"LYNX\0".to_vec();
@@ -1156,7 +1182,7 @@ fn home_console_hashes_skip_dump_headers_like_rcheevos() {
         std::fs::write(&path, &lnx).unwrap();
         assert_eq!(library::content_hash(&path).unwrap(), format!("{:x}", md5::compute(&lnx)), "{ext}");
     }
-    for console in [8, 11, 13, 14, 15, 24, 27, 53] {
+    for console in [8, 10, 11, 13, 14, 15, 24, 27, 53] {
         assert!(supported_console(console), "{console}");
     }
     // A HuCard without a copier's 512-byte header, else whole; a Neo Geo
@@ -1193,7 +1219,7 @@ fn unlocking_the_last_achievement_shows_the_game_completed() {
         generation: 1,
         hash: "hash".into(),
         console: 5,
-        runtime,
+        runtime: Arc::new(Mutex::new(runtime)),
         achievements: [(7, a)].into(),
         previous: None,
         warned_gap: false,
@@ -1206,4 +1232,320 @@ fn unlocking_the_last_achievement_shows_the_game_completed() {
     evaluate(frame(2, 0, 1), &mut playing, &store, &notices, &mut unsaved);
     let kinds: Vec<NoticeKind> = received.try_iter().map(|n| n.kind).collect();
     assert_eq!(kinds, [NoticeKind::Earned, NoticeKind::Completed]);
+}
+
+#[test]
+fn a_nintendo_64_cart_hashes_in_its_native_order_like_rcheevos() {
+    let root = tempfile::tempdir().unwrap();
+    // A .z64 cart, as the cart stores it (big-endian), an odd tail included.
+    let mut z64: Vec<u8> = vec![0x80, 0x37, 0x12, 0x40];
+    z64.extend((0..0x30002u32).map(|i| (i * 13) as u8));
+    let digest = format!("{:x}", md5::compute(&z64));
+    let v64: Vec<u8> = z64.chunks(2)
+        .flat_map(|p| if p.len() == 2 { vec![p[1], p[0]] } else { p.to_vec() }).collect();
+    let n64: Vec<u8> = z64.chunks(4)
+        .flat_map(|w| if w.len() == 4 { w.iter().rev().copied().collect() } else { w.to_vec() }).collect();
+    for (ext, bytes) in [("z64", &z64), ("v64", &v64), ("n64", &n64)] {
+        let path = root.path().join(format!("a.{ext}"));
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(library::content_hash(&path).unwrap(), digest, "{ext}");
+    }
+    // A file in no N64 order is no N64 cart.
+    std::fs::write(root.path().join("b.z64"), b"not a cart").unwrap();
+    assert!(library::content_hash(&root.path().join("b.z64")).is_err());
+}
+
+/// Mupen64Plus-Next as achievements see it: its RDRAM appears in its first
+/// frame and is read in place, a word's bytes in host order.
+#[derive(Default)]
+struct N64Core {
+    ram: Vec<u8>,
+}
+impl RetroCore for N64Core {
+    fn load(&mut self, _: &Path) -> Result<(), CoreError> {
+        Ok(())
+    }
+    fn run_frame(&mut self, input: ButtonMask) {
+        self.ram.resize(0x1000, 0);
+        self.ram[3] = u8::from(input.0 != 0);
+    }
+    fn video_xrgb8888(&self) -> &[u8] {
+        &[]
+    }
+    fn take_audio(&mut self) -> Vec<i16> {
+        vec![]
+    }
+    fn serialize(&mut self) -> Result<Vec<u8>, CoreError> {
+        Ok(vec![])
+    }
+    fn unserialize(&mut self, _: &[u8]) -> Result<(), CoreError> {
+        Ok(())
+    }
+    fn save_ram(&self) -> Option<Vec<u8>> {
+        None
+    }
+    fn load_save_ram(&mut self, _: &[u8]) -> Result<(), CoreError> {
+        Ok(())
+    }
+    fn av_info(&self) -> AvInfo {
+        AvInfo { fps: 60.0, sample_rate: 48000.0 }
+    }
+    fn achievement_memory_for_console(&self, _: &mut [u8], _: &mut [u8], _: u32) -> [usize; 3] {
+        panic!("the N64 is never copied")
+    }
+    fn achievement_ram(&self) -> &[u8] {
+        &self.ram
+    }
+}
+
+#[test]
+fn the_nintendo_64_is_evaluated_in_place_and_its_awards_are_recorded() {
+    let root = configured();
+    std::fs::create_dir_all(root.path().join("Games/N64")).unwrap();
+    let rom = root.path().join("Games/N64/Test.z64");
+    std::fs::write(&rom, [0x80, 0x37, 0x12, 0x40, 1, 2, 3, 4]).unwrap();
+    let store = Store::open(root.path(), "Player").unwrap();
+    let hash = library::hash(&store.dir, &rom).unwrap();
+    storage::write(&store.dir.join("auth.json"),
+        &Auth { username: "Player".into(), token: "fixture-token".into() }).unwrap();
+    let n64 = Game { console: 2, achievements: vec![achievement("0xH000003=1")], ..game() };
+    storage::write(&store.dir.join(format!("{hash}.json")),
+        &(n64, std::collections::BTreeSet::<u32>::new())).unwrap();
+    let service = Service::start_with(root.path().into(), Offline);
+    let mut core = service.wrap_for_console(Box::<N64Core>::default(), 2);
+    // No RDRAM yet: nothing is read before the core's first frame.
+    core.load(&rom).unwrap();
+    wait_for(|| service.take_notice()
+        .is_some_and(|n| n.title == "Test game" && n.detail.contains(" achievements unlocked")));
+    wait_for(|| service.status.in_place.lock().unwrap().is_some());
+    core.run_frame(ButtonMask(0));
+    core.run_frame(ButtonMask(1));
+    wait_for(|| service.take_notice().is_some_and(|n| n.kind == NoticeKind::Earned));
+    let saved = Store::open(root.path(), "Player").unwrap();
+    assert_eq!(saved.unlocks[&7].hash, hash);
+    // Earned once: it is retired at once on the libretro thread.
+    core.run_frame(ButtonMask(0));
+    core.run_frame(ButtonMask(1));
+    drop(core);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(std::iter::from_fn(|| service.take_notice()).all(|n| n.kind != NoticeKind::Earned));
+}
+
+/// A RetroAchievements server on this machine: `reply` gives the HTTP status
+/// and body of each request, and every request's `r` is kept.
+fn http_server(reply: impl Fn(&str) -> (u16, Value) + Send + 'static)
+    -> (network::Http, Arc<Mutex<Vec<String>>>)
+{
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/dorequest.php", listener.local_addr().unwrap());
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut text = String::new();
+            let mut buffer = [0u8; 4096];
+            // The whole form: the headers' Content-Length after the blank line.
+            while let Ok(n) = stream.read(&mut buffer) {
+                text.push_str(&String::from_utf8_lossy(&buffer[..n]));
+                let whole = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                    head.to_ascii_lowercase().split("content-length: ").nth(1)
+                        .and_then(|l| l.lines().next()?.trim().parse().ok())
+                        .is_some_and(|length: usize| body.len() >= length)
+                });
+                if n == 0 || whole { break; }
+            }
+            let body = text.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+            let request = body.split('&').find_map(|f| f.strip_prefix("r=")).unwrap_or("").to_owned();
+            seen.lock().unwrap().push(request.clone());
+            let (status, body) = reply(&request);
+            let body = body.to_string();
+            let _ = write!(stream, "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\n\
+                Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    (network::Http::at(&url), calls)
+}
+
+#[test]
+fn an_expired_sign_in_asks_for_the_account_instead_of_showing_offline() {
+    let root = configured();
+    let (http, _) = http_server(|_| (401, json!({"Success":false,"Status":401,
+        "Code":"expired_token","Error":"The access token has expired. Please log in again."})));
+    let service = Service::start_with(root.path().into(), http);
+    wait_for(|| service.sync_status() != SyncStatus::Syncing
+        && service.sync_status() != SyncStatus::Disabled);
+    assert_eq!((service.sync_status(), service.sync_detail()),
+        (SyncStatus::Attention, SyncDetail::Login));
+}
+
+#[test]
+fn a_busy_server_still_shows_offline_and_is_tried_again() {
+    let root = configured();
+    let (http, _) = http_server(|_| (503, json!({"Success":false,"Error":"Maintenance"})));
+    let service = Service::start_with(root.path().into(), http);
+    wait_for(|| service.sync_status() == SyncStatus::Offline);
+}
+
+#[test]
+fn an_unlock_the_site_refuses_does_not_keep_the_next_game_offline() {
+    let root = configured();
+    let rom = root.path().join("Games/GBA/Test.gba");
+    std::fs::write(&rom, b"fixture ROM").unwrap();
+    // An achievement deleted from the site between the unlock and its sync.
+    Store::open(root.path(), "Player").unwrap().record(Unlock {
+        id: 99, hash: "old".into(), earned_at: network::now(), synced: false }).unwrap();
+    let (http, calls) = http_server(|request| match request {
+        "awardachievement" => (404, json!({"Success":false,"Status":404,
+            "Code":"not_found","Error":"Unknown achievement."})),
+        "login2" => (200, json!({"Success":true,"User":"Player","Token":"fixture-token"})),
+        "gameid" => (200, json!({"Success":true,"GameID":1})),
+        "patch" => (200, json!({"Success":true,"PatchData":game()})),
+        "unlocks" => (200, json!({"Success":true,"UserUnlocks":[]})),
+        _ => (200, json!({"Success":true})),
+    });
+    let service = Service::start_with(root.path().into(), http);
+    let mut core = service.wrap(Box::<TestCore>::default());
+    core.load(&rom).unwrap();
+    wait_for(|| service.take_notice().is_some_and(|n| n.title == "Test game"));
+    wait_for(|| calls.lock().unwrap().iter().any(|r| r == "ping"));
+    // The next passes neither ask again nor hold the status in an error.
+    drop(core);
+    wait_for(|| {
+        service.network_available();
+        service.sync_status() != SyncStatus::Syncing && !service.sync_pending()
+    });
+    assert_ne!(service.sync_status(), SyncStatus::Offline);
+    assert_eq!(calls.lock().unwrap().iter().filter(|r| *r == "awardachievement").count(), 1);
+    assert!(!Store::open(root.path(), "Player").unwrap().unlocks[&99].synced,
+        "kept, and asked again at the next start");
+}
+
+#[test]
+fn an_achievement_reset_on_the_site_can_be_earned_again() {
+    let root = configured();
+    let rom = root.path().join("Games/GBA/Test.gba");
+    std::fs::write(&rom, b"fixture ROM").unwrap();
+    let mut store = Store::open(root.path(), "Player").unwrap();
+    for (id, synced) in [(7, true), (500, true)] {
+        store.record(Unlock { id, hash: "old".into(), earned_at: 100, synced }).unwrap();
+    }
+    // The fake server's session lists no unlock: the player reset the game.
+    let (calls, requests) = mpsc::channel();
+    let service = Service::start_with(root.path().into(), Server { calls });
+    let mut core = service.wrap(Box::<TestCore>::default());
+    core.load(&rom).unwrap();
+    wait_for(|| service.take_notice().is_some_and(|n| n.title == "Test game"));
+    let mut earned = false;
+    wait_for(|| {
+        core.run_frame(ButtonMask(0));
+        core.run_frame(ButtonMask(1));
+        while let Some(notice) = service.take_notice() {
+            earned |= notice.kind == NoticeKind::Earned;
+        }
+        earned
+    });
+    wait_for(|| requests.try_iter().any(|r| r == "awardachievement"));
+    // Opened again at once, before the server lists it: still earned.
+    drop(core);
+    wait_for(|| Store::open(root.path(), "Player").unwrap().unlocks[&7].synced);
+    requests.try_iter().for_each(drop);
+    core = service.wrap(Box::<TestCore>::default());
+    core.load(&rom).unwrap();
+    wait_for(|| requests.try_iter().any(|r| r == "ping"));
+    let saved = Store::open(root.path(), "Player").unwrap();
+    assert!(saved.unlocks[&7].synced);
+    assert!(saved.unlocks.contains_key(&500), "another game's records stay");
+}
+
+#[test]
+fn the_last_achievement_completes_a_game_partly_earned_on_another_device() {
+    fn two() -> Game {
+        let mut game = game();
+        let mut other = achievement("0xH000000=2");
+        other.id = 8;
+        game.achievements.push(other);
+        game
+    }
+    struct Elsewhere(Server);
+    impl network::Transport for Elsewhere {
+        fn call(&mut self, fields: &[(&str, String)]) -> Result<Value, network::Failure> {
+            let request = fields.iter().find(|(k, _)| *k == "r").unwrap().1.clone();
+            let answer = self.0.call(fields)?;
+            Ok(match request.as_str() {
+                "patch" => json!({"Success":true,"PatchData":two()}),
+                "startsession" => json!({"Success":true,"Unlocks":[{"ID":8,"When":5}]}),
+                _ => answer,
+            })
+        }
+    }
+    let root = configured();
+    let rom = root.path().join("Games/GBA/Test.gba");
+    std::fs::write(&rom, b"fixture ROM").unwrap();
+    // Cached before achievement 8 was earned on the other device.
+    let store = Store::open(root.path(), "Player").unwrap();
+    let hash = library::hash(&store.dir, &rom).unwrap();
+    storage::write(&store.dir.join("auth.json"),
+        &Auth { username: "Player".into(), token: "fixture-token".into() }).unwrap();
+    storage::write(&store.dir.join(format!("{hash}.json")),
+        &(two(), std::collections::BTreeSet::<u32>::new())).unwrap();
+    let (calls, requests) = mpsc::channel();
+    let service = Service::start_with(root.path().into(), Elsewhere(Server { calls }));
+    let mut core = service.wrap(Box::<TestCore>::default());
+    core.load(&rom).unwrap();
+    wait_for(|| requests.try_iter().any(|r| r == "ping"));
+    // The worker takes the session's answer at its next wakeup.
+    core.run_frame(ButtonMask(0));
+    std::thread::sleep(EVALUATOR_IDLE_WATCHDOG * 2);
+    core.run_frame(ButtonMask(0));
+    core.run_frame(ButtonMask(1));
+    let mut kinds = Vec::new();
+    wait_for(|| {
+        while let Some(notice) = service.take_notice() {
+            if matches!(notice.kind, NoticeKind::Earned | NoticeKind::Completed) { kinds.push(notice.kind); }
+        }
+        kinds.len() == 2
+    });
+    assert_eq!(kinds, [NoticeKind::Earned, NoticeKind::Completed]);
+}
+
+#[test]
+fn an_unlock_keeps_the_handheld_connected_while_it_is_sent_and_not_after_a_failure() {
+    struct Slow {
+        server: Server,
+        answer: mpsc::Receiver<bool>,
+    }
+    impl network::Transport for Slow {
+        fn call(&mut self, fields: &[(&str, String)]) -> Result<Value, network::Failure> {
+            let award = fields.iter().any(|(k, v)| *k == "r" && v == "awardachievement");
+            if award && !self.answer.recv().unwrap() {
+                return Err(network::Failure::Network);
+            }
+            self.server.call(fields)
+        }
+    }
+    let root = configured();
+    Store::open(root.path(), "Player").unwrap().record(Unlock {
+        id: 7,
+        hash: "abcdef".into(),
+        earned_at: network::now(),
+        synced: false,
+    }).unwrap();
+    let (calls, _requests) = mpsc::channel();
+    let (reply, answer) = mpsc::channel();
+    let service = Service::start_with(root.path().into(), Slow { server: Server { calls }, answer });
+    let work = service.work();
+    wait_for(|| work.load(Ordering::Acquire) == WORK_UNLOCKS);
+    // The server is gone: the unlock waits, the handheld may sleep.
+    reply.send(false).unwrap();
+    wait_for(|| work.load(Ordering::Acquire) == 0);
+    assert!(service.sync_pending());
+    service.network_available();
+    wait_for(|| work.load(Ordering::Acquire) == WORK_UNLOCKS);
+    reply.send(true).unwrap();
+    wait_for(|| work.load(Ordering::Acquire) == 0);
+    wait_for(|| Store::open(root.path(), "Player").unwrap().unlocks[&7].synced);
+    drop(reply);
+    drop(service);
+    assert_eq!(work.load(Ordering::Acquire), 0);
 }

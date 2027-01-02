@@ -12,6 +12,7 @@ internal fun MainActivity.rommLater(target: RetroArchStorage.Target, upload: Boo
     val key = rommKey(target)
     if (upload && !rommQueued.add(key)) return
     rommBusy.merge(key, 1) { a, b -> a + b }
+    SleepWork.begin(SleepWork.Kind.SAVE)
     try {
         rommSync.execute {
             if (upload) rommQueued.remove(key)
@@ -25,11 +26,13 @@ internal fun MainActivity.rommLater(target: RetroArchStorage.Target, upload: Boo
                 SlotLog.w(TAG, "RomM save work skipped", error)
             } finally {
                 rommBusy.computeIfPresent(key) { _, n -> if (n > 1) n - 1 else null }
+                SleepWork.end(SleepWork.Kind.SAVE)
             }
         }
     } catch (error: Exception) {
         if (upload) rommQueued.remove(key)
         rommBusy.computeIfPresent(key) { _, n -> if (n > 1) n - 1 else null }
+        SleepWork.end(SleepWork.Kind.SAVE)
         SlotLog.w(TAG, "RomM save work not queued", error)
     }
 }

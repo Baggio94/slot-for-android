@@ -157,6 +157,7 @@ fn onboarding_band(text: &str, px: f32) -> UndoFace {
 /// the word "PRESS" and the rest of the instruction.
 pub fn onboarding_instruction_face(before: &str, key: &str, after: &str) -> UndoFace {
     const GAP:u32=7;
+    let comma=after.starts_with(',');
     let cap_w=cap_width(key);
     let mut px=LABEL_PX;
     while px>LABEL_MIN_PX &&
@@ -166,13 +167,16 @@ pub fn onboarding_instruction_face(before: &str, key: &str, after: &str) -> Undo
     }
     let before=onboarding_band(before,px);
     let after=onboarding_band(after,px);
-    let w=before.w+cap_w+after.w+2*GAP;
+    // A comma sits against the keycap, as after a word (Siham 2026-12-28):
+    // over the empty edges its text band and the key's picture keep.
+    let after_x = if comma { cap_w - 6 } else { cap_w + GAP };
+    let w=before.w+GAP+after_x+after.w;
     let mut face=Canvas::new(w,HINT_H);
     face.blit_face(&before,0,0);
     let x=before.w+GAP;
+    face.blit_face(&after,x+after_x,0);
     // The exact Slot cap renderer, as in hint_face().
     stamp_key(&mut face,key,cap_w,x);
-    face.blit_face(&after,x+cap_w+GAP,0);
     face.into_undo()
 }
 /// Smaller but fully readable second line on BOTH empty-library screens.
@@ -412,6 +416,28 @@ fn glyph_cap(glyph: char) -> Canvas {
 #[cfg(test)]
 mod onboarding_tests {
     use super::*;
+    #[test]
+    fn the_first_screen_has_no_space_before_its_comma() {
+        // "PRESS START , THEN SELECT LIBRARY" (Siham 2026-12-28).
+        let gap = |after: &str| {
+            let face = onboarding_instruction_face("PRESS", "START", after);
+            let (tw, _) = face.texels();
+            let (w, h) = (tw as usize, face.rgba.len() / 4 / tw as usize);
+            let inked = |x: usize| (0..h).any(|y| face.rgba[(y * w + x) * 4 + 3] > 40);
+            let end = density::px(onboarding_text_width("PRESS", LABEL_PX) + 7 + cap_width("START")) as usize;
+            (end..w).find(|&x| inked(x)).unwrap() - end
+        };
+        assert!(gap(", THEN SELECT LIBRARY") as f32 <= 2.0 * density::scale(), "{}", gap(", THEN"));
+        // Nor from the key as drawn: its picture has an empty edge.
+        let face = onboarding_instruction_face("PRESS", "START", ", THEN SELECT LIBRARY");
+        let (tw, th) = face.texels();
+        let bare = |x: usize| (0..th as usize).all(|y| face.rgba[(y * tw as usize + x) * 4 + 3] <= 40);
+        let end = density::px(onboarding_text_width("PRESS", LABEL_PX) + 7 + cap_width("START")) as usize;
+        let key = (end - density::px(8) as usize..).find(|&x| bare(x)).unwrap();
+        let empty = ((key..).find(|&x| !bare(x)).unwrap() - key) as f32;
+        assert!((1.0..=3.0 * density::scale()).contains(&empty), "{empty} between the key and the comma");
+        assert!(gap("TO SELECT") > gap(", THEN SELECT") + 4, "a word keeps its space");
+    }
     #[test]
     fn first_run_prompts_render_without_losing_words_or_exceeding_screen() {
         for (before,key,after) in [

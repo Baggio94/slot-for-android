@@ -11,11 +11,16 @@ use crate::{same_console, wake_evaluator, Notice, Status, SyncDetail, SyncStatus
 
 const API: &str = "https://retroachievements.org/dorequest.php";
 const VERSION: &str = "12.5.0";
+/// The server stores an accepted unlock in a queue of its own: until then a
+/// session may not list it, which is no reset.
+const LISTED_AFTER: Duration = Duration::from_secs(600);
 
 pub(crate) struct Load {
     pub generation: u64,
     pub path: PathBuf,
     pub console: u32,
+    /// The running core as `Name/version`, for the User-Agent.
+    pub core: Option<String>,
 }
 
 pub(crate) struct Prepared {
@@ -42,11 +47,15 @@ pub(crate) fn signal_prepared(
 pub(crate) enum Failure {
     Network,
     Rejected,
+    /// The server will never take this one: asking again changes nothing.
+    Refused,
     Authentication,
     Invalid,
 }
 
 pub(crate) trait Transport {
+    /// The core the next requests come from (`Name/version`), or None.
+    fn set_core(&mut self, _core: Option<&str>) {}
     fn call(&mut self, fields: &[(&str, String)]) -> Result<Value, Failure>;
     fn badge(&mut self, _name: &str) -> Result<Vec<u8>, Failure> {
         Err(Failure::Invalid)
@@ -56,22 +65,53 @@ pub(crate) trait Transport {
     }
 }
 
-pub(crate) struct Http(ureq::Agent);
+pub(crate) struct Http {
+    agent: ureq::Agent,
+    user_agent: String,
+    api: String,
+}
+
+/// RetroAchievements asks emulators to name themselves, the core that runs
+/// the game and rcheevos: `slot/3.5.0 (Android) mGBA/0.11 rcheevos/12.5.0`.
+pub(crate) fn user_agent(core: Option<&str>) -> String {
+    let mut agent = format!("slot/{} (Android)", env!("CARGO_PKG_VERSION"));
+    if let Some(core) = core {
+        agent.push(' ');
+        agent.push_str(core);
+    }
+    agent.push_str(" rcheevos/");
+    agent.push_str(VERSION);
+    agent
+}
+
+/// `Name/version` from a core's own strings: spaces would split it into
+/// several products, and only printable ASCII is valid in a header.
+pub(crate) fn core_clause(name: &str, version: &str) -> Option<String> {
+    let clean = |text: &str, space: &str| text.trim().replace(' ', space)
+        .chars().filter(|c| c.is_ascii_graphic()).take(40).collect::<String>();
+    let name = clean(name, "");
+    if name.is_empty() {
+        return None;
+    }
+    let version = clean(version, "_");
+    Some(if version.is_empty() { name } else { format!("{name}/{version}") })
+}
 
 impl Http {
     pub(crate) fn new() -> Self {
-        Self(
-            ureq::Agent::config_builder()
+        Self::at(API)
+    }
+
+    pub(crate) fn at(api: &str) -> Self {
+        Self {
+            agent: ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(5)))
                 .max_redirects(0)
-                .user_agent(concat!(
-                    "slot/",
-                    env!("CARGO_PKG_VERSION"),
-                    " rcheevos/12.5.0"
-                ))
                 .build()
                 .into(),
-        )
+            user_agent: user_agent(None),
+            api: api.into(),
+        }
     }
 }
 
@@ -85,13 +125,17 @@ fn image_failure(error: ureq::Error) -> Failure {
 }
 
 impl Transport for Http {
+    fn set_core(&mut self, core: Option<&str>) {
+        self.user_agent = user_agent(core);
+    }
     fn game_icon(&mut self, id: &str) -> Result<Vec<u8>, Failure> {
         // Strict numeric ImageIcon identifier; never accept caller-supplied URL.
         if id.is_empty() || id.len() > 12 || !id.bytes().all(|b| b.is_ascii_digit()) {
             return Err(Failure::Invalid);
         }
-        self.0
+        self.agent
             .get(format!("https://media.retroachievements.org/Images/{id}.png"))
+            .header("User-Agent", &self.user_agent)
             .call()
             .map_err(image_failure)?
             .body_mut()
@@ -102,10 +146,11 @@ impl Transport for Http {
     }
     fn badge(&mut self, name: &str) -> Result<Vec<u8>, Failure> {
         crate::badges::path(std::path::Path::new(""), name).ok_or(Failure::Invalid)?;
-        self.0
+        self.agent
             .get(format!(
                 "https://media.retroachievements.org/Badge/{name}.png"
             ))
+            .header("User-Agent", &self.user_agent)
             .call()
             .map_err(image_failure)?
             .body_mut()
@@ -117,16 +162,43 @@ impl Transport for Http {
     fn call(&mut self, fields: &[(&str, String)]) -> Result<Value, Failure> {
         let form: Vec<_> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let mut response = self
-            .0
-            .post(API)
+            .agent
+            .post(&self.api)
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .header("User-Agent", &self.user_agent)
             .send_form(form)
             .map_err(|_| Failure::Network)?;
-        response
+        let status = response.status().as_u16();
+        let body = response
             .body_mut()
             .with_config()
             .limit(8 * 1024 * 1024)
-            .read_json()
-            .map_err(|_| Failure::Invalid)
+            .read_json();
+        answer(status, body.map_err(|_| Failure::Invalid))
+    }
+}
+
+/// What the server said under this HTTP status. RetroAchievements refuses
+/// with a 4xx and says why in the usual JSON: that is an answer, not a lost
+/// connection. A busy or unreachable server is one (rcheevos'
+/// rc_client_should_retry), and so is any error page without that JSON.
+fn answer(status: u16, body: Result<Value, Failure>) -> Result<Value, Failure> {
+    if (200..300).contains(&status) {
+        return body;
+    }
+    if matches!(status, 408 | 429 | 502..=504 | 521..=525) {
+        return Err(Failure::Network);
+    }
+    match body {
+        Ok(mut value) if value["Success"].is_boolean() => {
+            if value["Status"].is_null() {
+                value["Status"] = status.into();
+            }
+            Ok(value)
+        }
+        _ => Err(Failure::Network),
     }
 }
 
@@ -204,6 +276,11 @@ pub(crate) fn new_unlocks(unlocks: &std::collections::BTreeMap<u32, crate::stora
     unlocks.values().filter(|u| !u.synced && hurried.insert(u.id)).count() > 0
 }
 
+/// The oldest unlock the server dates. It cuts an older age down to this one,
+/// then finds that the signature, made with the real age, does not match: the
+/// unlock is dated today and reported as badly signed.
+const OLDEST_UNLOCK: u64 = 14 * 24 * 60 * 60;
+
 /// Matches rc_api_init_award_achievement_request, including the original unlock age.
 pub(crate) fn award(
     http: &mut impl Transport,
@@ -213,7 +290,7 @@ pub(crate) fn award(
 ) -> Result<(), Failure> {
     let age = now
         .saturating_sub(unlock.earned_at)
-        .min(u64::from(u32::MAX));
+        .min(OLDEST_UNLOCK);
     let mut signature = format!("{}{}0", unlock.id, auth.username);
     if age > 0 {
         signature.push_str(&format!("{}{age}", unlock.id));
@@ -241,9 +318,18 @@ pub(crate) fn award(
             .is_some_and(|s| s.starts_with("User already has"))
     {
         Ok(())
+    } else if response["Success"] == false
+        && matches!(response["Status"].as_u64(), Some(400 | 403 | 404 | 409 | 410 | 422))
+    {
+        Err(Failure::Refused)
     } else {
         Err(Failure::Rejected)
     }
+}
+
+/// An unlock is waiting for the server, other than those it refused.
+fn unlocks_to_send(store: &Mutex<Store>, refused: &BTreeSet<u32>) -> bool {
+    store.lock().unwrap().unlocks.values().any(|u| !u.synced && !refused.contains(&u.id))
 }
 
 fn unlocked(response: &Value) -> Result<BTreeSet<u32>, Failure> {
@@ -263,6 +349,16 @@ fn unlocked(response: &Value) -> Result<BTreeSet<u32>, Failure> {
         }
     }
     Ok(ids)
+}
+
+/// What can go through now (`Status::work`). Nothing after a failure: the next
+/// try is far away, and nobody should keep a handheld awake for it.
+fn work_now(status: &Status, unlocks: bool, cache: bool) {
+    let stopped = matches!(status.get(), SyncStatus::Offline | SyncStatus::Attention);
+    let work = if stopped { 0 } else {
+        u8::from(unlocks) * crate::WORK_UNLOCKS + u8::from(cache) * crate::WORK_CACHE
+    };
+    status.work.store(work, std::sync::atomic::Ordering::Release);
 }
 
 struct Active {
@@ -443,6 +539,12 @@ pub(crate) fn run(
     // Unlocks that already cut a wait short: each new one is sent at once,
     // even while the worker waits after an error, but only once.
     let mut hurried: BTreeSet<u32> = BTreeSet::new();
+    // Unlocks the server refused for good (an achievement deleted or demoted
+    // since): RetroArch drops them. They stay in the ledger and are asked
+    // once more the next time slot. starts.
+    let mut refused: BTreeSet<u32> = BTreeSet::new();
+    // When each unlock was accepted: the server lists it a little later.
+    let mut accepted: BTreeMap<u32, Instant> = BTreeMap::new();
     let mut library = crate::library::pending(&root, &dir, now());
     let mut library_total = library.len();
     let mut library_failed = false;
@@ -493,6 +595,7 @@ pub(crate) fn run(
                 while let Ok(newer) = loads.try_recv() {
                     load = newer;
                 }
+                http.set_core(load.as_ref().and_then(|load| load.core.as_deref()));
                 active = load.and_then(|load| {
                     // GBA identification is the MD5 of the complete uncompressed ROM.
                     // File I/O and hashing happen here, never on the emulator/UI threads.
@@ -539,7 +642,7 @@ pub(crate) fn run(
                 || library_failed
                 || !smart_queue.is_empty()
                 || badges.pending()
-                || store.lock().unwrap().unlocks.values().any(|u| !u.synced)
+                || unlocks_to_send(&store, &refused)
                 || active.as_ref().is_some_and(|game| !game.ready),
             std::sync::atomic::Ordering::Release,
         );
@@ -553,6 +656,14 @@ pub(crate) fn run(
             .map_or(0, |percent| percent + 1),
             std::sync::atomic::Ordering::Release,
         );
+        // The library waits while a game is open.
+        macro_rules! tell_work { () => {
+            work_now(&status, unlocks_to_send(&store, &refused),
+                (active.is_none() && (!library.is_empty()
+                    || (!smart_queue.is_empty() && !budget.exhausted(now()))))
+                || (badges.pending() && !badges.waiting))
+        } }
+        tell_work!();
         if status
             .reconnect
             .swap(false, std::sync::atomic::Ordering::AcqRel)
@@ -574,7 +685,7 @@ pub(crate) fn run(
             || !library.is_empty()
             || !smart_queue.is_empty()
             || (badges.pending() && !badges.waiting)
-            || store.lock().unwrap().unlocks.values().any(|u| !u.synced)
+            || unlocks_to_send(&store, &refused)
             || active.as_ref().is_some_and(|game| {
                 !game.online || (game.ready && game.last_ping.elapsed() >= Duration::from_secs(120))
             })
@@ -583,6 +694,7 @@ pub(crate) fn run(
                 SyncStatus::Syncing,
                 busy_detail(!library.is_empty() || !smart_queue.is_empty(), &badges),
             );
+            tell_work!();
         }
         item_failed = false;
         let result = (|| -> Result<(), Failure> {
@@ -611,8 +723,8 @@ pub(crate) fn run(
                         std::ops::Bound::Unbounded,
                     ))
                     .map(|(_, u)| u)
-                    .find(|u| !u.synced)
-                    .or_else(|| store.unlocks.values().find(|u| !u.synced))
+                    .chain(store.unlocks.values())
+                    .find(|u| !u.synced && !refused.contains(&u.id))
                     .cloned()
             };
             if let Some(unlock) = pending {
@@ -621,6 +733,7 @@ pub(crate) fn run(
                 crate::log(&match &result {
                     Ok(()) => format!("unlock {} sent, {} s after it was earned",
                         unlock.id, now().saturating_sub(unlock.earned_at)),
+                    Err(Failure::Refused) => format!("unlock {} refused by the server", unlock.id),
                     Err(error) => format!("unlock {} not sent yet ({error:?}), {} s after it was earned",
                         unlock.id, now().saturating_sub(unlock.earned_at)),
                 });
@@ -628,6 +741,7 @@ pub(crate) fn run(
                     Ok(()) => {
                         let mut store = store.lock().unwrap();
                         store.ack(unlock.id).map_err(|_| Failure::Invalid)?;
+                        accepted.insert(unlock.id, Instant::now());
                         let deferred = deferred_awards.remove(&unlock.id);
                         let _ = notices.send(Notice {
                             badge: None, generation: 0, title: "Achievements synced".into(),
@@ -637,6 +751,7 @@ pub(crate) fn run(
                         });
                     }
                     Err(Failure::Network) => return Err(Failure::Network),
+                    Err(Failure::Refused) => { refused.insert(unlock.id); }
                     Err(error) => deferred_error = Some(error),
                 }
             }
@@ -670,6 +785,23 @@ pub(crate) fn run(
                             ],
                         )?;
                         let ids = unlocked(&session)?;
+                        // Progress reset on the site: those achievements are
+                        // to be earned again, as RetroArch, which only knows
+                        // the server's list, lets them be.
+                        if session["Unlocks"].is_array() {
+                            let gone: Vec<u32> = {
+                                let store = store.lock().unwrap();
+                                data.achievements.iter().map(|a| a.id)
+                                    .filter(|id| !ids.contains(id)
+                                        && store.unlocks.get(id).is_some_and(|u| u.synced)
+                                        && accepted.get(id).is_none_or(|at| at.elapsed() >= LISTED_AFTER))
+                                    .collect()
+                            };
+                            if !gone.is_empty() {
+                                crate::log(&format!("{} achievements to earn again (reset on the site)", gone.len()));
+                                store.lock().unwrap().forget(&gone).map_err(|_| Failure::Invalid)?;
+                            }
+                        }
                         storage::write(&dir.join(format!("{}.json", game.hash)), &(&data, &ids))
                             .map_err(|_| Failure::Invalid)?;
                         badges.prioritize(&data);
@@ -786,7 +918,7 @@ pub(crate) fn run(
                 || library_failed
                 || !smart_queue.is_empty()
                 || badges.pending()
-                || store.lock().unwrap().unlocks.values().any(|u| !u.synced)
+                || unlocks_to_send(&store, &refused)
                 || active.as_ref().is_some_and(|game| !game.ready),
             std::sync::atomic::Ordering::Release,
         );
@@ -807,7 +939,7 @@ pub(crate) fn run(
                 if !library.is_empty()
                     || !smart_queue.is_empty()
                     || badges.pending()
-                    || store.lock().unwrap().unlocks.values().any(|u| !u.synced)
+                    || unlocks_to_send(&store, &refused)
                 {
                     status.explain(
                         SyncStatus::Syncing,
@@ -832,7 +964,7 @@ pub(crate) fn run(
                     // A single ROM the server could not prepare: retried on the
                     // next library scan, after a fresh login.
                     _ if item_failed => status.explain(SyncStatus::Syncing, SyncDetail::Retrying),
-                    Failure::Rejected => status.explain(SyncStatus::Attention, SyncDetail::Server),
+                    Failure::Rejected | Failure::Refused => status.explain(SyncStatus::Attention, SyncDetail::Server),
                     Failure::Authentication => status.explain(SyncStatus::Attention, SyncDetail::Login),
                     Failure::Invalid => status.explain(SyncStatus::Attention, SyncDetail::Storage),
                 }
@@ -848,7 +980,7 @@ pub(crate) fn run(
                             "Achievements offline - sync later"
                         }
                         Failure::Network => "Achievements need internet once",
-                        Failure::Rejected => "Achievement sync needs attention",
+                        Failure::Rejected | Failure::Refused => "Achievement sync needs attention",
                         Failure::Authentication => "Achievements: check account config",
                         Failure::Invalid => "Achievements: data or storage error",
                     };
@@ -859,6 +991,7 @@ pub(crate) fn run(
                 delay = (delay * 2).min(300);
             }
         }
+        tell_work!();
     }
 }
 
@@ -1071,6 +1204,20 @@ mod tests {
         );
     }
     #[test]
+    fn an_unlock_synced_after_a_month_offline_keeps_the_oldest_date_the_site_takes() {
+        let auth = Auth { username: "Player".into(), token: "secret".into() };
+        let day = 24 * 60 * 60;
+        for (days, sent) in [(13, 13), (14, 14), (30, 14), (20_000, 14)] {
+            let unlock = Unlock { id: 123, hash: "abcdef".into(), earned_at: 1000, synced: false };
+            let mut http = Fake { reply: json!({"Success":true}), fields: vec![] };
+            award(&mut http, &auth, &unlock, 1000 + days * day).unwrap();
+            let fields: std::collections::BTreeMap<_, _> = http.fields.into_iter().collect();
+            let age = sent * day;
+            assert_eq!(fields["o"], age.to_string(), "{days} days");
+            assert_eq!(fields["v"], format!("{:x}", md5::compute(format!("123Player0123{age}"))));
+        }
+    }
+    #[test]
     fn an_http_success_is_not_an_award_acknowledgment() {
         let auth = Auth {
             username: "Player".into(),
@@ -1217,5 +1364,23 @@ mod cache_progress_tests {
         assert_eq!(cache_progress(10, 0, false, 100), None);
         assert_eq!(cache_progress(0, 0, true, 62), Some(62));
         assert_eq!(cache_progress(0, 0, false, 100), None);
+    }
+}
+
+#[cfg(test)]
+mod user_agent_tests {
+    use super::{core_clause, user_agent};
+
+    #[test]
+    fn retroachievements_sees_the_core_that_runs_the_game() {
+        let core = core_clause("mGBA", "0.11-dev 7a1b2c3").unwrap();
+        assert_eq!(core, "mGBA/0.11-dev_7a1b2c3");
+        let agent = user_agent(Some(&core));
+        assert!(agent.starts_with("slot/"));
+        assert!(agent.ends_with(" (Android) mGBA/0.11-dev_7a1b2c3 rcheevos/12.5.0"));
+        assert_eq!(core_clause("Genesis Plus GX", "v1.7.4"), Some("GenesisPlusGX/v1.7.4".into()));
+        assert_eq!(core_clause("gpSP", ""), Some("gpSP".into()));
+        assert_eq!(core_clause("  ", "1.0"), None);
+        assert!(user_agent(None).ends_with(" (Android) rcheevos/12.5.0"));
     }
 }

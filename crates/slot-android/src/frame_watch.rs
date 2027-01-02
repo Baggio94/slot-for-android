@@ -197,6 +197,10 @@ struct Cart {
     core_ms: Option<u128>,
     save_ms: Option<u128>,
     longest_ms: f32,
+    /// The longest wait from one frame's end to the next one's start: the
+    /// screen or the GPU, not slot.'s own work.
+    between_ms: f32,
+    last_end: Option<Instant>,
     /// Time the player spent in a window before the game (DELETED, TWO
     /// SAVES, ROMM SAVE...): not slot.'s, left out of the line (beta39).
     asked_ms: u128,
@@ -211,7 +215,7 @@ fn cart() -> std::sync::MutexGuard<'static, Option<Cart>> {
 fn new_cart(eject: bool, save_ms: Option<u128>) -> Cart {
     Cart { eject, started: Instant::now(), sound_ms: None, handed_ms: None, core_at_ms: None, detail: String::new(),
         rom_ms: None, core_ms: None,
-        save_ms, longest_ms: 0.0, asked_ms: 0 }
+        save_ms, longest_ms: 0.0, between_ms: 0.0, last_end: None, asked_ms: 0 }
 }
 
 /// A pressed: the cart starts going in.
@@ -281,11 +285,11 @@ pub(crate) fn cart_out() {
     let Some(c) = cart().take() else { return };
     if !c.eject { return; }
     crate::game::log_launch_timing(&format!(
-        "Eject timeline: save {}{}, click {}, cart out +{}ms, longest frame {:.0}ms",
+        "Eject timeline: save {}{}, click {}, cart out +{}ms, longest frame {:.0}ms, between two {:.0}ms",
         c.save_ms.map_or("-".to_string(), |v| format!("{v}ms")),
         if c.detail.is_empty() { String::new() } else { format!(" ({})", c.detail) },
         c.sound_ms.map_or("-".to_string(), |v| format!("+{v}ms")),
-        c.started.elapsed().as_millis(), c.longest_ms));
+        c.started.elapsed().as_millis(), c.longest_ms, c.between_ms));
 }
 
 /// B before the game started, or a launch that failed.
@@ -304,7 +308,15 @@ pub(crate) fn frame(took: Duration, moment: Moment) {
     if ms > f32::from_bits(HITCH_MS.load(Ordering::Relaxed)) && !(moment.playing && !moment.ejecting) {
         crate::game::log_launch_timing(&hitch_line(ms, &parts, &spans, moment, work));
     }
-    if let Some(c) = cart().as_mut() { c.longest_ms = c.longest_ms.max(ms); }
+    if let Some(c) = cart().as_mut() {
+        c.longest_ms = c.longest_ms.max(ms);
+        let end = Instant::now();
+        if let Some(last) = c.last_end {
+            let between = end.duration_since(last).saturating_sub(took);
+            c.between_ms = c.between_ms.max(between.as_secs_f32() * 1000.0);
+        }
+        c.last_end = Some(end);
+    }
     if moment.playing && !moment.ejecting { return; }
     let mut window = SHELF.lock().unwrap_or_else(|e| e.into_inner());
     let now = Instant::now();

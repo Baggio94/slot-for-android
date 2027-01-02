@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 312 574" width="312" height="574">
+  <defs><linearGradient id="wallShade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity=".6"/><stop offset=".14" stop-color="#000" stop-opacity="0"/></linearGradient></defs>
+  <path d="M12 177 L35 170 V158 Q35 154 42 153 L91 146 H221 L270 153 Q277 154 277 158 V170 L300 177 Q302 178 302 181 V570 Q302 574 298 574 H14 Q10 574 10 570 V181 Q10 178 12 177 Z" fill="#ff00ff"/>
+  <path d="M66 90 a90 90 0 1 0 180 0 a90 90 0 1 0 -180 0 Z" fill="#ff00ff"/>
+  <path transform="translate(156 360) scale(0.945 0.965) translate(-156 -360)" d="M12 177 L35 170 V158 Q35 154 42 153 L91 146 H221 L270 153 Q277 154 277 158 V170 L300 177 Q302 178 302 181 V570 Q302 574 298 574 H14 Q10 574 10 570 V181 Q10 178 12 177 Z" fill="#800080"/>
+  <path transform="translate(156 90) scale(0.91 0.91) translate(-156 -90)" d="M66 90 a90 90 0 1 0 180 0 a90 90 0 1 0 -180 0 Z" fill="#800080"/>
+  <path transform="translate(156 90) scale(0.91 0.91) translate(-156 -90)" d="M66 90 a90 90 0 1 0 180 0 a90 90 0 1 0 -180 0 Z" fill="url(#wallShade)"/>
+</svg>

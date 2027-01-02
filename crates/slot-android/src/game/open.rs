@@ -2,6 +2,11 @@
 //! solo or linked.
 use super::*;
 
+thread_local! {
+    /// open_n64's choice, for open_internal on the same (GL) thread.
+    static N64_NETPLAY_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl GameSession {
     pub fn open(rom: &Path, core_file: &Path, storage: &Path,
                 which: Core, platform: Platform, resume_state: bool,
@@ -11,6 +16,21 @@ impl GameSession {
         Self::open_internal(rom, core_file, storage, which, platform, resume_state,
             rom_stem, gb_palette, colour_correction, achievements, None, "auto", None, None,
             &crate::link::net::PeerBios::Same)
+    }
+
+    /// An N64 game opened again, for Multiplayer
+    /// (`netplay`: the options two consoles need alike, settings::N64_NETPLAY)
+    /// or back to solo, resuming the state just kept (the one-shot guard of
+    /// preserve_solo_for_link). Its options are read only as it opens.
+    pub fn open_n64(rom: &Path, core_file: &Path, which: Core, storage: &Path, rom_stem: &str,
+                    achievements: Option<&slot_achievements::Service>,
+                    netplay: bool) -> Result<Self, String> {
+        N64_NETPLAY_OPEN.with(|flag| flag.set(netplay));
+        let session = Self::open_internal(rom, core_file, storage, which, Platform::N64,
+            true, rom_stem, None, false, achievements, None, "auto", None, None,
+            &crate::link::net::PeerBios::Same);
+        N64_NETPLAY_OPEN.with(|flag| flag.set(false));
+        session
     }
 
     /// Slot upstream treats GBA Cable/Wireless as a gpSP core option fixed
@@ -154,6 +174,7 @@ impl GameSession {
                 .map_err(|e| format!("Cannot allocate private Link session: {e}"))?
         } else { solo_core_root.clone() };
         std::fs::create_dir_all(&core_root).map_err(|e| e.to_string())?;
+        if which == Core::PokeDaisy { crate::ff_music::trim_songs(storage); }
         // PokeDaisy's in-game save is mGBA's own file (the same emulator);
         // its save states and its companion's settings stay in its folder.
         let battery_root = if which == Core::PokeDaisy && linked_boot.is_none() {
@@ -216,6 +237,12 @@ impl GameSession {
         let manual_dir = state_root.join("ManualExports");
         std::fs::create_dir_all(&manual_dir).map_err(|e| e.to_string())?;
         let manual_export_prefix = manual_dir.join(format!("{id}.{}", which.as_str()));
+        // The state this game most likely resumes, decided for good below.
+        let mut coming_state = (resume_state && linked_boot.is_none() && !retroarch_import.is_file())
+            .then(|| match active_state_generation(&root, id, which) {
+                Ok(Some(key)) => root.join(format!("{key}.state")),
+                _ => state.clone(),
+            }).and_then(ComingState::read);
         let ring = StateRing::new(
             if linked_boot.is_some() { core_root.as_path() } else { storage },
             platform, which, id);
@@ -249,6 +276,12 @@ impl GameSession {
             && !(which == Core::Geolith && neogeo_system(extras.neogeo_bios, geolith_aes) == "aes") {
             return Err("Neo Geo needs neogeo.zip (BIOS folder or next to the games)".into());
         }
+        // A 64DD disk boots the drive's own IPL (3.6.0), which ParaLLEl N64
+        // reads as 64DD_IPL.bin in the system folder.
+        if rom.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ndd"))
+            && !bios.join("64DD_IPL.bin").is_file() {
+            return Err("64DD needs 64DD_IPL.bin (BIOS folder)".into());
+        }
         // Gambatte decides on the boot ROM in retro_init, before the
         // options below are set.
         let init_options = match which {
@@ -275,6 +308,7 @@ impl GameSession {
         // H32/H40): keep each as it is instead of the GBA canvas.
         // PokeDaisy's canvas is the panel's shape at a whole game scale.
         core.set_native_video(!platform.handheld() || which == Core::PokeDaisy);
+        core.set_pad(crate::settings::pad(platform));
         // Exact upstream Slot libretro options for colour and Game Boy palettes.
         // Read only the 336-byte header: never read the entire cached ROM.
         // Game Boy carts only: byte 0x143 of a NES, SNES or Mega Drive ROM
@@ -353,6 +387,7 @@ impl GameSession {
                 core.set_option("pokedaisy_aspect",
                     &crate::pokedaisy_view::view_for(storage, rom_stem).option());
                 // INTRO: the start-up screens in ORIGINAL or EXPAND.
+                core.set_option("pokedaisy_ff_music", "steady");
                 core.set_option("pokedaisy_intro", crate::pokedaisy_view::intro_option(
                     crate::pokedaisy_view::intro_expands(storage, rom_stem)));
             }
@@ -362,6 +397,11 @@ impl GameSession {
                 core.set_option("gpsp_serial", gpsp_serial);
                 core.set_option("gpsp_bios", "auto");
                 core.set_option("gpsp_boot_mode", "bios");
+                // The cartridge clock (Pokémon Ruby/Sapphire/Emerald,
+                // Boktai) reads the device's clock. gpSP's default rebuilds
+                // it from the time stored in the resume state, so it fell
+                // behind by every hour the game was closed.
+                core.set_option("gpsp_rtc_time_source", "system");
                 core.set_option("gpsp_color_correction",
                     if colour_correction { "enabled" } else { "disabled" });
             }
@@ -420,6 +460,9 @@ impl GameSession {
             // fake-08 needs no options: its defaults are PICO-8's.
             // An Android game never opens here: Android starts it.
             Core::Picodrive | Core::Fake08 | Core::Android => {}
+            // The N64 cores' options are Settings > Systems' own
+            // (CoreExtras::options, below).
+            Core::Mupen64PlusNext | Core::ParallelN64 | Core::Joey64 => {}
             // Splore fetches through slot. (cores/pico8real has no HTTP of its own).
             Core::Pico8 => {
                 crate::pico8::install_http();
@@ -472,11 +515,11 @@ impl GameSession {
                 // its games there).
                 core.set_option("fbneo-memcard-mode", "per-game");
                 // RetroArch's defaults, which FinalBurn Neo only takes when
-                // asked: 4-point sound and FM, 32-bit colours, high scores.
+                // asked: 4-point sound and FM, 32-bit colours (its high
+                // scores are CoreExtras::options').
                 core.set_option("fbneo-sample-interpolation", "4-point 3rd order");
                 core.set_option("fbneo-fm-interpolation", "4-point 3rd order");
                 core.set_option("fbneo-allow-depth-32", "enabled");
-                core.set_option("fbneo-hiscores", "enabled");
             }
             // Geolith reads aes.zip for the AES, neogeo.zip for the MVS and
             // the Universe BIOS; AES without aes.zip starts on the MVS.
@@ -514,9 +557,88 @@ impl GameSession {
         }
         // The 3.0 systems' own options from Settings > Systems (sprite
         // limit, language, palettes, the Pokemon mini's LCD).
-        for (key, value) in crate::settings::CoreExtras::current().options(platform, which) {
+        let mut extras = crate::settings::CoreExtras::current();
+        // The N64's Widescreen, game by game (3.6.0): a code, the game's
+        // own 16:9 mode or GLideN64's adjusted picture where it is known to
+        // work, 4:3 for the rest; in the screen's own shape (3.5.0), never
+        // on one that is no wider than 4:3, nor in Multiplayer (a code
+        // changes the game, and the two screens may differ).
+        let n64_netplay = which.n64() && which.netplay() && N64_NETPLAY_OPEN.with(std::cell::Cell::get);
+        let n64 = super::n64::Extras::of(rom, which);
+        let panel = crate::runtime::panel_size();
+        let known = n64.widescreen.at(crate::video_mode::wide_shape(panel, false));
+        let wide = if extras.n64_widescreen && !n64_netplay && crate::video_mode::widescreen_offered(panel) {
+            known
+        } else {
+            slot_store::n64::Widescreen::None
+        };
+        // The Transfer Pak (3.6.0): a Game Boy cart Android put beside the
+        // ROM, solo only (both consoles of a Multiplayer game must match).
+        extras.n64_netplay = n64_netplay;
+        let transfer_pak = which.n64() && linked_boot.is_none() && !n64_netplay
+            && super::transfer_pak::open(rom, which);
+        extras.n64_transfer_pak = transfer_pak;
+        // Overclock: a game known to slow down starts with its faster CPU
+        // (in CoreExtras::options, so two consoles playing together share
+        // it); the fixes no game should go without are set always.
+        let speed = crate::game_fixes::Speed::of(platform, rom, rom_stem);
+        extras.speed = speed;
+        if speed != crate::game_fixes::Speed::None {
+            log_launch_timing(&format!("Overclock list: {speed:?}, {}%",
+                extras.overclock.unwrap_or(speed.percent())));
+        }
+        for (key, value) in crate::game_fixes::always_options(platform, which, rom, rom_stem) {
             core.set_option(key, value);
         }
+        for (key, value) in extras.options(platform, which) {
+            core.set_option(key, value);
+        }
+        for (key, value) in super::n64::wide_options(which, wide, extras.n64_resolution(), panel) {
+            core.set_option(key, &value);
+        }
+        // An arcade machine starts with the settings chosen for it.
+        let machine = if platform == Platform::Arcade { crate::machine::load(&crate::machine::path(storage, id)) }
+            else { Default::default() };
+        if linked_boot.is_none() {
+            for (key, value) in &machine { core.set_option(key, value); }
+        }
+        // Crop Black Bars: the home consoles' pictures are measured, cut or not.
+        if crate::video_mode::home_console(platform) {
+            core.set_auto_crop(crate::settings::CoreExtras::current().crops_bars(platform));
+            // The N64's: without its bands above and below, the picture
+            // still fills the screen, at 4:3 or in Widescreen.
+            if which.n64() {
+                if let Some((shape, stretched)) = super::n64::screen_fill(wide, panel) {
+                    core.set_screen_fill(shape, stretched);
+                }
+                core.set_border(n64.border, n64.squashed);
+            }
+        }
+        // The N64's HD texture pack, linked by Android where the player
+        // put it (3.6.0); ParaLLEl N64's GLideN64 doesn't look there.
+        let texture_pack = matches!(which, Core::Mupen64PlusNext | Core::Joey64)
+            .then(|| super::n64::texture_pack(&bios)).flatten();
+        let textures_on = texture_pack.is_some() && crate::settings::CoreExtras::current().n64_textures;
+        if textures_on {
+            if let Some(pack) = texture_pack {
+                for (key, value) in super::n64::texture_options(pack) {
+                    core.set_option(key, value);
+                }
+            }
+        }
+        // The N64's 60 FPS (3.6.0): Joey64's code for the games that have
+        // one, with the CPU counted twice as fast as Joey64 runs them, so
+        // the game has the time to draw every frame. Solo games only (the
+        // codes are cheats: none in Multiplayer).
+        let sixty_fps = (linked_boot.is_none() && !n64_netplay
+            && crate::settings::CoreExtras::current().n64_sixty_fps)
+            .then_some(n64.sixty_fps).flatten();
+        // 60 FPS sets its own CPU speed: Overclock leaves it the say.
+        if sixty_fps.is_some() {
+            for (key, value) in super::n64::SIXTY_FPS_SPEED { core.set_option(key, value); }
+        }
+        let wide_code = linked_boot.is_none().then(|| super::n64::wide_code(wide, panel)).flatten();
+        let built_in_codes = super::n64::own_codes(wide_code.as_deref(), n64.wide_while, sixty_fps);
         // rcheevos shares ONE evaluator, protected against cross-console
         // memory reads. GB=4 / GBA=5 / GBC=6 use their own libretro maps.
         // Speculative frames never reach it (including GB/GBC Run-Ahead).
@@ -530,6 +652,12 @@ impl GameSession {
             options: core.options(),
             primary_id: core.instance_id(),
             native_video: !platform.handheld() || which == Core::PokeDaisy,
+            pad: crate::settings::pad(platform),
+            auto_crop: crate::video_mode::home_console(platform)
+                .then(|| crate::settings::CoreExtras::current().crops_bars(platform)),
+            screen_fill: which.n64().then(|| super::n64::screen_fill(wide, panel)).flatten(),
+            border: n64.border,
+            squashed: n64.squashed,
         });
         // A system slot. has no RetroAchievements for (PICO-8: 0) is never
         // wrapped. The Neo Geo's sets are RetroAchievements' Arcade ones,
@@ -602,7 +730,15 @@ impl GameSession {
         }
         let cheat_stage_ms = cheat_stage_at.elapsed().as_millis();
         let core_load_at = Instant::now();
-        core.load(named_rom.as_deref().unwrap_or(rom)).map_err(|e| e.to_string())?;
+        core.load(named_rom.as_deref().unwrap_or(rom)).map_err(|e| {
+            let needs = if which == Core::FbNeo { crate::library::arcade_needs(rom_stem) } else { Vec::new() };
+            // A Neo Geo version without its original says so too.
+            if platform == Platform::Arcade || !needs.is_empty() {
+                crate::log_warn(&format!("{rom_stem}: {e}"));
+                unplayable_arcade(rom_stem, &needs, |zip|
+                    storage.join("RomNames").join(zip).is_file() || bios.join(zip).is_file())
+            } else { e.to_string() }
+        })?;
         if which == Core::FbNeo {
             log_launch_timing(&format!("FBNeo launch: open={core_open_ms}ms, ROM alias={alias_ms}ms, cheats={cheat_stage_ms}ms, load ROM={}ms",
                 core_load_at.elapsed().as_millis()));
@@ -631,7 +767,7 @@ impl GameSession {
         };
         if carried_battery {
             log_launch_timing(&format!(
-                "{}: newer battery from the other GB core, save state not resumed", which.text()));
+                "{}: newer battery from another of its cores, save state not resumed", which.text()));
         }
         let ram = std::fs::read(&save).or_else(|err| {
             if linked_boot.is_none() && err.kind() == std::io::ErrorKind::NotFound {
@@ -787,9 +923,9 @@ impl GameSession {
                         None
                     }
                 });
-            let local = || std::fs::read(&state).or_else(|err| {
+            let mut local = || ComingState::take(coming_state.take(), &state).or_else(|err| {
                 if which == Core::Mgba && err.kind() == std::io::ErrorKind::NotFound {
-                    std::fs::read(root.join(format!("{id}.state")))
+                    own_state(&root.join(format!("{id}.state")))
                 } else {
                     Err(err)
                 }
@@ -806,7 +942,7 @@ impl GameSession {
                 // cannot reappear through an old external RetroArch auto.
                 // Android lifts the guard once that old auto-state is backed
                 // up and the generation's own state has reached RetroArch.
-                (std::fs::read(&state).ok(), false)
+                (ComingState::take(coming_state.take(), &state).ok(), false)
             } else if prefer_private {
                 match local() {
                     Some(bytes) => (Some(bytes), true),
@@ -815,6 +951,13 @@ impl GameSession {
             } else { (external.or_else(local), false) };
             let source = if from_retroarch && !used_private { "RetroArch" } else { "slot." };
             if let Some(bytes) = chosen {
+                // The state is there, its core's first picture, then the
+                // state put back: which one a slow resume waited for.
+                let read_ms = restore_started.elapsed().as_millis();
+                if which.n64() {
+                    super::n64::before_resuming(&mut *core, if linked_boot.is_none() && !n64_netplay { &built_in_codes } else { &[] });
+                }
+                let first_ms = restore_started.elapsed().as_millis();
                 // Keep all other cores' existing resume policy. FBNeo's raw
                 // scan has no self-describing layout and may partially mutate
                 // the freshly loaded game before refusing an older state.
@@ -837,7 +980,7 @@ impl GameSession {
                         // Preserve the on-disk battery and memory card before
                         // attempting a restore, so a failed scan cannot replace
                         // them during the clean reload.
-                        let persistent = ["fs", "memcard"].into_iter().map(|ext| {
+                        let persistent = ["fs", "memcard", "hi"].into_iter().map(|ext| {
                             let path = save_dir.join("fbneo").join(format!("{rom_stem}.{ext}"));
                             let bytes = match std::fs::read(&path) {
                                 Ok(bytes) => Some(bytes),
@@ -885,6 +1028,8 @@ impl GameSession {
                         state_note = format!("{source}'s refused ({error}, {} bytes)", bytes.len());
                     }
                 } }
+                log_launch_timing(&format!("Resume steps: state ready after {read_ms}ms, first picture {}ms, state put back {}ms",
+                    first_ms - read_ms, restore_started.elapsed().as_millis() - first_ms));
             }
         }
         log_launch_timing(&format!(
@@ -916,7 +1061,16 @@ impl GameSession {
             }
         } else { None };
         let opening_battery = core.save_ram_verified().ok().flatten().map(|ram| battery_hash(&ram));
+        // Fast Forward Sound's Steady; PokeDaisy only has its game looked at.
+        let steady = (linked_boot.is_none() && (which == Core::PokeDaisy
+            || (platform == Platform::Gba && matches!(which, Core::Mgba | Core::Gpsp))))
+            .then(|| crate::steady_music::Player::new(crate::steady_music::Game {
+                rom: rom.to_path_buf(),
+                library: core_file.with_file_name(format!("lib{}_libretro.so", Core::PokeDaisy.as_str())),
+                storage: storage.to_path_buf(),
+            }, core_sample_rate(sample_rate))).flatten();
         let mut session = Self {
+            steady, ff_music: None,
             resume_refused,
             stale_state: linked_boot.is_none().then_some(stale_state), opening_battery,
             core, link: None, game_link: None, link_touched: false, home_netplay: None,
@@ -926,7 +1080,9 @@ impl GameSession {
             gambatte_legacy_export, ring,
             rewind: RewindThread::spawn(REWIND_BYTES), rewind_frames: 0,
             frame_count: 0, palette_live, core_kind: which, core_runahead: 0,
-            full_pad: matches!(platform, Platform::Snes | Platform::Md | Platform::Ws | Platform::NeoGeo),
+            full_pad: matches!(platform, Platform::Snes | Platform::Md | Platform::Sega32x | Platform::N64
+                | Platform::Ws
+                | Platform::NeoGeo | Platform::Arcade),
             upright: which == Core::BeetleCygne && ws_upright(rom),
             square_listed: crate::square_games::listed(platform, rom),
             colour: colour_cart(platform, rom),
@@ -935,14 +1091,17 @@ impl GameSession {
             second_player: !platform.handheld() && !matches!(platform,
                 Platform::Gg | Platform::Ngp | Platform::Ws | Platform::Lynx | Platform::Pokemini
                 | Platform::Pico8),
-            port2: 0, layouts: [None, None],
-            blending: None, slot_blending: crate::frame_blend::Mode::Off,
-            runahead_video: Vec::new(), runahead_size: (0, 0), runahead_state: Vec::new(),
+            port2: 0, ports34: [0; 2], n64_dpads: Default::default(), stick_ways: Default::default(), arcade_pad: None, arcade: platform == Platform::Arcade, layouts: [None, None],
+            blending: None, slot_blending: crate::frame_blend::Mode::Off, jumped: false, hide_next: false,
+            runahead_video: Vec::new(), runahead_size: (0, 0), runahead_whole: (0, 0), shape_seen: PictureShape::default(), runahead_state: Vec::new(),
             // bsnes shows the frame before an unserialize on the first run
             // after it, so a predicted picture would be stale: no Run-Ahead.
             // The player's own PICO-8: a 33 MB state, none while Splore downloads.
             // fake-08's state holds its Lua heap: too heavy to run ahead for PICO-8's games.
-            runahead_unavailable: matches!(which, Core::Bsnes | Core::Pico8 | Core::Fake08),
+            // The N64 cores draw on slot.'s OpenGL ES: no second copy of
+            // them can run ahead, and their states are too big to replay.
+            runahead_unavailable: matches!(which, Core::Bsnes | Core::Pico8 | Core::Fake08)
+                || which.n64(),
             runahead_rollback_failed: false,
             runahead_discard_confirm: false,
             runahead_probe: RunaheadProbe::default(),
@@ -954,10 +1113,23 @@ impl GameSession {
             kept_flash_save: false,
             sma4_runahead_guard: sma4_guard,
             solar, motion, sun_luminance: None, sun_auto_minutes: None,
-            pending_undo: None, last_sram: Instant::now(), battery_writer,
+            pending_undo: None, manual_write: None, last_sram: Instant::now(), battery_writer,
+            machine_file: crate::machine::path(storage, id), machine, machine_changed: false,
             cheat_file: linked_boot.is_none()
                 .then(|| crate::cheats::saved_path(storage, platform, rom_stem)),
             cheats: Vec::new(),
+            built_in_codes,
+            n64_known: known,
+            n64_wide_while: n64.wide_while,
+            n64_sixty_fps: n64.sixty_fps,
+            n64_sixty_on: sixty_fps.is_some(),
+            n64_texture_pack: texture_pack,
+            n64_textures_on: textures_on,
+            transfer_pak: transfer_pak.then(|| rom.to_path_buf()),
+            n64_netplay,
+            speed,
+            n64_wide: wide != slot_store::n64::Widescreen::None,
+            n64_wide_hint: super::n64::own_mode(wide),
             sample_rate: core_sample_rate(sample_rate),
             fps,
             _pico8_saves: pico8_saves,
@@ -970,8 +1142,10 @@ impl GameSession {
             session.cheats = crate::cheats::read_for_start(path);
             if !session.cheats.is_empty() {
                 log_launch_timing(&format!("Cheats: {} turned on", session.cheats.len()));
-                session.apply_cheats();
             }
+            if sixty_fps.is_some() { log_launch_timing("60 FPS code turned on"); }
+            if wide_code.is_some() { log_launch_timing("Widescreen code turned on"); }
+            if session.has_codes() { session.apply_cheats(); }
         }
         Ok(session)
     }

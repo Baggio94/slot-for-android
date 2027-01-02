@@ -36,6 +36,24 @@ class RaSmartCacheTest {
         } catch (_: IllegalArgumentException) { }
     }
 
+    @Test fun aNintendo64CartIsHashedInItsNativeOrder() {
+        // A .z64 cart (big-endian), 3 whole buffers and an odd tail.
+        val z64 = ByteArray(3 * 64 * 1024 + 6) { (it * 13).toByte() }
+        z64[0] = 0x80.toByte(); z64[1] = 0x37; z64[2] = 0x12; z64[3] = 0x40
+        val v64 = z64.copyOf()
+        for (i in 0 until v64.size - 1 step 2) { val a = v64[i]; v64[i] = v64[i + 1]; v64[i + 1] = a }
+        val n64 = z64.copyOf()
+        for (i in 0 until n64.size - 3 step 4) n64.copyOfRange(i, i + 4).reversed().toByteArray().copyInto(n64, i)
+        val expected = java.security.MessageDigest.getInstance("MD5").digest(z64)
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        for (bytes in listOf(z64, v64, n64))
+            assertEquals(expected, RaSmartCache.n64Hash(java.io.ByteArrayInputStream(bytes)))
+        try {
+            RaSmartCache.n64Hash(java.io.ByteArrayInputStream("not a cart".toByteArray()))
+            throw AssertionError("A file in no N64 order was hashed")
+        } catch (_: IllegalArgumentException) { }
+    }
+
     @Test fun unchangedFileReusesMd5() {
         assertTrue(RaSmartCache.canReuse(valid, valid.size, valid.modified))
     }

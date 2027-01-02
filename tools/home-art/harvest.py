@@ -45,6 +45,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -94,11 +95,13 @@ PLATFORMS = {
     # Sega 32X, and the Nintendo 64 by the CRC32 of its big-endian .z64 form.
     '32X': 'Sega - 32X',
     'N64': 'Nintendo - Nintendo 64',
+    # The arcade's marquees, for the sets of the list the app reads (ARCADE_SETS): no dat.
+    'ARCADE': 'FBNeo - Arcade Games',
 }
 SS_SYSTEM = {'GB': 9, 'GBC': 10, 'GBA': 12, 'NES': 3, 'SNES': 4, 'MD': 1,
              'NGP': 25, 'NGPC': 82, 'WS': 45, 'WSC': 46, 'GG': 21, 'SMS': 2, 'LYNX': 28,
              'POKEMINI': 211, 'PICO8': 234, 'PCE': 31, 'NEOGEO': 142,
-             '32X': 19, 'N64': 14}
+             '32X': 19, 'N64': 14, 'ARCADE': 75}
 # More No-Intro dats a platform's index takes in, each with its own ScreenScraper system and
 # file extension: the SuperGrafx's few cards share the PC Engine's shelf.
 EXTRA_DATS = {'PCE': (('NEC - PC Engine SuperGrafx', 105, '.sgx'),)}
@@ -106,7 +109,7 @@ EXTRA_DATS = {'PCE': (('NEC - PC Engine SuperGrafx', 105, '.sgx'),)}
 DAT_BASE = {'NEOGEO': LIBRETRO_DAT}
 # Platforms indexed by the game's set name (mslug for mslug.zip or mslug.neo) instead of a
 # CRC32: an arcade set is many roms, so ScreenScraper knows it by its file name.
-BY_SET = {'NEOGEO'}
+BY_SET = {'NEOGEO', 'ARCADE'}
 SS_EXPECT = {
     'GB': ('game boy',),
     'GBC': ('game boy color',),
@@ -126,11 +129,12 @@ SS_EXPECT = {
     'NEOGEO': ('neo-geo', 'neo geo', 'neogeo'),
     '32X': ('32x',),
     'N64': ('nintendo 64', 'n64'),
+    'ARCADE': ('mame', 'arcade'),
 }
 EXTENSION = {'GB': '.gb', 'GBC': '.gbc', 'GBA': '.gba', 'NES': '.nes', 'SNES': '.sfc', 'MD': '.md',
              'NGP': '.ngp', 'NGPC': '.ngc', 'WS': '.ws', 'WSC': '.wsc', 'GG': '.gg', 'SMS': '.sms',
              'LYNX': '.lnx', 'POKEMINI': '.min', 'PCE': '.pce', 'NEOGEO': '.zip',
-             '32X': '.32x', 'N64': '.z64'}
+             '32X': '.32x', 'N64': '.z64', 'ARCADE': '.zip'}
 # Platforms whose label is kept for every region family a shell can ask for, not only the
 # dump's own region: the home consoles, and the 3.0 systems, whose shells are still being drawn.
 HOME = {'NES', 'SNES', 'MD', 'NGP', 'NGPC', 'WS', 'WSC', 'GG', 'SMS', 'LYNX', 'POKEMINI',
@@ -147,6 +151,14 @@ GROUPS = {
 EUROPE = ('eu', 'fr', 'de', 'uk', 'sp', 'it', 'nl', 'se', 'au')
 FAMILIES = (('us',), ('wor',), EUROPE, ('jp',), ('ss',))
 SCAN, RENDER, LOGO = 'support-texture', 'support-2D', 'wheel'
+# The arcade's label is the cabinet's lit sign (HomeCartShells.MARQUEES, in its order).
+MARQUEES = ('marquee', 'screenmarquee', 'screenmarqueesmall')
+# A 'screenmarquee' is no photographed sign: the game's name on one same blue background,
+# always 1024x512, with its maker's or an emulator's logo on its side at the left. Only the
+# name is kept, in the shape of the cart's glass (HomeCartShells.signBox): left, top, right,
+# bottom. Every name fits there but one, measured on all 1,158 of them (2026-12-31).
+SIGN_SIZE, SIGN_BOX = (1024, 512), (256, 147, 1024, 364)
+TALL_SIGNS = {'kikcubic': (256, 76, 1024, 440)}
 
 # A dump's own region first, then the regions most dumps in circulation come from
 # (cart-studio-web's harvest.regions_for, which slot.'s Game Boy art set was built with).
@@ -176,8 +188,8 @@ def first(medias, kind, regions):
 
 
 def labelled(entry):
-    """Whether an index entry holds a label (a scan or a front render), not only a logo."""
-    return any(item[0] in (SCAN, RENDER) for item in entry or [])
+    """Whether an index entry holds a label (a scan, a front render or a marquee), not only a logo."""
+    return any(item[0] in (SCAN, RENDER) + MARQUEES for item in entry or [])
 
 
 def own_regions(name):
@@ -202,11 +214,25 @@ def home_labels(medias):
     return kept
 
 
+def marquee(medias):
+    """The one marquee an arcade game's cart is lit by: the best kind there is, the app's
+    regions first, else any region's (HomeCartLabels.pick's "arcade")."""
+    regions = tuple(r for family in FAMILIES for r in family)
+    for kind in MARQUEES:
+        hit = first(medias, kind, regions) or next(
+            (m for m in medias if m.get('type') == kind and https(m)), None)
+        if hit:
+            return [hit]
+    return []
+
+
 def select(platform, name, medias):
     """What to keep for one dump: its label media (every region a home cart's shell can ask
     for; the dump's own region's scan for a Game Boy cart, as slot.'s art set has it) and one
     clear logo, for Logo Only."""
-    if platform in HOME:
+    if platform == 'ARCADE':
+        kept = marquee(medias)
+    elif platform in HOME:
         kept = home_labels(medias)
     else:
         # A Europe-only game's scan is often filed under its country (fr, de, uk...), and
@@ -316,6 +342,10 @@ def check_systems(c, chosen):
     for platform in chosen:
         sid = SS_SYSTEM[platform]
         got = names.get(sid, '')
+        if platform == 'ARCADE':
+            boards = sorted(f"{s['id']} {(s.get('noms') or {}).get('nom_eu')}" for s in listed
+                            if 'arcade' in str(s.get('type', '')).lower())
+            print(f'ScreenScraper has {len(boards)} arcade systems: {", ".join(boards)}', flush=True)
         if not any(word in got for word in SS_EXPECT[platform]):
             sys.exit(f'ScreenScraper system {sid} is "{got}", not {platform}: ids have moved')
 
@@ -406,6 +436,21 @@ def as_webp(body):
         return None
 
 
+def sign_only(body, kind, name):
+    """An arcade game's generic marquee cut on the game's name, as PNG; any other image (a real
+    marquee, a logo, one already cut) as it is."""
+    if kind not in MARQUEES[1:]:
+        return body
+    import io
+    from PIL import Image
+    with Image.open(io.BytesIO(body)) as im:
+        if im.size != SIGN_SIZE:
+            return body
+        out = io.BytesIO()
+        im.convert('RGBA').crop(TALL_SIGNS.get(name, SIGN_BOX)).save(out, 'PNG')
+    return out.getvalue()
+
+
 def store(body, out, webp=True):
     """Write a file under its SHA-1 and return its path relative to the set."""
     ext = usable(body)
@@ -460,6 +505,22 @@ def parse_dat(text):
     return out
 
 
+def download(url, tries=4):
+    """A file, asked again when its server is briefly down (the 503 that stopped a weekly run)."""
+    for attempt in range(tries):
+        req = urllib.request.Request(url, headers={'User-Agent': 'slot. art harvest'})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            if (e.code < 500 and e.code != 429) or attempt == tries - 1:
+                raise
+        except (urllib.error.URLError, TimeoutError):
+            if attempt == tries - 1:
+                raise
+        time.sleep(10 * (attempt + 1))
+
+
 def read_dat(platform, local=None, base=LIBRETRO, name=None):
     if local:
         return Path(local).read_text('utf-8', 'replace')
@@ -467,8 +528,7 @@ def read_dat(platform, local=None, base=LIBRETRO, name=None):
         base = DAT_BASE.get(platform, LIBRETRO)
     url = base + urllib.parse.quote(name or PLATFORMS[platform]) + '.dat'
     try:
-        with urllib.request.urlopen(url, timeout=120) as r:
-            return r.read().decode('utf-8', 'replace')
+        return download(url).decode('utf-8', 'replace')
     except urllib.error.HTTPError as e:
         if e.code == 404 and base != LIBRETRO:
             return ''  # not every platform has a hacks dat
@@ -478,6 +538,8 @@ def read_dat(platform, local=None, base=LIBRETRO, name=None):
 def dat_texts(platform, local=None, hacks=True):
     """The dats to read for a platform: No-Intro's (or a local one), then libretro's rom hacks
     and homebrew."""
+    if platform == 'ARCADE':
+        return []  # its games are arcade_sets'
     texts = [read_dat(platform, local)]
     if not local:
         texts += [read_dat(platform, name=extra) for extra, _, _ in EXTRA_DATS.get(platform, ())]
@@ -512,11 +574,23 @@ def fbneo_sets(text=None):
     out = {}
     for line in text.splitlines():
         parts = line.split('\t')
-        if len(parts) == 3 and parts[0].strip() and not parts[1].strip():
+        if len(parts) >= 3 and parts[0].strip() and not parts[1].strip():
             out[parts[0].strip().lower()] = (parts[2].strip(), 0)
     for name, title in NEOGEO_MORE.items():
         out.setdefault(name, (title, 0))
     return out
+
+
+# The arcade's: the list the app itself reads (tools/arcade-sets makes it).
+ARCADE_SETS = Path(__file__).resolve().parents[2] / 'android/app/src/main/assets/arcade-sets.tsv'
+
+
+def arcade_sets(text=None):
+    """Set name -> (title, 0) for every arcade game that isn't another's clone: a clone's cart
+    wears its original's marquee (HomeCartLabels.arcadeKey)."""
+    text = ARCADE_SETS.read_text('utf-8') if text is None else text
+    rows = [line.split('\t') for line in text.splitlines()]
+    return {r[0]: (r[5], 0) for r in rows if len(r) >= 6 and not r[2]}
 
 
 def by_set(entries, stems):
@@ -534,8 +608,8 @@ def entries_for(platform, local=None, hacks=True, texts=None):
     """Every dump to ask about: No-Intro's, then libretro's known rom hacks (a No-Intro name
     wins where both list a checksum)."""
     texts = dat_texts(platform, local, hacks) if texts is None else texts
-    entries = parse_dat(texts[0])
-    for text in texts[1:]:
+    entries = {}
+    for text in texts:
         for crc, entry in parse_dat(text).items():
             entries.setdefault(crc, entry)
     return entries
@@ -763,17 +837,20 @@ def main():
     stop = threading.Event()
     per = {'asked': 0}  # games asked about for the platform under way, for --limit
     n = {'asked': 0, 'labelled': 0, 'none': 0, 'failed': 0, 'skipped': 0, 'downloads': 0}
+    signs = Counter()  # the arcade's: (ScreenScraper system, marquees it has) -> games
     today = time.strftime('%Y-%m-%d', time.gmtime())
     cutoff = (time.strftime('%Y-%m-%d', time.gmtime(time.time() - args.retry_after * 86400))
               if args.retry_after is not None else None)
 
-    def media_file(m):
+    def media_file(m, name):
         key = public(m['url'])
         with lock:
             # Already stored: here, or in the published set this run started from.
             if key in urls:
                 return urls[key]
         body = fetch(m['url'])
+        if body and usable(body):
+            body = sign_only(body, m['type'], name)
         rel = store(body, out, webp=not args.keep_png) if body else None
         with lock:
             n['downloads'] += 1
@@ -804,12 +881,17 @@ def main():
             data = call('jeuInfos.php', params)
             jeu = (data or {}).get('response', {}).get('jeu') or {}
             medias = jeu.get('medias') or []
+            if platform == 'ARCADE':
+                system = (jeu.get('systeme') or {}).get('text') or 'unknown game'
+                kinds = sorted({str(m.get('type')) for m in medias} & set(MARQUEES))
+                with lock:
+                    signs[system, ' + '.join(kinds) or 'no marquee'] += 1
             others = other_titles(name, game_names(jeu))
             entry = []
             for m in select(platform, name, medias):
-                rel = media_file(m)
+                rel = media_file(m, crc)
                 if rel:
-                    entry.append([m['type'], m['region'], rel])
+                    entry.append([m['type'], m.get('region') or 'wor', rel])  # a marquee can have none
         except (QuotaSpent, Refused) as e:
             print(f'\nstopped: {e}', flush=True)
             stop.set()
@@ -861,6 +943,8 @@ def main():
                     for name in fresh:
                         entries[name] = sets[name]
                     print(f'NEOGEO: {len(fresh)} FinalBurn Neo sets not in the dat', flush=True)
+            if platform == 'ARCADE':
+                entries = arcade_sets()
             extra = extra_systems(platform, args.dat)
             index_path = out / f'{platform}.json'
             index = load(index_path, {})
@@ -927,6 +1011,8 @@ def main():
         print('\nstopped by hand')
     finally:
         write_json(urls_path, urls)
+        for (system, kinds), count in signs.most_common():
+            print(f'  {count:5} {system}: {kinds}')
         files = list((out / 'files').rglob('*.*')) if (out / 'files').exists() else []
         files = [f for f in files if not f.name.endswith('.part')]
         total = sum(f.stat().st_size for f in files)

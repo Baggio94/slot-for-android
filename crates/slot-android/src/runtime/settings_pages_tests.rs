@@ -29,6 +29,17 @@ fn every_systems_page_has_a_value_per_row() {
 }
 
 #[test]
+fn frontend_animation_is_under_auto_save_on_eject_and_not_in_a_games_menu() {
+    assert_eq!(MENU_TEXT[214], "Frontend Animation");
+    assert_eq!(GAMEPLAY_ROWS[4..], [39, 214]);
+    assert_eq!(GAMEPLAY_KEYS[4..], [9, crate::settings::FRONTEND_ANIMATION_KEY]);
+    for platform in Platform::ALL {
+        assert!(!pause_gameplay_page(None, platform).0.contains(&214), "{platform:?}");
+        assert!(!Engine::system_page(platform).0.contains(&214), "{platform:?}");
+    }
+}
+
+#[test]
 fn every_paused_games_page_has_a_value_per_row() {
     let cores = Core::ALL.into_iter().map(Some).chain([None]);
     for core in cores {
@@ -51,6 +62,10 @@ fn a_paused_game_offers_only_what_its_core_does() {
     }
     assert!(pause_emulation_page(Some(Core::Snes9x), Platform::Snes, false, false).0.contains(&55));
     assert!(!pause_emulation_page(None, Platform::Pico8, false, false).0.contains(&55));
+    for core in [Core::Mupen64PlusNext, Core::ParallelN64, Core::Joey64] {
+        assert!(!pause_emulation_page(Some(core), Platform::N64, false, false).0.contains(&55), "{core:?}");
+        assert!(!pause_gameplay_page(Some(core), Platform::N64).0.contains(&37), "{core:?}");
+    }
     // Sun and Sensitivity keep their own values.
     let (rows, keys) = pause_emulation_page(Some(Core::Mgba), Platform::Gba, true, false);
     assert_eq!((rows.last(), keys.last()), (Some(&119), Some(&SUN_KEY)));
@@ -61,7 +76,7 @@ fn a_paused_game_offers_only_what_its_core_does() {
         Platform::Ngp, Platform::Ws, Platform::Lynx, Platform::Pico8] {
         assert!(!pause_gameplay_page(None, platform).0.contains(&30), "{platform:?}");
     }
-    for platform in [Platform::Gb, Platform::Gbc, Platform::Gba, Platform::Pokemini] {
+    for platform in [Platform::Gb, Platform::Gbc, Platform::Gba, Platform::Pokemini, Platform::N64] {
         assert!(pause_gameplay_page(None, platform).0.contains(&30), "{platform:?}");
     }
     // Rewind: not on the player's own PICO-8.
@@ -74,12 +89,14 @@ fn a_paused_game_offers_only_what_its_core_does() {
         assert!(core_has_multiplayer(core), "{core:?}");
     }
     // Cheats: not where the cores apply none.
-    for platform in [Platform::Ngp, Platform::Lynx, Platform::Pokemini, Platform::Pico8, Platform::NeoGeo] {
+    for platform in [Platform::Pokemini, Platform::Pico8, Platform::NeoGeo] {
         assert!(!cheats_offered(platform), "{platform:?}");
         let rows = pause_rows_with(false, false, multiplayer_offered(platform), cheats_offered(platform));
         assert!(!rows.contains(&PauseRow::Cheats) && rows.contains(&PauseRow::SaveEject));
     }
     assert!(pause_rows_with(false, false, true, true).contains(&PauseRow::Cheats));
+    // The Lynx's and Neo Geo Pocket's: slot. writes them itself (3.5.0).
+    assert!(cheats_offered(Platform::Lynx) && cheats_offered(Platform::Ngp));
     // The PC Engine's, on Beetle PCE Fast (3.2.2).
     assert!(cheats_offered(Platform::Pce));
     assert!(core_cheats_offered(Platform::Pce, Core::BeetlePceFast));

@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use slot_retro::{ButtonMask, RetroCore};
 
+use crate::link::battery;
 use crate::link::cable::Cable;
 use crate::link::resync as link_sync;
 
@@ -49,14 +50,16 @@ pub struct Rollback {
     rollbacks: u64,
     replayed: u64,
     ahead_max: u64,
+    /// The states kept have the battery behind them (battery.rs).
+    battery: bool,
 }
 
 impl Rollback {
-    pub fn new(cable: &Cable) -> Self {
+    pub fn new(cable: &Cable, battery: bool) -> Self {
         Rollback {
             confirmed: cable.frame(), ring: BTreeMap::new(), used: BTreeMap::new(),
             guess: ButtonMask::default(), frame_us: 1_500,
-            rollbacks: 0, replayed: 0, ahead_max: 0,
+            rollbacks: 0, replayed: 0, ahead_max: 0, battery,
         }
     }
 
@@ -109,9 +112,9 @@ impl Rollback {
                 for frame in before + 1..=after {
                     if !due(frame) { continue; }
                     let hash = if frame == current {
-                        link_sync::pair_hash(&core.serialize().map_err(|_| RunError::State)?)
+                        link_sync::state_hash(&battery::capture(core, self.battery).map_err(|_| RunError::State)?, self.battery)
                     } else {
-                        link_sync::pair_hash(self.ring.get(&frame).ok_or(RunError::State)?)
+                        link_sync::state_hash(self.ring.get(&frame).ok_or(RunError::State)?, self.battery)
                     };
                     hashes.push((frame, hash));
                 }
@@ -121,19 +124,19 @@ impl Rollback {
                 for frame in before + 1..=first {
                     if due(frame) {
                         let state = self.ring.get(&frame).ok_or(RunError::State)?;
-                        hashes.push((frame, link_sync::pair_hash(state)));
+                        hashes.push((frame, link_sync::state_hash(state, self.battery)));
                     }
                 }
                 let started = Instant::now();
                 let state = self.ring.get(&first).ok_or(RunError::State)?;
-                core.unserialize(state).map_err(|_| RunError::State)?;
+                battery::restore(core, state, self.battery).map_err(|_| RunError::State)?;
                 for frame in first..current {
                     if frame > first {
                         let hash_it = frame <= after && due(frame);
                         let keep = frame >= after;
                         if hash_it || keep {
-                            let state = core.serialize().map_err(|_| RunError::State)?;
-                            if hash_it { hashes.push((frame, link_sync::pair_hash(&state))); }
+                            let state = battery::capture(core, self.battery).map_err(|_| RunError::State)?;
+                            if hash_it { hashes.push((frame, link_sync::state_hash(&state, self.battery))); }
                             if keep { self.ring.insert(frame, state); }
                         }
                     }
@@ -148,8 +151,8 @@ impl Rollback {
                 core.discard_audio();
                 self.rollbacks += 1;
                 if after == current && due(current) {
-                    let state = core.serialize().map_err(|_| RunError::State)?;
-                    hashes.push((current, link_sync::pair_hash(&state)));
+                    let state = battery::capture(core, self.battery).map_err(|_| RunError::State)?;
+                    hashes.push((current, link_sync::state_hash(&state, self.battery)));
                 }
                 let frames = current - first;
                 if frames > 0 {
@@ -182,13 +185,13 @@ impl Rollback {
                 self.confirmed = current + 1;
                 cable.forget_before(self.confirmed);
                 if due(current + 1) {
-                    let state = core.serialize().map_err(|_| RunError::State)?;
-                    hashes.push((current + 1, link_sync::pair_hash(&state)));
+                    let state = battery::capture(core, self.battery).map_err(|_| RunError::State)?;
+                    hashes.push((current + 1, link_sync::state_hash(&state, self.battery)));
                 }
             }
             _ => {
                 let started = Instant::now();
-                let state = core.serialize().map_err(|_| RunError::State)?;
+                let state = battery::capture(core, self.battery).map_err(|_| RunError::State)?;
                 self.ring.insert(current, state);
                 let theirs = real.unwrap_or(self.guess);
                 self.used.insert(current, theirs);

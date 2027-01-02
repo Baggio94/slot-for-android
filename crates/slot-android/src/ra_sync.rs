@@ -30,6 +30,8 @@ const PERIOD_SMOOTHING: f64 = 240.0;
 const PERIOD_TRUST: f64 = 0.02;
 /// On-time swaps averaged into one period sample in the swap-paced loop.
 const SWAP_WINDOW: u32 = 60;
+/// Frames run in one measure of the display-paced loop (4s at 60Hz).
+const RUN_WINDOW: u32 = 240;
 /// Frames the swap-paced loop may run ahead of the display, as RetroArch
 /// with three swapchain images: a swap queue of three buffers can free two
 /// at once.
@@ -46,7 +48,10 @@ const SWAP_LEAD_FADE: f64 = 120.0;
 /// It also measures the real refresh period from the same timestamps, like
 /// RetroArch's measured refresh rate: Android rounds the reported rate (a
 /// panel sold as 60Hz may run at 60.3Hz), and audio resampled for the wrong
-/// rate piles up faster than Dynamic Rate Control's 0.5% can drain it.
+/// rate piles up faster than Dynamic Rate Control's 0.5% can drain it. The
+/// frames run are counted over a few seconds: the AYN Odin 3's stamps are
+/// 16.69ms apart, with a short one now and then, while its panel runs at
+/// 60.55Hz, and its sound was a quarter of a second late and lost samples.
 #[derive(Default, Debug)]
 pub struct VsyncSteps {
     last_vsync_ns: Option<i64>,
@@ -57,6 +62,8 @@ pub struct VsyncSteps {
     window_frames: u32,
     /// Swap-paced loop: refreshes the core has run ahead of the display.
     lead: f64,
+    /// Display-paced loop: the period comes from counted frames.
+    counted: bool,
 }
 
 impl VsyncSteps {
@@ -90,21 +97,42 @@ impl VsyncSteps {
         let previous = self.last_vsync_ns.replace(frame_ns);
         let Some(previous) = previous else { return 1 };
         if frame_ns == previous { return 0; }
-        if frame_ns < previous { return 1; }
+        if frame_ns < previous { self.window_start_ns = None; return 1; }
         let nominal = 1e9 / display_hz;
         let period = self.trusted_period(display_hz).unwrap_or(nominal);
         let delta = (frame_ns - previous) as f64;
         let refreshes = delta / period;
-        if refreshes > 8.0 { return 1; }
+        if refreshes > 8.0 { self.window_start_ns = None; return 1; }
         let whole = refreshes.round();
-        if (1.0..=2.0).contains(&whole) && (refreshes - whole).abs() < 0.25 {
+        let ran = (whole as usize).clamp(1, 2);
+        if whole > 2.0 { self.window_start_ns = None; } else { self.count_run(previous, frame_ns, ran, nominal); }
+        if !self.counted && (1.0..=2.0).contains(&whole) && (refreshes - whole).abs() < 0.25 {
             let sample = delta / whole;
             if (sample / nominal - 1.0).abs() <= PERIOD_TRUST {
                 let p = self.period_ns.get_or_insert(nominal);
                 *p += (sample - *p) / PERIOD_SMOOTHING;
             }
         }
-        (whole as usize).clamp(1, 2)
+        ran
+    }
+
+    /// `ran` more frames, from `previous` to `frame_ns`: one period sample
+    /// every RUN_WINDOW frames, whatever each stamp says.
+    fn count_run(&mut self, previous: i64, frame_ns: i64, ran: usize, nominal: f64) {
+        let start = match self.window_start_ns {
+            Some(start) => start,
+            None => { self.window_frames = 0; *self.window_start_ns.insert(previous) }
+        };
+        self.window_frames += ran as u32;
+        if self.window_frames < RUN_WINDOW { return; }
+        let sample = (frame_ns - start) as f64 / f64::from(self.window_frames);
+        self.window_start_ns = None;
+        if (sample / nominal - 1.0).abs() > PERIOD_TRUST { return; }
+        self.period_ns = Some(match self.period_ns {
+            Some(period) if self.counted => (period + sample) / 2.0,
+            _ => sample,
+        });
+        self.counted = true;
     }
 
     /// RetroArch's own loop: run a frame, draw it, and let the blocking
@@ -181,6 +209,11 @@ pub fn home_netplay_audio_adjust(queued: usize, capacity: usize, rate: i32) -> f
     let desired_capacity = (rate.max(0) as usize).saturating_mul(2 * HOME_NETPLAY_RESERVE_MS) / 1000;
     rate_control_adjust(queued, capacity.min(desired_capacity))
 }
+
+/// Time enough for `frames` frames of `period`, taken off one at a time:
+/// exactly that much can come out a hair short for the last one (a SNES
+/// game asked for 3x ran at 2x).
+pub fn frames_worth(frames: usize, period: f64) -> f64 { (frames as f64 + 0.5) * period }
 
 #[cfg(test)]
 #[test]
@@ -402,12 +435,32 @@ pub fn base_ratio(core_rate: f64, core_fps: f64, display_hz: f64) -> f64 {
     f64::from(OUTPUT_RATE) / real_input_rate
 }
 
+/// The sound's ratio before Dynamic Rate Control: whenever the display's
+/// refreshes clock the core (`clocked`), Fast Forward too, a second of
+/// sound is made of the frames that second really runs. At 3x on the
+/// KONKR, a WonderSwan game's was 0.6% short: holes, more every second.
+pub fn sound_ratio(core_rate: f64, core_fps: f64, display_hz: f64, clocked: bool) -> f64 {
+    base_ratio(core_rate, core_fps, if clocked { display_hz } else { core_fps })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const GBA_FPS: f64 = 59.7275;
     const GBA_RATE: f64 = 32_768.0;
+
+    #[test]
+    fn fast_forward_runs_every_frame_asked_on_every_console() {
+        for fps in [50.0, 59.185_606, 59.727_500_569_605_8, 59.922_743, 60.0, 60.098_811_862_348_406, 60.253, 75.0, 75.47] {
+            let period = 1.0 / fps;
+            for asked in [2, 3, 4, 6] {
+                let (mut left, mut ran) = (frames_worth(asked, period), 0);
+                while left >= period { left -= period; ran += 1; }
+                assert_eq!(ran, asked, "{fps} fps");
+            }
+        }
+    }
 
     #[test]
     fn ra_clock_runs_a_faster_core_at_its_own_rate() {
@@ -536,6 +589,28 @@ mod tests {
     }
 
     #[test]
+    fn the_odin_3s_sound_is_made_for_the_pictures_it_really_shows() {
+        // Its stamps: 16.69ms apart while the panel's refreshes are 16.515ms
+        // apart, set right by half a refresh once they are that late.
+        let (real, told) = (1e9 / 60.55, 1e9 / 59.91);
+        let mut v = VsyncSteps::default();
+        let (mut stamp, mut frames) = (1e9, 0);
+        for i in 1..=1200 {
+            let shown = 1e9 + real * f64::from(i);
+            stamp += told;
+            if stamp - shown > real / 4.0 { stamp -= real / 2.0; }
+            frames += v.steps(stamp as i64, 60.0);
+        }
+        assert_eq!(frames, 1200);
+        assert!((v.display_hz(60.0) - 60.55).abs() < 0.12, "{}", v.display_hz(60.0));
+        // Close enough for the 0.5% of Dynamic Rate Control to do the rest,
+        // and a missed refresh or a pause changes nothing.
+        stamp += 3.0 * real; v.steps(stamp as i64, 60.0);
+        stamp += 500.0 * real; v.steps(stamp as i64, 60.0);
+        assert!((v.display_hz(60.0) - 60.55).abs() < 0.12, "{}", v.display_hz(60.0));
+    }
+
+    #[test]
     fn ra_sync_rate_control_matches_retroarch_direction_and_bounds() {
         assert!((rate_control_adjust(500, 1000) - 1.0).abs() < 1e-12);
         assert!((rate_control_adjust(0, 1000) - 1.005).abs() < 1e-12);
@@ -551,6 +626,18 @@ mod tests {
         let expected = 48_000.0 / (GBA_RATE * 60.0 / GBA_FPS);
         assert!((r - expected).abs() < 1e-12);
         assert!(r < 48_000.0 / GBA_RATE);
+    }
+
+    #[test]
+    fn fast_forward_has_no_holes_in_a_wonderswans_sound() {
+        // The KONKR's panel, three frames a refresh: a WonderSwan game
+        // (60.377 a second in slot.), a Game Boy Advance one.
+        for (rate, fps) in [(48_000.0, 60.377), (GBA_RATE, GBA_FPS)] {
+            let made = 3.0 * 60.06 * rate / fps * sound_ratio(rate, fps, 60.06, true);
+            assert!((made - 3.0 * 48_000.0).abs() < 1.0, "{made}");
+        }
+        // A core on its own clock (a 75Hz Lynx) keeps its own rate.
+        assert!((sound_ratio(48_000.0, 75.0, 60.06, false) - 1.0).abs() < 1e-12);
     }
 
     #[test]

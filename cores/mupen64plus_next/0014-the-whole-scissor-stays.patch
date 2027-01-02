@@ -1,0 +1,50 @@
+diff --git a/GLideN64/src/GraphicsDrawer.cpp b/GLideN64/src/GraphicsDrawer.cpp
+index b2a1993..1815edd 100644
+--- a/GLideN64/src/GraphicsDrawer.cpp
++++ b/GLideN64/src/GraphicsDrawer.cpp
+@@ -211,7 +211,11 @@ void GraphicsDrawer::updateScissor(FrameBuffer * _pBuffer) const
+ 		SY1 *= 512.0f / SX1;
+ 	}
+ 
+-	if (_needAdjustCoordinate(wnd))
++	/* slot.: the whole picture's scissor stays, wherever the camera's view is:
++	 * narrowed, it left older pictures on both sides (Super Smash Bros.'
++	 * opening, whose views slide in). */
++	if (_needAdjustCoordinate(wnd) &&
++		!wide2dScissorIsWhole(SX0 - offsetX, SX1 - offsetX, static_cast<f32>(gDP.colorImage.width)))
+ 		_adjustScissorX(SX0, SX1, wnd.getAdjustScale());
+ 
+ 	gfxContext.setScissor(roundup(SX0, scaleX), roundup(SY0, scaleY),
+diff --git a/GLideN64/src/WideShape/Wide2D.c b/GLideN64/src/WideShape/Wide2D.c
+index 3074324..97c53cf 100644
+--- a/GLideN64/src/WideShape/Wide2D.c
++++ b/GLideN64/src/WideShape/Wide2D.c
+@@ -27,6 +27,14 @@ static int cell(float at, float size, int cells)
+     return c < 0 ? 0 : c > cells ? cells : c;
+ }
+ 
++int wide2dScissorIsWhole(float left, float right, float width)
++{
++    /* a twelfth at most, as Joey64's wide2d.h */
++    const float beside = width - right, apart = left - beside;
++    return left * 12.0f <= width && beside * 12.0f <= width &&
++        apart * 80.0f <= width && apart * -80.0f <= width;
++}
++
+ void wide2dStart(void)
+ {
+     memset(s_now, 0, sizeof(s_now));
+diff --git a/GLideN64/src/WideShape/WideShape.h b/GLideN64/src/WideShape/WideShape.h
+index 5e30b5b..a9c95b6 100644
+--- a/GLideN64/src/WideShape/WideShape.h
++++ b/GLideN64/src/WideShape/WideShape.h
+@@ -26,6 +26,9 @@ int wideShapeShown(void);
+  * picture between them (Super Smash Bros.: 10 .. 310) */
+ void wide2dScissor(float left, float top, float right, float bottom, float width, float height);
+ int wide2dKeepsWidth(float left, float top, float right, float bottom, float width, float height);
++/* 1 when a scissor goes from one side to the other, or keeps the same small
++ * margin on both */
++int wide2dScissorIsWhole(float left, float right, float width);
+ void wide2dStart(void);
+ void wide2dNextPicture(void);
+ 

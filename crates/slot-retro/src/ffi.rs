@@ -14,17 +14,34 @@ pub const GET_CAN_DUPE: c_uint = 3;
 pub const SHUTDOWN: c_uint = 7;
 pub const GET_SYSTEM_DIRECTORY: c_uint = 9;
 pub const SET_PIXEL_FORMAT: c_uint = 10;
+/// What the game does with each button and stick (FinalBurn Neo's panels).
+pub const SET_INPUT_DESCRIPTORS: c_uint = 11;
 pub const GET_VARIABLE: c_uint = 15;
 pub const SET_VARIABLES: c_uint = 16;
 pub const GET_VARIABLE_UPDATE: c_uint = 17;
 pub const GET_RUMBLE_INTERFACE: c_uint = 23;
 pub const GET_SENSOR_INTERFACE: c_uint = 25 | 0x10000;
 pub const GET_LOG_INTERFACE: c_uint = 27;
+/// Files read through the frontend (companions.rs).
+pub const GET_VFS_INTERFACE: c_uint = 45 | 0x10000;
 pub const GET_SAVE_DIRECTORY: c_uint = 31;
 pub const SET_SYSTEM_AV_INFO: c_uint = 32;
 pub const SET_GEOMETRY: c_uint = 37;
+/// The core draws with the frontend's GL context (hw_render.rs).
+pub const SET_HW_RENDER: c_uint = 14;
+pub const GET_PREFERRED_HW_RENDER: c_uint = 56;
 // Libretro memory descriptors are borrowed pointers owned by the native core.
 pub const SET_MEMORY_MAPS: c_uint = 36 | 0x10000;
+
+/// One of SET_INPUT_DESCRIPTORS' list, whose last has no description.
+#[repr(C)]
+pub struct InputDescriptor {
+    pub port: c_uint,
+    pub device: c_uint,
+    pub index: c_uint,
+    pub id: c_uint,
+    pub description: *const c_char,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -51,6 +68,15 @@ pub struct MemoryMap {
 pub const SET_AUDIO_BUFFER_STATUS_CALLBACK: c_uint = 62;
 pub const GET_FASTFORWARDING: c_uint = 49 | 0x10000;
 pub const GET_THROTTLE_STATE: c_uint = 71 | 0x10000;
+/// What the frontend does with this frame: bit 0 shows it, bit 1 plays it.
+pub const GET_AUDIO_VIDEO_ENABLE: c_uint = 47 | 0x10000;
+pub const AV_ENABLE_VIDEO: c_int = 1;
+/// What the state being saved or loaded is for.
+pub const GET_SAVESTATE_CONTEXT: c_uint = 72 | 0x10000;
+pub const STATE_FOR_DISK: c_uint = 0;
+pub const STATE_FOR_RUNAHEAD: c_uint = 1;
+pub const STATE_FOR_NETPLAY: c_uint = 3;
+pub const AV_ENABLE_AUDIO: c_int = 2;
 pub const THROTTLE_NONE: c_uint = 0;
 pub const THROTTLE_FAST_FORWARD: c_uint = 2;
 pub const THROTTLE_REWINDING: c_uint = 4;
@@ -66,6 +92,10 @@ pub const PD_ENV_SET_HUD: c_uint = 0x20003;
 /// PokeDaisy 1.7.0 asks once at load whether the frontend draws the HUD:
 /// a PdHudMessage with this as `active`, which a host that does sets to 1.
 pub const PD_ENV_PROBE: c_int = -1;
+/// PokeDaisy 1.7.2's FF MUSIC STEADY: whether the sound it sends is at its
+/// real speed under fast-forward (a bool); NULL asks if the frontend then
+/// plays every sample.
+pub const PD_ENV_SET_AUDIO_REALTIME: c_uint = 0x2001C;
 #[repr(C)]
 pub struct PdHudMessage {
     pub pixels: *const u32,
@@ -97,6 +127,12 @@ pub const PIXEL_FORMAT_0RGB1555: c_uint = 0;
 pub const PIXEL_FORMAT_XRGB8888: c_uint = 1;
 pub const PIXEL_FORMAT_RGB565: c_uint = 2;
 pub const DEVICE_JOYPAD: c_uint = 1;
+/// Sega's six-button pad, as PicoDrive and Genesis Plus GX number it: the
+/// joypad's second kind (RETRO_DEVICE_SUBCLASS).
+pub const PAD_SIX_BUTTONS: c_uint = (2 << 8) | DEVICE_JOYPAD;
+/// A pad's sticks: index 0 the left one, 1 the right; X then Y, from
+/// -0x7fff to 0x7fff (Y down).
+pub const DEVICE_ANALOG: c_uint = 5;
 /// A touchscreen: X and Y from -0x7fff to 0x7fff over the picture, PRESSED.
 pub const DEVICE_POINTER: c_uint = 6;
 pub const POINTER_X: c_uint = 0;
@@ -239,6 +275,8 @@ pub struct Api {
     /// both; missing ones only turn cheats off.
     pub cheat_reset: Option<unsafe extern "C" fn()>,
     pub cheat_set: Option<unsafe extern "C" fn(c_uint, bool, *const c_char)>,
+    /// The console's or machine's Reset button.
+    pub reset: Option<unsafe extern "C" fn()>,
     pub get_system_info: Option<unsafe extern "C" fn(*mut SystemInfo)>,
 }
 
@@ -272,6 +310,7 @@ impl Api {
             get_memory_size: get!("retro_get_memory_size"),
             cheat_reset: lib.get(b"retro_cheat_reset\0").ok().map(|f| *f),
             cheat_set: lib.get(b"retro_cheat_set\0").ok().map(|f| *f),
+            reset: lib.get(b"retro_reset\0").ok().map(|f| *f),
             get_system_info: lib.get(b"retro_get_system_info\0").ok().map(|f| *f),
         })
     }

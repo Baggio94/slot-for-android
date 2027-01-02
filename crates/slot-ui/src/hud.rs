@@ -334,23 +334,23 @@ impl Hud {
         if self.held {
             return 1.0;
         }
-        fade(shown, now)
+        fade(shown, now, HUD_MS)
     }
 
     fn toast_alpha(&self, now: Millis) -> f32 {
         match self.said {
-            Some((_, shown)) => fade(shown, now),
+            Some((toast, shown)) => fade(shown, now, toast.hold_ms()),
             None => 0.0,
         }
     }
 }
 
-fn fade(shown: Millis, now: Millis) -> f32 {
+fn fade(shown: Millis, now: Millis, hold: Millis) -> f32 {
     let age = now.saturating_sub(shown);
-    if age >= HUD_MS {
+    if age >= hold {
         return 0.0;
     }
-    ((HUD_MS - age) as f32 / FADE_MS as f32).min(1.0)
+    ((hold - age) as f32 / FADE_MS as f32).min(1.0)
 }
 
 fn faded(colour: [f32; 4], alpha: f32) -> [f32; 4] {

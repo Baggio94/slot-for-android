@@ -132,6 +132,13 @@ impl Store {
         Ok(())
     }
 
+    /// Drop records the server no longer has (progress reset on the site).
+    pub fn forget(&mut self, ids: &[u32]) -> Result<(), String> {
+        let before = self.unlocks.clone();
+        self.unlocks.retain(|id, _| !ids.contains(id));
+        self.save().inspect_err(|_| self.unlocks = before)
+    }
+
     fn save(&self) -> Result<(), String> {
         write(&self.dir.join("unlocks.json"), &self.unlocks)
     }

@@ -15,6 +15,7 @@ impl Engine {
         self.select_forwarded = false;
         self.select_tap_frames = 0;
         self.chord_releases = 0;
+        self.ff_chord = false;
         self.hud.set_ff(FfState::Off);
         self.hud.release_rewind();
         AUDIO_SPEED_PERMILLE.store(1000, Ordering::Release);
@@ -53,6 +54,7 @@ impl Engine {
                     | ShelfOverlay::PauseScreenSettings { .. }
                     | ShelfOverlay::PauseGameplaySettings { .. }
                     | ShelfOverlay::PauseEmulationSettings { .. }
+                    | ShelfOverlay::PauseMachineSettings { .. }
                     | ShelfOverlay::LayoutPorts { game: true, .. }
                     | ShelfOverlay::LayoutPort { game: true, .. }
                     | ShelfOverlay::Cheats { .. }
@@ -60,6 +62,19 @@ impl Engine {
                     _=>ShelfOverlay::GameMenu {row:0},
                 };
             }
+        }
+    }
+
+    /// Android's Back in a game opens the menu as the slot. button does, and
+    /// is B once something is open: a swipe from the edge ejected the
+    /// cartridge before (Siham 2027-01-02).
+    pub(super) fn back_gesture(&mut self) {
+        if self.game.is_none() { return; }
+        if matches!(self.overlay, ShelfOverlay::None) {
+            self.slot_button_tap();
+        } else {
+            self.handle(Input::Key(97, true));
+            self.handle(Input::Key(97, false));
         }
     }
 
@@ -104,6 +119,7 @@ impl Engine {
         let bit = select_chord_bit(code);
         if !pressed && bit != 0 && self.chord_releases & bit != 0 {
             self.chord_releases &= !bit;
+            if code == 105 && std::mem::take(&mut self.ff_chord) { self.fast_forward_key(false); }
             return true;
         }
         if !pressed || bit == 0 || self.select_down_at.is_none() { return false; }
@@ -112,6 +128,15 @@ impl Engine {
         self.select_tap_frames = 0;
         self.select_forwarded = false;
         self.buttons &= !ButtonMask::SELECT;
+        // SELECT + R2 on the N64, whose C buttons have R2, and in an arcade
+        // game with a pedal on it: Fast Forward.
+        if code == 105 && self.r2_is_the_games() {
+            if !self.game.as_ref().is_some_and(GameSession::linked) {
+                self.ff_chord = true;
+                self.fast_forward_key(true);
+            }
+            return true;
+        }
         // SELECT + Y: the Screen page (Color Correction is on it).
         if code == 100 { self.open_screen_shortcut(); } else { self.shortcut(code); }
         true
@@ -135,7 +160,7 @@ impl Engine {
         self.screen_direct = true;
         // Its Hotkey Button is still down: Y again closes the page.
         self.screen_hotkey_held = true;
-        self.overlay = ShelfOverlay::PauseScreenSettings { row: 0 };
+        self.open_screen_page();
     }
 
     /// The SELECT + button shortcuts, also played by L1/R1 when a system's
@@ -226,18 +251,20 @@ impl Engine {
             }
             103 => {
                 if let Some(game) = self.game.as_mut() {
-                    match game.save_manual() {
-                        Ok(stamp) => {
-                            self.hud.toast(Toast::StateSaved, time);
-                            if let Some(uri) = self.requested_uri.as_deref() {
-                                let core = game.core_kind().as_str();
-                                let event = serde_json::json!({
-                                    "uri": uri, "core": core, "manual_stamp": stamp
-                                }).to_string();
-                                SAVE_SYNC.lock().unwrap_or_else(|e| e.into_inner())
-                                    .push_back(event);
-                            }
+                    let core = game.core_kind().as_str();
+                    let uri = self.requested_uri.clone();
+                    let saved = game.save_manual(move |written| match (written, uri) {
+                        (Ok(stamp), Some(uri)) => {
+                            let event = serde_json::json!({
+                                "uri": uri, "core": core, "manual_stamp": stamp
+                            }).to_string();
+                            SAVE_SYNC.lock().unwrap_or_else(|e| e.into_inner()).push_back(event);
                         }
+                        (Ok(_), None) => {}
+                        (Err(err), _) => set_error_message("State saved, but not copied to your folder.", &err),
+                    });
+                    match saved {
+                        Ok(_) => self.hud.toast(Toast::StateSaved, time),
                         Err(err) => set_error_message("State saved, but not copied to your folder.", &err),
                     }
                 }
@@ -246,8 +273,7 @@ impl Engine {
             19 | 20 => self.step_screen_size(code == 19),
             // SELECT + Left / Right: Run-Ahead OFF, 1 FRAME, 2 FRAMES.
             21 | 22 => {
-                let frames = |s: &Self| s.game_emulation
-                    .map_or(s.settings.run_ahead_frames, |p| p.run_ahead_frames);
+                let frames = |s: &Self| s.current_emulation().run_ahead_frames;
                 let before = frames(self);
                 self.change_game_emulation(12, code == 22);
                 let after = frames(self);
@@ -357,10 +383,16 @@ impl Engine {
         }
     }
 
-    /// Fast Forward's key (R2 by default): held, or double-tapped to lock.
+    /// Fast Forward's key (R2, SELECT + R2 on the N64): held, or
+    /// double-tapped to lock.
     pub(super) fn fast_forward_key(&mut self, pressed: bool) {
         // Fast Forward Off (original Slot 1.8.1): R2 does nothing.
         if pressed && self.live_game_options().ff_speed == 0 { return; }
+        // The music may go on at its own speed: what is queued is played, and
+        // the frame that knows sets the speaker's speed.
+        let paced = self.game.as_ref().is_some_and(|game| game.paces_ff_sound());
+        let keep = paced && (!(self.ff_held || self.ff_latched)
+            || self.game.as_ref().is_some_and(|game| game.audio_realtime()));
         if pressed {
             if self.ff_latched {
                 self.ff_latched = false;
@@ -374,14 +406,15 @@ impl Engine {
             }
             self.rewind_held = false;
             self.hud.release_rewind();
-            AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear();
         } else if self.ff_held {
             self.ff_held = false;
             self.ff_last_release = Some(Instant::now());
         }
-        AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        if !keep { AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
         AUDIO_SPEED_PERMILLE.store(
-            if self.ff_latched || self.ff_held {
+            if paced && (self.ff_latched || self.ff_held) {
+                AUDIO_SPEED_PERMILLE.load(Ordering::Acquire)
+            } else if self.ff_latched || self.ff_held {
                 // MAX: Android stretches sound up to 6x at most.
                 i32::from(self.live_game_options().ff_speed.min(6)) * 1000
             } else { 1000 },

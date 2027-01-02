@@ -57,16 +57,34 @@ internal fun MainActivity.modeServiceEnabled(): Boolean {
         .split(':').any { it.equals(service, ignoreCase = true) }
 }
 
+/** Retroid Pocket Classic firmware V1.0.0.84 ("RPClassic_V...", newer
+ *  units are "RPClassic_QV...") hides downloaded apps from Android's
+ *  accessibility settings: Back to slot. can't be turned on there (#173),
+ *  but the round centre button pressed twice comes back to slot. */
+private val oldRetroidClassic: Boolean
+    get() = android.os.Build.DISPLAY.orEmpty().startsWith("RPClassic_V")
+
+/** Android's accessibility settings, where Back to slot. is turned on.
+ *  (Android's page of one service, ACCESSIBILITY_DETAILS_SETTINGS, needs
+ *  OPEN_ACCESSIBILITY_DETAILS_SETTINGS, which only system apps get.) */
+internal fun MainActivity.startBackToSlotSettings() {
+    startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+}
+
 /** BACK TO SLOT., as ROMM SAVE asks: TURN ON (the default) opens Android's
  *  accessibility settings and the game waits for the next insert; PLAY
  *  ANYWAY starts it; DON'T ASK AGAIN starts it and never asks again; B,
- *  no game. */
+ *  no game. On an old Retroid Pocket Classic firmware, the centre button
+ *  hint instead, with PLAY and DON'T ASK AGAIN. */
 private fun MainActivity.askBackToSlot(uri: String) {
     var choice = 0
     val askedAt = android.os.SystemClock.elapsedRealtime()
+    val oldFirmware = oldRetroidClassic
     val dialog = try {
         SlotModalDialog(this, "BACK TO SLOT.",
-            "To come back to slot. from Android games with the slot. button or SELECT + START, " +
+            if (oldFirmware) "On this firmware, press the round centre button twice to come back to slot. " +
+                "from Android games."
+            else "To come back to slot. from Android games with the slot. button or SELECT + START, " +
                 "turn on Back to slot. in Android's accessibility settings.",
             onDismiss = {
                 nativeLaunchAsked(android.os.SystemClock.elapsedRealtime() - askedAt)
@@ -81,7 +99,7 @@ private fun MainActivity.askBackToSlot(uri: String) {
                     1 -> {
                         nativeGameError(uri, "quiet:Back to slot. turned on first")
                         try {
-                            startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                            startBackToSlotSettings()
                         } catch (error: Exception) {
                             SlotLog.w(TAG, "Accessibility settings not opened", error)
                             SlotToast.makeText(this, "Couldn't open Android's settings.", android.widget.Toast.LENGTH_SHORT).show()
@@ -96,8 +114,12 @@ private fun MainActivity.askBackToSlot(uri: String) {
         return
     }
     SlotLog.i(TAG, "Back to slot. off: asked before the Android game")
-    dialog.addButton("TURN ON") { choice = 1; dialog.dismiss() }
-    dialog.addButton("PLAY ANYWAY") { choice = 2; dialog.dismiss() }
+    if (oldFirmware) {
+        dialog.addButton("PLAY") { choice = 2; dialog.dismiss() }
+    } else {
+        dialog.addButton("TURN ON") { choice = 1; dialog.dismiss() }
+        dialog.addButton("PLAY ANYWAY") { choice = 2; dialog.dismiss() }
+    }
     dialog.addButton("DON'T ASK AGAIN") { choice = 3; dialog.dismiss() }
     dialog.show()
 }
@@ -185,12 +207,13 @@ internal fun MainActivity.androidGameReturned() {
     // Its cart's eject comes in a second: Android's audio output awake by then.
     cartSounds.wakeOutput()
     nativeAndroidReturn()
-    returnToExternalFrontend()
     // Once it is in the background (Android closes only those), after
     // its cart's eject has begun.
     if (close && pkg != null) uiHandler.postDelayed({
         when {
             AndroidGames.playing != null -> {}
+            // A frontend on the Android shelf, which just started a game here.
+            FrontendLaunch.returnPackage == pkg -> {}
             !(AndroidGames.closeOnReturn ?: (nativeAndroidOptions() and AndroidGames.CLOSE_ON_EJECT != 0)) ->
                 SlotLog.i(TAG, "Android game left open")
             else -> closeAndroidGame(pkg, "on eject")
@@ -199,51 +222,6 @@ internal fun MainActivity.androidGameReturned() {
 }
 
 private const val CLOSE_AFTER_MS = 1200L
-
-/** Return to the app that launched Slot after its external game ejects. */
-internal fun MainActivity.returnToExternalFrontend(delayMillis: Long = CLOSE_AFTER_MS) {
-    val returnPackage = AndroidGames.externalReturnPackage ?: return
-    AndroidGames.externalReturnPackage = null
-    val returnActivity = AndroidGames.externalReturnActivity
-    AndroidGames.externalReturnActivity = null
-    uiHandler.postDelayed({
-        val returnIntent = returnActivity?.let {
-            Intent(Intent.ACTION_MAIN).setClassName(returnPackage, it)
-        } ?: packageManager.getLaunchIntentForPackage(returnPackage)
-            ?: Intent(Intent.ACTION_MAIN).setPackage(returnPackage)
-        runCatching {
-            startActivity(returnIntent.addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP
-            ))
-        }.onSuccess {
-            SlotLog.i(TAG, "Returned to external frontend: $returnPackage")
-        }.onFailure {
-            SlotLog.w(TAG, "External frontend could not be brought back: $returnPackage", it)
-        }
-    }, delayMillis)
-}
-
-/** Leave Slot as soon as the ejected game's save has finished writing. */
-internal fun MainActivity.returnToExternalFrontendAfterEject() {
-    if (AndroidGames.externalReturnPackage == null) return
-    val waitForSave = object : Runnable {
-        override fun run() {
-            if (isDestroyed) return
-            when (nativePollEjectSaveStatus()) {
-                1 -> returnToExternalFrontend(delayMillis = 0L)
-                -1 -> {
-                    AndroidGames.externalReturnPackage = null
-                    AndroidGames.externalReturnActivity = null
-                    SlotLog.w(TAG, "External frontend return cancelled because the eject save failed")
-                }
-                else -> uiHandler.postDelayed(this, 16L)
-            }
-        }
-    }
-    uiHandler.post(waitForSave)
-}
 
 /** Android closes a game only in the background, as it is here. */
 private fun MainActivity.closeAndroidGame(pkg: String, why: String) {
@@ -307,13 +285,10 @@ internal fun MainActivity.androidGamesAction(action: Int) {
         uiHandler.postDelayed({ pushAndroidStatus() }, 300L)
         return
     }
-    val page = when (action) {
-        101 -> Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
-        else -> Intent(android.provider.Settings.ACTION_HOME_SETTINGS)
-    }
     try {
         returnFromSlotChild = true
-        startActivity(page)
+        if (action == 101) startBackToSlotSettings()
+        else startActivity(Intent(android.provider.Settings.ACTION_HOME_SETTINGS))
     } catch (error: Exception) {
         returnFromSlotChild = false
         nativeExternalReturn()

@@ -119,6 +119,58 @@ fn neo_hash(path: &Path, size: u64) -> Result<String, String> {
     Ok(format!("{:x}", md5.compute()))
 }
 
+/// A Nintendo 64 cart (or 64DD disk), as rcheevos rc_hash_n64: in its
+/// native big-endian order (a byteswapped .v64 swapped back in pairs, a
+/// little-endian .n64 in words), the first 64 MiB of it.
+fn n64_hash(path: &Path) -> Result<String, String> {
+    let file = std::fs::File::open(path).map_err(|_| "Cannot open ROM")?;
+    n64_hash_of(file)
+}
+
+pub(crate) fn n64_hash_of(mut input: impl Read) -> Result<String, String> {
+    const MAX: usize = 64 * 1024 * 1024;
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut md5 = md5::Context::new();
+    let mut order = None;
+    let mut total = 0;
+    while total < MAX {
+        // Whole buffers, so a swap never straddles two reads.
+        let mut filled = 0;
+        while filled < buffer.len() {
+            let n = input.read(&mut buffer[filled..]).map_err(|_| "Cannot read ROM")?;
+            if n == 0 {
+                break;
+            }
+            filled += n;
+        }
+        if filled == 0 {
+            break;
+        }
+        let filled = filled.min(MAX - total);
+        let chunk = &mut buffer[..filled];
+        if order.is_none() {
+            order = Some(match chunk[0] {
+                0x80 | 0xE8 | 0x22 => 0, // .z64, or a .ndd disk: as it is
+                0x37 => 2,               // .v64: byteswapped pairs
+                0x40 => 4,               // .n64: little-endian words
+                _ => return Err("Not a Nintendo 64 ROM".into()),
+            });
+        }
+        let order = order.unwrap_or(0);
+        if order == 2 {
+            chunk.chunks_exact_mut(2).for_each(|pair| pair.swap(0, 1));
+        } else if order == 4 {
+            chunk.chunks_exact_mut(4).for_each(|word| word.reverse());
+        }
+        md5.consume(&*chunk);
+        total += filled;
+    }
+    if total == 0 {
+        return Err("Not a Nintendo 64 ROM".into());
+    }
+    Ok(format!("{:x}", md5.compute()))
+}
+
 pub(crate) fn content_hash(path: &Path) -> Result<String, String> {
     let size = path
         .metadata()
@@ -129,6 +181,9 @@ pub(crate) fn content_hash(path: &Path) -> Result<String, String> {
     // rc_hash_neogeo_cart), the first 64 MiB of it for the biggest sets.
     if ext == "neo" {
         return neo_hash(path, size);
+    }
+    if matches!(ext.as_str(), "z64" | "n64" | "v64" | "ndd") {
+        return n64_hash(path);
     }
     if size == 0 || size > 64 * 1024 * 1024 {
         return Err("Unsupported GBA ROM size".into());

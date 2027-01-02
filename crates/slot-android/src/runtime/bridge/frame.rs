@@ -33,6 +33,12 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSurfaceCreated(
             // GLSurfaceView calls this on its existing owner thread after EGL
             // context recreation. Do not reload a core, auto-state or settings.
             AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            // The N64's core first, while the new context is empty: it
+            // deletes its objects by their old names, and slot.'s would
+            // have them by then.
+            if engine.game.as_mut().is_some_and(|game| !game.graphics_lost()) {
+                crate::log_warn("the game's own graphics were not made again");
+            }
             let result = engine.gpu.restore_after_context_loss(&AndroidSurface { size: engine.size });
             if let Err(error) = result {
                 crate::log_warn(&format!("graphics recovery failed; session retained: {error}"));
@@ -40,7 +46,8 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSurfaceCreated(
             }
             // The game's last frame at its own size (a home console's, or
             // PokeDaisy's canvas): not read as the 240x160 GBA canvas.
-            if let Some(session) = engine.game.as_ref() {
+            // One left on the GPU went with the lost context.
+            if let Some(session) = engine.game.as_ref().filter(|game| game.gpu_frame().is_none()) {
                 let size = session.frame_size();
                 if size == (slot_retro::GBA_W, slot_retro::GBA_H) && session.display_aspect() <= 0.0 {
                     engine.gpu.upload_game(session.frame());
@@ -66,6 +73,8 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSurfaceCreated(
         *SHELF_TOAST_REQUEST.lock().unwrap_or_else(|e| e.into_inner()) = None;
         PLAYING.store(false, Ordering::Release);
         CAROUSEL_QUIET.store(false, Ordering::Release);
+        PAUSE_QUIET.store(false, Ordering::Release);
+        GAME_FPS_MILLIHZ.store(0, Ordering::Release);
         *WARM_ROM_URI.lock().unwrap_or_else(|e|e.into_inner()) = None;
         SAMPLE_RATE.store(0, Ordering::Release);
         let (version, snapshot) = {
@@ -75,6 +84,7 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSurfaceCreated(
         match Engine::new(version, snapshot.as_deref().map(|v| v.as_slice())) {
             Ok(engine) => {
                 *holder.borrow_mut() = Some(engine);
+                crate::ahead::GAME.engine_made();
                 LIBRARY_UPDATE_SAFE.store(true, Ordering::Release);
                 crate::game::log_launch_timing(&format!(
                     "Cold renderer ready in {}ms", started.elapsed().as_millis()));
@@ -99,6 +109,7 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativePresentationResume
             engine.ra_clock.reset();
             engine.ra_sync_steps.reset();
             engine.perf_last = Instant::now();
+            engine.stats.reset();
             engine.perf_rendered = 0;
             engine.perf_emulated = 0;
             engine.perf_catchup = 0;
@@ -296,13 +307,17 @@ pub(super) fn draw_frame(
                 });
                 let kept_card = holder.borrow_mut().as_mut()
                     .map(|engine| (engine.ra_popup.carried(), engine.shelf_toast.take()));
+                // What a frontend asked for is still to do.
+                let frontend = holder.borrow_mut().as_mut().map(|engine| std::mem::take(&mut engine.frontend));
                 // Destruct old GL resources on the GL thread before recreating them.
                 let size = holder.borrow().as_ref().map(|engine| engine.size).unwrap_or_else(panel_size);
                 *holder.borrow_mut() = None;
+                crate::ahead::GAME.engine_made();
                 match Engine::new(version, snapshot.as_deref().map(|v| v.as_slice())) {
                     Ok(mut engine) => {
                         engine.size = size;
                         if let Some(page) = library_page { page.restore(&mut engine); }
+                        if let Some(frontend) = frontend { engine.frontend = frontend.carried(); }
                         if let Some((popups, toast)) = kept_card {
                             engine.ra_popup = popups;
                             engine.shelf_toast = toast;
@@ -325,6 +340,7 @@ pub(super) fn draw_frame(
                     let _ = env.exception_clear();
                 }
             });
+            super::super::publish_pause_rest(engine.pause_rests);
             engine.observe_frame_delay(vsync_frame_ns);
             let moment = crate::frame_watch::Moment {
                 playing: engine.game.is_some(),
@@ -392,6 +408,14 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativePerformanceStats(
         .map_or(std::ptr::null_mut(), |text| text.into_raw())
 }
 
+/// Show Stats' place: 0 OFF, 1 bottom right, 2 bottom left, 3 top left, 4 top right.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeStatsPlace(
+    _env: *mut c_void, _this: *mut c_void,
+) -> jint {
+    jint::from(PERF_PLACE.load(Ordering::Acquire))
+}
+
 /// The display size, before the first surface: the canvas follows its shape.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetPanelSize(
@@ -408,6 +432,10 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeConfigure(
     is_retroid_pocket_classic: jboolean,
 ) {
     RPC_DEFAULT_RESPONSIVE.store(is_retroid_pocket_classic != 0, Ordering::Release);
+    // Android interrupts an app that has a file open on the SD card taken
+    // out, the only time it does: slot. lets the file go instead of ending
+    // with the game (CardPulled.kt), in the five seconds that are left.
+    unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN); }
     if let (Ok(root), Ok(libraries)) = (env.get_string(&root), env.get_string(&libraries)) {
         let root = PathBuf::from(root.to_string_lossy().as_ref());
         slot_gfx::set_program_cache(root.join("Cache").join("shader-programs"));
@@ -416,16 +444,17 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeConfigure(
     }
 }
 
-/// How the handheld names itself and its Android model, for the About sticker.
+/// How the handheld names itself, its Android model, then its Android
+/// manufacturer and brand, for the About sticker.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetDevice(
-    mut env: JNIEnv<'_>, _this: JObject<'_>, name: JString<'_>, model: JString<'_>,
+    mut env: JNIEnv<'_>, _this: JObject<'_>, name: JString<'_>, model: JString<'_>, maker: JString<'_>,
 ) {
     let read = |env: &mut JNIEnv<'_>, value: &JString<'_>| env.get_string(value)
         .map(|s| s.to_string_lossy().chars().take(64).collect::<String>())
         .unwrap_or_default();
-    let (name, model) = (read(&mut env, &name), read(&mut env, &model));
-    *DEVICE_NAME.lock().unwrap_or_else(|e| e.into_inner()) = (name, model);
+    let device = (read(&mut env, &name), read(&mut env, &model), read(&mut env, &maker));
+    *DEVICE_NAME.lock().unwrap_or_else(|e| e.into_inner()) = device;
 }
 
 #[unsafe(no_mangle)]
@@ -442,6 +471,12 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSuspend(
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetDisplayRefresh(
     _env: *mut c_void, _this: *mut c_void, millihz: jint,
 ) { DISPLAY_REFRESH_MILLIHZ.store(millihz.max(0), Ordering::Release); }
+
+/// The running game's frames per second, in mHz (0: no game).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeGameFps(
+    _env: *mut c_void, _this: *mut c_void,
+) -> jint { GAME_FPS_MILLIHZ.load(Ordering::Acquire) }
 
 /// Real-context fixture used by the session tests. Runs the production JNI
 /// surface-created callback, including a failed reconstruction and retry.

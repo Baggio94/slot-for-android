@@ -73,7 +73,7 @@ fn main() {
         ("ADD TO COLLECTION", G::Add), ("REMOVE FROM COLLECTION", G::Remove),
         ("HIDE GAME", G::Hidden), ("MOVE GAMES   2 / 7", G::Move),
         ("ADD TO FAVORITES", G::Star), ("Added to Favorites", G::Star),
-        ("Removed from Pokemon", G::Remove), ("12 collections already. Remove one to make another.", G::Warning),
+        ("Removed from Pokemon", G::Remove), ("24 collections already. Remove one to make another.", G::Warning),
         ("Achievement unlocked", G::Trophy), ("Library updated", G::Info),
     ];
     let row = px(FEEDBACK_PILL_H + 12);

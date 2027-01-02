@@ -1,0 +1,16 @@
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index 57ac15c..3c76a0b 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -1441,8 +1441,9 @@ static void update_variables(bool startup)
+           // Sanity check... not optimal since we will render at a higher res, but otherwise
+           // GLideN64 might blit a bigger image onto a smaller framebuffer
+           // This is a recent regression.
+-          if((retro_screen_width == 320 && retro_screen_height == 240) ||
+-             (retro_screen_width == 640 && retro_screen_height == 360))
++          // slot.: 640x360 is a wide picture drawn at 2x, not the console's own
++          // 320 columns: its menus, 4:3 in the middle, kept only 240 of them.
++          if (retro_screen_width == 320 && retro_screen_height == 240)
+           {
+              // Force factor to 1 for low resolutions, unless set manually
+              EnableNativeResFactor = !EnableNativeResFactor ? 1 : EnableNativeResFactor;

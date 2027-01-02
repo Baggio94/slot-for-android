@@ -1,0 +1,18 @@
+# license: modifies FB Neo (https://github.com/libretro/FBNeo), FB Neo license (src/license.txt); this patch is distributed under the same license.
+# A set with a file missing (its parent or board BIOS not beside it, another version of it) or a machine not emulated
+# loaded as a game that only drew an error window: loading fails now, and slot. says what is missing.
+diff --git a/src/burner/libretro/libretro.cpp b/src/burner/libretro/libretro.cpp
+index 2b69462..2deb527 100644
+--- a/src/burner/libretro/libretro.cpp
++++ b/src/burner/libretro/libretro.cpp
+@@ -2516,7 +2516,9 @@ end:
+ 	RomDataExit();
+ 	IpsPatchExit();
+ 
+-	return true;
++	// Not playable (a file missing, a machine not emulated): say so, instead of
++	// running to draw the error window.
++	return !gui_show;
+ }
+ 
+ static int retro_dat_romset_path(const struct retro_game_info* info)

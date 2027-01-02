@@ -28,7 +28,7 @@ class RetroArchStorageDirectUriTest {
             RetroArchStorage.directDocumentId("primary:RetroArch/states", "FinalBurn Neo", "mslug.state.auto"))
         assertEquals("primary:RetroArch/saves/Geolith/mslug.nv",
             RetroArchStorage.directDocumentId("primary:RetroArch/saves", "Geolith", "mslug.nv"))
-        assertEquals(listOf("memcard"), Systems.saveCompanions("FinalBurn Neo"))
+        assertEquals(listOf("memcard", "hi"), Systems.saveCompanions("FinalBurn Neo"))
         assertEquals(listOf("nv", "srm"), Systems.saveCompanions("Geolith"))
         assertTrue(Systems.saveCompanions("mGBA").isEmpty())
     }

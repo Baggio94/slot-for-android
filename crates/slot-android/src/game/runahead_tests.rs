@@ -18,9 +18,27 @@ struct Calls {
     battery: usize,
     // Port 2 as each real / predicted frame saw it.
     port2_real: Vec<u16>,
+    // Port 2's sticks as the core was last given them.
+    analog2: [i16; 4],
+    // The fourth player's sticks, and players 3 and 4's buttons.
+    analog4: [i16; 4],
+    ports34: [u16; 2],
     port2_predicted: Vec<u16>,
+    // Whether each frame, real or predicted, was drawn for nobody.
+    hidden: bool,
+    drawn: Vec<bool>,
     // The game ended itself (libretro's SHUTDOWN).
     shut_down: bool,
+    // The core was told its GL context was lost.
+    graphics_lost: usize,
+    // Its options as last set, and the codes it was last given.
+    options: std::collections::BTreeMap<String, String>,
+    codes: Vec<String>,
+    // An arcade machine's switches, and how often it was restarted.
+    dips: Vec<(String, String, Vec<String>)>,
+    resets: usize,
+    // How many frames each of the game's pictures stays, 0: untold.
+    picture_stays: u32,
 }
 struct CoreFixture {
     frame: u32,
@@ -32,11 +50,16 @@ struct CoreFixture {
     failure: Failure,
     calls: Arc<Mutex<Calls>>,
     port2: u16,
+    // What the controls do, told from the first frame on.
+    names: Vec<slot_retro::InputName>,
+    // The cartridge's save, left out of serialize() as an N64's is.
+    cartridge: Vec<u8>,
 }
 impl CoreFixture {
     fn step(&mut self) {
         self.frame += 1;
         self.mixer += 1;
+        self.cartridge = vec![self.frame as u8];
         self.pcm.extend_from_slice(&[self.mixer, self.mixer]);
         self.pixels = self.frame.to_le_bytes().to_vec();
     }
@@ -48,10 +71,13 @@ impl RetroCore for CoreFixture {
     fn run_frame(&mut self, _: ButtonMask) {
         let mut calls = self.calls.lock().unwrap();
         calls.real += 1;
+        let shown = !calls.hidden;
+        calls.drawn.push(shown);
         calls.port2_real.push(self.port2);
         drop(calls);
         self.step();
     }
+    fn set_hidden(&mut self, hidden: bool) { self.calls.lock().unwrap().hidden = hidden; }
     fn run_speculative_frame(&mut self, input: ButtonMask) {
         let mut calls = self.calls.lock().unwrap();
         calls.predicted.push(input.0);
@@ -62,8 +88,33 @@ impl RetroCore for CoreFixture {
     fn set_port2(&mut self, input: ButtonMask) {
         self.port2 = input.0;
     }
+    fn set_analog(&mut self, port: usize, axes: [i16; 4]) {
+        if port == 1 { self.calls.lock().unwrap().analog2 = axes; }
+        if port == 3 { self.calls.lock().unwrap().analog4 = axes; }
+    }
+    fn set_ports34(&mut self, input: [ButtonMask; 2]) {
+        self.calls.lock().unwrap().ports34 = input.map(|mask| mask.0);
+    }
+    fn set_option(&mut self, key: &str, value: &str) {
+        self.calls.lock().unwrap().options.insert(key.into(), value.into());
+    }
+    fn set_cheats(&mut self, codes: &[String]) { self.calls.lock().unwrap().codes = codes.to_vec(); }
+    fn input_names(&self) -> &[slot_retro::InputName] { if self.frame == 0 { &[] } else { &self.names } }
+    fn dip_switches(&self) -> Vec<(String, String, Vec<String>)> { self.calls.lock().unwrap().dips.clone() }
+    fn reset(&mut self) {
+        self.calls.lock().unwrap().resets += 1;
+        self.frame = 0;
+    }
+    fn graphics_lost(&mut self) -> bool {
+        self.calls.lock().unwrap().graphics_lost += 1;
+        true
+    }
     fn shut_down(&self) -> bool {
         self.calls.lock().unwrap().shut_down
+    }
+    fn shown_picture(&self) -> Option<(u32, u32)> {
+        let stays = self.calls.lock().unwrap().picture_stays;
+        (stays > 0).then(|| (0x38FA80 + self.frame / stays % 3 * 0x25800, 640))
     }
     fn video_xrgb8888(&self) -> &[u8] {
         &self.pixels
@@ -111,6 +162,11 @@ impl RetroCore for CoreFixture {
     fn save_ram(&self) -> Option<Vec<u8>> {
         panic!("must use verified battery accessor")
     }
+    fn whole_battery(&self) -> Option<Vec<u8>> { Some(self.cartridge.clone()) }
+    fn load_whole_battery(&mut self, data: &[u8]) -> Result<(), CoreError> {
+        self.cartridge = data.to_vec();
+        Ok(())
+    }
     fn save_ram_verified(&self) -> Result<Option<Vec<u8>>, CoreError> {
         self.calls.lock().unwrap().battery += 1;
         Ok(Some(self.frame.to_le_bytes().to_vec()))
@@ -129,6 +185,28 @@ impl RetroCore for CoreFixture {
     }
 }
 
+/// A game of `core` that does nothing, for the runtime's tests.
+pub(crate) fn idle_game(root: &Path, core: Core) -> GameSession {
+    let mut game = session(root, Failure::None).0;
+    game.core_kind = core;
+    game
+}
+
+/// The same with an arcade machine's settings, solo.
+pub(crate) fn idle_machine(root: &Path) -> GameSession {
+    let (mut game, calls) = session(root, Failure::None);
+    game.core_kind = Core::FbNeo;
+    game.cheat_file = Some(root.join("cheats.json"));
+    calls.lock().unwrap().dips = machine_dips();
+    game
+}
+
+fn machine_dips() -> Vec<(String, String, Vec<String>)> {
+    [("Difficulty", ["Normal", "Easy", "Hard"]), ("Lives", ["3", "1", "5"])].into_iter()
+        .map(|(name, values)| (format!("fbneo-dipswitch-1943-{name}"), name.into(), values.map(String::from).to_vec()))
+        .collect()
+}
+
 fn session(root: &Path, failure: Failure) -> (GameSession, Arc<Mutex<Calls>>) {
     let calls = Arc::new(Mutex::new(Calls::default()));
     let core = Box::new(CoreFixture {
@@ -140,8 +218,12 @@ fn session(root: &Path, failure: Failure) -> (GameSession, Arc<Mutex<Calls>>) {
         failure,
         calls: calls.clone(),
         port2: 0,
+        names: [(13, "Accelerator"), (12, "Brake"), (11, "Gear Shift")].map(|(id, name)|
+            slot_retro::InputName { stick: false, index: 0, id, name: name.into() }).into(),
+        cartridge: vec![0],
     });
     let session = GameSession {
+            steady: None, ff_music: None,
         resume_refused: false,
         core,
         link: None,
@@ -167,13 +249,16 @@ fn session(root: &Path, failure: Failure) -> (GameSession, Arc<Mutex<Calls>>) {
         frame_count: 0,
         full_pad: false,
         upright: false, square_listed: false, colour: false,
-        second_player: false,
+        second_player: false, ports34: [0; 2], n64_dpads: Default::default(), stick_ways: Default::default(), n64_netplay: false, speed: Default::default(),
         port2: 0,
+        arcade_pad: None, arcade: false,
         layouts: [None, None],
         blending: None,
-        slot_blending: crate::frame_blend::Mode::Off,
+        slot_blending: crate::frame_blend::Mode::Off, jumped: false, hide_next: false,
         runahead_video: vec![],
         runahead_size: (0, 0),
+        runahead_whole: (0, 0),
+        shape_seen: PictureShape::default(),
         runahead_state: vec![],
         runahead_unavailable: false,
         runahead_rollback_failed: false,
@@ -193,7 +278,8 @@ fn session(root: &Path, failure: Failure) -> (GameSession, Arc<Mutex<Calls>>) {
         sun_auto_minutes: None,
         palette_live: false,
         core_kind: Core::Mgba, core_runahead: 0,
-        pending_undo: None, cheat_file: None, cheats: Vec::new(),
+        pending_undo: None, manual_write: None, machine_file: root.join("test.machine.json"), machine: Default::default(), machine_changed: false, cheat_file: None, cheats: Vec::new(), built_in_codes: Vec::new(),
+        n64_known: slot_store::n64::Widescreen::None, n64_wide_while: None, n64_sixty_fps: None, n64_sixty_on: false, n64_texture_pack: None, n64_textures_on: false, n64_wide: false, n64_wide_hint: None, transfer_pak: None,
         last_sram: Instant::now(),
         battery_writer: None,
         sample_rate: 65536,
@@ -202,6 +288,170 @@ fn session(root: &Path, failure: Failure) -> (GameSession, Arc<Mutex<Calls>>) {
         save_parts: String::new(),
     };
     (session, calls)
+}
+
+#[test]
+fn a_paused_n64_game_shows_its_new_picture_and_has_not_moved() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut game, calls) = session(root.path(), Failure::None);
+    game.core_kind = Core::Mupen64PlusNext;
+    // As game/open.rs opens it: no Run-Ahead, which kept the old picture
+    // under the menu (3.5.0-textures31, Odin 3).
+    game.runahead_unavailable = true;
+    for _ in 0..3 { game.core.run_frame(ButtonMask(0)); }
+    let mut mixed = 0;
+    assert!(game.redraw_paused(|_, _| mixed += 1));
+    // Long enough for a game at 20 pictures a second, only the last shown.
+    assert_eq!(calls.lock().unwrap().predicted, [0; PAUSED_REDRAW_FRAMES_N64]);
+    assert_eq!(mixed, 1);
+    assert_eq!(game.frame(), 11u32.to_le_bytes(), "the new picture stays in view");
+    // The game, its sound and the cartridge's save are where they were.
+    assert_eq!(game.core.serialize().unwrap(), 3u32.to_le_bytes());
+    assert_eq!(game.core.whole_battery(), Some(vec![3]));
+}
+
+/// 3.5.0-textures32 on the Odin 3: Super Mario 64's title, 20 pictures a
+/// second, kept its backdrop short of both sides under the menu when
+/// Widescreen was turned on: 8 frames were too few of its pictures.
+#[test]
+fn a_slow_n64_screen_has_its_whole_new_picture_under_the_menu() {
+    for (stays, frames) in [(1, 8), (2, 9), (3, 14), (4, 15), (1000, PAUSED_REDRAW_LONGEST)] {
+        let root = tempfile::tempdir().unwrap();
+        let (mut game, calls) = session(root.path(), Failure::None);
+        game.core_kind = Core::Mupen64PlusNext;
+        calls.lock().unwrap().picture_stays = stays;
+        for _ in 0..3 { game.core.run_frame(ButtonMask(0)); }
+        let mut mixed = 0;
+        assert!(game.redraw_paused(|_, _| mixed += 1));
+        let ran = calls.lock().unwrap().predicted.len();
+        assert_eq!(ran, frames, "a new picture every {stays} frames");
+        assert!(stays > 4 || (3 + ran as u32) / stays - 3 / stays >= 4, "the fourth new picture is in view");
+        assert_eq!(mixed, 1);
+        assert_eq!(game.core.serialize().unwrap(), 3u32.to_le_bytes(), "the game has not moved");
+    }
+}
+
+#[test]
+fn outrun_accelerates_with_r2_from_its_first_frame_on() {
+    // FinalBurn Neo names a game's controls in its first frame: asked as the
+    // game opened, OutRun had no pedals and R2 was Fast Forward (2026-12-31).
+    let root = tempfile::tempdir().unwrap();
+    let (mut game, _) = session(root.path(), Failure::None);
+    let controls = crate::controls::Controls::default();
+    game.set_layouts([0, 1].map(|port| controls.resolve("arcade", None, port, crate::controls::XyRole::BA)));
+    game.arcade = true;
+    assert!(!game.pedals());
+    assert!(game.advance(0, false, false));
+    assert!(game.pedals());
+    assert!(game.plays_trigger(crate::controls::bit::R2) && game.plays_trigger(crate::controls::bit::L2));
+    // Any other system's game keeps R2 for Fast Forward.
+    let (mut game, _) = session(root.path(), Failure::None);
+    assert!(game.advance(0, false, false));
+    assert!(!game.pedals());
+}
+
+#[test]
+fn an_arcade_machine_plays_harder_once_told_and_restarted() {
+    let root = tempfile::tempdir().unwrap();
+    let mut game = idle_machine(root.path());
+    let difficulty = game.machine_switches().remove(0);
+    assert_eq!(game.machine_value(&difficulty), "Normal");
+    assert!(!game.machine_changed() && !game.machine_chosen());
+    game.step_machine(&difficulty, true).unwrap();
+    assert_eq!(game.machine_value(&difficulty), "Hard");
+    assert_eq!(crate::machine::load(&game.machine_file)[&difficulty.key], "Hard", "kept for its next start");
+    game.core.run_frame(ButtonMask(0));
+    assert!(game.machine_changed());
+    game.restart_machine().unwrap();
+    assert!(!game.machine_changed() && game.machine_chosen());
+    assert_eq!(game.core.serialize().unwrap(), 0u32.to_le_bytes(), "the game starts over");
+    // The moment left comes back with Undo.
+    game.undo_manual().unwrap();
+    assert_eq!(game.core.serialize().unwrap(), 1u32.to_le_bytes());
+    // Back to how it came: nothing kept.
+    game.step_machine(&difficulty, false).unwrap();
+    assert!(!game.machine_chosen() && !game.machine_file.exists());
+}
+
+#[test]
+fn two_arcade_machines_played_together_are_as_they_came() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut game, calls) = session(root.path(), Failure::None);
+    game.cheat_file = Some(root.path().join("cheats.json"));
+    calls.lock().unwrap().dips = machine_dips();
+    let lives = game.machine_switches().remove(1);
+    game.step_machine(&lives, true).unwrap();
+    let on = || calls.lock().unwrap().options[&lives.key].clone();
+    assert_eq!(on(), "5");
+    game.set_machine_switches(false);
+    assert_eq!(on(), "3");
+    game.set_machine_switches(true);
+    assert_eq!(on(), "5");
+    // The page itself is solo's.
+    game.cheat_file = None;
+    assert!(game.machine_switches().is_empty());
+}
+
+#[test]
+fn widescreen_60_fps_and_resolution_change_in_a_running_n64_game() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut game, calls) = session(root.path(), Failure::None);
+    game.core_kind = Core::Mupen64PlusNext;
+    game.cheat_file = Some(root.path().join("cheats.json"));
+    game.n64_known = slot_store::n64::Widescreen::Code("81000000 3FE3");
+    game.n64_sixty_fps = Some("80000001 0001");
+    let own = |code: &str| format!("{}{code}", slot_retro::OWN_CODE);
+    let option = |key: &str| calls.lock().unwrap().options.get(&format!("mupen64plus-{key}")).cloned().unwrap();
+    let mut extras = crate::settings::CoreExtras { n64_widescreen: true, n64_sixty_fps: true,
+        n64_resolution: Some(1), ..Default::default() };
+    assert!(game.apply_n64_picture(extras));
+    assert!(game.n64_wide);
+    assert_ne!(option("aspect"), "4:3");
+    assert_eq!(option("CountPerOp"), "1");
+    assert_eq!(calls.lock().unwrap().codes.len(), 2);
+    // Overclock changed meanwhile: the picture stays wide, 60 FPS keeps its speed.
+    extras.overclock = Some(200);
+    game.apply_core_extras(extras, Platform::N64);
+    assert_ne!(option("aspect"), "4:3", "not back to 4:3 by another setting");
+    assert_eq!((option("CountPerOp"), option("CountPerOpDenomPot")), ("1".into(), "0".into()));
+    extras.n64_widescreen = false;
+    extras.n64_resolution = Some(2);
+    assert!(game.apply_n64_picture(extras));
+    assert!(!game.n64_wide);
+    assert_eq!((option("aspect"), option("43screensize")), ("4:3".into(), "960x720".into()));
+    assert_eq!(calls.lock().unwrap().codes, [own("80000001 0001")], "60 FPS alone");
+    extras.n64_sixty_fps = false;
+    assert!(game.apply_n64_picture(extras));
+    assert!(calls.lock().unwrap().codes.is_empty());
+    assert_eq!((option("CountPerOp"), option("CountPerOpDenomPot")), ("0".into(), "1".into()), "Overclock's again");
+    // Its HD texture pack, off then on.
+    game.n64_texture_pack = Some(super::n64::TexturePack { streamed: true, other_palettes: false });
+    game.n64_textures_on = true;
+    extras.n64_textures = false;
+    assert!(game.apply_n64_picture(extras));
+    assert_eq!(option("txHiresEnable"), "False");
+    extras.n64_textures = true;
+    assert!(game.apply_n64_picture(extras));
+    assert_eq!((option("txHiresEnable"), option("EnableEnhancedHighResStorage")), ("True".into(), "True".into()));
+    // ParaLLEl N64's picture too.
+    game.core_kind = Core::ParallelN64;
+    extras.n64_widescreen = true;
+    let hack = || calls.lock().unwrap().options.get("parallel-n64-gliden64-viewport-hack").cloned().unwrap();
+    assert!(game.apply_n64_picture(extras));
+    assert!(hack().starts_with("stretched "));
+    extras.n64_widescreen = false;
+    assert!(game.apply_n64_picture(extras));
+    assert_eq!(hack(), "disabled");
+}
+
+#[test]
+fn a_game_that_sets_its_sound_rate_once_it_plays_is_heard_whole() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut game, _) = session(root.path(), Failure::None);
+    // ParaLLEl N64 opens every game at 32040 Hz until the game says its own.
+    game.sample_rate = 32_040;
+    game.follow_sample_rate();
+    assert_eq!(game.sample_rate, 65_536, "the core's rate, the sound resampled from it");
 }
 
 #[test]
@@ -274,7 +524,7 @@ fn runahead_rollback_failure_freezes_session_and_preserves_every_disk_checkpoint
         assert!(game.periodic_battery_snapshot().is_err());
         assert!(game.save_for_eject(true).is_err());
         assert!(!game.save(true));
-        assert!(game.save_manual().is_err());
+        assert!(game.save_manual(|_| {}).is_err());
         assert!(!game.confirm_rollback_discard());
         assert!(game.confirm_rollback_discard());
         assert_eq!(calls.lock().unwrap().real, 1);
@@ -340,6 +590,8 @@ fn real_egl_recovery_keeps_runahead_session_and_rollback_quarantine() {
             game.sma4_runahead_guard = true;
             let mut game = crate::runtime::exercise_session_graphics_recovery(game);
             assert_eq!(&*game.core as *const dyn RetroCore as *const (), core_address);
+            // The recovery that failed, then the one that worked.
+            assert_eq!(calls.lock().unwrap().graphics_lost, 2);
             assert_eq!(game.core.serialize().unwrap(), state);
             assert_eq!(game.frame(), video);
             assert_eq!(game.runahead_rollback_failed, quarantined);
@@ -360,7 +612,7 @@ fn prediction_copy(failure: Failure) -> (Box<dyn RetroCore>, Arc<Mutex<Calls>>) 
     let calls = Arc::new(Mutex::new(Calls::default()));
     (Box::new(CoreFixture {
         frame: 0, mixer: 0, captured_mixer: 0, pcm: vec![], pixels: vec![0; 4],
-        failure, calls: calls.clone(), port2: 0,
+        failure, calls: calls.clone(), port2: 0, names: vec![], cartridge: vec![0],
     }), calls)
 }
 
@@ -623,6 +875,17 @@ fn a_game_boy_game_never_sees_port_2() {
 }
 
 #[test]
+fn a_pokemon_game_never_saved_in_asks_for_a_save_before_a_link() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut game, _) = session(root.path(), Failure::None);
+    game.core_kind = Core::Mgba;
+    assert!(!game.needs_a_first_save_to_link(), "other games link without a save");
+    game.mgba_flash_runahead_guard = true;
+    assert!(game.needs_a_first_save_to_link());
+    assert!(game.preserve_solo_for_link().is_err(), "the link itself still refuses it");
+}
+
+#[test]
 fn empty_pokemon_flash_never_blocks_save_and_eject() {
     // Issue #103: a save state from before the first in-game save holds an
     // empty Flash. Save & Eject must still eject, keeping the save on disk.
@@ -643,4 +906,205 @@ fn empty_pokemon_flash_never_blocks_save_and_eject() {
     assert!(game.state.exists(), "the auto-state is still written");
     assert!(game.take_kept_flash_save());
     assert!(!game.take_kept_flash_save());
+}
+
+#[test]
+fn an_n64_second_player_moves_the_stick_and_plays_c_buttons_with_their_pad() {
+    use crate::controls::bit;
+    let root = tempfile::tempdir().unwrap();
+    let (mut game, calls) = session(root.path(), Failure::None);
+    game.core_kind = Core::Mupen64PlusNext;
+    game.full_pad = true;
+    game.second_player = true;
+    // Their D-pad pushes their stick, not the N64's D-pad.
+    game.set_port2(bit::RIGHT | bit::START);
+    assert!(game.advance(0, false, false));
+    {
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.port2_real.last(), Some(&bit::START));
+        assert_eq!(calls.analog2, [0x7fff, 0, 0, 0]);
+    }
+    // R2 held: A is C right.
+    game.set_port2(bit::Z | bit::A);
+    assert!(game.advance(0, false, false));
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.port2_real.last(), Some(&0));
+    assert_eq!(calls.analog2, [0, 0, 0x7fff, 0]);
+}
+
+#[test]
+fn an_n64_player_plays_c_right_and_c_up_with_a_and_x_once_chosen() {
+    use crate::controls::bit;
+    let root = tempfile::tempdir().unwrap();
+    let (mut game, calls) = session(root.path(), Failure::None);
+    game.core_kind = Core::Mupen64PlusNext;
+    game.full_pad = true;
+    game.second_player = true;
+    let mut controls = crate::controls::Controls::default();
+    controls.cycle_ax(&crate::controls::Scope::System("n64"), 1, false);
+    game.set_layouts([0, 1].map(|port| controls.resolve("n64", None, port, crate::controls::XyRole::BA)));
+    // A while the D-pad pushes the stick: both reach the game.
+    game.set_port2(bit::A | bit::RIGHT);
+    assert!(game.advance(0, false, false));
+    assert_eq!(calls.lock().unwrap().analog2, [0x7fff, 0, 0x7fff, 0]);
+    game.set_port2(bit::X);
+    assert!(game.advance(0, false, false));
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.analog2, [0, 0, 0, -0x7fff]);
+    assert_eq!(calls.port2_real.last(), Some(&0), "no A nor B with them");
+}
+
+#[test]
+fn a_stick_pushed_plays_the_button_controls_gave_it_and_preemptive_frames_see_it() {
+    use crate::controls::{bit, Controls, Scope, Source, XyRole, RIGHT_STICK};
+    let root = tempfile::tempdir().unwrap();
+    let (mut game, calls) = session(root.path(), Failure::None);
+    game.second_player = true;
+    let mut controls = Controls::default();
+    controls.map_console(&Scope::System("nes"), 1, 4, Source::Stick(RIGHT_STICK));
+    game.set_layouts([0, 1].map(|port| controls.resolve("nes", None, port, XyRole::Off)));
+    let still = game.both_ports(0);
+    game.stick_ways[1] = 1 << RIGHT_STICK;
+    assert_ne!(game.both_ports(0), still, "a button pressed");
+    assert!(game.stick_plays(1, RIGHT_STICK) && !game.stick_plays(1, 0));
+    assert!(game.advance(0, false, false));
+    assert_eq!(calls.lock().unwrap().port2_real.last(), Some(&bit::A));
+    // Its other directions play nothing: no button changed.
+    game.stick_ways[1] = 1 << (RIGHT_STICK + 1);
+    assert_eq!(game.both_ports(0), still);
+    assert!(game.advance(0, false, false));
+    assert_eq!(calls.lock().unwrap().port2_real.last(), Some(&0));
+}
+
+#[test]
+fn an_n64_player_with_a_stick_has_the_n64_s_own_d_pad() {
+    use crate::controls::bit;
+    let root = tempfile::tempdir().unwrap();
+    let (mut game, calls) = session(root.path(), Failure::None);
+    game.core_kind = Core::Mupen64PlusNext;
+    game.full_pad = true;
+    game.second_player = true;
+    game.set_stick_pads([false, true, false, false]);
+    game.set_port2(bit::RIGHT | bit::START);
+    assert!(game.advance(0, false, false));
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.port2_real.last(), Some(&(bit::RIGHT | bit::START)));
+    assert_eq!(calls.analog2, [0; 4]);
+    drop(calls);
+    // Without a stick, as their Controls say: players 3 and 4 have Port 2's.
+    let mut controls = crate::controls::Controls::default();
+    controls.toggle_dpad(&crate::controls::Scope::System("n64"), 1, false);
+    game.set_layouts([0, 1].map(|port| controls.resolve("n64", None, port, crate::controls::XyRole::BA)));
+    game.set_stick_pads([false; 4]);
+    assert_eq!(game.n64_dpads.map(|dpad| dpad.own), [false, true, true, true]);
+    // With one, their Controls can give the D-pad the stick's work: the
+    // left stick beside it still moves (the Nova's D-pad did nothing in
+    // most games, Siham 2026-12-31).
+    controls.toggle_dpad(&crate::controls::Scope::System("n64"), 0, true);
+    game.set_layouts([0, 1].map(|port| controls.resolve("n64", None, port, crate::controls::XyRole::BA)));
+    game.set_stick_pads([true; 4]);
+    assert_eq!(game.n64_dpads.map(|dpad| dpad.own), [false, true, true, true]);
+}
+
+#[test]
+fn n64_players_3_and_4_play_with_their_own_pads_but_not_in_other_games() {
+    use crate::controls::bit;
+    let root = tempfile::tempdir().unwrap();
+    let (mut game, calls) = session(root.path(), Failure::None);
+    game.full_pad = true;
+    game.second_player = true;
+    // Not an N64 game: nobody plays 3 and 4.
+    game.set_ports34([bit::A, bit::B]);
+    assert_eq!(game.ports34, [0; 2]);
+    game.core_kind = Core::Mupen64PlusNext;
+    game.set_ports34([bit::A, bit::DOWN | bit::START]);
+    assert!(game.advance(0, false, false));
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.ports34, [bit::A, bit::START]);
+    assert_eq!(calls.analog4, [0, 0x7fff, 0, 0], "player 4's D-pad pushes their stick");
+}
+
+#[test]
+fn a_loaded_state_and_its_undo_start_frame_blending_afresh() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut game, _) = session(root.path(), Failure::None);
+    assert!(game.advance(0, false, false));
+    let stamp = game.save_manual(|_| {}).unwrap();
+    assert!(!game.take_jump(), "saving leaves the picture where it is");
+    assert!(game.advance(0, false, false));
+    game.load_manual(&stamp).unwrap();
+    assert!(game.take_jump());
+    assert!(!game.take_jump(), "only the first picture after the jump");
+    game.undo_manual().unwrap();
+    assert!(game.take_jump());
+}
+
+/// The Nintendo 64 froze while its state was written (3.5.0). The storage is
+/// held up here for as long as the game plays on.
+#[test]
+fn saving_a_state_never_stops_the_game_while_it_is_written() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut game, _) = session(root.path(), Failure::None);
+    assert!(game.advance(0, false, false));
+    let (hold, held) = std::sync::mpsc::channel::<()>();
+    let (tell, told) = std::sync::mpsc::channel();
+    let stamp = game.save_manual(move |written| {
+        held.recv().unwrap();
+        tell.send(written.map(str::to_owned).map_err(str::to_owned)).unwrap();
+    }).unwrap();
+    for _ in 0..30 { assert!(game.advance(0, false, false)); }
+    assert!(told.try_recv().is_err(), "still being written");
+    hold.send(()).unwrap();
+    // What reads the states waits for it: the one just saved is there.
+    assert_eq!(game.history().iter().map(|e| e.stamp.clone()).collect::<Vec<_>>(), [stamp.clone()]);
+    assert_eq!(told.recv().unwrap(), Ok(stamp.clone()), "told once, with the files whole");
+    assert!(root.path().join(format!("manual.{stamp}.rastate")).is_file(), "RetroArch's copy too");
+    game.load_latest().unwrap();
+}
+
+/// Ten states are kept: undoing the eleventh brings the first one back,
+/// even right after it was saved.
+#[test]
+fn undoing_a_save_at_once_brings_back_the_oldest_state() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut game, _) = session(root.path(), Failure::None);
+    let mut stamps = Vec::new();
+    for _ in 0..slot_store::RING_MAX {
+        assert!(game.advance(0, false, false));
+        stamps.push(game.save_manual(|_| {}).unwrap());
+    }
+    let last = game.save_manual(|_| {}).unwrap();
+    assert_eq!(game.undo_manual().unwrap(), Some(last));
+    let mut left: Vec<String> = game.history().into_iter().map(|e| e.stamp).collect();
+    left.reverse();
+    assert_eq!(left, stamps);
+}
+
+#[test]
+fn a_state_that_could_not_be_written_is_said() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut game, _) = session(root.path(), Failure::None);
+    assert!(game.advance(0, false, false));
+    // A folder where RetroArch's copy goes: nothing can be written there.
+    game.manual_export_prefix = root.path().join("missing").join("manual");
+    let (tell, told) = std::sync::mpsc::channel();
+    game.save_manual(move |written| tell.send(written.is_err()).unwrap()).unwrap();
+    assert!(told.recv().unwrap());
+    assert_eq!(game.history().len(), 1, "slot.'s own is there all the same");
+}
+
+#[test]
+fn only_cores_that_draw_apart_leave_out_the_frames_nobody_sees() {
+    for (core, drawn) in [(Core::Snes9x, vec![false, true]), (Core::FbNeo, vec![false, true]),
+        // Its games read flags set by the drawing.
+        (Core::GenesisPlusGx, vec![true, true])] {
+        let root = tempfile::tempdir().unwrap();
+        let (mut game, calls) = session(root.path(), Failure::None);
+        game.core_kind = core;
+        game.hide_next(true);
+        assert!(game.advance(0, false, false));
+        // Hidden once: the next frame shows unless told otherwise.
+        assert!(game.advance(0, false, false));
+        assert_eq!(calls.lock().unwrap().drawn, drawn, "{core:?}");
+    }
 }

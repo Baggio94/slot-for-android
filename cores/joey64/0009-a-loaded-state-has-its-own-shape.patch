@@ -1,0 +1,112 @@
+diff --git a/GLideN64/src/VI.cpp b/GLideN64/src/VI.cpp
+index 2426c33..2e6d0b8 100644
+--- a/GLideN64/src/VI.cpp
++++ b/GLideN64/src/VI.cpp
+@@ -255,7 +255,7 @@ void VI_UpdateScreen()
+ 	if (ConfigOpen)
+ 		return;
+ 
+-	wideShapeScanout(*REG.VI_ORIGIN, *REG.VI_WIDTH);
++	wideShapeScanout(*REG.VI_ORIGIN, *REG.VI_WIDTH, RDRAM, DMEM);
+ 
+ 	perf.increaseVICount();
+ 	DisplayWindow & wnd = dwnd();
+diff --git a/GLideN64/src/WideShape/WideShape.c b/GLideN64/src/WideShape/WideShape.c
+index 960592a..ec4ad88 100644
+--- a/GLideN64/src/WideShape/WideShape.c
++++ b/GLideN64/src/WideShape/WideShape.c
+@@ -23,6 +23,7 @@ static int s_next;              /* another one is shown since the last task */
+ static uint32_t s_width;        /* the width of the image shown behind that task */
+ 
+ extern int g_cheat_flat_picture; /* the core's cheat.c: Widescreen's code waits */
++extern int g_state_loaded;       /* the core's savestates.c: a state was loaded */
+ 
+ static uint32_t rdramWord(void *rdram, uint32_t address)
+ {
+@@ -42,9 +43,35 @@ void wideShapeStart(int wide)
+     wide2dStart();
+ }
+ 
++/* A loaded state's pictures are none of those seen before it: a title in the
++ * place of the race in memory was taken for the race standing still, and shown
++ * wide. Its last list, in the RSP's memory, tells its shape until the game
++ * draws (armlet_wide_loaded and armlet_wide_scanout do the same). */
++static void stateLoaded(uint8_t *rdram, const uint8_t *dmem)
++{
++    const uint32_t *task = dmem ? (const uint32_t *)(dmem + 0xfc0) : 0;
++    g_state_loaded = 0;
++    if (!s_on)
++        return;
++    wideShapeStart(s_on);
++    if (task && task[0] == 1 && task[3] <= 0x1000) {
++        const int kind = ws_kind_at(rdramWord, rdram, task[6] & 0x7fffff);
++        if (kind != WS_NONE) {
++            struct ws_rdp z;
++            memset(&z, 0, sizeof(z));
++            ws_scan(&s_shape.s, rdramWord, rdram, task[12] & 0x7fffff, kind, &z);
++            if (s_shape.s.ok && (s_shape.s.draws || s_shape.s.ncam))
++                s_shape.last = s_shape.play = ws_is_3d(&s_shape.s);
++        }
++    }
++    s_drawn = s_shown = s_shape.last;
++}
++
+ void wideShapeTask(uint8_t *rdram, uint32_t ucodeData, uint32_t list, int readable)
+ {
+     int kind;
++    if (g_state_loaded)
++        stateLoaded(rdram, 0);
+     if (!s_on)
+         return;
+     s_quiet = 0;
+@@ -72,8 +99,10 @@ void wideShapeTask(uint8_t *rdram, uint32_t ucodeData, uint32_t list, int readab
+     }
+ }
+ 
+-void wideShapeScanout(uint32_t origin, uint32_t width)
++void wideShapeScanout(uint32_t origin, uint32_t width, uint8_t *rdram, const uint8_t *dmem)
+ {
++    if (g_state_loaded)
++        stateLoaded(rdram, dmem);
+     if (!s_on)
+         return;
+     s_shown = ws_shown(&s_shape, origin);
+diff --git a/GLideN64/src/WideShape/WideShape.h b/GLideN64/src/WideShape/WideShape.h
+index 78bdec3..609d8c2 100644
+--- a/GLideN64/src/WideShape/WideShape.h
++++ b/GLideN64/src/WideShape/WideShape.h
+@@ -15,7 +15,7 @@ void wideShapeStart(int wide);
+  * commands and the vertices wide_shape.h knows */
+ void wideShapeTask(uint8_t *rdram, uint32_t ucodeData, uint32_t list, int readable);
+ /* the VI is about to show the image at origin */
+-void wideShapeScanout(uint32_t origin, uint32_t width);
++void wideShapeScanout(uint32_t origin, uint32_t width, uint8_t *rdram, const uint8_t *dmem);
+ /* the picture being drawn, the picture shown: 1 wide, 0 a 4:3 one */
+ int wideShapeDrawn(void);
+ int wideShapeShown(void);
+diff --git a/mupen64plus-core/src/main/savestates.c b/mupen64plus-core/src/main/savestates.c
+index 8c09d54..110b2af 100644
+--- a/mupen64plus-core/src/main/savestates.c
++++ b/mupen64plus-core/src/main/savestates.c
+@@ -643,6 +643,9 @@ static int savestates_queue_has_terminator(const char* queue, size_t size)
+     return 0;
+ }
+ 
++/* A state was loaded: GLideN64 forgets the pictures seen before it. */
++int g_state_loaded = 0;
++
+ #ifndef __LIBRETRO__
+ int savestates_load_m64p(struct device* dev, char *filepath)
+ #else
+@@ -1620,8 +1623,10 @@ int savestates_load_m64p(struct device* dev, const void *data)
+ #ifndef __LIBRETRO__
+     main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "State loaded from: %s", namefrompath(filepath));
+ #endif
+-    if (!savestates_ra_context)
++    if (!savestates_ra_context) {
+         cheat_state_loaded(&g_cheat_ctx, &g_dev.r4300);
++        g_state_loaded = 1;
++    }
+     return 1;
+ }
+ 

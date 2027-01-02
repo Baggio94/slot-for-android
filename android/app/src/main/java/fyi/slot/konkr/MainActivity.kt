@@ -17,7 +17,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import android.content.Intent
-import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.view.Gravity
 import android.widget.FrameLayout
@@ -37,6 +36,7 @@ import android.opengl.GLSurfaceView
 import android.view.Choreographer
 import android.os.Bundle
 import android.util.Log
+import android.hardware.display.DisplayManager
 import android.hardware.input.InputManager
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -56,6 +56,8 @@ open class MainActivity : Activity() {
 
     companion object {
         init { System.loadLibrary("slot_android") }
+        /** Reading it loads the library (PlayActivity). */
+        internal val loaded = true
         internal const val TAG = "Slot"
         /** Back to the front this soon after a copy both ways of the slot.
          *  folder, slot. starts no other. */
@@ -82,8 +84,6 @@ open class MainActivity : Activity() {
         internal const val BIOS_ROOT = "bios_root_uri"
         internal const val SAVE_ROOT = "saves_root_uri"
         internal const val SHARE_GBA_SAVES = "share_gba_saves"
-        /** Interface > Flip Screen: the local mirror of the native setting. */
-        internal const val SCREEN_FLIPPED = "screen_flipped"
         internal const val STATE_ROOT = "states_root_uri"
         internal const val ROM_CACHE_NAME = "rom-library-cache-v1.json"
         internal const val ROM_CACHE_SCHEMA = 1
@@ -109,13 +109,14 @@ open class MainActivity : Activity() {
     external fun nativeSurfaceCreated(): Boolean
     external fun nativeSurfaceChanged(width: Int, height: Int)
     external fun nativeSetPanelSize(width: Int, height: Int)
-    external fun nativeSetDevice(name: String, model: String)
+    external fun nativeSetDevice(name: String, model: String, maker: String)
     external fun nativeDrawFrame(vsyncFrameNs: Long)
     // Beta9 optional actual display present timestamp via EGL. Read-only.
     external fun nativeEglPresentationReset()
     external fun nativeEglPresentationTick(pressedNs: Long)
     external fun nativeEglPresentationReport(): String
     external fun nativeKey(code: Int, pressed: Boolean)
+    external fun nativeSticks(device: Int, leftX: Int, leftY: Int, rightX: Int, rightY: Int)
     external fun nativeTouch(action: Int, x: Float, y: Float, timeMs: Long)
     external fun nativeTwoFingers(gesture: Int)
     external fun nativeAdoptManualStates()
@@ -152,6 +153,18 @@ open class MainActivity : Activity() {
     external fun nativeControllers(json: String)
     external fun nativeResetInput()
     external fun nativeExternalReturn()
+    external fun nativeFrontendLaunch(uri: String, name: String, key: String, core: String, noFolder: Boolean): String
+    external fun nativeTakeFrontendLeave(): Boolean
+    /** A frontend's game is going out (MainFrontend.uncoverFrontend). */
+    external fun nativeFrontendGoing(): Boolean
+    /** slot. isn't on screen yet, or Android's start screen is over it
+     *  (MainSplash.holdGameUntilSeen). */
+    external fun nativeStartScreen(up: Boolean)
+    external fun nativeTakeFrontendLook(): Int
+    external fun nativeFrontendFile(cart: String, window: Boolean)
+    external fun nativeFrontendWindowBack()
+    external fun nativeFrontendLooked(waiting: Boolean)
+    external fun nativeFrontendLeaveWaiting(): Boolean
     /** The Android game handed over came back (MainAndroidGames). */
     external fun nativeAndroidReturn()
     /** The Android game's last picture, before nativeAndroidReturn. */
@@ -161,6 +174,12 @@ open class MainActivity : Activity() {
     external fun nativeAppIcon(packageName: String, stamp: Long, rgba: ByteArray, width: Int, height: Int)
     external fun nativeAppIconStamp(packageName: String): Long
     external fun nativeAppsCommand(): String?
+    /** Nintendo 64 > HD Textures: its rows, as JSON. */
+    external fun nativeTexturesList(json: String)
+    external fun nativeTexturesCommand(): String?
+    /** An N64 game's own HD Textures, ON unless turned off. */
+    external fun nativeTexturesOn(uri: String): Boolean
+    external fun nativeSetTexturesOn(uri: String, on: Boolean)
     /** The Android game handed over starts afresh; read once. */
     external fun nativeAndroidFresh(): Boolean
     /** The installed Android games, apart from the ROM folder's (library.rs). */
@@ -171,6 +190,8 @@ open class MainActivity : Activity() {
     /** Android's version, for Settings > Systems > Android's rows. */
     external fun nativeSetAndroidSdk(sdk: Int)
     external fun nativePerformanceStats(): String?
+    /** Show Stats' corner: 0 off, 1 bottom right, 2 bottom left, 3 top left, 4 top right. */
+    external fun nativeStatsPlace(): Int
     external fun nativeEmulationDiagnostics(): String?
     external fun nativeShelfIndicatorFlags(): Int
     external fun nativeSetShelfStatus(code: Int)
@@ -185,9 +206,14 @@ open class MainActivity : Activity() {
     external fun nativePollLaunchUri(): String?
     external fun nativeLaunchWaiting(): Boolean
     external fun nativeGameReady(uri: String, path: String)
+    /** startLaunch, before the engine asks for [uri]. */
+    external fun nativeLaunchEarly(uri: String)
+    /** [AheadGame]: the game may open while its slot. folder is read. */
+    external fun nativeGameAhead(uri: String, path: String): Boolean
+    external fun nativeLetGameGo(ms: Int): Boolean
     external fun nativeGameError(uri: String, message: String)
-    external fun nativeExternalLaunchGame(gameId: String)
-    external fun nativeExitGame()
+    /** Android's Back in a game: the menu, or a page back in it. */
+    external fun nativeBackGesture()
     external fun nativeSuspend()
     external fun nativePresentationResume()
     external fun nativeMenuPalette(): Long
@@ -203,14 +229,20 @@ open class MainActivity : Activity() {
     /** Settings > Handheld (RG Rotate): [dim after s, sleep after s (0 never),
      *  black cover with no game (1), animations (1)]. */
     external fun nativeRotateDelays(): IntArray
-    /** Settings > Interface > Flip Screen: the display turned 180 degrees. */
-    external fun nativeScreenFlipped(): Boolean
     external fun nativeRotateSleepState(state: Int)
     external fun nativeCarouselQuiet(): Boolean
+    /** A paused game's menu where nothing moves. */
+    external fun nativePauseQuiet(): Boolean
+    /** What RetroAchievements still has to send or fetch now: 1 unlocks, 2 its cache. */
+    external fun nativeAchievementsWork(): Int
+    /** The running game's frames per second, in mHz (0: no game). */
+    external fun nativeGameFps(): Int
     external fun nativeWarmRomCandidate(): String?
     external fun nativeCanRefreshLibrary(): Boolean
     external fun nativeAudioClockCounters(): LongArray
     external fun nativeAudioSampleRate(): Int
+    /** The sound the running game starts with in reserve, in ms (0: the usual start). */
+    external fun nativeAudioReserveMs(): Int
     // RETROARCH pacing: panel refresh (mHz) and AudioTrack fill for rate control.
     external fun nativeSetDisplayRefresh(millihz: Int)
     external fun nativeSetAudioOutputDepth(queuedFrames: Int, capacityFrames: Int)
@@ -267,11 +299,15 @@ open class MainActivity : Activity() {
     external fun nativeCoreForUri(uri: String): String
     /** A Neo Geo cart's .neo, when its game is also a .zip set, else "". */
     external fun nativeTwinUri(uri: String): String
+    /** An arcade cart's other ZIPs (ArcadeSets.parts), "" for any other. */
+    external fun nativeArcadeParts(uri: String): String
     external fun nativePlayOnPico8(filename: String)
     external fun nativePollSaveFlush(): String?
-    external fun nativePollEjectSaveStatus(): Int
     external fun nativeSetShareSaves(enabled: Boolean)
     external fun nativeSetNextResumeMode(mode: Int)
+    /** The next game's soundtrack files, by the names its core looks for:
+     *  the native side owns [fds] from here. */
+    external fun nativeSoundtrack(names: Array<String>, fds: IntArray)
     // The renderer requests LAN only when Host/Join is selected. It never
     // touches WifiManager, Android UI or permissions from the GL thread.
     external fun nativeLinkPeerRomDecision(choice: Int)
@@ -345,6 +381,11 @@ open class MainActivity : Activity() {
     }
     internal val raSmartRunning = AtomicBoolean(false)
     internal val gameLoader = Executors.newSingleThreadExecutor()
+    /** The BIOS folder is read apart: a game waits for it only when its
+     *  system has a BIOS (awaitBios). */
+    internal val biosLoader = Executors.newSingleThreadExecutor()
+    internal val biosToCome = java.util.concurrent.atomic.AtomicReference<Uri?>(null)
+    internal val aheadGame = AheadGame(::nativeGameAhead, ::nativeLetGameGo)
     /** The copies of a game's saves to the RetroArch folders, after its
      *  save (3.2 perf): one at a time, in order, on their own worker. A
      *  launch waits only for its own game's (exportsPending), not for
@@ -373,6 +414,8 @@ open class MainActivity : Activity() {
     /** Per game: an upload queued and not started, so 30-second saves don't
      *  pile up (the one queued sends the newest save). */
     internal val rommQueued = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** Those that didn't reach the server, going again ([resendToRomm]). */
+    internal val rommResending = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     // Optional I/O must never delay a real ROM launch or pending save exports.
     internal val romWarmWorker = Executors.newSingleThreadExecutor { task ->
@@ -443,6 +486,11 @@ open class MainActivity : Activity() {
     }
     /** The slot. folder (2.5): the mirror on the card that travels. */
     internal val slotFolder: SlotFolder by lazy { SlotFolder(this) }
+    /** When onCreate asked for its first copy (a frontend's game), else 0. */
+    private var slotFolderAskedAt = 0L
+    /** The game slot. is opened for, told to the slot. folder's copy once
+     *  the library names it (acceptFrontendLaunch). */
+    internal var frontendGameToCome: SlotFolder.GameToCome? = null
     /** Copies this handheld's saves to the slot. folder a little after
      *  the last save, not after each one. */
     /** The saves' copy to the slot. folder. While a game plays it waits,
@@ -515,6 +563,9 @@ open class MainActivity : Activity() {
         SENSOR_LIGHT to Sensor.TYPE_LIGHT,
     )
     internal var sensorsListening = 0
+    /** What [holdScreenSide] goes by. */
+    internal var squarePanel = false
+    internal var onPhone = false
     internal val sensorListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
             val sensor = sensorTypes.firstOrNull { it.second == event.sensor.type }?.first ?: return
@@ -526,6 +577,11 @@ open class MainActivity : Activity() {
         override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) {}
     }
     @Volatile internal var resumed = false
+    /** On screen, in front or not yet: from onStart to onStop. */
+    internal var started = false
+    /** An Android page just gave its answer: slot. is about to come back.
+     *  Android 12 gives it even before onStart. */
+    internal var answered = false
     /** Between onResume and onPause, light pause or not: slot. in front. */
     @Volatile internal var inFront = false
     /** adb's shelf bench (SlotBench): never during a game. */
@@ -544,6 +600,18 @@ open class MainActivity : Activity() {
     // Frame Pacing NATIVE: render continuously and let the blocking buffer
     // swap pace the core, as RetroArch does.
     @Volatile internal var raSwapLoopApplied = false
+    // A paused game's menu at rest, drawn PAUSE_DRAW_MS apart.
+    internal var pauseDozing = false
+    internal var lastPauseDraw = 0L
+    // The rate last asked of the screen, in mHz (0: none on this surface).
+    @Volatile internal var displayRateAsked = 0
+    internal val displayRateListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            if (resumed && !isDestroyed && displayId == display?.displayId) publishDisplayRefresh()
+        }
+    }
     // Last D-pad hat position (-1, 0, 1) of each controller reporting one.
     internal val hats = HashMap<Int, IntArray>()
     // Controllers last sent to slot. (nativeControllers), by device id.
@@ -576,6 +644,17 @@ open class MainActivity : Activity() {
         override fun doFrame(frameTimeNanos: Long) {
             if (!displaySyncApplied || raSwapLoopApplied || !resumed || isDestroyed) return
             recordVsync(frameTimeNanos)
+            if (pauseDozing) {
+                if (nativePauseQuiet()) {
+                    drawRestingPause()
+                    Choreographer.getInstance().postFrameCallback(this)
+                    return
+                }
+                // A key, or something moving again: every frame from now.
+                updateDisplaySyncMode()
+                if (!displaySyncApplied || raSwapLoopApplied) return
+                Choreographer.getInstance().removeFrameCallback(this)
+            }
             view.requestRender()
             Choreographer.getInstance().postFrameCallback(this)
         }
@@ -598,6 +677,7 @@ open class MainActivity : Activity() {
                 nativeRaNetworkAvailable()
                 startRaSmartCache()
                 startAutoCartLabels()
+                resendToRomm()
                 refreshRaConnectivityOnScreen()
             }
         }
@@ -607,7 +687,10 @@ open class MainActivity : Activity() {
                 // onAvailable comes before the network works: the unlocks
                 // tried then failed and waited minutes. Send them again as
                 // soon as Android says it works (beta16.1).
-                if (validated && !raNetworkValidated) nativeRaNetworkAvailable()
+                if (validated && !raNetworkValidated) {
+                    nativeRaNetworkAvailable()
+                    resendToRomm()
+                }
                 raNetworkValidated = validated
                 if (validated) startRaSmartCache()
                 // Android repeats this callback (signal, link speed...): a
@@ -617,12 +700,19 @@ open class MainActivity : Activity() {
                 labelsNetworkValidated = validated
                 refreshRaConnectivityOnScreen()
             }
+            workNetworkChanged()
         }
         override fun onLost(network: Network) {
             labelsNetworkValidated = false
             raNetworkValidated = false
+            workNetworkChanged()
             if (!isDestroyed) refreshRaConnectivityOnScreen()
         }
+    }
+    /** Android may still name the network it just lost: looked at again after. */
+    private fun workNetworkChanged() {
+        SleepWork.networkChanged()
+        uiHandler.postDelayed({ SleepWork.networkChanged() }, 500L)
     }
     internal val pulse = object : Runnable {
         override fun run() {
@@ -632,6 +722,7 @@ open class MainActivity : Activity() {
             // back on its idle carousel, never during a game or its launch.
             publishPendingLibraryIfIdle()
             pollSystemStatus()
+            SleepWork.achievements(nativeAchievementsWork())
             if (::shelfStatus.isInitialized) {
                 val flags = nativeShelfIndicatorFlags()
                 shelfStatus.refresh(flags)
@@ -643,6 +734,7 @@ open class MainActivity : Activity() {
             }
             updateSensors()
             updateDisplaySyncMode()
+            updateDisplayRate()
             updateCarouselPacing()
             publishAutoLabelsWhenIdle()
             val labelsPlaying = nativeIsPlaying()
@@ -706,10 +798,11 @@ open class MainActivity : Activity() {
                 pendingUpdateInstall.take(resumed, hasWindowFocus(), playing = true)
             }
             pollLaunch()
+            pollFrontendLeave()
+            pollFrontendLook()
             romm.poll()
             deleteRequestedGames()
             SlotUi.updateMenuPalette(nativeMenuPalette(), nativeMenuDarkInk())
-            syncScreenFlip()
             when (val action = nativePollUiAction()) {
                 1 -> openRomFolderPicker()
                 2 -> refreshLibrary()
@@ -740,6 +833,7 @@ open class MainActivity : Activity() {
                 32 -> requestStudioGameArt(1)
                 33 -> requestStudioPicture()
                 104 -> appsCommands()
+                105 -> texturesCommands()
                 100, 101, 102, 103 -> androidGamesAction(action)
                 16 -> requestLinkWifi()
                 24 -> requestShareWifi()
@@ -822,8 +916,9 @@ open class MainActivity : Activity() {
                 lastPerfPoll = nowPerf
                 val value = nativePerformanceStats()
                 performanceHud.visibility = if (value.isNullOrBlank()) View.GONE else View.VISIBLE
-                if (!value.isNullOrBlank() && performanceHud.text.toString() != value) {
-                    performanceHud.text = value
+                if (!value.isNullOrBlank()) {
+                    if (performanceHud.text.toString() != value) performanceHud.text = value
+                    placeStats(nativeStatsPlace())
                 }
             }
             nativePollMessage()?.let { message ->
@@ -863,7 +958,6 @@ open class MainActivity : Activity() {
                     raLaunchPending = false
                     raPendingGameNotice = null
                     raAchievementOverlay.dismissGameLaunchNotices()
-                    returnToExternalFrontendAfterEject()
                 } else if (!gameActive && raLaunchPending &&
                     SystemClock.elapsedRealtime() - raLaunchRequestedAt > 12_000L) {
                     // Failed or cancelled launches must not preserve a stale
@@ -923,6 +1017,14 @@ open class MainActivity : Activity() {
         }
     }
 
+    /** The renderer's: nativeFrontendGoing, as last read. */
+    private var frontendGoing = false
+    internal val frontendLeavePosted = java.util.concurrent.atomic.AtomicBoolean(false)
+    internal val frontendLeaveSoon = Runnable {
+        frontendLeavePosted.set(false)
+        if (!isDestroyed && resumed) pollFrontendLeave()
+    }
+
     internal val launchSoonPosted = java.util.concurrent.atomic.AtomicBoolean(false)
     internal val launchSoon = Runnable {
         launchSoonPosted.set(false)
@@ -952,6 +1054,8 @@ open class MainActivity : Activity() {
     /** Whether view is set yet, for the files outside the class. */
     internal val hasView: Boolean get() = ::view.isInitialized
     internal var startupSplash: View? = null
+    /** It shows slot.'s logo (StartSplash.showsLogo). */
+    internal var startupLogo = true
     internal lateinit var raAchievementOverlay: RaAchievementOverlay
     internal lateinit var lidCover: LidCover
     internal val hasLidCover: Boolean get() = ::lidCover.isInitialized
@@ -971,33 +1075,6 @@ open class MainActivity : Activity() {
     }
     /** Keys swallowed by the closed RG Rotate, whose releases go too. */
     internal val lidSwallowed = HashSet<Int>()
-
-    /** Interface > Flip Screen: the display turn currently applied. */
-    private var screenFlipped = false
-    /** A square panel (RG Rotate) has no landscape to turn. */
-    private var squarePanel = false
-    /**
-     * Native owns the setting (Settings > Interface > Flip Screen). Apply it
-     * to the display and keep a local mirror, so onCreate starts in the last
-     * chosen orientation before the first native frame.
-     */
-    private fun applyScreenFlip(flipped: Boolean, persist: Boolean) {
-        if (flipped == screenFlipped && !persist) return
-        screenFlipped = flipped
-        if (persist) {
-            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                .putBoolean(SCREEN_FLIPPED, flipped).apply()
-        }
-        if (squarePanel) return
-        requestedOrientation = if (flipped)
-            ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
-        else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-    }
-    /** Cheap per-frame check: the native setting can change from the menu. */
-    private fun syncScreenFlip() {
-        val flipped = nativeScreenFlipped()
-        if (flipped != screenFlipped) applyScreenFlip(flipped, true)
-    }
 
     /** A second slot., sent back to the one running (SlotHome): nothing
      *  of its own starts, and it goes at once. */
@@ -1028,22 +1105,19 @@ open class MainActivity : Activity() {
         SlotLog.i(TAG, "Device: model=${Build.MODEL} manufacturer=${Build.MANUFACTURER} " +
             "retroid_pocket_classic=$retroidPocketClassic")
         nativeConfigure(filesDir.absolutePath, applicationInfo.nativeLibraryDir, retroidPocketClassic)
-        nativeSetDevice(SlotDevice.displayName(Build.MANUFACTURER, Build.MODEL), Build.MODEL)
+        holdGameUntilSeen(FrontendLaunch.asked(intent), broughtBack = savedInstanceState != null)
+        CardPulled.watch(this)
+        nativeSetDevice(SlotDevice.displayName(Build.MANUFACTURER, Build.MODEL), Build.MODEL,
+            "${Build.MANUFACTURER} ${Build.BRAND}")
         // The slot. canvas takes the display's shape (3:2 on the KONKR, 16:9,
         // 4:3...) before the renderer builds its first face.
         windowManager.maximumWindowMetrics.bounds.let { panel ->
             SlotLog.i(TAG, "Panel ${panel.width()}x${panel.height()}")
             nativeSetPanelSize(panel.width(), panel.height())
-            // A square panel (RG Rotate) has no landscape: asking for one
-            // turned the screen 90 degrees for an instant on each unlock.
-            if (panel.width() == panel.height()) {
-                squarePanel = true
-                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_NOSENSOR
-            } else {
-                // Start in the last chosen turn; native owns it from now on.
-                applyScreenFlip(getSharedPreferences(PREFS, MODE_PRIVATE)
-                    .getBoolean(SCREEN_FLIPPED, false), false)
-            }
+            squarePanel = panel.width() == panel.height()
+            onPhone = ScreenSide.ofThisDevice(this)
+            if (onPhone) SlotLog.i(TAG, "A phone: slot. turns to the side it is held")
+            holdScreenSide()
         }
         // App-private A12 A/B marker; no save or ROM folders are touched.
         val a12Recovery = !File(filesDir, "a12-mgba-legacy-pacing.flag").exists()
@@ -1051,6 +1125,12 @@ open class MainActivity : Activity() {
         SlotLog.i(TAG, "A12 recovery mode: " + if (a12Recovery) "a11" else "legacy")
         nativeSetShareSaves(getSharedPreferences(PREFS, MODE_PRIVATE)
             .getBoolean(SHARE_GBA_SAVES, false))
+        // A frontend's game waits for the slot. folder's saves: looked at
+        // while the rest of slot. starts, not once it is on screen.
+        if (savedInstanceState == null && FrontendLaunch.asked(intent)) {
+            slotFolderAskedAt = SystemClock.elapsedRealtime()
+            frontendGameToCome = SlotFolder.GameToCome().also { slotFolder.sync(pull = true, game = it) }
+        }
         if (cleanSignOut && RaAccount.configuredUser(filesDir) != null) nativeRaAccountConfigured()
         cartSounds = CartSounds(this)
         val renderer = object : GLSurfaceView.Renderer {
@@ -1071,7 +1151,7 @@ open class MainActivity : Activity() {
                     nativePresentationResume()
                     runOnUiThread {
                         pushControllers()
-                        uiHandler.postDelayed({ hideSlotStartupSplash() }, 650L)
+                        uiHandler.postDelayed({ hideSlotStartupSplash() }, StartSplash.staysFor(startupLogo))
                     }
                 }
                 return restored
@@ -1121,6 +1201,7 @@ open class MainActivity : Activity() {
             override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
                 surfaceWidth = width
                 surfaceHeight = height
+                displayRateAsked = 0
                 nativeSurfaceChanged(width, height)
             }
             override fun onDrawFrame(gl: GL10?) {
@@ -1158,6 +1239,17 @@ open class MainActivity : Activity() {
                     // at the next 100 ms pulse (3.2 perf).
                     if (nativeLaunchWaiting() && launchSoonPosted.compareAndSet(false, true)) {
                         uiHandler.post(launchSoon)
+                    }
+                    // The frontend is drawn again behind slot. while the
+                    // game's screen goes dark.
+                    val going = nativeFrontendGoing()
+                    if (going != frontendGoing) {
+                        frontendGoing = going
+                        uiHandler.post { if (going) uncoverFrontend() else coverFrontend() }
+                    }
+                    // The frontend's game out and saved: back to it now.
+                    if (nativeFrontendLeaveWaiting() && frontendLeavePosted.compareAndSet(false, true)) {
+                        uiHandler.post(frontendLeaveSoon)
                     }
                     // Drain on the render thread for frame-accurate insert/eject clicks.
                     var kind = nativePollCartSfx()
@@ -1273,8 +1365,8 @@ open class MainActivity : Activity() {
         }
         frame.addView(performanceHud,
             FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
-                rightMargin = (12 * resources.displayMetrics.density).toInt()
-                bottomMargin = (12 * resources.displayMetrics.density).toInt()
+                val margin = (12 * resources.displayMetrics.density).toInt()
+                setMargins(margin, margin, margin, margin)
             })
         raAchievementOverlay = RaAchievementOverlay(this, frame)
         lidCover = LidCover(this) { if (::shelfStatus.isInitialized) shelfStatus else null }
@@ -1288,7 +1380,8 @@ open class MainActivity : Activity() {
                 rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_SEAMLESS
             }
         }
-        showSlotStartupSplash(frame)
+        showSlotStartupSplash(frame,
+            StartSplash.showsLogo(FrontendLaunch.asked(intent), broughtBack = savedInstanceState != null))
         setContentView(frame)
         immersive()
         uiHandler.post(pulse)
@@ -1303,15 +1396,20 @@ open class MainActivity : Activity() {
         }
         startRaNetworkWatch()
         startRaSmartCache()
-        // Stage BIOS files before the first queued ROM launch, using the same
-        // worker that loads ROMs; no race between BIOS import and core startup.
+        // Before the first ROM launch, which waits for it when its system has
+        // a BIOS (awaitBios): no race between BIOS import and core startup.
         getSharedPreferences(PREFS, MODE_PRIVATE).getString(BIOS_ROOT, null)
             ?.let { savedBios ->
                 val uri = Uri.parse(savedBios)
                 if (contentResolver.persistedUriPermissions.any { perm ->
                         perm.uri == uri && perm.isReadPermission
                     }) {
-                    importBiosFolder(uri, persistSelection = false)
+                    val name = FrontendLaunch.romUri(intent)?.lastPathSegment.orEmpty()
+                    if (savedInstanceState == null && name.contains('.') &&
+                        !BiosLibrary.mayRead(name.substringAfterLast('.'))) {
+                        biosToCome.set(uri)
+                        uiHandler.postDelayed({ if (!isDestroyed) importBiosToCome() }, FrontendLaunch.SCAN_AFTER_MS)
+                    } else importBiosFolder(uri, persistSelection = false)
                 } else {
                     SlotLog.w(TAG, "BIOS folder access expired; choose it again")
                 }
@@ -1325,7 +1423,8 @@ open class MainActivity : Activity() {
                 if (restoreCachedLibrary(uri)) {
                     // Use the same fast cached boot as before; verify the SAF
                     // tree off-thread behind the splash with no UI delay.
-                    scanFolder(uri, quiet = true)
+                    if (savedInstanceState == null && FrontendLaunch.asked(intent)) scanAfterFrontendGame(uri)
+                    else scanFolder(uri, quiet = true)
                 } else scanFolder(uri)
             } else {
                 nativeSetShelfStatus(shelfPermissionExpired)
@@ -1336,7 +1435,8 @@ open class MainActivity : Activity() {
         }
         pico8Favourites = Pico8Favourites.watch(this) { syncPico8Favourites() }
         syncPico8Favourites()
-        acceptExternalGameLaunch(intent)
+        // Not again when Android only brings back a slot. it had stopped.
+        if (savedInstanceState == null) acceptFrontendLaunch(intent)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -1369,11 +1469,12 @@ open class MainActivity : Activity() {
             }
             return true
         }
-        if (isRetroidSlotKey(keyCode, event) || RgRotate.middleKey(keyCode, event)) {
-            // The Retroid's round centre key sends BACK: there it is the
-            // slot. button, with the KONKR top key's exact behaviour. So is
-            // the RG Rotate's middle (BACK) button. Its round side button
-            // (F10) is left to Android, which switches launchers with it.
+        if (isSlotBack(keyCode, event)) {
+            // A handheld's Back button is the slot. button, with the KONKR
+            // top key's exact behaviour: the Retroids' round centre key, the
+            // RG Rotate's middle button, the Odins' Back. The Rotate's round
+            // side button (F10) is left to Android, which switches launchers
+            // with it.
             if (event.repeatCount == 0) {
                 if (RgRotate.middleKey(keyCode, event)) {
                     rotateMiddleDown = true
@@ -1421,6 +1522,20 @@ open class MainActivity : Activity() {
      *  send instead (C, Z, 1-16...), which Settings > Controls can map. */
     internal var screenKeptOn = false
 
+    /** Show Stats' line in its corner. */
+    private fun placeStats(place: Int) {
+        val corner = when (place) {
+            2 -> Gravity.BOTTOM or Gravity.START
+            3 -> Gravity.TOP or Gravity.START
+            4 -> Gravity.TOP or Gravity.END
+            else -> Gravity.BOTTOM or Gravity.END
+        }
+        val at = performanceHud.layoutParams as FrameLayout.LayoutParams
+        if (at.gravity == corner) return
+        at.gravity = corner
+        performanceHud.layoutParams = at
+    }
+
     /** A game running (not paused, not under the closed RG Rotate's cover)
      *  keeps the screen on: a cut-scene or a slow puzzle without a press no
      *  longer sends the console to sleep (Siham, 2026-11-14). Menus and the
@@ -1436,7 +1551,7 @@ open class MainActivity : Activity() {
         super.onNewIntent(intent)
         if (duplicate) return
         setIntent(intent)
-        acceptExternalGameLaunch(intent)
+        splashForNewIntent(FrontendLaunch.asked(intent))
         // Brought back as the Home app (Home, or the RG Rotate's side
         // button): no transition. Up to Android 13 only: Android 14 can't
         // apply it between apps, and it replaced the full-screen scale-up
@@ -1453,7 +1568,9 @@ open class MainActivity : Activity() {
         // slot.'s own way back from an Android game isn't a Home press.
         val home = (intent.hasCategory(Intent.CATEGORY_HOME) ||
             intent.getBooleanExtra(SlotHome.EXTRA_HOME, false)) &&
-            !intent.getBooleanExtra(AndroidGames.EXTRA_BACK, false)
+            !intent.getBooleanExtra(AndroidGames.EXTRA_BACK, false) &&
+            // Nor is a frontend's game, handed over by a second slot.
+            !FrontendLaunch.asked(intent)
         if (rotateMiddleDown && home) {
             rotateMiddleDown = false
             uiHandler.removeCallbacks(rotateMiddleHold)
@@ -1470,19 +1587,7 @@ open class MainActivity : Activity() {
             nativeRetroidHome()
             wakeCarouselRender()
         }
-    }
-
-    private fun acceptExternalGameLaunch(intent: Intent?) {
-        if (intent?.action != ExternalGameLaunch.ACTION) return
-        val gameId = ExternalGameLaunch.gameId(intent)
-        if (gameId == null) {
-            SlotToast.makeText(this, "Invalid Slot game ID.", Toast.LENGTH_LONG).show()
-            return
-        }
-        AndroidGames.externalReturnPackage = ExternalGameLaunch.returnPackage(intent)
-        AndroidGames.externalReturnActivity = ExternalGameLaunch.returnActivity(intent)
-        nativeExternalLaunchGame(gameId)
-        wakeCarouselRender()
+        acceptFrontendLaunch(intent)
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -1526,6 +1631,9 @@ open class MainActivity : Activity() {
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
         if (duplicate) return super.onGenericMotionEvent(event)
         val device = event.device
+        if (event.action == MotionEvent.ACTION_MOVE && event.isFromSource(InputDevice.SOURCE_JOYSTICK)) {
+            sendSticks(event, device)
+        }
         if (event.action != MotionEvent.ACTION_MOVE ||
             !event.isFromSource(InputDevice.SOURCE_JOYSTICK) ||
             device?.getMotionRange(MotionEvent.AXIS_HAT_X) == null
@@ -1567,6 +1675,30 @@ open class MainActivity : Activity() {
         return if (forward) super.onGenericMotionEvent(event) else true
     }
 
+    /** Each controller's last sticks sent, so a still stick isn't sent again. */
+    private val sticksSent = HashMap<Int, IntArray>()
+
+    /** A controller's sticks, as they are, for the N64's analog stick and
+     *  C buttons of the player on its port (3.6.0) and the directions
+     *  Controls made buttons: the right stick is Z/RZ on most handhelds,
+     *  RX/RY on the others. */
+    private fun sendSticks(event: MotionEvent, device: InputDevice?) {
+        fun axis(id: Int) = (event.getAxisValue(id).coerceIn(-1f, 1f) * 32767f).toInt()
+        val rightOnZ = device?.getMotionRange(MotionEvent.AXIS_Z) != null
+        val now = intArrayOf(
+            axis(MotionEvent.AXIS_X), axis(MotionEvent.AXIS_Y),
+            axis(if (rightOnZ) MotionEvent.AXIS_Z else MotionEvent.AXIS_RX),
+            axis(if (rightOnZ) MotionEvent.AXIS_RZ else MotionEvent.AXIS_RY))
+        val sent = sticksSent.getOrPut(event.deviceId) { IntArray(4) }
+        if (now.contentEquals(sent)) return
+        // A direction pushed or let go may be a button (Settings >
+        // Controls): the resting shelf answers it.
+        fun way(value: Int) = if (value <= -13107) -1 else if (value >= 13107) 1 else 0
+        if (now.indices.any { way(now[it]) != way(sent[it]) }) wakeCarouselRender()
+        now.copyInto(sent)
+        nativeSticks(event.deviceId, now[0], now[1], now[2], now[3])
+    }
+
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
         if (duplicate) return super.onKeyUp(keyCode, event)
         if (RgRotate.lidKey(keyCode, event) && ::lidCover.isInitialized) {
@@ -1591,7 +1723,7 @@ open class MainActivity : Activity() {
             nativeKey(button, false)
             return true
         }
-        if (isRetroidSlotKey(keyCode, event) || RgRotate.middleKey(keyCode, event)) {
+        if (isSlotBack(keyCode, event)) {
             EmulationDiagnostics.input(keyCode, false, event, KeyEvent.KEYCODE_BUTTON_MODE)
             warmedCandidate.set(null)
             wakeCarouselRender()
@@ -1632,7 +1764,7 @@ open class MainActivity : Activity() {
         warmedCandidate.set(null)
         wakeCarouselRender()
         if (nativeIsPlaying()) {
-            nativeExitGame()
+            nativeBackGesture()
         } else {
             nativeKey(KeyEvent.KEYCODE_BUTTON_B, true)
             nativeKey(KeyEvent.KEYCODE_BUTTON_B, false)
@@ -1645,10 +1777,13 @@ open class MainActivity : Activity() {
 
     internal val labelsAfterFolder = Runnable { startAutoCartLabels() }
 
+    private val textureList = Runnable { if (!isDestroyed) TexturesPage.readList(this) }
+
     internal var pendingStudioPictureUri: String? = null
 
     @Deprecated("Android 12 SAF activity result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        answered = !resumed
         super.onActivityResult(requestCode, resultCode, data)
         if (duplicate) return
         if (requestCode == SlotFolder.REQUEST) {
@@ -1702,6 +1837,7 @@ open class MainActivity : Activity() {
         }
         if (requestCode == FOLDER_REQUEST && (resultCode != RESULT_OK || data?.data == null)) {
             romm.folderCancelled()
+            frontendFolderCancelled()
         }
         if (requestCode !in setOf(FOLDER_REQUEST, BIOS_REQUEST,
                 SAVE_REQUEST, STATE_REQUEST) || resultCode != RESULT_OK) return
@@ -1733,6 +1869,7 @@ open class MainActivity : Activity() {
                     // From RomM the folder is often still empty: its own
                     // "games added" message speaks once the downloads land.
                     if (!(same && forRomm)) scanFolder(uri, quiet = forRomm, shown = true)
+                    frontendFolderChosen()
                     // A read-only folder may just have received write access:
                     // import already queued Splore favourites without a restart.
                     syncPico8Favourites()
@@ -1789,6 +1926,7 @@ open class MainActivity : Activity() {
         raLoginWorker.shutdownNow()
         raSmartWorker.shutdownNow()
         gameLoader.shutdownNow()
+        biosLoader.shutdownNow()
         // A save's copy under way finishes: never cut in the middle.
         saveExports.shutdown()
         romWarmWorker.shutdownNow()
@@ -1817,6 +1955,7 @@ open class MainActivity : Activity() {
             return
         }
         inFront = false
+        uiHandler.removeCallbacks(textureList)
         stopRumble()
         // The same Home after the centre button brought slot. back from an
         // Android game (SlotModeService has it then): the eject goes on.
@@ -1829,6 +1968,7 @@ open class MainActivity : Activity() {
         }
         if (RgRotate.device && rotateMiddleDown || centreHome) {
             homeHoldPause = true
+            announceSave()
             SlotLog.i(TAG, "Rotate: middle button Home${if (centreHome) " after an Android game" else ""}; light pause")
             super.onPause()
             return
@@ -1839,7 +1979,18 @@ open class MainActivity : Activity() {
         super.onPause()
     }
 
+    override fun onStart() {
+        super.onStart()
+        started = true
+    }
+
+    override fun onEnterAnimationComplete() {
+        super.onEnterAnimationComplete()
+        if (!duplicate) slotIsSeen()
+    }
+
     override fun onStop() {
+        started = false
         if (duplicate) {
             super.onStop()
             return
@@ -1849,11 +2000,33 @@ open class MainActivity : Activity() {
             homeHoldPause = false
             suspendForPause()
         }
+        FrontendLaunch.leftSince = true
         super.onStop()
+        coverFrontend()
     }
 
     internal fun suspendForPause() {
         resumed = false
+        announceSave()
+        try { suspendNow() } finally { saveAnnounced(false) }
+        followAchievementsAsleep()
+    }
+
+    private var saveSaid = false
+
+    /** A paused game's save is on its way, said before it is even written:
+     *  SleepManager asks seconds after the screen goes off. */
+    private fun announceSave() {
+        if (nativeIsPlaying() && savesGoToRomm()) saveAnnounced(true)
+    }
+
+    private fun saveAnnounced(on: Boolean) {
+        if (saveSaid == on) return
+        saveSaid = on
+        if (on) SleepWork.begin(SleepWork.Kind.SAVE) else SleepWork.end(SleepWork.Kind.SAVE)
+    }
+
+    private fun suspendNow() {
         warmedCandidate.set(null)
         uiHandler.removeCallbacks(pulse)
         uiHandler.removeCallbacks(rumblePulse)
@@ -1871,7 +2044,9 @@ open class MainActivity : Activity() {
             view.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
             displaySyncApplied = false
             raSwapLoopApplied = false
+            pauseDozing = false
         }
+        getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(displayRateListener)
         stopAudio()
         cartSounds.pause()
         // Preserve SRAM and automatic resume state while the GL context is still current.
@@ -1886,6 +2061,8 @@ open class MainActivity : Activity() {
         // The final SRAM write above can enqueue a RetroArch/Sync export.
         drainPendingSaveFlush()
         nativeResetInput()
+        // The sticks start again from the centre (nativeResetInput let them go).
+        sticksSent.clear()
     }
 
     internal var slotFolderPullDeferred = false
@@ -1895,6 +2072,7 @@ open class MainActivity : Activity() {
         super.onResume()
         if (duplicate) return
         inFront = true
+        saveAnnounced(false)
         reportTouchscreen()
         if (updateAfterPermission) {
             updateAfterPermission = false
@@ -1920,6 +2098,7 @@ open class MainActivity : Activity() {
             nativeExternalReturn()
         }
         resumed = true
+        answered = false
         // The slot. folder: what another handheld changed comes in (B2),
         // out of a game only.
         uiHandler.removeCallbacks(slotFolderPush)
@@ -1933,7 +2112,7 @@ open class MainActivity : Activity() {
             // waits for the shelf (queueSecondary). The first game waited
             // for it to start once the shelf was up (3.4.0-beta4, KPA: 1.7 s).
             slotFolderPullDeferred = false
-            slotFolder.sync(pull = true)
+            if (!FrontendLaunch.folderJustAsked(slotFolderAskedAt, SystemClock.elapsedRealtime())) slotFolder.sync(pull = true)
         } else if (fromAndroidGame) {
             // An Android game changes none of slot.'s files, and this
             // handheld was in use all along (3.5.0-beta11).
@@ -1951,6 +2130,12 @@ open class MainActivity : Activity() {
         pushControllers()
         publishSensors()
         publishDisplayRefresh()
+        displayRateAsked = 0
+        getSystemService(DisplayManager::class.java)?.run {
+            // Still there after a light pause (homeHoldPause).
+            unregisterDisplayListener(displayRateListener)
+            registerDisplayListener(displayRateListener, uiHandler)
+        }
         synchronized(raSmartForeground) { raSmartForeground.notifyAll() }
         carouselDozing = false
         view.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
@@ -1965,11 +2150,14 @@ open class MainActivity : Activity() {
         // Android's quick settings may return without a fresh onAvailable().
         // Waking a retry is safe even when no network is present.
         nativeRaNetworkAvailable()
+        resendToRomm()
         if (RaAccount.configuredUser(filesDir) != null) {
             nativeRaAccountConfigured()
             startRaSmartCache()
         }
         startAutoCartLabels()
+        uiHandler.removeCallbacks(textureList)
+        uiHandler.postDelayed(textureList, TextureCatalog.QUIET_MS)
         refreshAndroidGames()
         pushAndroidStatus()
         slotUpdater.onForeground()

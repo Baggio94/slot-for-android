@@ -57,16 +57,32 @@ impl Engine {
             | ShelfOverlay::Shelves{..})
     }
 
+    /// The paused game's own pages: they show messages in their buttons'
+    /// place too (Siham 2026-12-28), not in an Android toast over them.
+    pub(super) fn pause_feedback_menu(&self) -> bool {
+        self.game.is_some() && !self.exiting_screen && !self.lid_covered && matches!(self.overlay,
+            ShelfOverlay::GameMenu{..} | ShelfOverlay::EjectFailed{..} | ShelfOverlay::Multiplayer
+            | ShelfOverlay::PauseSettings{..} | ShelfOverlay::PauseScreenSettings{..}
+            | ShelfOverlay::PauseGameplaySettings{..} | ShelfOverlay::PauseEmulationSettings{..}
+            | ShelfOverlay::LayoutPorts{game:true,..} | ShelfOverlay::LayoutPort{game:true,..}
+            | ShelfOverlay::PauseMachineSettings{..} | ShelfOverlay::Cheats{..})
+    }
+
+    /// The buttons' own opacity: they fade out while a message has their
+    /// place. The in-game Screen page keeps them, either side of its cart:
+    /// its messages are at the top of the game, with its toasts.
     pub(super) fn menu_feedback_alpha(&self) -> f32 {
-        if !self.footer_feedback_menu() || self.game.is_some() {return 1.0;}
+        if !(self.pause_feedback_menu() || self.footer_feedback_menu() && self.game.is_none())
+            || self.screen_panel() {return 1.0;}
         self.shelf_toast.as_ref().map_or(1.0, |(_,long,at)|
             slot_ui::shelf_feedback_mix(at.elapsed().as_millis() as u64,
                 if *long {3500}else{2000}).0)
     }
 
     pub(super) fn prepare_shelf_toast(&mut self) -> (f32, Option<Draw>) {
-        let menu = self.footer_feedback_menu();
-        let eligible = self.game.is_none() && !self.inserted && self.progress == 0.0
+        let paused = self.pause_feedback_menu();
+        let menu = paused || self.footer_feedback_menu();
+        let eligible = paused || self.game.is_none() && !self.inserted && self.progress == 0.0
             // Shelves (no title of its own: over its tiles, where the
             // carousel's title is) and a collection's edit modes (in place
             // of their buttons) show theirs too (beta16.1).
@@ -105,12 +121,12 @@ impl Engine {
         }
         let (title, opacity) = slot_ui::shelf_feedback_mix(elapsed, hold_ms);
         let light = if menu {self.menu_ink().is_some()} else {self.shelf_ink().is_some()};
-        let tone = if light { slot_ui::FeedbackTone::ShelfLight } else { slot_ui::FeedbackTone::ShelfDark };
+        let tone = if self.screen_panel() { slot_ui::FeedbackTone::Game } else if light { slot_ui::FeedbackTone::ShelfLight } else { slot_ui::FeedbackTone::ShelfDark };
         let max_w = out_w().saturating_sub(24).min(620);
-        let key = format!("{words}|{long}|{light}|{max_w}");
+        let key = format!("{words}|{long}|{light}|{max_w}|{}", self.screen_panel());
         if key != self.shelf_toast_key || self.shelf_toast_face.is_none() {
             let glyph = shelf_feedback_glyph(words, *long);
-            let face = slot_ui::feedback_pill_face(words, max_w, slot_ui::FEEDBACK_PILL_H, tone, glyph);
+            let face = slot_ui::message_pill_face(words, max_w, tone, glyph);
             let tex = match self.shelf_toast_face {
                 Some((tex, _, _)) => { self.gpu.update_face(tex, &face); tex }
                 None => self.gpu.create_face(&face),
@@ -122,7 +138,11 @@ impl Engine {
         // core picker under it no longer moves it from the legend's line to
         // the slot's name.
         let started = self.shelf_toast.as_ref().map(|(_, _, at)| *at);
-        let y_for = |me: &Self, h: u32| if menu {me.legend_y()+(HINT_H as f32-h as f32)/2.0}
+        let y_for = |me: &Self, h: u32| if me.screen_panel() {
+                slot_ui::toast_rect_in(me.gpu.game_rect()).1
+            } else if matches!(me.overlay, ShelfOverlay::Multiplayer) {
+                LINK_LEGEND_Y+(HINT_H as f32-h as f32)/2.0
+            } else if menu {me.legend_y()+(HINT_H as f32-h as f32)/2.0}
             else if me.picker.is_some() || me.collection_edit.is_some() {386.0+(HINT_H as f32-h as f32)/2.0}
             else {slot_ui::shelf_feedback_y(h as f32)};
         let y = match (self.shelf_toast_face, started) {
@@ -178,21 +198,17 @@ impl Engine {
         // Past its label, a gap and the left caret: a little too long, up
         // to 10 % smaller (Siham 2026-11-19); longer, it scrolls (as
         // draw_values).
-        // Faces carry clear margins (MENU_PAD): the label's right one needs
-        // no room of its own.
-        let from = 37.0 + label_w + 18.0 + caret - slot_ui::MENU_PAD as f32 * 0.79;
+        let from = slot_ui::value_from(label_w, caret);
+        let rest = slot_ui::value_from_at_rest(from, caret);
         let end = right - if toggle { 22.0 } else { 0.0 };
         let (tex, width, height) = self.value_within((tex, width, height), scale, end - from);
-        let scale = match width as f32 * scale {
-            w if w > end - from && w * 0.9 <= end - from => scale * (end - from) / w,
-            _ => scale,
-        };
+        let scale = scale * slot_ui::value_shrink(width as f32 * scale, end - from, right - rest - (end - from));
         let y = self.menu_rows_top(rows.min(self.visible_rows())) + dy + 8.0
             + height as f32 * (0.79 - scale) / 2.0;
         let w = width as f32 * scale;
         let end = right - if carets { 22.0 } else { 0.0 };
         let alpha = shows * if selected { 1.0 } else if idle { 0.3 } else { menu_look::ROW_REST };
-        let x = if end - w >= from {
+        let x = if end - w >= if carets { from } else { rest } - 0.01 {
             out.push(Draw::Tex { x: end - w, y, w, h: height as f32 * scale, tex, alpha });
             end - w
         } else {
@@ -339,19 +355,15 @@ impl Engine {
             // left caret.
             let label_w = items.get(index).and_then(|&l| self.menu_textures.get(l))
                 .map_or(0, |t| t.1) as f32 * label_scale;
-            // Faces carry clear margins (MENU_PAD): the label's right one
-            // needs no room of its own.
-            let from = 37.0 + label_w + 18.0 + caret - slot_ui::MENU_PAD as f32 * 0.79;
+            let from = slot_ui::value_from(label_w, caret);
+            let rest = slot_ui::value_from_at_rest(from, caret);
             // A little too long beside the carets: up to 10 % smaller, the
             // same chosen or not, rather than a scroll (Last Played, Siham
             // 2026-11-15; 10 %, 2026-11-19).
             let room = right - 22.0 - from;
             // Too long even so: its short form, if it has one (ORIG. RATIO).
             let (tex, width, height) = self.value_within((tex, width, height), scale, room);
-            let scale = match width as f32 * scale {
-                w if w > room && w * 0.9 <= room => scale * room / w,
-                _ => scale,
-            };
+            let scale = scale * slot_ui::value_shrink(width as f32 * scale, room, right - rest - room);
             let y = top + dy + 8.0 + height as f32 * (0.79 - scale) / 2.0;
             let w = width as f32 * scale;
             // Interface > Wallpaper's looks, idle over None or General's.
@@ -366,7 +378,8 @@ impl Engine {
             let chosen = row == index && !idle && key != crate::settings::ANDROID_HOME_KEY;
             let end = right - if chosen { 22.0 } else { 0.0 };
             let alpha = shows * if chosen { 1.0 } else if idle { 0.3 } else { menu_look::ROW_REST };
-            let x = if end - w >= from {
+            // At rest the place of its carets is free.
+            let x = if end - w >= if chosen { from } else { rest } - 0.01 {
                 out.push(Draw::Tex { x: end - w, y, w, h: height as f32 * scale, tex, alpha });
                 end - w
             } else {
@@ -439,14 +452,34 @@ impl Engine {
         use crate::settings::*;
         Settings::lcd_effect_platform(key).is_some()
             || matches!(key, SPRITE_LIMIT_SMS_KEY | SPRITE_LIMIT_GG_KEY | LEFT_BAR_SMS_KEY | LEFT_BAR_NES_KEY
+            | SPRITE_LIMIT_NES_KEY | SPRITE_LIMIT_SNES_KEY | SPRITE_LIMIT_MD_KEY | SPRITE_LIMIT_PCE_KEY
             | WS_PALETTE_KEY
             | POKEMINI_PALETTE_KEY | POKEMINI_FILTER_KEY | POKEMINI_LCD_MODE_KEY)
             || (SHADER_SMS_KEY..=SHADER_GG_KEY).contains(&key)
             || matches!(key, SHADER_NGP_KEY | SHADER_WS_KEY | SHADER_LYNX_KEY | SHADER_POKEMINI_KEY | SHADER_PICO8_KEY
-                | SHADER_NEOGEO_KEY | SHADER_PCE_KEY)
+                | SHADER_NEOGEO_KEY | SHADER_PCE_KEY | SHADER_32X_KEY | SHADER_N64_KEY | SHADER_ARCADE_KEY)
+            || Self::n64_picture_key(key)
+    }
+
+    /// The Nintendo 64 options that change the picture the core draws (60 FPS
+    /// can't be seen on a still one).
+    pub(super) fn n64_picture_key(key: usize) -> bool {
+        use crate::settings::*;
+        matches!(key, N64_WIDESCREEN_KEY | N64_RESOLUTION_KEY | N64_TEXTURES_KEY)
+    }
+
+    /// An option that changes the paused picture's shape or width: its place
+    /// on screen is worked out again at once. A NES or Master System picture
+    /// without its side bars stayed as wide as with them, 240 columns pulled
+    /// over 256, until the menu closed (3.5.0-carts7).
+    pub(super) fn reshapes_picture(key: usize) -> bool {
+        use crate::settings::*;
+        Self::n64_picture_key(key) || matches!(key, LEFT_BAR_NES_KEY | LEFT_BAR_SMS_KEY)
     }
 
     pub(super) fn screen_page_sizes(&self) -> bool {
+        if let Some(offered) = self.screen_ratio_row
+            .filter(|_| matches!(self.overlay, ShelfOverlay::PauseScreenSettings { .. })) { return offered; }
         self.pokedaisy_running() || self.game_screen_modes().offered()
     }
 
@@ -480,11 +513,12 @@ impl Engine {
         let (rest, scale) = shelf.selected_at();
         let start = out.len();
         SlotChrome {
-            cart, face: shelf.face(shelf.index), rest, scale,
+            cart, face: shelf.shown(shelf.index), rest, scale,
             seat: 1.0, alert: None, dim: 0.0, screen: 0.0, game: false, over: true,
             slot_faces: pick_slot_faces(self.slot_faces, self.home_slot_faces, Some(cart)),
         }.draw_with_cast_shadow(out, [None, None], None,
             pick_closer(self.slot_faces, self.home_closers, Some(cart)), false, shelf.cast_shadow(shelf.index));
+        slot_ui::melt_above_bar(cart, slot_ui::ease(self.footer), out, start);
         shift_down(&mut out[start..], self.footer_dy());
     }
 
@@ -590,6 +624,13 @@ impl Engine {
         });
     }
 
+    /// The in-game Screen page's Back, Size and Change. They are on the slot
+    /// bar: black on a light one, white on a dark one, as its clock.
+    pub(super) fn screen_panel_words(&self) -> [(slot_gfx::TexId, u32); 3] {
+        if self.footer_dark_ink() { self.screen_dark_hints }
+        else { [self.settings_hints[0], self.screen_size_hint, self.settings_hints[1]] }
+    }
+
     /// What frames a menu page's rows: its scroll bar, its path line and
     /// title, and its keycap legend. Drawn after the rows and their values,
     /// so a long page's sliding rows pass under it.
@@ -604,9 +645,10 @@ impl Engine {
             if values {
                 // B Back | L1 R1 Size; where the screen already has the
                 // system's shape there is no size: arrows Change.
-                let right = if self.screen_page_sizes() { (self.screen_size_hint, self.screen_key_hints[1]) }
-                    else { (self.settings_hints[1], self.screen_key_hints[2]) };
-                self.draw_flanking_hints([(self.settings_hints[0], self.screen_key_hints[0]), right], out);
+                let [back, size, change] = self.screen_panel_words();
+                let right = if self.screen_page_sizes() { (size, self.screen_key_hints[1]) }
+                    else { (change, self.screen_key_hints[2]) };
+                self.draw_flanking_hints([(back, self.screen_key_hints[0]), right], out);
             }
             return;
         }
@@ -795,7 +837,7 @@ impl Engine {
                 self.draw_settings_menu(147, &ROTATE_ROWS, row, &ROTATE_KEYS, out);
             }
             ShelfOverlay::EmulationSettings { row } => {
-                self.draw_settings_menu(50, &[51, 52, 55], row, &[10, 11, 12], out);
+                self.draw_settings_menu(50, &EMULATION_ROWS, row, &EMULATION_KEYS, out);
             }
             ShelfOverlay::PauseEmulationSettings { row } => {
                 // One value per visible row, from the same list as the rows.
@@ -804,14 +846,16 @@ impl Engine {
                 // Identify the selected core without changing Slot's menu
                 // layout or existing keycap typography.
                 let (tex, w, h) = self.emulation_core_labels[self.selected_emulation_core().index()];
-                // Match text_fit's 0.79x header scale and exactly the heading
-                // baseline at y=33; right align to the same 32px inset.
-                // Core names are short enough to never overlap the left title.
-                let scale = 0.79f32;
+                // As the heading, at the rows' right edge; smaller where a
+                // square screen would have it touch the title.
+                let title_w = self.menu_textures.get(50).map_or(0, |t| t.1);
+                let scale = slot_ui::beside_title_scale(title_w, w, out_w());
+                let pad = slot_ui::MENU_PAD as f32;
                 let fade = slot_ui::ease(
                     (self.menu_opened.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0));
                 out.push(Draw::Tex {
-                    x: out_w() as f32 - 32.0 - w as f32 * scale, y: menu_look::TITLE_Y,
+                    x: out_w() as f32 - 32.0 - pad * 0.79 - (w as f32 - pad) * scale,
+                    y: menu_look::TITLE_Y + h as f32 * (0.79 - scale) / 2.0,
                     w: w as f32 * scale, h: h as f32 * scale,
                     tex, alpha: menu_look::ROW_REST * fade,
                 });
@@ -912,7 +956,7 @@ impl Engine {
             // Waiting out a second slot. tap: the paused game, no menu yet.
             ShelfOverlay::GameMenu { .. } if self.menu_reveal_at.is_some_and(|at| Instant::now() < at) => {}
             ShelfOverlay::EjectFailed { row } =>
-                self.draw_original_style_menu(203, &EJECT_FAILURE_ROWS, row, out),
+                self.draw_original_style_menu(210, &EJECT_FAILURE_ROWS, row, out),
             ShelfOverlay::GameMenu { row } => {
                 let relaunch = self.game.as_ref().is_some_and(GameSession::requires_relaunch);
                 let indices: Vec<usize> = self.game_menu_rows().iter()
@@ -940,6 +984,7 @@ impl Engine {
             ShelfOverlay::ControlsSettings { .. } | ShelfOverlay::ControlsPort { .. }
             | ShelfOverlay::LayoutPorts { .. } | ShelfOverlay::LayoutPort { .. }
             | ShelfOverlay::Hotkeys { .. } | ShelfOverlay::Cheats { .. }
+            | ShelfOverlay::PauseMachineSettings { .. }
             | ShelfOverlay::Organizer { .. } =>
                 self.draw_controls(out),
             ShelfOverlay::Core => {

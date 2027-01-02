@@ -44,8 +44,33 @@ internal fun folderFor(path: String, root: String, known: MutableMap<String, Str
     return id
 }
 
+/** Android gave `asked` a number because the folder already holds that name:
+ *  "Saves" made again is "Saves (1)". */
+internal fun numberedCopy(asked: String, given: String): Boolean =
+    given.length > asked.length && given.startsWith(asked) && Regex(""" \(\d+\)""").matches(given.substring(asked.length))
+
+/**
+ * Whether a folder listed as empty is in fact full. Android may answer that
+ * a folder has nothing in it, without an error, while its files are there
+ * ("Queried directory is hidden", Odin 3, Android 15): slot. took them for
+ * gone and wrote them all again beside them, "Saves (1)", "Labels (2)"... at
+ * each launch. A folder it asks for tells the two apart; it is not kept.
+ */
+internal fun hidesItsFiles(make: (String) -> String, drop: (String) -> Unit): Boolean {
+    val given = make("Saves")
+    drop(given)
+    return numberedCopy("Saves", given)
+}
+
 internal class SlotFolder(private val activity: MainActivity) {
     companion object {
+        /** Something to keep in [files]: favourites, saves or settings of its
+         *  own. Files only: the first start leaves an empty folder for
+         *  PICO-8's saves, and each new handheld was asked what to keep. */
+        internal fun hasData(files: File): Boolean =
+            File(files, "konkr-favorites.json").isFile || File(files, "slot-konkr-settings.json").isFile ||
+                File(files, "Saves").walk().any { it.isFile }
+
         /** Whether the storage a folder chosen through Android lives on is
          *  there: internal always, a card only while mounted. */
         fun volumeMounted(context: android.content.Context, volume: String?): Boolean {
@@ -94,6 +119,10 @@ internal class SlotFolder(private val activity: MainActivity) {
             "the shown ones.\n")
         internal const val SHADER_README = "Shaders/README.txt"
         internal const val THEME_README = "Themes/README.txt"
+        internal const val TEXTURE_README = "Textures/N64/README.txt"
+        internal val TEXTURE_HELP = ("Your N64 HD texture packs, as GLideN64 names them: put the game's " +
+            "pack here, for example THE LEGEND OF ZELDA_HIRESTEXTURES.hts (or .htc). slot. reads it " +
+            "where it is, without copying it, when the game starts on Mupen64Plus-Next or Joey64.\n")
         internal val THEME_HELP = ("Your own themes: put a theme file here, named like my-theme.toml " +
             "(letters, digits, - and _), and choose it in Settings > Interface > Theme.\n\n" +
             "A theme gives its colours to the pages, the shelf and every shelf's Default wallpaper, " +
@@ -164,6 +193,36 @@ internal class SlotFolder(private val activity: MainActivity) {
     }
 
     private fun tree(): Uri? = prefs.getString(TREE, null)?.let(Uri::parse)
+
+    /** The folder's Textures/<system> (3.6.0), as its tree and document,
+     *  when it has one; never made here. */
+    fun textures(system: String): Pair<Uri, String>? =
+        try { findTextures(system, make = false) } catch (_: Exception) { null }
+
+    /** The same, made if it isn't there: a pack is about to be written. */
+    fun makeTextures(system: String): Pair<Uri, String> =
+        findTextures(system, make = true) ?: throw IOException("no slot. folder")
+
+    private fun findTextures(system: String, make: Boolean): Pair<Uri, String>? {
+        val tree = tree() ?: return null
+        val root = rootDoc() ?: return null
+        val side = SafSide(activity, tree, root)
+        var at = root
+        for (name in listOf(N64Textures.FOLDER, system)) {
+            at = side.children(at).firstOrNull { it.dir && it.name.equals(name, ignoreCase = true) }?.id
+                ?: if (make) side.createDir(at, name) else return null
+        }
+        return tree to at
+    }
+
+    /** Has the player chosen a slot. folder? */
+    fun inUse(): Boolean = tree() != null
+
+    /** Its storage isn't in. */
+    fun away(): Boolean = tree() != null && !mounted()
+
+    /** Is there an SD card a slot. folder could go on? */
+    fun hasCard(): Boolean = removableVolume() != null
     /** The storage the folder is on: `primary`, or the card's id. */
     fun volume(): String? = prefs.getString(ROOT, null)?.substringBefore(':', "")?.takeIf { it.isNotEmpty() }
     private fun rootDoc(): String? = prefs.getString(ROOT, null)
@@ -259,6 +318,23 @@ internal class SlotFolder(private val activity: MainActivity) {
     /** The launch's own files, asked for first by the copy bringing files in. */
     private val priority = java.util.concurrent.atomic.AtomicReference<FolderSync.Priority?>(null)
 
+    /** The game whose files a copy under way has brought in already, first. */
+    @Volatile private var gameIn: FolderSync.GameFiles? = null
+    private val firstGame = java.util.concurrent.atomic.AtomicReference<GameToCome?>(null)
+
+    /** The game a frontend opened slot. for, not known yet as the copy it
+     *  waits for is asked (sync's `game`): null once known to be none slot.
+     *  can look for apart. */
+    class GameToCome {
+        private val known = java.util.concurrent.CountDownLatch(1)
+        @Volatile private var files: FolderSync.GameFiles? = null
+        fun found(game: FolderSync.GameFiles?) { files = game; known.countDown() }
+        fun get(): FolderSync.GameFiles? {
+            known.await(500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            return files
+        }
+    }
+
     /** Waits, at most [millis], until this game's own files ([tokens]: see
      *  FolderSync.Priority) have come in: the copy takes them first, the
      *  rest goes on after the launch. True when they have, or when nothing
@@ -269,7 +345,7 @@ internal class SlotFolder(private val activity: MainActivity) {
         priority.set(want)
         try {
             val until = SystemClock.elapsedRealtime() + millis
-            while (launchPending.get() > 0 && want.served.count > 0L) {
+            while (launchPending.get() > 0 && want.served.count > 0L && gameIn?.has(want) != true) {
                 if (SystemClock.elapsedRealtime() >= until) return false
                 want.served.await(20L, java.util.concurrent.TimeUnit.MILLISECONDS)
             }
@@ -346,6 +422,17 @@ internal class SlotFolder(private val activity: MainActivity) {
     }
     private var picking = false
 
+    /** The same, its storage chosen in another window (HD textures). */
+    fun chooseOn(card: Boolean) {
+        val volume = if (card) removableVolume() else "primary"
+        if (volume != null && copyPercent() == null) pick(volume)
+    }
+
+    /** Android's picker is open, or the folder chosen is being looked at
+     *  or copied to. */
+    fun choosing(): Boolean = pickerOpen || copyPercent() != null
+    @Volatile private var pickerOpen = false
+
     /** The SD card's volume id, if one is in. */
     private fun removableVolume(): String? = try {
         val storage = activity.getSystemService(StorageManager::class.java)
@@ -378,6 +465,7 @@ internal class SlotFolder(private val activity: MainActivity) {
                 Toast.LENGTH_LONG).show()
             @Suppress("DEPRECATION")
             activity.startActivityForResult(intent, REQUEST)
+            pickerOpen = true
         } catch (error: ActivityNotFoundException) {
             activity.nativeExternalReturn()
             SlotToast.makeText(activity, "Couldn't open the folder picker.", Toast.LENGTH_LONG).show()
@@ -395,6 +483,11 @@ internal class SlotFolder(private val activity: MainActivity) {
 
     /** The picker's answer (MainActivity.onActivityResult). */
     fun picked(resultCode: Int, data: Intent?) {
+        // Closed only once the folder is being looked at: no gap (choosing).
+        try { answered(resultCode, data) } finally { pickerOpen = false }
+    }
+
+    private fun answered(resultCode: Int, data: Intent?) {
         val uri = data?.data
         if (resultCode != android.app.Activity.RESULT_OK || uri == null) {
             activity.nativeExternalReturn()
@@ -456,7 +549,7 @@ internal class SlotFolder(private val activity: MainActivity) {
                 }
                 val ours = prefs.getString(ENV, null) == json.optString("env")
                 when {
-                    ours || !hasData() -> use(tree, doc, json, FolderSync.Start.FOLDER_WINS)
+                    ours || !hasData(activity.filesDir) -> use(tree, doc, json, FolderSync.Start.FOLDER_WINS)
                     else -> ui {
                         // Scenario A5: this handheld has its own too.
                         val dialog = SlotModalDialog(activity, "SLOT. FOLDER",
@@ -509,13 +602,6 @@ internal class SlotFolder(private val activity: MainActivity) {
     }
     private var chosen = false
 
-    /** Something to keep: favourites, saves or settings of its own. */
-    private fun hasData(): Boolean {
-        val files = activity.filesDir
-        return File(files, "konkr-favorites.json").isFile || File(files, "slot-konkr-settings.json").isFile ||
-            (File(files, "Saves").listFiles()?.any { it.isDirectory && (it.list()?.isNotEmpty() == true) } == true)
-    }
-
     /** Starts using a folder: the first copy, then slot.json. */
     private fun use(tree: Uri, doc: String, json: JSONObject?, start: FolderSync.Start) {
         val old = tree() to rootDoc()
@@ -553,10 +639,10 @@ internal class SlotFolder(private val activity: MainActivity) {
                 val tombs = readTombs(side)
                 FolderSync.sync(privateSide(backup), FolderSync.OwnFilesInFolder(side), base, if (first) start else FolderSync.Start.SYNC,
                     tombs = tombs, restore = paths(restoreFile), copyProgress = progress(),
-                    parallelArtwork = tree.authority == EXTERNAL).also {
+                    parallel = tree.authority == EXTERNAL).also {
                     copyStatus(100)
                     if (it.tombsChanged) writeTombs(side, tombs)?.let { error -> it.failures.add(error) }
-                    keepGone(it)
+                    keepGone(it, FolderSync.Scope.ALL)
                     keepTwoSaves(it)
                     if (it.failures.isEmpty()) side.makeCheatFolders()?.let { error -> it.failures.add(error) }
                 }
@@ -699,9 +785,13 @@ internal class SlotFolder(private val activity: MainActivity) {
      * Copies both ways when slot. comes to the front, out of a game (B2, F1):
      * what another handheld changed comes in, then the shelf is built again.
      * [pull] false (during a game, at pause) only sends this one's changes.
+     * [game]: its files are looked at first, in the few folders they may be
+     * in, and it starts then; the other games' follow (3.5.0: each launch
+     * waited for the listing of the whole folder, 97 folders).
      */
-    fun sync(pull: Boolean, confirm: Boolean = false) {
+    fun sync(pull: Boolean, confirm: Boolean = false, game: GameToCome? = null) {
         if (tree() == null) return
+        if (game != null) firstGame.set(game)
         if (confirm) confirmAfterSync.set(true)
         val want = if (pull) 2 else 1
         while (true) {
@@ -720,10 +810,24 @@ internal class SlotFolder(private val activity: MainActivity) {
                 syncDone = 0; syncTotal = 0; syncHasChanges = false
                 syncRunning = true
                 val settled = java.util.concurrent.atomic.AtomicBoolean(!asPull)
-                val settle = { if (settled.compareAndSet(false, true)) launchPending.decrementAndGet() }
+                val settle = {
+                    if (settled.compareAndSet(false, true)) {
+                        if (launchPending.decrementAndGet() == 0) priority.get()?.served?.countDown()
+                    }
+                }
+                val toCome = if (asPull) firstGame.getAndSet(null) else null
+                var first: FolderSync.GameFiles? = null
                 // Persist launch data and conflict choices before release.
-                val ok = try { runSync(asPull, scope = FolderSync.Scope.LAUNCH) }
-                finally { syncRunning = false; settle() }
+                val ok = try {
+                    val done = runSync(asPull, scope = FolderSync.Scope.LAUNCH, game = { toCome?.get().also { first = it } })
+                    val game = first
+                    if (done && game != null) {
+                        gameIn = game
+                        // Asked already: it starts now.
+                        priority.get()?.takeIf(game::has)?.served?.countDown()
+                        runSync(asPull, scope = FolderSync.Scope.launchBut(game))
+                    } else done
+                } finally { gameIn = null; syncRunning = false; settle() }
                 if (ok && asPull) pulledAt = SystemClock.elapsedRealtime()
                 // Labels come in with the rest: then the Internet's turn.
                 if (ok) queueRest(asPull, announce)
@@ -866,6 +970,7 @@ internal class SlotFolder(private val activity: MainActivity) {
 
     private fun runSync(pull: Boolean, launchFilesDone: () -> Unit = {}, announce: Boolean = false,
                         scope: FolderSync.Scope = FolderSync.Scope.ALL,
+                        game: () -> FolderSync.GameFiles? = { null },
                         shouldYield: () -> Boolean = { false }, onYield: () -> Unit = {}): Boolean =
         run {
             // Which folder, read when the copy runs: one asked for just
@@ -873,6 +978,7 @@ internal class SlotFolder(private val activity: MainActivity) {
             // new one's base (2.5.0-beta35: 540 files copied back for nothing).
             val tree = tree() ?: return@run false
             val doc = rootDoc() ?: return@run false
+            val beganAt = SystemClock.elapsedRealtime()
             if (retryTree == tree.toString() && SystemClock.elapsedRealtime() < retryAt) {
                 // A later normal sync or card reinsert retries; don't hammer
                 // the provider while the same storage error persists.
@@ -896,7 +1002,9 @@ internal class SlotFolder(private val activity: MainActivity) {
             }
             // One fresh root listing for reachability, slot.json and tombs.
             // FolderSync still lists the actual contents afresh before comparing.
-            val rootEntries = try { side.children(doc) } catch (_: Exception) { null }
+            val rootEntries = try {
+                side.children(doc).takeUnless { it.isEmpty() && side.hidesItsFiles() }
+            } catch (_: Exception) { null }
             if (rootEntries == null) {
                 // Scenario E1/E2: the card is away; slot. plays on its copy.
                 if (!warnedMissing) {
@@ -914,17 +1022,25 @@ internal class SlotFolder(private val activity: MainActivity) {
                 return@run false
             }
             val started = SystemClock.elapsedRealtime()
+            val launched = game()
+            @Suppress("NAME_SHADOWING")
+            val scope = launched?.let(FolderSync.Scope::launchOf) ?: scope
+            if (launched != null) side.rootJustListed = rootEntries
             val report = try {
                 val tombs = readTombs(side, rootEntries)
+                if (scope.launch) SlotLog.i(TAG, "Slot folder reached in ${started - beganAt} ms, " +
+                    "its deletions read in ${SystemClock.elapsedRealtime() - started} ms")
                 FolderSync.sync(privateSide(), FolderSync.OwnFilesInFolder(side), base, pull = pull, tombs = tombs,
                     restore = paths(restoreFile), launchFilesDone = launchFilesDone,
                     progress = { done, total -> syncDone = done; syncTotal = total },
                     scope = scope, changed = { syncHasChanges = true }, shouldYield = shouldYield,
                     // Only a copy bringing the launch files in answers a
                     // launch: a push alone would let it start before them.
-                    priority = if (pull && scope == FolderSync.Scope.LAUNCH) { { priority.get() } } else { { null } }).also {
+                    // Nor does a pass over another game's folders.
+                    priority = if (pull && scope.launch) { { priority.get()?.takeIf { launched?.has(it) != false } } }
+                        else { { null } }).also {
                     if (it.tombsChanged) writeTombs(side, tombs)?.let { error -> it.failures.add(error) }
-                    if (scope == FolderSync.Scope.ALL || scope == FolderSync.Scope.LAUNCH || scope == FolderSync.Scope.SAVES) { keepGone(it); keepTwoSaves(it) }
+                    if (scope == FolderSync.Scope.ALL || scope.launch || scope == FolderSync.Scope.SAVES) { keepGone(it, scope); keepTwoSaves(it) }
                     if (pull && (scope == FolderSync.Scope.ALL || scope == FolderSync.Scope.REST) && !it.yielded && it.failures.isEmpty()) side.makeCheatFolders()?.let { error -> it.failures.add(error) }
                 }
             } catch (error: Exception) {
@@ -980,10 +1096,12 @@ internal class SlotFolder(private val activity: MainActivity) {
         val files = activity.filesDir
         return object : FolderSync.PrivateSide(files) {
             override fun write(path: String, bytes: ByteArray): FolderSync.Meta {
+                activity.aheadGame.letGo()
                 backup?.protect(path, bytes)
                 return super.write(path, bytes)
             }
             override fun delete(path: String) {
+                activity.aheadGame.letGo()
                 backup?.protect(path)
                 if (SaveDeletes.kindOf(path) != null) {
                     SaveDeletes.retire(files, File(files, path), SaveDeletes.coreOf(path), System.currentTimeMillis())
@@ -1021,9 +1139,10 @@ internal class SlotFolder(private val activity: MainActivity) {
 
     /** What the copy held back is what the launch asks about; what was
      *  put back is no longer to restore. */
-    private fun keepGone(report: FolderSync.Report) {
-        writePaths(goneFile, report.gone)
-        writePaths(restoreFile, paths(restoreFile).filter { it in report.gone })
+    private fun keepGone(report: FolderSync.Report, scope: FolderSync.Scope) {
+        val gone = FolderSync.goneAfter(paths(goneFile), report.gone, scope)
+        writePaths(goneFile, gone)
+        writePaths(restoreFile, paths(restoreFile).filter { it in gone })
     }
 
     // -----------------------------------------------------------------

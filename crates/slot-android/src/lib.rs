@@ -54,6 +54,7 @@ pub(crate) fn log_info(message: &str) {
     #[cfg(not(target_os = "android"))]
     eprintln!("Slot: {message}");
 }
+mod ahead;
 mod library;
 mod cart_disk_cache;
 mod settings;
@@ -86,9 +87,17 @@ mod battery_writer;
 // F9: both Linux CI tests and Android JNI use one PCM drain implementation.
 #[cfg(any(test, target_os = "android"))]
 mod audio_pcm;
+#[cfg(any(test, target_os = "android"))]
+mod audio_gap;
+mod ff_music;
+mod steady_music;
 // F8 beta11: native-frame stage telemetry executes in Linux CI and Android.
 #[cfg(any(test, target_os = "android"))]
 mod frame_phases;
+#[cfg(any(test, target_os = "android"))]
+mod big_cores;
+/// Show Stats' line: the pictures shown, the game's own and its speed.
+mod stats;
 #[cfg(any(test, target_os = "android"))]
 mod presentation_probe;
 // Cheats: libretro-database's cheat files, packed in, per game.
@@ -102,6 +111,8 @@ mod custom_shader;
 mod pokedaisy_view;
 // Master System and Mega Drive games played 256 pixels wide: 8:7 on narrow screens.
 mod square_games;
+mod game_fixes;
+mod machine;
 #[cfg(test)]
 mod systems_table_tests;
 mod thumb;
@@ -112,7 +123,6 @@ mod core_selection;
 // PICO-8: the player's own engine, Splore, and the saves both cores share.
 mod pico8;
 // GB/GBC chip swap between mGBA and Gambatte: palettes and battery carry.
-#[cfg(any(test, target_os = "android"))]
 mod gb_core_switch;
 mod core_legend;
 // Two players: link cable, netplay and their menus (link/mod.rs).

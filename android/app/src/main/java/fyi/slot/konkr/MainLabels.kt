@@ -198,7 +198,7 @@ internal fun MainActivity.startAutoCartLabels() {
                         if (!ok) autoLabelsNeedSync.set(true)
                         if (manual && !isDestroyed) try {
                             // BIOS reconciliation was queued before the scan.
-                            gameLoader.execute {
+                            biosLoader.execute {
                                 uiHandler.post {
                                     if (!isDestroyed && resumed && !manualArtworkRefresh.get() &&
                                         manualRefreshSerial.get() == serial) {
@@ -235,6 +235,34 @@ internal fun MainActivity.startAutoCartLabels() {
         autoLabelsRunning.set(false)
     }
 }
+
+/** A frontend's game started without its label: that one label, from
+ *  slot.'s own set, once the game runs. A player who only starts games from
+ *  a frontend never waits on the carousel, where the passes run. */
+internal fun MainActivity.fetchFrontendLabel(uri: String) {
+    if (cartLabelFile(uri).exists()) return
+    uiHandler.postDelayed({
+        if (isDestroyed) return@postDelayed
+        try {
+            autoLabelsWorker.execute {
+                try {
+                    if (!slotFolder.artworkSettled() || cartLabelFile(uri).exists()) return@execute
+                    val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    val caps = manager?.getNetworkCapabilities(manager.activeNetwork)
+                    if (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true) return@execute
+                    val saved: (String) -> Unit = { autoLabelUpdates.add(it); autoLabelsNeedSync.set(true) }
+                    AutoCartLabels.fill(applicationContext, { !isDestroyed }, saved, ownOnly = true, only = uri)
+                    HomeCartLabels.fill(applicationContext, { !isDestroyed }, saved, ownOnly = true, only = uri)
+                } catch (error: Exception) {
+                    Log.w("SlotAutoLabels", "Frontend game's label deferred", error)
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) { }
+    }, FRONTEND_LABEL_DELAY_MS)
+}
+
+/** The game's own start first. */
+private const val FRONTEND_LABEL_DELAY_MS = 2_000L
 
 internal fun MainActivity.publishAutoLabelsWhenIdle() {
     // Straight to the shelf, which draws them one per frame once it's

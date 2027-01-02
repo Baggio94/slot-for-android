@@ -1,0 +1,135 @@
+diff --git a/GLideN64/src/DepthBufferRender/ClipPolygon.cpp b/GLideN64/src/DepthBufferRender/ClipPolygon.cpp
+index 5183f39..8c8ce17 100644
+--- a/GLideN64/src/DepthBufferRender/ClipPolygon.cpp
++++ b/GLideN64/src/DepthBufferRender/ClipPolygon.cpp
+@@ -290,7 +290,7 @@ void clipInHomogeneousSpace(SPVertex * _pVertices, std::vector<SPVertex> & _vRes
+ 	const bool usesColor = pCurrCmb->usesShade();
+ 	const bool usesTexture = pCurrCmb->usesTexture();
+ 	const float wScale = static_cast<float>(gSP.clipRatio);
+-	const float xScale = dwnd().getAdjustScale();
++	const float xScale = dwnd().getCameraScale();
+ 
+ 	auto clipVertex = [usesColor, usesTexture](SPVertex const* src, SPVertex * dst, float t)
+ 	{
+diff --git a/GLideN64/src/DisplayWindow.h b/GLideN64/src/DisplayWindow.h
+index 4c40fc3..2f02013 100644
+--- a/GLideN64/src/DisplayWindow.h
++++ b/GLideN64/src/DisplayWindow.h
+@@ -32,6 +32,8 @@ public:
+ 	f32 getScaleX() const { return m_scaleX; }
+ 	f32 getScaleY() const { return m_scaleY; }
+ 	f32 getAdjustScale() const { return wideShapeDrawn() ? m_adjustScale : 1.0f; }
++	/* slot.: the same for the 3D the camera in use shows (WideShape.c) */
++	f32 getCameraScale() const { return isAdjustScreen() ? m_adjustScale * wideShapeCameraScale() : getAdjustScale(); }
+ 	u32 getBuffersSwapCount() const { return m_buffersSwapCount; }
+ 	u32 getWidth() const { return m_width; }
+ 	u32 getHeight() const { return m_height; }
+diff --git a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp
+index c410a75..03ef13f 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp
+@@ -487,7 +487,8 @@ public:
+ 				adjustScale[0] = dwnd().getDrawer().getPanelStretch();
+ 				adjustTrans[0] = dwnd().getDrawer().getPanelShift();
+ 			} else {
+-				adjustScale[0] = dwnd().getAdjustScale();
++				adjustScale[0] = flatShape == GraphicsDrawer::FlatShape::None ?
++					dwnd().getCameraScale() : dwnd().getAdjustScale();
+ 				adjustTrans[0] = static_cast<f32>(gDP.colorImage.width) * (1.0f - adjustScale[0]) / 2.0f;
+ 			}
+ 		} else if (flatShape == GraphicsDrawer::FlatShape::Narrow) {
+diff --git a/GLideN64/src/WideShape/WideShape.c b/GLideN64/src/WideShape/WideShape.c
+index 77450e2..e3dc13e 100644
+--- a/GLideN64/src/WideShape/WideShape.c
++++ b/GLideN64/src/WideShape/WideShape.c
+@@ -120,6 +120,32 @@ void wideShapeScanout(uint32_t origin, uint32_t width, uint8_t *rdram, const uin
+         s_shown = 0;
+ }
+ 
++static struct { float p[4][4], w, h; } s_camera;
++static int s_camera169;         /* the camera in use sees 16:9 by itself */
++
++int wideShapeCamera(const float projection[4][4], float halfWidth, float halfHeight)
++{
++    struct f3d_mtx m;
++    double aspect;
++    const int before = s_camera169;
++    if (s_camera.w == halfWidth && s_camera.h == halfHeight && !memcmp(s_camera.p, projection, sizeof(s_camera.p)))
++        return 0;
++    memcpy(s_camera.p, projection, sizeof(s_camera.p));
++    s_camera.w = halfWidth;
++    s_camera.h = halfHeight;
++    s_camera169 = 0;
++    if (projection[0][3] != 0.0f || projection[1][3] != 0.0f || projection[2][3] != 0.0f) {
++        for (int r = 0; r < 4; r++)
++            for (int c = 0; c < 4; c++)
++                wide_mtx_set(&m, r, c, (int32_t)(projection[r][c] * 65536.0f));
++        s_camera169 = wide_persp_aspect(&m, &aspect) &&
++            wide_classify(aspect, (int)(halfWidth * 4.0f), (int)(halfHeight * 4.0f)) == WIDE_ALREADY;
++    }
++    return s_camera169 != before;
++}
++
++float wideShapeCameraScale(void) { return s_camera169 ? 4.0f / 3.0f : 1.0f; }
++
+ int wideShapeDrawn(void) { return !s_on || s_drawn; }
+ void wideShapeByCode(int narrowed) { s_code = narrowed; }
+ float wideShapeCodeScale(float width, float height)
+diff --git a/GLideN64/src/WideShape/WideShape.h b/GLideN64/src/WideShape/WideShape.h
+index c779349..eec57a5 100644
+--- a/GLideN64/src/WideShape/WideShape.h
++++ b/GLideN64/src/WideShape/WideShape.h
+@@ -21,6 +21,13 @@ int wideShapeDrawn(void);
+ int wideShapeShown(void);
+ /* 1 only while a wide game draws a wide picture */
+ int wideShapeOn(void);
++/* The camera in use: its projection, half its viewport's sizes in pixels.
++ * Returns 1 when wideShapeCameraScale has changed. */
++int wideShapeCamera(const float projection[4][4], float halfWidth, float halfHeight);
++/* What a camera's 3D is narrowed by, next to a 4:3 one's: 1, or 4/3 for one the
++ * game made 16:9 itself (GoldenEye's and Perfect Dark's own option), which is
++ * never widened twice. */
++float wideShapeCameraScale(void);
+ /* The game's own code widens the 3D and narrows the rectangles, but not the 2D
+  * drawn with triangles: that is left to GLideN64 (Paper Mario's battle menu:
+  * its icons lay beside the discs behind them). By 1 when nothing is to do. */
+diff --git a/GLideN64/src/gSP.cpp b/GLideN64/src/gSP.cpp
+index d6662d9..34d0fe2 100644
+--- a/GLideN64/src/gSP.cpp
++++ b/GLideN64/src/gSP.cpp
+@@ -50,9 +50,18 @@ void gSPFlushTriangles()
+ 	}
+ }
+ 
++/* slot.: a camera the game made 16:9 itself is not widened (WideShape.c) */
++static
++void _wideShapeCamera()
++{
++	if (wideShapeCamera(gSP.matrix.projection, gSP.viewport.vscale[0], gSP.viewport.vscale[1]))
++		gSP.changed |= CHANGED_VIEWPORT;
++}
++
+ static
+ void _gSPCombineMatrices()
+ {
++	_wideShapeCamera();
+ 	MultMatrix(gSP.matrix.projection, gSP.matrix.modelView[gSP.matrix.modelViewi], gSP.matrix.combined);
+ 	gSP.changed &= ~CHANGED_MATRIX;
+ }
+@@ -285,6 +294,7 @@ void gSPViewport( u32 v )
+ 	gSP.viewport.height	= fabs(gSP.viewport.vscale[1] * 2);
+ 	gSP.viewport.nearz	= gSP.viewport.vtrans[2] - gSP.viewport.vscale[2];
+ 	gSP.viewport.farz	= (gSP.viewport.vtrans[2] + gSP.viewport.vscale[2]) ;
++	_wideShapeCamera();
+ 
+ 	gSP.changed |= CHANGED_VIEWPORT;
+ 
+@@ -808,7 +818,7 @@ void gSPBillboardVertex(u32 v, SPVertex * spVtx)
+ template <u32 VNUM>
+ void gSPClipVertex(u32 v, SPVertex * spVtx)
+ {
+-	const f32 scale = dwnd().getAdjustScale();
++	const f32 scale = dwnd().getCameraScale();
+ 	for (u32 j = 0; j < VNUM; ++j) {
+ 		SPVertex & vtx = spVtx[v+j];
+ 		vtx.clip = 0;

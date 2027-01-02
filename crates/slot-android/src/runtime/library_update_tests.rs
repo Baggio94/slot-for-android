@@ -33,3 +33,24 @@ fn new_roms_and_new_titles_join_the_shelves_in_place() {
     assert_eq!(engine.library_version, 4);
     assert!(engine.shelves[gba].carts.iter().any(|c| c.title == "Other"));
 }
+
+#[test]
+fn a_clear_cart_opened_after_its_label_came_wears_that_label_on_its_lid() {
+    let _surface = slot_gfx::TestEgl::new();
+    let mut engine = Engine::new(1, Some(&entries(&["AA", "CC"]))).unwrap();
+    let gba = Platform::Gba as usize;
+    engine.active = gba;
+    engine.shelves[gba].select(0);
+    let layers = || [0; 3].map(|_| slot_ui::CartFace { rgba: vec![255; 16], w: 2, h: 2 });
+    engine.upload_clear_material((gba, 0), layers());
+    assert!(engine.clear_layers().1.is_some());
+    let rom = |index: usize, engine: &Engine| engine.shelves[gba].carts[index].rom.to_string_lossy().into_owned();
+    let (mine, other) = (rom(0, &engine), rom(1, &engine));
+    engine.reload_cart_label(&other);
+    assert!(engine.clear_layers().1.is_some(), "another cart's label leaves this one alone");
+    engine.reload_cart_label(&mine);
+    assert!(engine.clear_layers().1.is_none(), "the layers with the old label are not shown again");
+    engine.upload_clear_material((gba, 0), layers());
+    engine.redraw_faces();
+    assert!(engine.clear_layers().1.is_none(), "nor after labels came from the slot. folder");
+}

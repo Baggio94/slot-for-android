@@ -1,0 +1,15 @@
+diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.cpp b/GLideN64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.cpp
+index 67b861f..2b3ea04 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.cpp
+@@ -132,7 +132,9 @@ void UnbufferedDrawer::drawRects(const graphics::Context::DrawRectParameters & _
+ 			glVertexAttribPointer(rectAttrib::position, 4, GL_FLOAT, GL_FALSE, sizeof(RectVertex), ptr);
+ 	}
+ 
+-	if (_params.texrect && _params.combiner->usesTile(0)) {
++	// slot.: the accurate texture path reads both textures through the first coordinates.
++	// Paper Mario's windows draw their frame with the second texture alone.
++	if (_params.texrect && (_params.combiner->usesTile(0) || _params.combiner->usesTile(1))) {
+ 		m_cachedAttribArray->enableVertexAttribArray(rectAttrib::texcoord0, true);
+ 		const void * ptr = &_params.vertices->s0;
+ 		if (_updateAttribPointer(rectAttrib::texcoord0, ptr))

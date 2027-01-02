@@ -92,6 +92,9 @@ internal fun HomeCartLabels.shell(rom: Rom): String {
         // HuCards and the Neo Geo's AES carts (Siham 2026-11-27).
         Systems.PCE -> "pce"
         Systems.NEOGEO -> "neogeo"
+        Systems.SEGA32X -> "sega32x"
+        Systems.N64 -> "n64"
+        Systems.ARCADE -> "arcade"
         else -> ""
     }
 }
@@ -160,6 +163,16 @@ internal fun HomeCartLabels.labelRegions(rom: Rom): List<String> {
  *  well), so its label is the one its front render shows, which fills
  *  the well exactly; Sonic & Knuckles' renders are mostly Sega's own
  *  cart, so only its scans fit (Siham 2026-11-10). */
+/** ScreenScraper's kinds of marquee, the photographed or redrawn sign first. */
+private val MARQUEES = listOf("marquee", "screenmarquee", "screenmarqueesmall")
+
+/** ScreenScraper's generic marquee is always this one size: the game's name
+ *  on a blue background, a maker's or an emulator's logo on its side at the
+ *  left. The name alone, in the shape of the cart's glass: left, top, width,
+ *  height (tools/home-art's SIGN_BOX), or null for any other picture. */
+internal fun signBox(type: String, width: Int, height: Int): IntArray? =
+    if (type in MARQUEES.drop(1) && width == 1024 && height == 512) intArrayOf(256, 147, 768, 217) else null
+
 internal fun HomeCartLabels.pick(medias: List<Media>, rom: Rom): Media? {
     val regions = labelRegions(rom)
     fun best(type: String) = regions.firstNotNullOfOrNull { region ->
@@ -170,6 +183,8 @@ internal fun HomeCartLabels.pick(medias: List<Media>, rom: Rom): Media? {
         // (Micro Machines in our set), not this mould's tall sticker.
         "md_vr", "gg_codemasters" -> best("support-2D")
         "md_sk" -> best("support-texture")
+        // The cabinet's lit sign, not a label: any region's.
+        "arcade" -> MARQUEES.firstNotNullOfOrNull { type -> best(type) ?: medias.firstOrNull { it.type == type } }
         else -> best("support-texture") ?: best("support-2D")?.takeIf { shell in WINDOWS }
             // Last, another region's scan rather than no label at all
             // (Siham 2026-12-07: never leave a cart bare when we have one).

@@ -15,6 +15,8 @@ import fyi.slot.konkr.SlotFolder.Companion.SHADER_README
 import fyi.slot.konkr.SlotFolder.Companion.TAG
 import fyi.slot.konkr.SlotFolder.Companion.THEME_HELP
 import fyi.slot.konkr.SlotFolder.Companion.THEME_README
+import fyi.slot.konkr.SlotFolder.Companion.TEXTURE_HELP
+import fyi.slot.konkr.SlotFolder.Companion.TEXTURE_README
 import java.io.IOException
 import java.util.UUID
 import org.json.JSONObject
@@ -22,22 +24,24 @@ import org.json.JSONObject
 /* The slot. folder through Android's document provider: reading, writing
  * and listing files in the folder the player picked. */
 
-/** Folders listed at once by [SafSide.list]. */
-private const val LISTERS = 4
+/** Folders listed at once by [SafSide.list]: the time goes in Android's own
+ *  process, which answers up to about fifteen together. */
+private const val LISTERS = 8
 
 internal class FolderChild(val id: String, val name: String, val dir: Boolean, val size: Long, val modified: Long)
 
 internal class SafSide(private val context: Context, private val tree: Uri, private val root: String,
               private val initialCopy: Boolean = false) : FolderSync.Side {
     private val resolver = context.contentResolver
-    private val dirs = HashMap<String, String>()
+    // Read by several threads at once (writeNew), changed by one or more.
+    private val dirs = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val failedDirs = HashMap<Pair<String, String>, Exception>()
-    private var descriptorChecks = 0
-    private var tempQueries = 0
+    private val descriptorChecks = java.util.concurrent.atomic.AtomicInteger()
+    private val tempQueries = java.util.concurrent.atomic.AtomicInteger()
     private val listings = java.util.concurrent.atomic.AtomicInteger()
 
     fun copyDiagnostics(): String =
-        "descriptor_size_checks=$descriptorChecks temp_metadata_queries=$tempQueries directory_queries=${listings.get()}"
+        "descriptor_checks=${descriptorChecks.get()} temp_metadata_queries=${tempQueries.get()} directory_queries=${listings.get()}"
 
     fun children(doc: String): List<FolderChild> {
         listings.incrementAndGet()
@@ -94,7 +98,35 @@ internal class SafSide(private val context: Context, private val tree: Uri, priv
         val uri = DocumentsContract.createDocument(resolver,
             DocumentsContract.buildDocumentUriUsingTree(tree, parent), DocumentsContract.Document.MIME_TYPE_DIR, name)
             ?: throw IOException("couldn't create $name")
+        // Only asked for when the listing doesn't have it: a number means
+        // Android hides the folder that is there. Never a copy beside it.
+        if (numberedCopy(name, givenName(uri))) {
+            DocumentsContract.deleteDocument(resolver, uri)
+            throw IOException("Android hides the folder $name")
+        }
         return DocumentsContract.getDocumentId(uri)
+    }
+
+    /** The name a new document got: the end of its id on this handheld's
+     *  own storage, asked for elsewhere. */
+    private fun givenName(uri: Uri): String {
+        val id = DocumentsContract.getDocumentId(uri)
+        return if (tree.authority == "com.android.externalstorage.documents") id.substringAfterLast('/').substringAfterLast(':')
+            else name(id)
+    }
+
+    /** The slot. folder, listed as empty, still has its files (see [hidesItsFiles]). */
+    fun hidesItsFiles(): Boolean {
+        val parent = DocumentsContract.buildDocumentUriUsingTree(tree, root)
+        var made: Uri? = null
+        return hidesItsFiles({ asked ->
+            val uri = DocumentsContract.createDocument(resolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, asked)
+                ?: throw IOException("couldn't create $asked")
+            made = uri
+            givenName(uri)
+        }, { made?.let { DocumentsContract.deleteDocument(resolver, it) } }).also {
+            if (it) SlotLog.w(TAG, "Android hides the slot. folder's files: nothing written")
+        }
     }
 
     override fun list(): Map<String, FolderSync.Meta> = list(FolderSync.Scope.ALL)
@@ -107,8 +139,11 @@ internal class SafSide(private val context: Context, private val tree: Uri, priv
         // after the other, the first game after slot. started waited 1 to
         // 2 s for the listing of the saves and states (3.4.0-beta5).
         var level = listOf(root to "")
+        var top = rootJustListed
+        rootJustListed = null
         while (level.isNotEmpty()) {
-            val listed = childrenOf(level.map { it.first })
+            val listed = top?.let { listOf(it) } ?: childrenOf(level.map { it.first })
+            top = null
             val next = ArrayList<Pair<String, String>>()
             for ((index, parent) in level.withIndex()) for (child in listed[index]) {
                 val path = parent.second + child.name
@@ -126,11 +161,15 @@ internal class SafSide(private val context: Context, private val tree: Uri, priv
             level = next
         }
         listed = true
-        if (scope == FolderSync.Scope.LAUNCH) SlotLog.i(TAG, "Slot folder listing (LAUNCH): " +
+        if (scope.launch) SlotLog.i(TAG, "Slot folder listing (${scope.name}): " +
             "${listings.get() - queriesBefore} folders, ${out.size} files in " +
             "${android.os.SystemClock.elapsedRealtime() - started} ms")
         return out
     }
+
+    /** The folder's top, read a few ms ago: the next [list] doesn't ask for
+     *  it again while a game waits. */
+    var rootJustListed: List<FolderChild>? = null
 
     /** Each folder's children, in the same order; four asked at once.
      *  A folder that can't be read fails the listing, as one at a time. */
@@ -143,7 +182,7 @@ internal class SafSide(private val context: Context, private val tree: Uri, priv
             }
         } finally { pool.shutdownNow() }
     }
-    private val files = HashMap<String, String>()
+    private val files = java.util.concurrent.ConcurrentHashMap<String, String>()
     override fun alias(path: String, listed: String) { files[listed]?.let { files[path] = it } }
     /** What the last listing found that the folder should no longer hold. */
     private val staleIds = ArrayList<String>()
@@ -244,6 +283,16 @@ internal class SafSide(private val context: Context, private val tree: Uri, priv
             SlotLog.w(TAG, "Shaders folders not made", error)
             return "Shaders: ${SlotStorageProblem.describe(error)}"
         }
+        // And the N64's HD texture packs (3.6.0), read where they are.
+        try {
+            val readme = dirOf(TEXTURE_README)
+            if (children(readme).none { !it.dir && it.name == "README.txt" }) {
+                write(TEXTURE_README, TEXTURE_HELP.toByteArray(Charsets.UTF_8))
+            }
+        } catch (error: Exception) {
+            SlotLog.w(TAG, "Textures folder not made", error)
+            return "Textures: ${SlotStorageProblem.describe(error)}"
+        }
         // And their own themes (3.4).
         try {
             val readme = dirOf(THEME_README)
@@ -268,11 +317,12 @@ internal class SafSide(private val context: Context, private val tree: Uri, priv
         readDoc(files[path] ?: throw IOException("missing listed $path"))
 
     /** New files in the initial copy only: Android's own provider exposes
-     * a regular file descriptor. fstat verifies the same temporary file
-     * length without a second Binder metadata query. Existing saves
+     * a regular file descriptor. fstat gives the same file's length
+     * without another Binder query; its date still moves as the file is
+     * closed, so it is only good for [writeNew]. Existing saves
      * still use the post-close provider check before any replacement.
      * Unknown/pipe descriptors fall back to that check too. */
-    private fun writeNewTemp(uri: Uri, bytes: ByteArray): Long? {
+    private fun writeNewFile(uri: Uri, bytes: ByteArray): FolderSync.Meta? {
         val descriptor = if (initialCopy && tree.authority == "com.android.externalstorage.documents") {
             try { resolver.openFileDescriptor(uri, "wt") }
             catch (_: java.io.FileNotFoundException) { null }
@@ -280,17 +330,26 @@ internal class SafSide(private val context: Context, private val tree: Uri, priv
         } else null
         if (descriptor == null) {
             resolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
-                ?: throw IOException("couldn't write temporary file")
+                ?: throw IOException("couldn't write the file")
             return null
         }
         return android.os.ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { output ->
             output.write(bytes)
             output.flush()
-            descriptor.statSize.takeIf { it >= 0L }
+            descriptorChecks.incrementAndGet()
+            try { android.system.Os.fstat(descriptor.fileDescriptor) } catch (_: android.system.ErrnoException) { null }
+                ?.takeIf { android.system.OsConstants.S_ISREG(it.st_mode) }
+                ?.let { FolderSync.Meta(it.st_size, it.st_mtim.tv_sec * 1000 + it.st_mtim.tv_nsec / 1_000_000) }
         }
     }
 
-    override fun write(path: String, bytes: ByteArray): FolderSync.Meta {
+    override fun makeFolders(paths: Collection<String>) = paths.forEach { dirOf(it) }
+
+    override fun writeNew(path: String, bytes: ByteArray): FolderSync.Meta = put(path, bytes, dated = false)
+
+    override fun write(path: String, bytes: ByteArray): FolderSync.Meta = put(path, bytes, dated = true)
+
+    private fun put(path: String, bytes: ByteArray, dated: Boolean): FolderSync.Meta {
         val parent = dirOf(path)
         val name = path.substringAfterLast('/')
         val parentUri = DocumentsContract.buildDocumentUriUsingTree(tree, parent)
@@ -303,30 +362,25 @@ internal class SafSide(private val context: Context, private val tree: Uri, priv
         if (existing == null && DIRECT.any { path.startsWith(it) }) {
             val made = DocumentsContract.createDocument(resolver, parentUri, "application/octet-stream", name)
                 ?: throw IOException("couldn't write $path")
-            try {
-                resolver.openOutputStream(made, "wt")?.use { it.write(bytes) } ?: throw IOException("couldn't write $path")
-            } catch (error: Exception) {
+            val there = try { writeNewFile(made, bytes) } catch (error: Exception) {
                 try { DocumentsContract.deleteDocument(resolver, made) } catch (_: Exception) {}
                 throw error
             }
             val id = DocumentsContract.getDocumentId(made)
             files[path] = id
-            return meta(id) ?: FolderSync.Meta(bytes.size.toLong(), System.currentTimeMillis())
+            return there?.takeIf { !dated } ?: meta(id) ?: FolderSync.Meta(bytes.size.toLong(), System.currentTimeMillis())
         }
         // Through a temporary file: a cut never leaves half a save.
         val temp = DocumentsContract.createDocument(resolver, parentUri, "application/octet-stream",
             "$name.slot-tmp") ?: throw IOException("couldn't write $path")
         try {
-            val size = if (existing == null) writeNewTemp(temp, bytes) else {
+            val there = if (existing == null) writeNewFile(temp, bytes) else {
                 resolver.openOutputStream(temp, "wt")?.use { it.write(bytes) }
                     ?: throw IOException("couldn't write $path")
                 null
             }
-            val checkedSize = if (size != null) {
-                descriptorChecks++
-                size
-            } else {
-                tempQueries++
+            val checkedSize = if (there != null) there.size else {
+                tempQueries.incrementAndGet()
                 meta(DocumentsContract.getDocumentId(temp))?.size
             }
             if (checkedSize != null && checkedSize != bytes.size.toLong()) throw IOException("$path came out short")
@@ -353,7 +407,8 @@ internal class SafSide(private val context: Context, private val tree: Uri, priv
             }
             val id = DocumentsContract.getDocumentId(placed)
             files[path] = id
-            return meta(id) ?: FolderSync.Meta(bytes.size.toLong(), System.currentTimeMillis())
+            return there?.takeIf { !dated && renamed != null } ?: meta(id)
+                ?: FolderSync.Meta(bytes.size.toLong(), System.currentTimeMillis())
         } catch (error: Exception) {
             try { DocumentsContract.deleteDocument(resolver, temp) } catch (_: Exception) {}
             throw error

@@ -80,6 +80,19 @@ class SaveDeletesTest {
             SaveDeletes.message("F-Zero", save, withState = true))
     }
 
+    @Test fun putItBackIsAskedOnceEvenWithNothingToWriteYet() {
+        val files = Files.createTempDirectory("slot-files").toFile()
+        val bytes = byteArrayOf(1, 2, 3)
+        RetroArchStorage.rememberSynced(files, "tree", "Joey64", "Banjo.srm", bytes)
+        RetroArchStorage.rememberSynced(files, "tree", "Joey64", "Banjo.state.auto", bytes)
+        RetroArchStorage.forgetGone(files, "Joey64", "Banjo.srm", "Joey64", "Banjo", setOf(SaveDeletes.Kind.STATE))
+        assertNull(RetroArchStorage.lastSynced(files, "tree", "Joey64", "Banjo.state.auto"))
+        assertTrue("its save is still followed",
+            RetroArchStorage.lastSynced(files, "tree", "Joey64", "Banjo.srm") != null)
+        RetroArchStorage.forgetGone(files, "Joey64", "Banjo.srm", "Joey64", "Banjo", setOf(SaveDeletes.Kind.SAVE))
+        assertNull(RetroArchStorage.lastSynced(files, "tree", "Joey64", "Banjo.srm"))
+    }
+
     @Test fun aDeletedSaveIsKeptAsideAndItsRetroArchCopyMarked() {
         val files = Files.createTempDirectory("slot-files").toFile()
         val save = File(files, "Saves/mGBA/Golden Sun.srm").apply { parentFile.mkdirs(); writeText("progress") }

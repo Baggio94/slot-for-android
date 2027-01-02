@@ -1,57 +1,29 @@
---- a/serial_proto.c
-+++ b/serial_proto.c
-@@ -447,6 +447,13 @@
-     if (serstate.aw.peer[i].recvd >= numw) {
-       u16 ret = serstate.aw.peer[i].data[serstate.aw.peer[i].recvd];
-       serstate.aw.peer[i].recvd = 0;
-+      /* Guard the count subtraction: an inconsistent buffer (numw+1 > count)
-+       * would wrap this u16 and make the memmove copy far past data[]. Drop
-+       * the peer's queue rather than corrupt memory. */
-+      if ((u32)numw + 1 > serstate.aw.peer[i].count) {
-+        serstate.aw.peer[i].count = 0;
-+        return ret;
-+      }
-       serstate.aw.peer[i].count -= (numw+1);
-       memmove(&serstate.aw.peer[i].data[0], &serstate.aw.peer[i].data[numw+1],
-               serstate.aw.peer[i].count * sizeof(u16));
-@@ -470,6 +477,10 @@
-     const u16 numw = serstate.aw.peer[i].data[0];
-     if (serstate.aw.peer[i].recvd > numw) {
-       serstate.aw.peer[i].recvd = 0;
-+      if ((u32)numw + 1 > serstate.aw.peer[i].count) {
-+        serstate.aw.peer[i].count = 0;
-+        return CMD_NONE;
-+      }
-       serstate.aw.peer[i].count -= (numw+1);
-       memmove(&serstate.aw.peer[i].data[0], &serstate.aw.peer[i].data[numw+1],
-               serstate.aw.peer[i].count * sizeof(u16));
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index 554bd90..34a5e39 100644
 --- a/libretro/libretro.c
 +++ b/libretro/libretro.c
-@@ -496,12 +496,32 @@
+@@ -497,6 +497,13 @@ static void netpacket_start(uint16_t client_id, retro_netpacket_send_t send_fn,
    netpacket_pollrcv_fn_ptr = poll_receive_fn;
    netplay_num_clients = 0;
    netplay_client_id = client_id;
 +  /* A frontend may hand the core into a live session mid-game: the emulated
 +   * game has already been driving the HLE serial protocol as a lone master
 +   * (netplay_client_id 0), leaving serstate.aw/poke half-filled with buffers
-+   * whose layout only makes sense for the role it had. Flipping to a slave
-+   * (client_id 1) without clearing them makes serialaw's slave-side drain
-+   * (process_awpeer) read a master-mode length header and underflow its
-+   * count, overflowing the fixed data[] buffer. Reset to a clean slate so a
-+   * session that begins while the game is already on its link screen behaves
-+   * exactly like one that begins first. */
++   * whose layout only makes sense for the role it had. Reset to a clean slate
++   * so a session that begins while the game is already on its link screen
++   * behaves exactly like one that begins first. */
 +  serialproto_reset();
  }
  
  // Netplay session ends.
- static void netpacket_stop() {
-   netpacket_send_fn_ptr = NULL;
+@@ -505,6 +512,15 @@ static void netpacket_stop(void) {
    netpacket_pollrcv_fn_ptr = NULL;
+   if (serial_mode == SERIAL_MODE_RFU)
+     rfu_net_disconnect(-1);
 +  /* Restore the lone-master identity a non-networked GBA has. Left at 1 (the
 +   * joiner's id), the game keeps taking the slave IRQ path (serialaw_update
 +   * fires on `netplay_client_id`) and draining serstate for a peer that is no
-+   * longer there — both between sessions and, if these statics survive an
-+   * in-process core reload, into the next session's netpacket_start. */
++   * longer there. */
 +  netplay_client_id = 0;
 +  netplay_num_clients = 0;
 +  /* Leave no stale peer buffers behind for the next session or for single
@@ -60,3 +32,43 @@
  }
  
  static void netpacket_receive(const void* buf, size_t len, uint16_t client_id) {
+diff --git a/serial_proto.c b/serial_proto.c
+index 4f1b807..42058a3 100644
+--- a/serial_proto.c
++++ b/serial_proto.c
+@@ -485,6 +485,17 @@ static void serialaw_peer_make_room(u32 i, u32 words) {
+   }
+ }
+ 
++/* A queue left by another role (a solo game that was its own master before it
++ * joined) holds no whole frame: drop it rather than read past data[]. */
++static bool serialaw_peer_frame_cut(u32 i) {
++  const u32 rdpos = serstate.aw.peer[i].rdpos;
++  if (rdpos < serstate.aw.peer[i].count &&
++      rdpos + serstate.aw.peer[i].data[rdpos] + 1 <= serstate.aw.peer[i].count)
++    return false;
++  serstate.aw.peer[i].recvd = serstate.aw.peer[i].rdpos = serstate.aw.peer[i].count = 0;
++  return true;
++}
++
+ static u16 process_awpeer_val(u32 i) {
+   // Send pending or ongoing frames.
+   if (!serstate.aw.peer[i].recvd && serstate.aw.peer[i].count)
+@@ -493,6 +504,8 @@ static u16 process_awpeer_val(u32 i) {
+   if (serstate.aw.peer[i].recvd) {
+     // Buffer contains: Packet-Size + payload (cmd, internal-size, word0, word1... wordN-1, wordN)
+ 
++    if (serialaw_peer_frame_cut(i))
++      return 0;
+     const u16 *frame = &serstate.aw.peer[i].data[serstate.aw.peer[i].rdpos];
+     const u16 numw = frame[0];
+     if (serstate.aw.peer[i].recvd >= numw) {
+@@ -516,6 +529,8 @@ static u16 process_awpeer(u32 i) {
+   if (serstate.aw.peer[i].recvd) {
+     // Buffer contains: Packet-Size + payload (cmd, internal-size, word0, word1... wordN-1, wordN)
+ 
++    if (serialaw_peer_frame_cut(i))
++      return CMD_NONE;
+     const u16 *frame = &serstate.aw.peer[i].data[serstate.aw.peer[i].rdpos];
+     const u16 numw = frame[0];
+     if (serstate.aw.peer[i].recvd > numw) {

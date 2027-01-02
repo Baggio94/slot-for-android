@@ -247,9 +247,10 @@ impl SlotChrome<'_> {
 
         let scale = self.scale.clamp(0.0, 1.0);
         let (w0, h0) = (cw * scale, ch * scale);
+        let body = crate::cart::body_of(self.cart);
         let (sw, sh) = seated_box_for(self.cart);
         let (sw, sh) = (sw as f32, sh as f32);
-        let (foot0, seated_foot) = (crate::shelf::body_foot_y(crate::cart::body_of(self.cart)), SEATED_Y + sh);
+        let (foot0, seated_foot) = (crate::shelf::body_foot_y(body), SEATED_Y + crate::cart::seated_reach(body) as f32);
         let catch = catch_at(foot0, seated_foot);
         let travel = travel(seat, catch);
         let k = (travel / catch).min(1.0);
@@ -324,6 +325,58 @@ impl SlotChrome<'_> {
         draw_slot_front_with(self.slot_faces.map(|faces| faces.1),
             if self.over { chrome } else { slot_alpha }, out);
         if self.game && opening && !self.over { out.push(Draw::Game); }
+    }
+}
+
+/// How far above the bar a bigger cart starts to fade, and what is left of
+/// it past there.
+const MELT_H: f32 = 46.0;
+const MELT_REST: f32 = 0.2;
+const MELT_STEP: f32 = 2.0;
+
+/// How much of a cart is seen `above` the slot bar, when it stands `out`
+/// above it: whole at the bar, a fifth of it 46 above, gone at its top.
+fn melt(above: f32, out: f32) -> f32 {
+    // A cart that stands less than that above it still has no hard top.
+    let far = (out - MELT_H).max(out * 0.25);
+    let from_top = (out - above).max(0.0);
+    if from_top < far { MELT_REST * from_top / far }
+    else {
+        let near = out - far;
+        MELT_REST + (1.0 - MELT_REST) * ((from_top - far) / near.max(0.01)).min(1.0)
+    }
+}
+
+/// A seated cart among `draws` (all a [`SlotChrome`] drew), its part above
+/// the bar melting into what is behind it: a menu's rows or a clock are
+/// there too. `shown`: 0..1, that whole part with it. Only a bigger cart
+/// (a [`crate::Special`]) stands above the bar; any other is left as it is.
+pub fn melt_above_bar(cart: &Cart, shown: f32, draws: &mut Vec<Draw>, start: usize) {
+    if !matches!(crate::cart::body_of(cart), crate::Body::Special(_)) { return; }
+    let seated = seated_box_for(cart).1 as f32;
+    let tail = draws.split_off(start.min(draws.len()));
+    for draw in tail {
+        let (x, y, w, h) = match draw {
+            Draw::Tex { x, y, w, h, .. } | Draw::Rect { x, y, w, h, .. }
+                if (h - seated).abs() < 0.5 && y < BAND_Y => (x, y, w, h),
+            _ => { draws.push(draw); continue; }
+        };
+        let out = BAND_Y - y;
+        let mut strip = |from: f32, to: f32, k: f32| draws.push(match draw {
+            Draw::Tex { tex, alpha, .. } => Draw::Quad {
+                corners: [[x, from], [x + w, from], [x + w, to], [x, to]],
+                tex, uv: [0.0, (from - y) / h, 1.0, (to - from) / h], alpha: alpha * k,
+            },
+            Draw::Rect { colour: [r, g, b, a], .. } => Draw::Rect { x, y: from, w, h: to - from, colour: [r, g, b, a * k] },
+            other => other,
+        });
+        let mut top = y;
+        while top < BAND_Y {
+            let bottom = (top + MELT_STEP).min(BAND_Y);
+            strip(top, bottom, melt(BAND_Y - (top + bottom) / 2.0, out) * shown);
+            top = bottom;
+        }
+        strip(BAND_Y, y + h, 1.0);
     }
 }
 

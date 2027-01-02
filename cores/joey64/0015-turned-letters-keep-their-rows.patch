@@ -1,0 +1,22 @@
+diff --git a/GLideN64/src/gDP.cpp b/GLideN64/src/gDP.cpp
+index c37273c..235e500 100644
+--- a/GLideN64/src/gDP.cpp
++++ b/GLideN64/src/gDP.cpp
+@@ -1027,10 +1027,13 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
+ 	gDP.lastTexRectInfo.lrx = lrx;
+ 	gDP.lastTexRectInfo.uly = uly;
+ 	gDP.lastTexRectInfo.lry = lry;
+-	gDP.lastTexRectInfo.s = !flip ? s : t;
+-	gDP.lastTexRectInfo.t = !flip ? t : s;
+-	gDP.lastTexRectInfo.dsdx = !flip ? dsdx : dtdy;
+-	gDP.lastTexRectInfo.dtdy = !flip ? dtdy : dsdx;
++	// slot.: in a turned rectangle s and t keep their own steps, as drawTexturedRect draws them.
++	// Swapped, the texel offset taken from them went to the other axis: Perfect Dark's turned
++	// titles lost a row of each letter above 2x.
++	gDP.lastTexRectInfo.s = s;
++	gDP.lastTexRectInfo.t = t;
++	gDP.lastTexRectInfo.dsdx = dsdx;
++	gDP.lastTexRectInfo.dtdy = dtdy;
+ 
+ 	if (config.graphics2D.enableTexCoordBounds != 0) {
+ 		f32 S = _FIXED2FLOAT(!flip ? s : t, 5);

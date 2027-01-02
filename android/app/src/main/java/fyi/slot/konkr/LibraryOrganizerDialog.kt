@@ -3,7 +3,6 @@ package fyi.slot.konkr
 import android.app.Dialog
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
-import android.text.InputFilter
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
@@ -19,13 +18,14 @@ import android.text.Editable
 import android.text.TextWatcher
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.UUID
 import java.util.concurrent.Executors
 
 /**
- * Library metadata, not file management. Use the same theme, key mapping and
- * labels as slot.'s native pages. The catalog is loaded on a worker; long
- * lists use recycled rows and a search field, never one view per ROM.
+ * The games of one collection: every game of the library, searchable, in the
+ * collection or not (Shelves > X on a collection > Games). Library metadata,
+ * not file management. Use the same theme, key mapping and labels as slot.'s
+ * native pages. The catalog is loaded on a worker; the long list uses recycled
+ * rows and a search field, never one view per ROM.
  */
 internal class LibraryOrganizerDialog(
     private val activity: MainActivity,
@@ -33,16 +33,11 @@ internal class LibraryOrganizerDialog(
     private val request: (String) -> String?,
     private val finished: (Boolean, Boolean) -> Unit
 ) {
-    private data class Page(val kind: String, val key: String = "")
     private data class Row(val label: String, val value: String = "", val run: () -> Unit)
-    private data class Game(val key: String, val title: String, val system: String, val systemName: String)
-    private val stack = ArrayDeque<Page>()
-    private var page = Page(target.optString("page", "home"), target.optString("id", target.optString("key")))
+    private data class Game(val key: String, val title: String, val systemName: String)
+    private val collection = target.optString("id")
     private var data = JSONObject()
-    private var scopes = JSONObject()
     private var games = emptyList<Game>()
-    private var systems = emptyList<Pair<String, String>>()
-    private var wallpapers = emptyList<String>()
     private var rows = emptyList<Row>()
     private var changed = false
     private var sharedChanged = false
@@ -106,7 +101,7 @@ internal class LibraryOrganizerDialog(
             return when (key) {
                 KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BACK -> {
                     // B in the search field goes back to the list first.
-                    if (first) { if (searching) leaveSearch() else back() }
+                    if (first) { if (searching) leaveSearch() else if (!busy) dismiss() }
                     true
                 }
                 KeyEvent.KEYCODE_BUTTON_START -> {
@@ -118,8 +113,7 @@ internal class LibraryOrganizerDialog(
                     if (down && !busy && searching) {
                         // Down from the search field: the first game.
                         if (key == KeyEvent.KEYCODE_DPAD_DOWN || key == KeyEvent.KEYCODE_BUTTON_R1) leaveSearch()
-                    } else if (down && !busy && key == KeyEvent.KEYCODE_DPAD_UP && selected == 0
-                        && search.visibility == View.VISIBLE) {
+                    } else if (down && !busy && key == KeyEvent.KEYCODE_DPAD_UP && selected == 0) {
                         // Up from the first game reaches the search field
                         // (Siham, 2026-12-04: it could only go down).
                         enterSearch()
@@ -145,21 +139,13 @@ internal class LibraryOrganizerDialog(
         }
     }
 
-    private fun array(name: String): JSONArray = data.optJSONArray(name) ?: JSONArray()
-    private fun values(name: String): Set<String> = array(name).let { a ->
-        (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) }.toSet()
+    /** The collection's games, by portable name. */
+    private fun members(): Set<String> {
+        val all = data.optJSONArray("collections") ?: JSONArray()
+        val games = (0 until all.length()).mapNotNull { all.optJSONObject(it) }
+            .firstOrNull { it.optString("id") == collection }?.optJSONArray("games") ?: JSONArray()
+        return (0 until games.length()).map { games.optString(it) }.toSet()
     }
-    private fun collections(): List<JSONObject> = array("collections").let { a ->
-        (0 until a.length()).mapNotNull { a.optJSONObject(it) }
-    }
-    private fun collection(id: String) = collections().firstOrNull { it.optString("id") == id }
-    private fun members(c: JSONObject): Set<String> {
-        val a = c.optJSONArray("games") ?: JSONArray()
-        return (0 until a.length()).map { a.optString(it) }.toSet()
-    }
-    private fun title(key: String) = games.firstOrNull { it.key == key }?.title ?: key.substringAfterLast('/')
-    private fun systemTitle(key: String) = systems.firstOrNull { it.first == key }?.second ?: key
-    private fun isShared(category: String) = scopes.optBoolean(category, category == "collections")
     private fun cmd(action: String, vararg args: Pair<String, Any>): JSONObject =
         JSONObject().put("action", action).apply { args.forEach { (k, v) -> put(k, v) } }
 
@@ -177,7 +163,7 @@ internal class LibraryOrganizerDialog(
             setHintTextColor(SlotUi.menuMuted)
             hint = "Search games"
             isSingleLine = true
-            visibility = View.GONE
+            visibility = View.GONE // until the games are here
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, px(16).toFloat())
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -248,7 +234,6 @@ internal class LibraryOrganizerDialog(
                 setOnClickListener {
                     if (!busy) when (key) {
                         "A" -> rows.getOrNull(selected)?.run?.invoke()
-                        "B" -> back()
                         else -> dialog.dismiss()
                     }
                 }
@@ -297,7 +282,7 @@ internal class LibraryOrganizerDialog(
         finished(changed, sharedChanged)
     }
 
-    private fun read(command: JSONObject, catalog: Boolean = false, after: () -> Unit = {}) {
+    private fun read(command: JSONObject, catalog: Boolean = false) {
         if (busy || closed) return
         busy = true
         status.text = if (catalog) "LOADING LIBRARY…" else "SAVING…"
@@ -317,40 +302,17 @@ internal class LibraryOrganizerDialog(
                     return@runOnUiThread
                 }
                 data = result.optJSONObject("data") ?: JSONObject()
-                scopes = result.optJSONObject("scopes") ?: JSONObject()
                 if (catalog) {
                     val a = result.optJSONArray("games") ?: JSONArray()
                     games = (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map {
-                        Game(it.optString("key"), it.optString("title"), it.optString("system"), it.optString("systemName"))
+                        Game(it.optString("key"), it.optString("title"), it.optString("systemName"))
                     }.sortedBy { it.title.lowercase(java.util.Locale.ROOT) }
-                    val wp=result.optJSONArray("wallpapers") ?: JSONArray()
-                    wallpapers=(0 until wp.length()).map { wp.optString(it) }.filter { it.isNotBlank() }
-                    val s = result.optJSONArray("systems") ?: JSONArray()
-                    systems = (0 until s.length()).mapNotNull { s.optJSONObject(it) }.map {
-                        it.optString("key") to it.optString("name")
-                    }
                 }
                 status.visibility = View.GONE
-                if (catalog) selected = when (page.kind) {
-                    "hide_game" -> 1
-                    "membership" -> if (collections().isEmpty()) 1 else 2
-                    else -> 0
-                }
-                after()
                 if (!closed) {
                     render()
                     if (!catalog && result.optBoolean("changed")) {
-                        val notice=when(command.optString("action")) {
-                            "create" -> "Collection created"
-                            "rename" -> "Collection renamed"
-                            "delete" -> "Collection removed"
-                            "membership" -> if(command.optBoolean("enabled",true)) "Added to collection" else "Removed from collection"
-                            "hide_game","hide_system","hide_collection" -> if(command.optBoolean("enabled",true)) "Hidden" else "Restored"
-                            "wallpaper" -> "Wallpaper saved"
-                            "scope" -> "Preference saved"
-                            else -> "Saved"
-                        }
-                        footerFeedback(notice)
+                        footerFeedback(if(command.optBoolean("enabled",true)) "Added to collection" else "Removed from collection")
                     }
                 }
             }
@@ -384,45 +346,10 @@ internal class LibraryOrganizerDialog(
         adapter.notifyDataSetChanged()
     }
 
-    private fun open(next: Page) {
-        stack.addLast(page)
-        page = next
-        selected = 0
-        searching = false
-        query = ""
-        render()
-    }
-
-    private fun back() {
-        if (busy) return
-        if (stack.isEmpty()) { dialog.dismiss(); return }
-        page = stack.removeLast()
-        selected = 0
-        searching = false
-        query = ""
-        render()
-    }
-
     private fun render() {
         header.removeAllViews()
-        val heading = when (page.kind) {
-            "collections" -> "Collections"
-            "collection" -> collection(page.key)?.optString("name") ?: "Collection"
-            "membership" -> "Add to Collection"
-            "hide_game" -> "Hide Game"
-            "system" -> systemTitle(page.key)
-            "hidden_games" -> "Hidden Games"
-            "hidden_systems" -> "Hidden Systems"
-            "hidden_collections" -> "Hidden Collections"
-            "scope" -> "Library Preferences"
-            "wallpaper" -> "Collection Wallpaper"
-            "add_games" -> "Collection Games"
-            "all_games" -> "Hide Games"
-            else -> "Collections & Visibility"
-        }
-        header.addView(SlotUi.menuHeader(activity, heading))
-        val searchable = page.kind == "add_games" || page.kind == "all_games" || page.kind == "hidden_games"
-        search.visibility = if (searchable) View.VISIBLE else View.GONE
+        header.addView(SlotUi.menuHeader(activity, "Collection Games"))
+        search.visibility = View.VISIBLE
         if (search.text.toString() != query) search.setText(query)
         refreshRows()
         list.requestFocus()
@@ -430,169 +357,17 @@ internal class LibraryOrganizerDialog(
 
     private fun refreshRows() {
         if (!::adapter.isInitialized) return
-        val out = ArrayList<Row>()
-        fun add(label: String, value: String = "", run: () -> Unit) { out.add(Row(label, value, run)) }
-        val hiddenGames = values("hidden_games")
-        val hiddenSystems = values("hidden_systems")
-        val hiddenCollections = values("hidden_collections")
-        val all = collections()
-        val p = page
-        when (p.kind) {
-            "home" -> {
-                add("Collections", all.size.toString()) { open(Page("collections")) }
-                add("Hide Games") { open(Page("all_games")) }
-                add("Hidden Games", hiddenGames.size.toString()) { open(Page("hidden_games")) }
-                add("Hidden Systems", hiddenSystems.size.toString()) { open(Page("hidden_systems")) }
-                add("Hidden Collections", hiddenCollections.size.toString()) { open(Page("hidden_collections")) }
-                add("Library Preferences") { open(Page("scope")) }
-            }
-            "collections" -> {
-                add("New Collection", "+") { askName(null, null) }
-                for (c in all) {
-                    val id = c.optString("id")
-                    val value = if (id in hiddenCollections) "Hidden" else "${members(c).size} games"
-                    add(c.optString("name"), value) { open(Page("collection", id)) }
+        val members = members()
+        rows = games.distinctBy { it.key }
+            .filter { query.isBlank() || it.title.contains(query, true) || it.systemName.contains(query, true) }
+            .map { game ->
+                val included = game.key in members
+                Row(game.title, if (included) "Included" else game.systemName) {
+                    read(cmd("membership", "id" to collection, "key" to game.key, "enabled" to !included))
                 }
-            }
-            "collection" -> collection(p.key)?.let { c ->
-                val id = p.key
-                val hidden = id in hiddenCollections
-                add("Games", members(c).size.toString()) { open(Page("add_games", id)) }
-                add("Rename") { askName(c, null) }
-                add("Sort", if(c.isNull("game_order")) "Alphabetical" else "Custom Order") {
-                    read(cmd("alphabetical","id" to id))
-                }
-                add("Wallpaper") {open(Page("wallpaper",id))}
-                add("Move Earlier") { read(cmd("move", "id" to id, "direction" to -1)) }
-                add("Move Later") { read(cmd("move", "id" to id, "direction" to 1)) }
-                add(if (hidden) "Show Collection" else "Hide Collection") {
-                    read(cmd("hide_collection", "id" to id, "enabled" to !hidden))
-                }
-                add("Delete Collection") {
-                    val confirm=SlotModalDialog(activity,"DELETE COLLECTION","Only the collection is removed. All games, saves and artworks stay.")
-                    confirm.addButton("DELETE") {
-                        confirm.dismiss()
-                        read(cmd("delete","id" to id)) {
-                            if(stack.isNotEmpty()) page=stack.removeLast() else page=Page("collections")
-                            selected=0
-                        }
-                    }
-                    confirm.setLegend("B" to "Back","A" to "Select")
-                    confirm.show()
-                }
-            }
-            "wallpaper" -> {
-                for ((mode,label) in listOf("general" to "General","none" to "None","slot" to "slot.")) {
-                    add(label) {read(cmd("wallpaper","id" to p.key,"mode" to mode))}
-                }
-                for (file in wallpapers) add(file) {read(cmd("wallpaper","id" to p.key,"mode" to "file","file" to file))}
-            }
-            "membership" -> {
-                add(title(p.key), "Game") {}
-                add("New Collection", "+") { askName(null, p.key) }
-                for (c in all) {
-                    val id = c.optString("id")
-                    val included = p.key in members(c)
-                    add(c.optString("name"), if (included) "Included" else "Add") {
-                        read(cmd("membership", "id" to id, "key" to p.key, "enabled" to !included))
-                    }
-                }
-            }
-            "hide_game" -> {
-                val hidden = p.key in hiddenGames
-                add(title(p.key), if (hidden) "Hidden" else "Visible") {}
-                add(if (hidden) "Show Game" else "Hide Game") {
-                    read(cmd("hide_game", "key" to p.key, "enabled" to !hidden)) { dialog.dismiss() }
-                }
-                add("Add to Collection") { open(Page("membership", p.key)) }
-            }
-            "system" -> {
-                val hidden = p.key in hiddenSystems
-                add(if (hidden) "Show System" else "Hide System", if (hidden) "Hidden" else "Visible") {
-                    read(cmd("hide_system", "key" to p.key, "enabled" to !hidden)) { dialog.dismiss() }
-                }
-                add("Manage Library") { open(Page("home")) }
-            }
-            "hidden_systems" -> {
-                for ((key, name) in systems) {
-                    val hidden = key in hiddenSystems
-                    add(name, if (hidden) "Hidden" else "Visible") {
-                        read(cmd("hide_system", "key" to key, "enabled" to !hidden))
-                    }
-                }
-            }
-            "hidden_collections" -> {
-                for (id in hiddenCollections) {
-                    add(collection(id)?.optString("name") ?: "Unavailable collection", "Show") {
-                        read(cmd("hide_collection", "id" to id, "enabled" to false))
-                    }
-                }
-            }
-            "scope" -> {
-                for ((category, name) in listOf("collections" to "Collections", "hidden_games" to "Hidden Games",
-                    "hidden_systems" to "Hidden Systems", "hidden_collections" to "Hidden Collections")) {
-                    val shared = isShared(category)
-                    add(name, if (shared) "Shared" else "This Device") {
-                        val confirm=SlotModalDialog(activity,"CHANGE STORAGE","Switch to ${if (shared) "This Device" else "Shared"}? Both sets of preferences are preserved. Nothing is copied or deleted.")
-                        confirm.addButton("SWITCH") {
-                            confirm.dismiss()
-                            read(cmd("scope","category" to category,"enabled" to !shared))
-                        }
-                        confirm.setLegend("B" to "Back","A" to "Select")
-                        confirm.show()
-                    }
-                }
-            }
-            "hidden_games", "all_games", "add_games" -> {
-                val memberSet = collection(p.key)?.let(::members).orEmpty()
-                val keys = if (p.kind == "hidden_games") hiddenGames else games.map { it.key }.toSet()
-                val known = games.filter { it.key in keys }.distinctBy { it.key }
-                val unavailable = if (p.kind == "hidden_games") keys - known.map { it.key }.toSet() else emptySet()
-                for (game in known + unavailable.map { Game(it, title(it), "", "") }) {
-                    if (query.isNotBlank() && !game.title.contains(query, true) && !game.systemName.contains(query, true)) continue
-                    val enabled = if (p.kind == "add_games") game.key in memberSet else game.key in hiddenGames
-                    val value = if (p.kind == "add_games") {
-                        if (enabled) "Included" else game.systemName
-                    } else if (enabled) "Hidden" else if (game.system in hiddenSystems) "System hidden" else game.systemName
-                    add(game.title, value) {
-                        if (p.kind == "add_games") read(cmd("membership", "id" to p.key, "key" to game.key, "enabled" to !enabled))
-                        else read(cmd("hide_game", "key" to game.key, "enabled" to !enabled))
-                    }
-                }
-            }
-        }
-        if (out.isEmpty()) add("Nothing here", "") {}
-        rows = out
+            }.ifEmpty { listOf(Row("Nothing here") {}) }
         selected = selected.coerceIn(0, rows.lastIndex)
         adapter.notifyDataSetChanged()
         list.setSelection(selected)
-    }
-
-    private fun askName(existing: JSONObject?, key: String?) {
-        val prompt=SlotModalDialog(activity,if(existing==null) "NEW COLLECTION" else "RENAME COLLECTION","")
-        val input=prompt.addInput("NAME","Collection name").apply {
-            isSingleLine=true
-            filters=arrayOf(InputFilter.LengthFilter(32))
-            setText(existing?.optString("name").orEmpty())
-            selectAll()
-        }
-        var saved=false
-        val save={
-            val name=input.text.toString().trim()
-            if(name.isBlank()) prompt.setError("Enter a collection name")
-            else if(!saved) {
-                saved=true
-                val command=if(existing==null) cmd("create","id" to UUID.randomUUID().toString(),"name" to name)
-                else cmd("rename","id" to existing.optString("id"),"name" to name)
-                if(key!=null) command.put("key",key)
-                prompt.dismiss()
-                read(command)
-            }
-        }
-        // Confirmed on the keyboard: saved, as with SAVE.
-        SlotUi.onKeyboardDone(input) { save() }
-        prompt.addButton("SAVE") { save() }
-        prompt.setLegend("B" to "Back","A" to "Select")
-        prompt.show()
     }
 }

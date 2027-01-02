@@ -25,6 +25,9 @@ internal object Systems {
     const val PICO8 = "PICO8"
     const val NEOGEO = "NEOGEO"
     const val PCE = "PCE"
+    const val SEGA32X = "32X"
+    const val N64 = "N64"
+    const val ARCADE = "ARCADE"
 
     /** A Neo Geo game is a whole .zip set (FinalBurn Neo reads it by its
      *  name): "zip" is its cartridge extension, the scan's rom_ext. */
@@ -87,6 +90,14 @@ internal object Systems {
         SystemRow(NEOGEO, listOf("zip", "neo"), listOf("neogeo"), listOf("neogeoaes", "neogeomvs", "neo-geo", "neogeo"), 27, 142, listOf("fbneo", "geolith"), home = true),
         // PC Engine, TurboGrafx-16 and SuperGrafx on one shelf; a .sgx always on Beetle PCE.
         SystemRow(PCE, listOf("pce", "sgx"), listOf("pcengine", "tg16", "supergrafx"), listOf("turbografx16--1", "pc-engine", "pcengine", "tg16", "supergrafx"), 8, 31, listOf("mednafen_pce_fast", "mednafen_pce"), home = true),
+        // Sega 32X: PicoDrive only (the board's two chips are the same core).
+        SystemRow(SEGA32X, listOf("32x"), listOf("sega32x", "sega32xjp", "sega32xna"), listOf("sega32", "sega-32x", "sega32x", "32x"), 10, 19, listOf("picodrive", "picodrive"), home = true),
+        // Nintendo 64: Mupen64Plus-Next, ParaLLEl N64 (Joey64's core is the board's third chip);
+        // a 64DD .ndd disk plays on ParaLLEl N64 alone.
+        SystemRow(N64, listOf("z64", "n64", "v64", "ndd"), listOf("n64", "n64dd"), listOf("n64", "nintendo-64", "nintendo64", "64dd", "n64dd"), 2, 14, listOf("mupen64plus_next", "parallel_n64"), home = true),
+        // The arcade: FinalBurn Neo's other boards. A .zip is told from a Neo Geo set by its
+        // name (ArcadeSets), so an extension alone ("zip") stays the Neo Geo's.
+        SystemRow(ARCADE, listOf("zip"), listOf("arcade", "fbneo", "fba", "mame", "cps", "cps1", "cps2", "cps3"), listOf("arcade", "fbneo", "mame", "cps1", "cps2", "cps3"), 27, 75, listOf("fbneo", "fbneo"), home = true),
     )
 
     /** Every shelf key, in the native side's order. */
@@ -156,6 +167,10 @@ internal object Systems {
         "geolith" to "Geolith",
         "mednafen_pce_fast" to "Beetle PCE Fast",
         "mednafen_pce" to "Beetle PCE",
+        "mupen64plus_next" to "Mupen64Plus-Next",
+        // The N64's second and third chips.
+        "parallel_n64" to "ParaLLEl N64",
+        "joey64" to "Joey64",
     )
 
     val CORE_FOLDERS: Set<String> = FOLDERS.values.toSet()
@@ -188,10 +203,10 @@ internal object Systems {
     }
 
     /** The other files a core keeps beside its in-game save, synced with
-     *  it: FinalBurn Neo's memory card, Geolith's MVS NVRAM and cartridge
+     *  it: FinalBurn Neo's memory card and best scores, Geolith's MVS NVRAM and cartridge
      *  RAM (RetroArch's names, the core's own). */
     fun saveCompanions(folder: String): List<String> = when (folder) {
-        "FinalBurn Neo" -> listOf("memcard")
+        "FinalBurn Neo" -> listOf("memcard", "hi")
         "Geolith" -> listOf("nv", "srm")
         else -> emptyList()
     }
@@ -201,7 +216,7 @@ internal object Systems {
     fun saveSubfolder(folder: String): String? = if (folder == "FinalBurn Neo") "fbneo" else null
 
     private val SAVE_SUFFIXES = listOf(".srm", ".eeprom", ".eep", ".flash", ".ngf", ".p8d.txt",
-        ".fs", ".memcard", ".mcr", ".nv")
+        ".fs", ".memcard", ".hi", ".mcr", ".nv")
 
     /** An in-game save's file name, whatever core wrote it. */
     fun isSaveName(name: String): Boolean =
@@ -219,18 +234,31 @@ internal object Systems {
     /** The two cores of each shelf: the default first. */
     private fun coresFor(platform: String?): List<String> = row(platform)?.cores ?: emptyList()
 
+    /** The names, in lower case, [platforms]' folders have in Saves, States
+     *  and the cheats: the system's own and its cores'. */
+    fun saveFolders(platforms: Collection<String>): Set<String> = platforms.flatMap { platform ->
+        val cores = coresFor(platform) + listOfNotNull("pokedaisy".takeIf { platform in POKEDAISY_SYSTEMS },
+            "joey64".takeIf { platform == N64 })
+        listOf(platform) + cores.mapNotNull(FOLDERS::get)
+    }.map(::lower).toSet()
+
     /** The folder of the core that runs this cart: the one the native side
      *  picked when it runs this extension's system, else the system default. */
     fun coreFolder(key: String, ext: String): String {
         val platform = platformFor(ext)
         val cores = coresFor(platform)
         require(cores.isNotEmpty()) { "Unsupported ROM type" }
-        // PokeDaisy: the native side only picks it for a Pokemon game.
-        val pokeDaisy = if (platform in POKEDAISY_SYSTEMS) listOf("pokedaisy") else emptyList()
+        // The third chip: PokeDaisy, which the native side only picks for a
+        // Pokemon game, and Joey64's core for every N64 game (Core::third_for).
+        val third = when {
+            platform in POKEDAISY_SYSTEMS -> listOf("pokedaisy")
+            platform == N64 -> listOf("joey64")
+            else -> emptyList()
+        }
         // The file decides (Core::imposed_by): a Neo Geo set FinalBurn Neo,
-        // a .neo Geolith, a SuperGrafx game Beetle PCE.
+        // a .neo Geolith, a SuperGrafx game Beetle PCE, a 64DD disk ParaLLEl N64.
         imposedCore(ext)?.let { return FOLDERS.getValue(it) }
-        val chosen = key.lowercase(Locale.ROOT).takeIf { it in cores || it in pokeDaisy } ?: cores.first()
+        val chosen = key.lowercase(Locale.ROOT).takeIf { it in cores || it in third } ?: cores.first()
         return FOLDERS.getValue(chosen)
     }
 
@@ -239,6 +267,7 @@ internal object Systems {
         NEOGEO_SET -> "fbneo"
         "neo" -> "geolith"
         "sgx" -> "mednafen_pce"
+        "ndd" -> "parallel_n64"
         else -> null
     }
 
@@ -278,7 +307,7 @@ internal object Systems {
     fun headerBytes(ext: String): Int = when (platformFor(ext)) {
         // Both LoROM and HiROM headers, behind a possible 512-byte copier header.
         SNES -> 0x10200
-        MD -> 0x200
+        MD, SEGA32X -> 0x200
         else -> RomSource.MIN_ROM_BYTES
     }
 
@@ -352,6 +381,10 @@ internal object Systems {
             // Their headers say nothing of a battery: the games known to
             // keep their save on one (a .srm seen later shows the others).
             SMS, GG -> HomeHeader("", fromName, segaBattery(filename))
+            // A Mega Drive header; only five 32X carts had a battery.
+            SEGA32X -> mdHeader(ext, header, fromName).copy(battery = sega32xBattery(filename))
+            // In any of the three byte orders; SRAM carts had the battery.
+            N64 -> N64Rom.header(header, fromName, filename)
             else -> HomeHeader("", fromName, false)
         }
     }
@@ -367,6 +400,17 @@ internal object Systems {
     internal fun segaBattery(filename: String): Boolean {
         val title = filename.substringAfterLast('/').lowercase(Locale.ROOT)
         return SEGA_BATTERY.any { title.startsWith(it) }
+    }
+
+    /** The 32X games whose cartridge keeps its save on a battery (by
+     *  No-Intro title). */
+    private val SEGA32X_BATTERY = listOf(
+        "knuckles' chaotix", "chaotix", "virtua racing deluxe", "nfl quarterback club",
+        "world series baseball starring deion sanders", "golf magazine",
+    )
+    internal fun sega32xBattery(filename: String): Boolean {
+        val title = filename.substringAfterLast('/').lowercase(Locale.ROOT)
+        return SEGA32X_BATTERY.any { title.startsWith(it) }
     }
 
     /** A WonderSwan cart keeps its save on a battery when its footer (the

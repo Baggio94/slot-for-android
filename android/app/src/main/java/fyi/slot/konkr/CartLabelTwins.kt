@@ -14,12 +14,13 @@ internal object CartLabelTwins {
         "zip", "7z",
         "nes", "unf", "unif", "fds",
         "sfc", "smc", "swc", "fig",
-        "md", "gen", "smd", "bin",
+        "md", "gen", "smd", "bin", "32x",
         "sms", "gg", "sg",
         "pce", "sgx",
         "gb", "gbc", "sgb", "gba",
         "ngp", "ngc", "ws", "wsc",
         "neo", "min", "lnx", "lyx",
+        "z64", "n64", "v64",
     )
 
     /** Every other form of [name] (`system/title.ext`), same system and title. */

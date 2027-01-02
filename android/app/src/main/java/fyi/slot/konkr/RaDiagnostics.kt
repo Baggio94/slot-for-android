@@ -12,10 +12,16 @@ import java.util.Locale
  * Never log ROM URIs, user tokens, or the contents of the pending-award ledger.
  */
 internal object RaDiagnostics {
+    /** The panel's rows: each system RetroAchievements has. By system, not
+     *  by console id: the arcade and the Neo Geo are one console there. */
+    internal val ROWS = listOf("Game Boy Advance" to Systems.GBA, "Game Boy Color" to Systems.GBC,
+        "Game Boy" to Systems.GB, "NES" to Systems.NES, "Super Nintendo" to Systems.SNES,
+        "Nintendo 64" to Systems.N64, "Mega Drive" to Systems.MD, "Sega 32X" to Systems.SEGA32X,
+        "Master System" to Systems.SMS, "Game Gear" to Systems.GG, "Neo Geo Pocket" to Systems.NGP,
+        "WonderSwan" to Systems.WS, "Lynx" to Systems.LYNX, "Pokemon mini" to Systems.POKEMINI,
+        "PC Engine" to Systems.PCE, "Neo Geo" to Systems.NEOGEO, "Arcade" to Systems.ARCADE)
+
     data class Snapshot(
-        val libraryGba: Int?,
-        val indexedGba: Int?,
-        val cachedGba: Int?,
         val pendingAwards: Int?,
         val recordedAwards: Int?,
         val warning: String?,
@@ -29,14 +35,8 @@ internal object RaDiagnostics {
         val recognizedGames: Int? = null,
         val unmatchedGames: Int? = null,
         val missingIconMetadata: Int? = null,
-        val libraryGb: Int? = null, val indexedGb: Int? = null, val cachedGb: Int? = null,
-        val libraryGbc: Int? = null, val indexedGbc: Int? = null, val cachedGbc: Int? = null,
-        val indexedNes: Int? = null, val cachedNes: Int? = null,
-        val indexedSnes: Int? = null, val cachedSnes: Int? = null,
-        val indexedMd: Int? = null, val cachedMd: Int? = null,
-        /** Every system's games, by RetroAchievements console id (the 3.0
-         *  systems' rows read these). */
-        val indexedBy: Map<Int, Int>? = null, val cachedBy: Map<Int, Int>? = null,
+        /** Every system's games, by system (the panel's rows read these). */
+        val indexedBy: Map<String, Int>? = null, val cachedBy: Map<String, Int>? = null,
     )
 
     private data class PatchEntry(
@@ -125,18 +125,17 @@ internal object RaDiagnostics {
             }
         }
 
-        val totalByConsole = HashMap(Systems.TABLE.associate { it.retroAchievements to 0 })
-        val indexedByConsole = HashMap(Systems.TABLE.associate { it.retroAchievements to 0 })
-        val cachedByConsole = HashMap(Systems.TABLE.associate { it.retroAchievements to 0 })
-        val discovered = HashMap<String, Int>()
+        val indexedBySystem = HashMap(Systems.TABLE.associate { it.platform to 0 })
+        val cachedBySystem = HashMap(Systems.TABLE.associate { it.platform to 0 })
+        val discovered = HashMap<String, String>()
         if (games != null) {
             for (i in 0 until games.length().coerceAtMost(RomLibrary.MAX_ROMS)) {
                 val item = games.optJSONObject(i) ?: continue
-                val console = Systems.retroAchievementsId(item.optString("platform")) ?: continue
-                totalByConsole[console] = totalByConsole.getValue(console) + 1
+                val system = item.optString("platform")
+                if (Systems.retroAchievementsId(system) == null) continue
                 val hash = hashesByUri[item.optString("uri")] ?: continue
-                if (discovered.putIfAbsent(hash, console) == null) {
-                    indexedByConsole[console] = indexedByConsole.getValue(console) + 1
+                if (discovered.putIfAbsent(hash, system) == null) {
+                    indexedBySystem[system] = indexedBySystem.getValue(system) + 1
                 }
             }
         }
@@ -162,7 +161,8 @@ internal object RaDiagnostics {
         var recognizedGames = 0
         var unmatchedGames = 0
         var missingIconMetadata = 0
-        for ((hash, console) in discovered) {
+        for ((hash, system) in discovered) {
+            val console = Systems.retroAchievementsId(system) ?: continue
             val file = File(account, "$hash.json")
             if (!file.isFile || file.length() !in 4L..(8L * 1024 * 1024)) continue
             val fileKey = file.absolutePath
@@ -203,7 +203,7 @@ internal object RaDiagnostics {
                 parsed.also { patches[fileKey] = it }
             }
             if (entry.prepared) {
-                cachedByConsole[console] = cachedByConsole.getValue(console) + 1
+                cachedBySystem[system] = cachedBySystem.getValue(system) + 1
                 cached++
                 if (entry.recognized) {
                     recognizedGames++
@@ -215,23 +215,8 @@ internal object RaDiagnostics {
         }
 
         val preliminary = Snapshot(
-            libraryGba = if (games != null) totalByConsole.getValue(5) else null,
-            indexedGba = if (games != null) indexedByConsole.getValue(5) else null,
-            cachedGba = if (games != null) cachedByConsole.getValue(5) else null,
-            libraryGb = if (games != null) totalByConsole.getValue(4) else null,
-            indexedGb = if (games != null) indexedByConsole.getValue(4) else null,
-            cachedGb = if (games != null) cachedByConsole.getValue(4) else null,
-            libraryGbc = if (games != null) totalByConsole.getValue(6) else null,
-            indexedGbc = if (games != null) indexedByConsole.getValue(6) else null,
-            cachedGbc = if (games != null) cachedByConsole.getValue(6) else null,
-            indexedNes = if (games != null) indexedByConsole.getValue(7) else null,
-            cachedNes = if (games != null) cachedByConsole.getValue(7) else null,
-            indexedSnes = if (games != null) indexedByConsole.getValue(3) else null,
-            cachedSnes = if (games != null) cachedByConsole.getValue(3) else null,
-            indexedMd = if (games != null) indexedByConsole.getValue(1) else null,
-            cachedMd = if (games != null) cachedByConsole.getValue(1) else null,
-            indexedBy = if (games != null) HashMap(indexedByConsole) else null,
-            cachedBy = if (games != null) HashMap(cachedByConsole) else null,
+            indexedBy = if (games != null) HashMap(indexedBySystem) else null,
+            cachedBy = if (games != null) HashMap(cachedBySystem) else null,
             pendingAwards = pending,
             recordedAwards = recorded,
             warning = warning,
@@ -291,23 +276,8 @@ internal object RaDiagnostics {
         }
         val badgeTotal = badgeIds.size.takeIf { it > 0 }
         val result = Snapshot(
-            libraryGba = if (games != null) totalByConsole.getValue(5) else null,
-            indexedGba = if (games != null) indexedByConsole.getValue(5) else null,
-            cachedGba = if (games != null) cachedByConsole.getValue(5) else null,
-            libraryGb = if (games != null) totalByConsole.getValue(4) else null,
-            indexedGb = if (games != null) indexedByConsole.getValue(4) else null,
-            cachedGb = if (games != null) cachedByConsole.getValue(4) else null,
-            libraryGbc = if (games != null) totalByConsole.getValue(6) else null,
-            indexedGbc = if (games != null) indexedByConsole.getValue(6) else null,
-            cachedGbc = if (games != null) cachedByConsole.getValue(6) else null,
-            indexedNes = if (games != null) indexedByConsole.getValue(7) else null,
-            cachedNes = if (games != null) cachedByConsole.getValue(7) else null,
-            indexedSnes = if (games != null) indexedByConsole.getValue(3) else null,
-            cachedSnes = if (games != null) cachedByConsole.getValue(3) else null,
-            indexedMd = if (games != null) indexedByConsole.getValue(1) else null,
-            cachedMd = if (games != null) cachedByConsole.getValue(1) else null,
-            indexedBy = if (games != null) HashMap(indexedByConsole) else null,
-            cachedBy = if (games != null) HashMap(cachedByConsole) else null,
+            indexedBy = if (games != null) HashMap(indexedBySystem) else null,
+            cachedBy = if (games != null) HashMap(cachedBySystem) else null,
             pendingAwards = pending,
             recordedAwards = recorded,
             warning = warning,

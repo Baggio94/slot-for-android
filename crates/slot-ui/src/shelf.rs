@@ -36,13 +36,18 @@ pub fn panel_middle_y() -> f32 {
     OUT_H as f32 / 2.0 + raise()
 }
 
+/// Where a cart of this height starts: in the middle of the room above the
+/// bar, and never standing higher than a GBA cart does. The Arcade's, hardly
+/// taller than one, stood 6% of the screen above it (Siham 2027-01-01).
 pub fn rest_y(h: f32) -> f32 {
-    let y = if h > CART_H as f32 {
-        (OUT_H as f32 - MOUTH_H - h) / 2.0
-    } else {
-        (OUT_H + CART_H) as f32 / 2.0 - h
-    };
-    y - raise()
+    let middle = (OUT_H as f32 - MOUTH_H - h) / 2.0;
+    let on_the_gba_foot = (OUT_H + CART_H) as f32 / 2.0 - h;
+    middle.max(on_the_gba_foot) - raise()
+}
+
+/// The foot of a cart of this height on a shelf with no slack.
+pub(crate) fn level_foot(h: f32) -> f32 {
+    foot_y(h) + raise()
 }
 
 pub fn foot_y(h: f32) -> f32 {
@@ -56,7 +61,8 @@ pub fn foot_y(h: f32) -> f32 {
 pub fn body_foot_y(body: Body) -> f32 {
     let h = match body {
         Body::Home(m) => shelf_box(Body::Home(HomeMould::default_of(m.system()))).1,
-        _ => shelf_box(body).1,
+        // A bigger cart stands on its shelf's own foot too.
+        _ => shelf_box(body.base()).1,
     };
     foot_y(h)
 }
@@ -149,6 +155,8 @@ pub struct Shelf {
     shells: Vec<Body>,
     starred: Vec<bool>,
     star: Option<(TexId, f32, f32)>,
+    /// Laid over the arcade carts whose marquee is off (`marquee::veil`).
+    marquee_off: Option<TexId>,
     star_pulse: Option<(std::path::PathBuf,std::time::Instant)>,
     /// A cart's short move in place (beta19): its hop as it becomes a
     /// favourite, its fading into a ghost or back.
@@ -182,6 +190,7 @@ impl Shelf {
             starred: vec![false; carts.len()],
             restyled: Vec::new(),
             star: None,
+            marquee_off: None,
             star_pulse:None,
             effects: Vec::new(),
             arrivals:None,
@@ -398,6 +407,9 @@ impl Shelf {
         self.vel = 0.0;
     }
 
+    /// What goes over the arcade carts that are not the chosen one.
+    pub fn set_marquee_off(&mut self, tex: TexId) { self.marquee_off = Some(tex); }
+
     pub fn set_star(&mut self, tex: TexId, w: u32, h: u32) {
         self.star = Some((tex, w as f32, h as f32));
     }
@@ -535,14 +547,25 @@ impl Shelf {
         self.faces.get(i).copied().flatten()
     }
 
+    /// Cart `i` as it is drawn now: its face, its silhouette until then.
+    pub fn shown(&self, i: usize) -> Option<TexId> {
+        self.face(i).or_else(|| self.silhouette(i))
+    }
+
     /// Cart `i`'s silhouette, drawn while its face isn't ready.
     pub fn silhouette(&self, i: usize) -> Option<TexId> {
         let cart = self.carts.get(i)?;
-        match self.shells.get(i).copied().unwrap_or_else(|| body_of(cart)) {
-            Body::Gba => self.shadow,
+        self.outline_of(self.shells.get(i).copied().unwrap_or_else(|| body_of(cart)))
+    }
+
+    /// A body's silhouette. A special cart's is its system's usual one, at
+    /// its size: it only shows until the face is ready.
+    fn outline_of(&self, body: Body) -> Option<TexId> {
+        match body.base() {
             Body::Gb(GbShell::Notched) => self.gb_shadow,
             Body::Gb(GbShell::Rounded) => self.gbc_shadow,
             Body::Home(m) => self.home_shadows[m.index()],
+            Body::Gba | Body::Special(_) => self.shadow,
         }
     }
 
@@ -859,8 +882,11 @@ impl Shelf {
         centre
     }
 
+    /// Where the selected cart starts to move from: its left edge and its
+    /// scale. Its own width, not its place's in the row (slot_width): a cart
+    /// too tall for the shelf is drawn narrower than the usual one.
     pub fn selected_at(&self) -> (f32, f32) {
-        let (w, _) = self.slot_width(0);
+        let w = self.carts.get(self.index).map_or(CART_W as f32, |cart| shelf_box_for(cart).0);
         let scale = fit() * shrink(self.scroll_target() - self.scroll);
         (self.centre(0) - w * scale / 2.0, scale)
     }
@@ -1086,12 +1112,7 @@ impl Shelf {
             _ => (x, y, w, h),
         };
         let body = self.shells.get(self.index).copied().unwrap_or_else(|| body_of(cart));
-        let backing = match body {
-            Body::Gba => self.shadow,
-            Body::Gb(GbShell::Notched) => self.gb_shadow,
-            Body::Gb(GbShell::Rounded) => self.gbc_shadow,
-            Body::Home(m) => self.home_shadows[m.index()],
-        };
+        let backing = self.outline_of(body);
         self.draw_cast(self.index, x, y, w, h, alpha, out);
         out.push(match self.face(self.index).or(backing) {
             Some(tex) => Draw::Tex { x, y, w, h, tex, alpha },
@@ -1104,12 +1125,7 @@ impl Shelf {
     pub fn draw_selected_at(&self, x: f32, y: f32, w: f32, h: f32, alpha: f32, out: &mut Vec<Draw>) {
         let Some(cart) = self.carts.get(self.index) else { return };
         let body = self.shells.get(self.index).copied().unwrap_or_else(|| body_of(cart));
-        let backing = match body {
-            Body::Gba => self.shadow,
-            Body::Gb(GbShell::Notched) => self.gb_shadow,
-            Body::Gb(GbShell::Rounded) => self.gbc_shadow,
-            Body::Home(m) => self.home_shadows[m.index()],
-        };
+        let backing = self.outline_of(body);
         // The caller supplies the fading shadow for the lifted cart.
         out.push(match self.face(self.index).or(backing) {
             Some(tex) => Draw::Tex { x, y, w, h, tex, alpha },
@@ -1302,18 +1318,13 @@ impl Shelf {
                     shadow_count += 1;
                 }
             }
-            let backing = match body {
-                Body::Gba => self.shadow,
-                Body::Gb(GbShell::Notched) => self.gb_shadow,
-                Body::Gb(GbShell::Rounded) => self.gbc_shadow,
-                Body::Home(m) => self.home_shadows[m.index()],
-            };
+            let backing = self.outline_of(body);
             // The old silhouette backing is a loading placeholder, not a
             // second GB/GBC shell. During picker recession its slightly
             // different contour showed as a black outline. Clear plastic
             // must also fade as one composed face, never over a black mask.
             if alpha < 1.0 && !ghost && self.face(i).is_some()
-                && !matches!(body, Body::Gb(_)) && !crate::is_clear(cart) {
+                && !matches!(body, Body::Gb(_) | Body::Special(_)) && !crate::is_clear(cart) {
                 if let Some(tex) = backing {
                     out.push(Draw::Tex {
                         x, y, w, h, tex, alpha: recede_alpha(alpha)*arrival,
@@ -1335,6 +1346,13 @@ impl Shelf {
                     },
                 },
             });
+            // The chosen arcade cart's marquee is lit, the others' are off:
+            // it comes on as its cart comes to the middle.
+            if let (Body::Home(HomeMould::Arcade), Some(tex), true, true) =
+                (body, self.marquee_off, cart.label.is_some(), self.face(i).is_some()) {
+                let off = alpha * dim * arrival * t;
+                if off > 0.0 { out.push(Draw::Tex { x, y, w, h, tex, alpha: off }); }
+            }
             // Faithful original v1.7 pixel-star with label-relative geometry.
             // A star going away shrinks out (beta20).
             let unstar = match self.effect_of(i) { Some((CartFx::Unstar, t)) => unstar_scale(t), _ => None };
@@ -1516,6 +1534,21 @@ fn recede_alpha(face_alpha: f32) -> f32 {
 #[cfg(test)]
 mod konkr_navigation_tests {
     use super::*;
+
+    /// The Arcade's cart stood 6% of the screen above a GBA's, the N64's 3%.
+    #[test]
+    fn no_cart_stands_higher_on_its_shelf_than_a_gba_cart() {
+        let gba = body_foot_y(Body::Gba);
+        for mould in HomeMould::ALL {
+            let foot = body_foot_y(Body::Home(mould));
+            assert!(foot >= gba - 0.01, "{mould:?}: {foot}, a GBA's {gba}");
+            assert!(foot <= OUT_H as f32 - MOUTH_H, "{mould:?} clear of the bar");
+        }
+        assert!((body_foot_y(Body::Home(HomeMould::Arcade)) - gba).abs() < 0.01);
+        // A taller one keeps the middle of the room above the bar.
+        let tall = body_foot_y(Body::Gb(GbShell::Notched));
+        assert!(tall > gba);
+    }
 
     #[test]
     fn resting_and_moving_gaps_are_uniform_for_equal_width_carts() {

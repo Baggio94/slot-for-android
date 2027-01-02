@@ -80,7 +80,13 @@ pub fn fit_overlay(art: &OverlayArt, out: (u32, u32), pic: [f32; 4]) -> Vec<u8> 
         for ox in 0..ow {
             let x = ox as f32 + 0.5;
             let (fx, fy) = if x >= col_left && x < col_right {
-                (wx0 + (x - pic[0]) / k, src_y(y))
+                // From the nearest edge: a picture wider than the window it was
+                // cut for (black bands cut) keeps the frame at both sides.
+                let wide = pic[2] - (wx1 - wx0) * k;
+                let from_right = wide > 1.0 && x > pic[0] + pic[2] / 2.0;
+                let fx = if from_right { wx1 - (pic[0] + pic[2] - x) / k }
+                    else { wx0 + (x - pic[0]) / k };
+                (fx, src_y(y))
             } else {
                 let side = if x < col_left { &sides[0] } else { &sides[1] };
                 let (from, _, s0, s1, ks, ax, ay, plain) = *side;
@@ -120,26 +126,66 @@ const SHADOW_STEP: f32 = 3.0;
 pub(crate) fn shadow(d: f32) -> f32 {
     let t = (d / SHADOW_STEP).max(0.0);
     let i = t.floor() as usize;
-    if i + 1 >= SHADOW.len() { return 0.0; }
+    if i >= SHADOW.len() - 1 { return 0.0; }
     SHADOW[i] + (SHADOW[i + 1] - SHADOW[i]) * (t - i as f32)
+}
+
+/// How far `(x, y)` (a pixel's middle) is from the nearest edge of the picture
+/// `pic` that has some of a band overlay beside it. On an edge of the screen
+/// there is no frame to cast a shadow: it only darkened the game's own border
+/// (a Nintendo 64 picture as wide as the Retroid Pocket Classic).
+pub(crate) fn from_the_frame(x: f32, y: f32, pic: [f32; 4], out: (u32, u32)) -> f32 {
+    // Less than this between the picture and the screen's edge is no frame.
+    const SEEN: f32 = 4.0;
+    let (w, h) = (out.0 as f32, out.1 as f32);
+    let (right, bottom) = (pic[0] + pic[2], pic[1] + pic[3]);
+    let mut d = f32::INFINITY;
+    for (room, away) in [(pic[0], x - pic[0]), (w - right, right - x), (pic[1], y - pic[1]), (h - bottom, bottom - y)] {
+        if room >= SEEN { d = d.min(away); }
+    }
+    d - 0.5
+}
+
+/// What of a band's picture is its logo (x0, y0, x1, y1), without the plain
+/// ground around it, nor the arcade's faint maze.
+fn logo_box(art: &BandArt) -> [f32; 4] {
+    let w = art.size.0 as usize;
+    let mut seen = [f32::MAX, f32::MAX, 0.0f32, 0.0f32];
+    for (i, px) in art.rgba.chunks_exact(4).enumerate() {
+        if px[..3].iter().zip(&art.rgba[..3]).all(|(c, ground)| c.abs_diff(*ground) <= 80) { continue; }
+        let (x, y) = ((i % w) as f32, (i / w) as f32);
+        seen = [seen[0].min(x), seen[1].min(y), seen[2].max(x + 1.0), seen[3].max(y + 1.0)];
+    }
+    if seen[2] > seen[0] { seen } else { [0.0, 0.0, art.size.0 as f32, art.size.1 as f32] }
+}
+
+/// Where the logo's picture goes under the game's, `(x, y, scale)`: the logo
+/// itself in the middle of the band, over 70% of its height, no more than 13%
+/// of the screen's nor than 48% of its width. The arcade's were off to the
+/// left, and all of them small on a square screen (Siham 2027-01-01). None is
+/// smaller than Watomsk's own scale made it, unless it filled the band.
+fn logo_place(art: &BandArt, out: (u32, u32), pic: [f32; 4]) -> (f32, f32, f32) {
+    let (ow, oh) = (out.0 as f32, out.1 as f32);
+    let bottom = pic[1] + pic[3];
+    let band = (oh - bottom).max(0.0);
+    let [x0, y0, x1, y1] = logo_box(art);
+    let base = pic[2] / 1440.0;
+    let his = (band / 120.0).clamp(base, 1.5 * base).min(ow * 0.7 / art.size.0 as f32);
+    let tall = band * 0.7 / (y1 - y0);
+    let s = tall.min(oh * 0.13 / (y1 - y0)).min(ow * 0.48 / (x1 - x0)).max(his.min(tall)).max(1e-3);
+    (pic[0] + pic[2] / 2.0 - (x0 + x1) / 2.0 * s, bottom + band / 2.0 - (y0 + y1) / 2.0 * s, s)
 }
 
 /// The frame's colour everywhere, the window cut over the picture `pic`
 /// (x, y, w, h, panel pixels) with the inner shadow, and the logo centred
-/// in the band below it. The logo keeps its size relative to the picture
-/// (Watomsk's GBA window is 1440 wide), a little bigger in a tall band,
-/// never wider than 70% of the screen.
+/// in the band below it (see [logo_place]).
 pub fn fit_band(art: &BandArt, out: (u32, u32), pic: [f32; 4]) -> Vec<u8> {
     let (ow, oh) = out;
     let bg = [art.rgba[0], art.rgba[1], art.rgba[2], 255];
     let base = pic[2] / 1440.0;
     let bottom = pic[1] + pic[3];
-    let band = (oh as f32 - bottom).max(0.0);
     let (lw, lh) = (art.size.0 as f32, art.size.1 as f32);
-    let mut s = (band / 120.0).max(base).min(1.5 * base);
-    s = s.min(ow as f32 * 0.7 / lw).max(1e-3);
-    let (cx, cy) = (pic[0] + pic[2] / 2.0, bottom + band / 2.0);
-    let (lx, ly) = (cx - lw * s / 2.0, cy - lh * s / 2.0);
+    let (lx, ly, s) = logo_place(art, out, pic);
     let logo = OverlayArt {
         rgba: art.rgba, size: art.size,
         window: [0.0, 0.0, 0.0, 0.0], column: [0.0, 0.0], plain: [[0.0, 0.0], [0.0, 0.0]],
@@ -150,9 +196,7 @@ pub fn fit_band(art: &BandArt, out: (u32, u32), pic: [f32; 4]) -> Vec<u8> {
         for ox in 0..ow {
             let x = ox as f32 + 0.5;
             let px = if x >= pic[0] && x < pic[0] + pic[2] && y >= pic[1] && y < bottom {
-                let d = (x - pic[0]).min(pic[0] + pic[2] - x)
-                    .min(y - pic[1]).min(bottom - y) - 0.5;
-                [0, 0, 0, shadow(d / base).round() as u8]
+                [0, 0, 0, shadow(from_the_frame(x, y, pic, out) / base).round() as u8]
             } else if y >= bottom {
                 let (u, v) = ((x - lx) / s, (y - ly) / s);
                 if u >= 0.0 && u < lw && v >= 0.0 && v < lh {
@@ -217,6 +261,77 @@ mod tests {
         assert_eq!(out, rgba);
     }
 
+    /// The Retroid Pocket Classic's 4:3 picture, its band and logo under it.
+    #[test]
+    fn a_picture_as_wide_as_the_screen_is_shaded_along_its_band_only() {
+        let (out, pic) = ((1240u32, 1080u32), [0.0, 1.0, 1240.0, 889.0]);
+        let art = BandArt { rgba: &[0, 0, 0, 255], size: (1, 1) };
+        let own = crate::own_overlay::draw(crate::own_overlay::Design::MasterSystem,
+            crate::own_overlay::Place::Band, out, pic).unwrap();
+        for rgba in [fit_band(&art, out, pic), own] {
+            let shade = |x: u32, y: u32| rgba[((y * out.0 + x) * 4 + 3) as usize];
+            for (x, y) in [(0, 400), (1239, 400), (600, 1), (0, 1), (1239, 1)] {
+                assert_eq!(shade(x, y), 0, "the game's border at {x},{y}");
+            }
+            assert!(shade(600, 889) > 80, "against the band");
+            assert_eq!(shade(600, 895), 255, "the band itself");
+        }
+        // A picture with frame all round keeps its shadow all round.
+        let rgba = fit_band(&art, out, [100.0, 60.0, 1040.0, 780.0]);
+        for (x, y) in [(100u32, 400u32), (1139, 400), (600, 60), (600, 839)] {
+            assert!(rgba[((y * out.0 + x) * 4 + 3) as usize] > 80, "{x},{y}");
+        }
+    }
+
+    /// The arcade's logos were 20 pixels to the left under a game on the
+    /// Retroid Pocket Classic, and a third of the room on the RG Rotate.
+    #[test]
+    fn every_logo_under_a_game_is_in_the_middle_and_fills_its_room() {
+        use crate::watomsk::Design::*;
+        for design in [Gb, Pocket, Color, GbaClassic, Gba, GbaSp, GbaAlt, Nes, NesGrayLogo, Snes, SnesAlt,
+            SnesGrayLogo, SnesGrayLogoAlt, GenesisClassic, Genesis, MegaDrive, NeoGeo, MasterSystem, PcEngine,
+            TurboGrafx, N64, Sega32x, ArcadeClassics, Cps1, Cps2, Cps3] {
+            let band = crate::watomsk::band(design).unwrap();
+            for out in [(720, 720), (1240, 1080)] {
+                let (w, h) = (out.0 as f32, out.1 as f32);
+                let pic = [0.0, 0.0, w, w * 0.75];
+                let (x, y, s) = logo_place(&band.art(), out, pic);
+                let [x0, y0, x1, y1] = logo_box(&band.art());
+                let (left, right) = (x + x0 * s, w - (x + x1 * s));
+                let (above, below) = (y + y0 * s - pic[3], h - (y + y1 * s));
+                assert!((left - right).abs() < 0.5 && (above - below).abs() < 0.5, "{design:?} {out:?}");
+                let room = h - pic[3];
+                assert!(above >= room * 0.149 && left > w * 0.2, "{design:?} {out:?}: {left} {above}");
+                assert!((x1 - x0) * s > w * 0.17, "{design:?} {out:?}: {}", (x1 - x0) * s);
+            }
+        }
+    }
+
+    /// The Genesis's grid went a fifth further on the right of its logo, the
+    /// Mega Drive's on the left, the arcade's maze on the right.
+    #[test]
+    fn the_pattern_behind_a_logo_goes_as_far_on_both_sides() {
+        use crate::watomsk::Design::*;
+        for design in [Gb, Color, GbaClassic, Gba, GbaSp, GbaAlt, Nes, Snes, GenesisClassic, Genesis, MegaDrive,
+            NeoGeo, MasterSystem, PcEngine, TurboGrafx, N64, Sega32x, ArcadeClassics, Cps1, Cps2, Cps3] {
+            let band = crate::watomsk::band(design).unwrap();
+            let art = band.art();
+            let w = art.size.0 as usize;
+            // How much of the pattern there is at this distance or further.
+            let [x0, _, x1, _] = logo_box(&art);
+            let (middle, half) = ((x0 + x1 - 1.0) / 2.0, (x1 - x0) / 2.0);
+            let mut ends = [0.0f32; 2];
+            for (i, px) in art.rgba.chunks_exact(4).enumerate() {
+                let away = (i % w) as f32 - middle;
+                if away.abs() <= half || px[..3].iter().zip(&art.rgba[..3]).all(|(c, g)| c.abs_diff(*g) <= 10) { continue; }
+                let end = &mut ends[(away > 0.0) as usize];
+                *end = end.max(away.abs());
+            }
+            let [left, right] = ends;
+            assert!((left - right).abs() <= w as f32 * 0.035, "{design:?}: {left} left, {right} right, of {w}");
+        }
+    }
+
     #[test]
     fn a_wider_panel_keeps_the_window_on_the_picture() {
         let mut rgba = vec![255u8; 12 * 4 * 4];
@@ -258,6 +373,26 @@ mod preview {
                 160.0 * fit, 144.0 * fit];
             let out = fit_overlay(&watomsk(crate::bitmaps::overlay_color()), (w, h), pic);
             std::fs::write(format!("{dir}/watomsk-{name}-{w}x{h}.rgba"), out).unwrap();
+        }
+    }
+
+    /// Every logo under a 4:3 game, on the square screens.
+    #[test]
+    #[ignore]
+    fn write_bands() {
+        use crate::{own_overlay::{draw, Design as Own, Place}, watomsk::Design::*};
+        let Ok(dir) = std::env::var("SLOT_OVERLAY_PREVIEW") else { return };
+        for out in [(720u32, 720u32), (1240, 1080)] {
+            let pic = [0.0, 0.0, out.0 as f32, out.0 as f32 * 0.75];
+            let write = |name: String, rgba| std::fs::write(format!("{dir}/{name}-{}x{}.rgba", out.0, out.1), rgba).unwrap();
+            for design in [Gb, Color, GbaClassic, Gba, GbaSp, GbaAlt, Nes, Snes, GenesisClassic, Genesis, MegaDrive,
+                NeoGeo, MasterSystem, PcEngine, TurboGrafx, N64, Sega32x, ArcadeClassics, Cps1, Cps2, Cps3] {
+                write(format!("{design:?}"), fit_band(&crate::watomsk::band(design).unwrap().art(), out, pic));
+            }
+            for own in [Own::MasterSystem, Own::GameGear, Own::NeoGeoPocket, Own::WonderSwanColor, Own::Lynx,
+                Own::PokemonMini, Own::Pico8Colour] {
+                if let Some(rgba) = draw(own, Place::Band, out, pic) { write(format!("own{own:?}"), rgba); }
+            }
         }
     }
 }

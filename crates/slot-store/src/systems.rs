@@ -32,7 +32,7 @@ pub struct System {
     pub handheld: bool,
 }
 
-pub const SYSTEMS: [System; 16] = [
+pub const SYSTEMS: [System; 19] = [
     System {
         platform: Platform::Gba, name: "Game Boy Advance", dir: "GBA",
         extensions: &["gba"], folders: &["gba"], romm: &["gba"],
@@ -160,6 +160,39 @@ pub const SYSTEMS: [System; 16] = [
         extensions: &[], folders: &[], romm: &[],
         retroachievements: 0, screenscraper: 0,
         cores: [Core::Android, Core::Android], picture: (0, 0), handheld: false,
+    },
+    // Sega 32X: PicoDrive is the only core that plays it (no BIOS needed),
+    // so both sockets hold it and the cart never opens. No-Intro's dumps
+    // are .32x. ScreenScraper 19, RetroAchievements 10.
+    System {
+        platform: Platform::Sega32x, name: "Sega 32X", dir: "32X",
+        extensions: &["32x"], folders: &["sega32x", "sega32xjp", "sega32xna"],
+        romm: &["sega32", "sega-32x", "sega32x", "32x"],
+        retroachievements: 10, screenscraper: 19,
+        cores: [Core::Picodrive, Core::Picodrive], picture: (320, 224), handheld: false,
+    },
+    // Nintendo 64: Mupen64Plus-Next and ParaLLEl N64 (both on GLideN64,
+    // slot.'s OpenGL ES), Joey64's core the third chip. Big-endian
+    // .z64, byte-swapped .v64 and little-endian .n64 (the core reads all
+    // three), and 64DD disks (.ndd, ParaLLEl N64 only, Core::imposed_by).
+    // ScreenScraper 14, RetroAchievements 2.
+    System {
+        platform: Platform::N64, name: "Nintendo 64", dir: "N64",
+        extensions: &["z64", "n64", "v64", "ndd"], folders: &["n64", "n64dd"],
+        romm: &["n64", "nintendo-64", "nintendo64", "64dd", "n64dd"],
+        retroachievements: 2, screenscraper: 14,
+        cores: [Core::Mupen64PlusNext, Core::ParallelN64], picture: (320, 240), handheld: false,
+    },
+    // Arcade: every board FinalBurn Neo plays but the Neo Geo, which keeps
+    // its own shelf. One core, soldered on the board: the cart never opens.
+    // The app tells the games from the BIOS sets by the core's own list
+    // (ArcadeSets). ScreenScraper's Mame is 75, RetroAchievements' Arcade 27.
+    System {
+        platform: Platform::Arcade, name: "Arcade", dir: "ARCADE",
+        extensions: &["zip"], folders: &["arcade", "fbneo", "fba", "mame", "cps", "cps1", "cps2", "cps3"],
+        romm: &["arcade", "fbneo", "mame", "cps1", "cps2", "cps3"],
+        retroachievements: 27, screenscraper: 75,
+        cores: [Core::FbNeo, Core::FbNeo], picture: (320, 224), handheld: false,
     },
 ];
 

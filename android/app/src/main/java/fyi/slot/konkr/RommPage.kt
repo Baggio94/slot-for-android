@@ -384,11 +384,14 @@ internal class RommPage(private val activity: MainActivity, private val romRoot:
             .put("favorite", favorites?.contains(game.id) == true)
         if (header != null) {
             json.put("code", header.code)
+                // A GBA Video is known by its code and its dump (runtime/romm.rs).
+                .put("crc", game.crc)
             if (header.gbCgbFlag != null) {
                 json.put("gb_title", header.gbTitle)
                     .put("gb_code", header.gbCode)
                     .put("gb_japan", header.gbJapan)
                     .put("gb_cgb_flag", header.gbCgbFlag)
+                    .put("gb_mapper", header.gbMapper)
             }
         }
         return json
@@ -515,6 +518,29 @@ internal class RommPage(private val activity: MainActivity, private val romRoot:
         waitingForFolder = null
     }
 
+    /** A game saved, for its shelf, with the label the page shows. */
+    private fun keep(game: Romm.Game, file: RomLibrary.SavedFile) {
+        val label = Romm.labelFile(activity, game).takeIf { it.isFile && it.length() > 8 }
+        synchronized(downloaded) { downloaded += file.copy(label = label, labelPlatform = game.platform) }
+    }
+
+    /** An arcade or Neo Geo version whose ZIP needs its original's: that one
+     *  too, unless a folder already has it. Without it the game stays, and
+     *  says what it needs when it is played. */
+    private fun bringOriginal(tree: android.net.Uri, game: Romm.Game, file: RomLibrary.SavedFile) {
+        try {
+            val original = Romm.originalOf(activity, game, file.uri, games.values) ?: return
+            if (activity.hasGame(original.platform, original.file)) return
+            keep(original, Romm.download(activity, tree, original) { _, _ -> })
+            Log.i(TAG, "${original.file} came with ${game.file}, which reads it")
+            activity.runOnUiThread { if (!activity.isDestroyed) activity.nativeRommDownloaded(original.id, true) }
+        } catch (signedOut: Romm.SignedOut) {
+            throw signedOut
+        } catch (error: Exception) {
+            Log.w(TAG, "The original of ${game.file} didn't come", error)
+        }
+    }
+
     private fun download(ids: List<Long>) {
         val chosen = ids.mapNotNull { games[it] }
         if (chosen.isEmpty()) {
@@ -535,7 +561,9 @@ internal class RommPage(private val activity: MainActivity, private val romRoot:
             return
         }
         activity.nativeRommProgress(0, chosen.size, 0)
-        downloader.execute {
+        // The screen off or another app in front: the batch goes on.
+        DownloadService.begin(activity, chosen.size)
+        downloader.execute { try {
             var saved = 0
             var failed = 0
             var out = false
@@ -547,15 +575,13 @@ internal class RommPage(private val activity: MainActivity, private val romRoot:
                     val file = Romm.download(activity, tree, game) { done, total ->
                         val percent = if (total > 0) (done * 100 / total).toInt().coerceIn(0, 100) else -1
                         batch = intArrayOf(i, chosen.size, percent)
+                        DownloadService.progress(i, chosen.size, percent)
                         activity.runOnUiThread {
                             if (!activity.isDestroyed) activity.nativeRommProgress(i, chosen.size, percent)
                         }
                     }
-                    // The label the page shows, for the cart at once.
-                    val label = Romm.labelFile(activity, game).takeIf { it.isFile && it.length() > 8 }
-                    synchronized(downloaded) {
-                        downloaded += file.copy(label = label, labelPlatform = game.platform)
-                    }
+                    keep(game, file)
+                    bringOriginal(tree, game, file)
                     true
                 } catch (_: Romm.SignedOut) {
                     out = true
@@ -606,6 +632,6 @@ internal class RommPage(private val activity: MainActivity, private val romRoot:
                     SlotToast.makeText(activity, text, Toast.LENGTH_LONG).show()
                 }
             }
-        }
+        } finally { DownloadService.end() } }
     }
 }

@@ -68,6 +68,11 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeAudioSampleRate(
     _env: *mut c_void, _this: *mut c_void,
 ) -> jint { SAMPLE_RATE.load(Ordering::Acquire) }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeAudioReserveMs(
+    _env: *mut c_void, _this: *mut c_void,
+) -> jint { AUDIO_RESERVE_MS.load(Ordering::Acquire) }
+
 /// F9: Kotlin owns a single reused PCM16 buffer for the lifetime of each
 /// AudioTrack worker. Copy <=4096 interleaved shorts from the FIFO into a
 /// fixed stack array, release AUDIO's mutex, then fill that same Java array.

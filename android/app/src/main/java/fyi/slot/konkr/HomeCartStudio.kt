@@ -81,7 +81,7 @@ internal fun HomeCartLabels.studioLabel(context: Context, platform: String, name
     if (android.os.SystemClock.elapsedRealtime() < closedUntil) return null
     val rom = Rom("", platform, name, name, -1, -1, "", "")
     val go = { true }
-    for (crc in crcs) {
+    for (crc in scraperKeys(platform, name, crcs) { ArcadeSets.all(context) }) {
         val reply = lookup(rom, crc, creds, go)
         when (reply.code) {
             200 -> {
@@ -90,7 +90,7 @@ internal fun HomeCartLabels.studioLabel(context: Context, platform: String, name
                 val image = get(media.url, MAX_IMAGE, go)
                 if (image.code != 200) return null
                 val png = labelPng(image.body, media, rom) ?: break
-                writeAtomic(File(dir, "$crc.png"), png)
+                writeAtomic(File(dir, "${if (crc in crcs) crc else crcs.first()}.png"), png)
                 return png
             }
             404 -> Thread.sleep(150L)

@@ -80,6 +80,30 @@ fn watomsk_master_system_by_default_and_thin_3_2_overlays_start_off() {
 }
 
 #[test]
+fn n64_and_32x_overlays_start_on_where_they_have_room() {
+    use slot_store::Platform as P;
+    let both = |s: &Settings| (s.bezel_for(P::N64), s.bezel_for(P::Sega32x));
+    for (panel, want) in [((1920, 1080), (Bezel::N64, Bezel::Sega32x)), ((1240, 1080), (Bezel::N64, Bezel::Sega32x)),
+        ((720, 720), (Bezel::N64, Bezel::Sega32x)), ((960, 640), (Bezel::None, Bezel::None)),
+        ((1024, 768), (Bezel::None, Bezel::None))] {
+        // A new handheld, and one whose 3.5 beta had nothing but OFF.
+        for bezel in [Bezel::N64, Bezel::None] {
+            let mut s = Settings { bezel_n64: bezel, bezel_32x: Bezel::None, ..Settings::default() };
+            s.bezels_3_5_by_room(panel);
+            assert_eq!(both(&s), want, "{panel:?}");
+        }
+    }
+    // Once: the player's choice stays.
+    let mut kpa = Settings::default();
+    kpa.bezels_3_5_by_room((960, 640));
+    kpa.set_bezel_for(P::N64, Bezel::N64);
+    kpa.bezels_3_5_by_room((960, 640));
+    assert_eq!(both(&kpa), (Bezel::N64, Bezel::None));
+    let saved: Settings = serde_json::from_str(&serde_json::to_string(&kpa).unwrap()).unwrap();
+    assert_eq!((both(&saved), saved.bezels_3_5), (both(&kpa), true));
+}
+
+#[test]
 fn integer_only_overlays_come_back_once() {
     let mut rotate = Settings::default();
     rotate.own_bezels_by_room((720, 720));
@@ -700,13 +724,38 @@ fn every_screen_starts_with_lcd3x_on_a_fresh_install() {
     plain.home_bezels_off();
     assert_eq!(konkr, plain);
     let other=Settings::first_install_defaults_for_device(
-        Device { konkr: false, retroid_pocket_classic: false, three_two: false });
+        Device { konkr: false, retroid_pocket_classic: false, retroid_pocket_nova: false,
+            three_two: false });
     for shader in [other.shader_gba, other.shader_gb, other.shader_gbc] {
         assert_eq!(shader, Shader::Lcd3x);
     }
-    assert!(other.responsive_loop, "RESPONSIVE everywhere but on the KONKR");
+    assert!(other.responsive_loop, "RESPONSIVE everywhere but on the KONKR and the Nova");
     assert!(Settings::first_install_defaults_for_device(Device::RPC).responsive_loop);
     assert!(!konkr.responsive_loop, "the KONKR keeps NATIVE");
+}
+#[test]
+fn a_new_retroid_pocket_nova_starts_in_native_and_keeps_what_the_player_chose() {
+    let root = std::env::temp_dir().join(format!("slot-nova-native-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    assert!(!Settings::load_for_device(&root, Device::NOVA).responsive_loop);
+    // Nothing else differs from the other handhelds.
+    let mut nova = Settings::first_install_defaults_for_device(Device::NOVA);
+    nova.responsive_loop = true;
+    assert_eq!(nova, Settings::first_install_defaults_for_device(Device::RPC));
+    nova.save(&root).unwrap();
+    assert!(Settings::load_for_device(&root, Device::NOVA).responsive_loop, "RESPONSIVE chosen");
+    fs::remove_dir_all(&root).unwrap();
+    assert!(Device::is_nova("Retroid Pocket Nova") && Device::is_nova("RETROID POCKET NOVA"));
+    assert!(!Device::is_nova("Retroid Pocket Classic") && !Device::is_nova("Nova"));
+}
+#[test]
+fn a_new_rg_rotate_starts_in_responsive_so_a_heavy_shader_never_slows_its_games() {
+    // No default of its own: what Android calls it changes nothing here.
+    assert!(Device::is_rotate("RG Rotate") && !Device::is_rotate("Retroid Pocket Nova"));
+    assert!(!Device::is_nova("RG Rotate"));
+    let rotate = Device { konkr: false, retroid_pocket_classic: false,
+        retroid_pocket_nova: Device::is_nova("RG Rotate"), three_two: Device::is_three_two((720, 720)) };
+    assert!(Settings::first_install_defaults_for_device(rotate).responsive_loop);
 }
 #[test]
 fn responsive_by_default_but_native_on_the_konkr_preserving_saved_pacing() {
@@ -833,6 +882,23 @@ fn gba_simpletex_players_get_color_correction_once() {
     fs::remove_dir_all(&dir).unwrap();
 }
 #[test]
+fn a_nintendo_64_game_is_not_offered_the_pixel_art_smoothers() {
+    let n64 = slot_store::Platform::N64;
+    let smoothers = [Shader::SuperEagle, Shader::XbrLv2, Shader::Sabr];
+    assert!(smoothers.iter().all(|s| !Shader::list_for(n64).contains(s)));
+    // Every other shader of the home consoles, in the same order.
+    let rest: Vec<_> = Shader::HOME.into_iter().filter(|s| !smoothers.contains(s)).collect();
+    assert_eq!(Shader::list_for(n64), rest);
+    // One that had it shows OFF, as does its row.
+    let mut settings = Settings::default();
+    for shader in smoothers {
+        settings.set_shader_for(n64, shader);
+        assert_eq!(settings.shader_for(n64), Shader::Off);
+    }
+    settings.set_shader_for(n64, Shader::CrtPi);
+    assert_eq!(settings.shader_for(n64), Shader::CrtPi);
+}
+#[test]
 fn new_shaders_lcd_effects_and_dither_blending_roundtrip() {
     assert_eq!(Shader::HOME.len(), 13);
     assert_eq!(Shader::HOME[..2], [Shader::Off, Shader::ZfastCrt]);
@@ -957,7 +1023,7 @@ fn screen_gameplay_original_choices_cycle() {
     for _ in 0..3 { assert!(s.change(6,true)); } // 2x -> 3x -> 5x -> OFF
     assert!(!s.change(16, true));
     assert!(!s.rewind && !s.turbo && !s.eject_save);
-    assert!(s.change(10, true) && s.show_fps);
+    assert!(s.change(10, true) && s.show_fps && s.stats_corner == 0);
     assert!(s.change(11, true) && s.responsive_loop);
     assert!(s.change(12, true) && s.run_ahead_frames == 1);
 }
@@ -968,6 +1034,39 @@ fn fast_forward_off_survives_a_round_trip() {
     let json = serde_json::to_vec(&s).unwrap();
     let back: Settings = serde_json::from_slice(&json).unwrap();
     assert_eq!(back.ff_speed, 0);
+}
+#[test]
+fn fast_forward_sound_goes_round_its_three_choices() {
+    let mut s = Settings::default();
+    assert_eq!(s.ff_sound_choice(), FfSound::Steady);
+    for want in [FfSound::SpedUp, FfSound::Off, FfSound::Steady] {
+        assert!(s.change(5, true));
+        assert_eq!(s.ff_sound_choice(), want);
+    }
+    for want in [FfSound::Off, FfSound::SpedUp, FfSound::Steady] {
+        assert!(s.change(5, false));
+        assert_eq!(s.ff_sound_choice(), want);
+    }
+    // From before 3.5.0: On is Steady now, Off stays Off.
+    for (old, want) in [("true", FfSound::Steady), ("false", FfSound::Off)] {
+        let s: Settings = serde_json::from_str(&format!("{{\"ff_sound\":{old}}}")).unwrap();
+        assert_eq!(s.ff_sound_choice(), want);
+    }
+}
+#[test]
+fn show_stats_goes_round_the_four_corners() {
+    let mut s = Settings::default();
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        s.change(10, true);
+        seen.push(stats_place(s.show_fps, s.stats_corner));
+    }
+    assert_eq!(seen, [1, 2, 3, 4, 0], "bottom right first, then OFF");
+    s.change(10, false);
+    assert_eq!(stats_place(s.show_fps, s.stats_corner), 4, "back from OFF: the last corner");
+    // Turned on before 3.5.0: where it was.
+    let old: Settings = serde_json::from_str(r#"{"show_fps":true}"#).unwrap();
+    assert_eq!(stats_place(old.show_fps, old.stats_corner), 1);
 }
 #[test]
 fn dev13_json_migrates_without_wiping_preferences() {
@@ -1281,4 +1380,32 @@ fn old_settings_get_the_gba_video_defaults() {
     s.save(&dir).unwrap();
     assert_eq!(Settings::load(&dir).upscaler_gbav, Upscaler::Anime4k);
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_n64_opened_for_multiplayer_runs_the_options_both_consoles_share() {
+    use slot_store::{Core, Platform as P};
+    let mut s = Settings::default();
+    s.change(N64_SIXTY_FPS_KEY, true);
+    let solo = CoreExtras::of(&s);
+    let mut online = CoreExtras::of(&s);
+    online.n64_netplay = true;
+    let option = |extras: &CoreExtras, key: &str| extras.options(P::N64, Core::Mupen64PlusNext)
+        .into_iter().rev().find(|(name, _)| *name == key).map(|(_, value)| value);
+    assert_eq!(option(&solo, "mupen64plus-EnableCopyColorToRDRAM"), None, "solo keeps the core's own");
+    for (key, value) in N64_NETPLAY {
+        assert_eq!(option(&online, key), Some(value), "{key}");
+    }
+    assert_eq!(option(&online, "mupen64plus-CountPerOp"), Some("0"), "the 60 FPS speed-up is off online");
+}
+
+#[test]
+fn a_capcom_arcade_game_takes_its_own_boards_overlay() {
+    use slot_store::Platform as P;
+    assert_eq!(Settings::default().bezel_for(P::Arcade), Bezel::ArcadeAuto);
+    for (driver, bezel) in [("capcom/d_cps1", Bezel::Cps1), ("capcom/d_cps2", Bezel::Cps2),
+        ("capcom/d_cps2_custom", Bezel::Cps2), ("cps3/d_cps3", Bezel::Cps3),
+        ("pgm/d_pgm", Bezel::ArcadeClassics), ("", Bezel::ArcadeClassics)] {
+        assert_eq!(Bezel::of_board(driver), bezel, "{driver}");
+    }
 }

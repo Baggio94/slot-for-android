@@ -1,0 +1,16 @@
+diff --git a/mupen64plus-core/src/main/savestates.c b/mupen64plus-core/src/main/savestates.c
+index ef31870..fdee58f 100644
+--- a/mupen64plus-core/src/main/savestates.c
++++ b/mupen64plus-core/src/main/savestates.c
+@@ -1648,7 +1648,10 @@ int savestates_save_m64p(const struct device* dev, void *data)
+     unsigned char outbuf[4];
+     int i;
+ 
+-    char queue[1024];
++    /* The events fill only its start: the rest, saved too, was whatever the
++     * stack held, so two consoles in the same place had different states
++     * (slot.'s Multiplayer compares them). */
++    char queue[1024] = {0};
+ 
+     struct savestate_work *save;
+     char *curr;

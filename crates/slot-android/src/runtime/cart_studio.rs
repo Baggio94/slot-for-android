@@ -21,7 +21,7 @@ const BACKGROUNDS: [(&str, Option<f32>); 9] = [
 /// "Original" is the finish the real cart had in the chosen colour.
 const FINISHES: [&str; 5] = ["Original", "Solid", "Clear", "Solid glitter", "Clear glitter"];
 const FINISH_OF: [Finish; 4] = [Finish::Solid, Finish::Translucent, Finish::SolidGlitter, Finish::ClearGlitter];
-const ROWS: [&str; 5] = ["Label", "Background", "Colour", "Finish", "Shape"];
+const ROWS: [&str; 5] = ["Label", "Background", "Color", "Finish", "Shape"];
 const ROW_LABEL: usize = 0;
 const ROW_BACKGROUND: usize = 1;
 const ROW_COLOUR: usize = 2;
@@ -177,7 +177,8 @@ type Rgba = (Vec<u8>, u32, u32);
 enum ArtJob {
     /// The shelf's own label file.
     Own,
-    Fit(Rgba),
+    /// With what goes with it on a bigger cart (slot_ui::beside_label).
+    Fit(Rgba, Option<Rgba>),
     Logo { logo: Rgba, hue: Option<f32>, real: Option<Rgba> },
     /// The title by hand.
     Hand,
@@ -187,7 +188,7 @@ impl ArtJob {
     fn make(&self, cart: &Cart) -> Option<Rgba> {
         match self {
             ArtJob::Own => None,
-            ArtJob::Fit(rgba) => Studio::fitted(cart, rgba),
+            ArtJob::Fit(rgba, beside) => Studio::fitted(cart, rgba, beside.as_ref()),
             ArtJob::Logo { logo, hue, real } => Some(Studio::logo_art(cart, logo, *hue, real.as_ref())),
             ArtJob::Hand => Some(slot_ui::handwritten_label_art(cart)),
         }
@@ -286,6 +287,8 @@ pub(super) struct Studio {
     /// The art set's label as Android prepared it (saved as is) and decoded.
     real_png: Option<Vec<u8>>,
     real: Option<Rgba>,
+    /// What goes with the real label on a bigger cart.
+    beside: Option<Rgba>,
     logo: Option<Rgba>,
     waiting: bool,
     /// Art that came from Android (a picture picked, a game found, the
@@ -325,7 +328,8 @@ pub(super) struct Studio {
 fn outlines(platform: Platform) -> Vec<(&'static str, Outline)> {
     let mut out = vec![("Automatic", Outline::Auto)];
     out.extend_from_slice(match platform {
-        Platform::Gb | Platform::Gbc => &[("Game Boy", Outline::Notched), ("Game Boy Color", Outline::Rounded)][..],
+        Platform::Gb | Platform::Gbc => &[("Game Boy", Outline::Notched), ("Game Boy Color", Outline::Rounded),
+            ("Rumble", Outline::GbRumble), ("Game Boy Camera", Outline::GbCamera)][..],
         Platform::Nes => &[("NES", Outline::Nes), ("Famicom", Outline::Famicom),
             ("Famicom Namco", Outline::FamicomNamco), ("Famicom Konami", Outline::FamicomKonami)][..],
         Platform::Snes => &[("Super Nintendo", Outline::Snes), ("Super Nintendo US", Outline::SnesUs)][..],
@@ -344,7 +348,12 @@ fn outlines(platform: Platform) -> Vec<(&'static str, Outline)> {
         Platform::NeoGeo => &[("Neo Geo", Outline::NeoGeo)][..],
         Platform::Pce => &[("HuCard", Outline::Pce)][..],
         Platform::Android => &[("Android", Outline::Android)][..],
-        Platform::Gba => &[][..],
+        Platform::Sega32x => &[("32X", Outline::Sega32x)][..],
+        Platform::N64 => &[("N64", Outline::N64)][..],
+        Platform::Arcade => &[("Arcade", Outline::Arcade)][..],
+        Platform::Gba => &[("Game Boy Advance", Outline::Gba), ("Rumble", Outline::GbaRumble),
+            ("Rumble Japan", Outline::GbaRumbleJp), ("Gyro", Outline::GbaGyro), ("Gyro Japan", Outline::GbaGyroJp),
+            ("Solar Sensor", Outline::GbaSolar), ("Tilt Sensor", Outline::GbaTilt)][..],
     });
     out
 }
@@ -447,6 +456,9 @@ pub(super) fn search_platforms(platform: Platform) -> &'static [&'static str] {
         Platform::NeoGeo => &["NEOGEO"],
         Platform::Pce => &["PCE"],
         Platform::Android => &["ANDROID"],
+        Platform::Sega32x => &["32X"],
+        Platform::N64 => &["N64"],
+        Platform::Arcade => &["ARCADE"],
     }
 }
 
@@ -497,27 +509,33 @@ pub(super) fn load_names(root: &std::path::Path, platforms: &[&'static str]) -> 
 /// to the cart's own title (a rom hack's original game first).
 pub(super) fn search_hits(names: &[Name], query: &str, title: &str) -> Vec<usize> {
     let asked = words(query);
-    let mut scored: Vec<(i32, usize, usize)> = Vec::new();
+    let mut scored: Vec<(i32, bool, usize, usize)> = Vec::new();
     if asked.is_empty() {
         let own = title_words(title);
         if own.is_empty() { return Vec::new(); }
         for (i, n) in names.iter().enumerate() {
             let hits = own.iter().filter(|w| n.words.iter().any(|nw| nw == *w)).count() as i32;
-            if hits > 0 { scored.push((-hits * 10 + region_penalty(&n.name), n.name.len(), i)); }
+            if hits > 0 { scored.push((-hits * 10 + region_penalty(n), false, n.name.len(), i)); }
         }
     } else {
         for (i, n) in names.iter().enumerate() {
             if asked.iter().all(|w| n.words.iter().any(|nw| nw.starts_with(w.as_str()))) {
-                scored.push((region_penalty(&n.name), n.name.len(), i));
+                // "194": 1942 before Strikers 1945.
+                let begins = asked.iter().enumerate().all(|(at, w)|
+                    n.words.get(at).is_some_and(|nw| nw.starts_with(w.as_str())));
+                scored.push((region_penalty(n), !begins, n.name.len(), i));
             }
         }
     }
     scored.sort();
-    scored.into_iter().take(60).map(|(_, _, i)| i).collect()
+    scored.into_iter().take(60).map(|(_, _, _, i)| i).collect()
 }
 
-/// USA, Europe and World releases first, revisions and betas after.
-fn region_penalty(name: &str) -> i32 {
+/// USA, Europe and World releases first, revisions and betas after. A
+/// machine's name says its board's revision, no lesser game.
+fn region_penalty(n: &Name) -> i32 {
+    if n.platform == "ARCADE" { return 0; }
+    let name = &n.name;
     let mut p = 3;
     if name.contains("USA") || name.contains("Europe") || name.contains("World") { p = 0; }
     else if name.contains("Japan") { p = 1; }
@@ -580,7 +598,7 @@ impl Studio {
         Studio {
             uri, original: cart, auto, stored, row: 0, label: 0, background: 0,
             colour: start.0, finish: start.1, outline: start.2, start, colours, fun_start, pending_label,
-            real_png: None, real: None, logo: None, waiting: true, alt: None, picture: None, search: None,
+            real_png: None, real: None, beside: None, logo: None, waiting: true, alt: None, picture: None, search: None,
             chart: None, preview: None, preview_rx: None, preview_cart: None, shadow_rx: None,
             pending_shadow: None, spare: None, label_key: (0, 0, 0), face_digest: None, next_key: (0, 0, 0), art_round: 0, minis: Minis::default(), stale: true, from_library,
         }
@@ -632,7 +650,9 @@ impl Studio {
         let plastic = base.unwrap_or_else(|| self.auto_plastic());
         let worn = if finish == 0 { plastic.finish } else { FINISH_OF[finish - 1] };
         let shape = match outline {
-            0 => self.auto.map_or(Outline::Auto, |a| a.outline),
+            // A bigger cart's own shape is found again from its game, not
+            // written down: slot. before 3.5.0 can't read its name.
+            0 => self.auto.map(|a| a.outline).filter(|o| slot_ui::Special::of_outline(*o).is_none()).unwrap_or(Outline::Auto),
             k => outlines(self.original.platform).get(k).map_or(Outline::Auto, |(_, o)| *o),
         };
         Some(ShellChoice { outline: shape, colour: plastic.colour, finish: worn.stored() })
@@ -676,10 +696,10 @@ impl Studio {
         if let Some(logo) = self.shown_logo() {
             return ArtJob::Logo { logo: logo.clone(), hue: BACKGROUNDS[self.background].1, real: self.real.clone() };
         }
-        let fit = |rgba: Option<&Rgba>| rgba.map_or(ArtJob::Own, |rgba| ArtJob::Fit(rgba.clone()));
+        let fit = |rgba: Option<&Rgba>| rgba.map_or(ArtJob::Own, |rgba| ArtJob::Fit(rgba.clone(), None));
         match self.label {
             0 => fit(self.pending_label.as_ref().map(|(_, rgba)| rgba)),
-            1 => fit(self.real.as_ref()),
+            1 => self.real.as_ref().map_or(ArtJob::Own, |real| ArtJob::Fit(real.clone(), self.beside.clone())),
             3 => ArtJob::Hand,
             SEARCH_LABEL => fit(self.alt.as_ref().and_then(|a| a.real.as_ref())),
             PICTURE_LABEL => fit(self.picture.as_ref().map(|p| &p.rgba)),
@@ -687,9 +707,9 @@ impl Studio {
         }
     }
 
-    fn fitted(cart: &Cart, picture: &Rgba) -> Option<Rgba> {
+    fn fitted(cart: &Cart, picture: &Rgba, beside: Option<&Rgba>) -> Option<Rgba> {
         let (lw, lh) = slot_ui::label_size(cart);
-        slot_ui::label_art_from_rgba(cart, &picture.0, picture.1, picture.2)
+        slot_ui::label_art_with_beside(cart, &picture.0, picture.1, picture.2, beside)
             .map(|art| (art, slot_ui::density::px(lw), slot_ui::density::px(lh)))
     }
 
@@ -1049,6 +1069,12 @@ impl Engine {
                 studio.real = decode(&real);
                 studio.real_png = real.filter(|_| studio.real.is_some());
                 studio.logo = decode(&logo);
+                // The strip or logo Android kept with that very label.
+                let root = PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(root, _)| root.clone());
+                studio.beside = studio.real_png.as_ref().zip(root).and_then(|(png, root)| {
+                    let file = format!("{}-{}.png", core_selection::key(&uri), png.len());
+                    slot_ui::decode_png(&std::fs::read(root.join("Strips").join(file)).ok()?)
+                });
             }
         }
         studio.waiting = false;
@@ -1273,10 +1299,7 @@ impl Engine {
             }
         }
         for (sid, index) in redraw {
-            if self.clear_material.is_some_and(|m| m.key == (sid, index)) {
-                // The clear plastic's layers follow on the next quiet frame.
-                if let Some(material) = self.clear_material.as_mut() { material.key = (usize::MAX, usize::MAX); }
-            }
+            self.forget_clear_layers((sid, index));
             // A face rendered with the old shell or label is never shown.
             self.cart_render.invalidate((sid, index));
             self.shelves[sid].refresh_cart_geometry(index);
@@ -1285,7 +1308,7 @@ impl Engine {
                 let cart = &shelf.carts[index];
                 let face = cart_face_with_material(cart, None);
                 self.gpu.update_face(tex, &face);
-                self.gpu.set_texture_continuous(tex,matches!(slot_ui::body_of(cart),slot_ui::Body::Gb(_)) || slot_ui::is_clear(cart));
+                self.gpu.set_texture_continuous(tex,matches!(slot_ui::body_of(cart),slot_ui::Body::Gb(_) | slot_ui::Body::Special(_)) || slot_ui::is_clear(cart));
             }
         }
     }
@@ -1327,7 +1350,7 @@ impl Engine {
         if studio.chart.is_some() {
             texts.push((studio.original.platform.name().to_uppercase(), false));
             texts.push(("FUN".to_owned(), false));
-            texts.push(("COLOUR".to_owned(), false));
+            texts.push(("COLOR".to_owned(), false));
             if let Some(c) = studio.colours.get(studio.colour) {
                 texts.push((c.name.clone(), true));
                 if let Some(shell) = c.shell {
@@ -1731,7 +1754,7 @@ impl Engine {
                 out.push(Draw::Tex { x: if right { x - dw } else { x }, y, w: dw, h: h as f32 * s, tex, alpha: 0.75 * fade });
             }
         };
-        small(out, "COLOUR", false, x0, 78.0, false);
+        small(out, "COLOR", false, x0, 78.0, false);
         small(out, &studio.original.platform.name().to_uppercase(), false, x1, 78.0, true);
         let fun_title_y = g.top + g.gap + system_rows as f32 * g.cell_h + 4.0;
         small(out, "FUN", false, x0, fun_title_y, false);
@@ -1925,7 +1948,7 @@ mod layout_tests {
         let mut studio = Studio::new(cart, None, false);
         let rgba: Rgba = (vec![200u8; 16 * 16 * 4], 16, 16);
         let kind = |studio: &Studio| match studio.art_job() {
-            ArtJob::Own => "own", ArtJob::Fit(_) => "fit", ArtJob::Logo { .. } => "logo", ArtJob::Hand => "hand",
+            ArtJob::Own => "own", ArtJob::Fit(..) => "fit", ArtJob::Logo { .. } => "logo", ArtJob::Hand => "hand",
         };
         studio.waiting = false;
         studio.label = 0;
@@ -2011,5 +2034,27 @@ mod shadow_fade_tests {
         assert!((flight(false, 0.0, 0.0).shadow_shown() - 1.0).abs() < 0.01);
         assert!(flight(false, 0.0, 0.05).shadow_shown() < 0.9);
         assert!((flight(false, 0.0, 1.0).shadow_shown() - 1.0).abs() < 1e-4);
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    fn found(platform: &'static str, names: &[&str], query: &str) -> Vec<String> {
+        let names: Vec<Name> = names.iter().map(|n| Name {
+            platform, crc: String::new(), name: n.to_string(), words: words(n) }).collect();
+        search_hits(&names, query, "").into_iter().map(|i| names[i].name.clone()).collect()
+    }
+
+    #[test]
+    fn a_game_that_begins_with_what_is_typed_comes_first() {
+        assert_eq!(found("ARCADE", &["Strikers 1945 (World)", "1942 (Revision B)",
+            "1941: Counter Attack (World 900227)", "Final Fight (World)"], "194"),
+            ["1942 (Revision B)", "1941: Counter Attack (World 900227)", "Strikers 1945 (World)"]);
+        // A prototype stays after the released games.
+        assert_eq!(found("NES", &["Mario X (USA) (Proto)", "Super Mario Bros. (World)",
+            "Mario Bros. (World)"], "mario"),
+            ["Mario Bros. (World)", "Super Mario Bros. (World)", "Mario X (USA) (Proto)"]);
     }
 }

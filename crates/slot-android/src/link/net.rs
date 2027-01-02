@@ -54,6 +54,23 @@ const GREET_WAIT: Duration = Duration::from_millis(1500);
 
 /// What a host answers a greeting it accepts with.
 const GREETING_ACK: u8 = 0x06;
+/// Not the same console: the host's own greeting follows, so that Join can
+/// say what differs. An older slot. takes any answer but ACK for a refusal.
+const GREETING_NAK: u8 = 0x15;
+
+/// The host answered and refused this console: what the host is.
+#[derive(Debug)]
+pub struct Refused(pub LabGreeting);
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the host refused the KMLB greeting")
+    }
+}
+impl std::error::Error for Refused {}
+/// The greeting of the host that refused, if this is what the error is.
+pub fn refused_by(error: &std::io::Error) -> Option<&LabGreeting> {
+    error.get_ref()?.downcast_ref::<Refused>().map(|refused| &refused.0)
+}
 
 /// Read a stranger's greeting and answer it, or say it was not the right one. Never waits
 /// longer than `GREET_WAIT`, so one connection that says nothing cannot hold the host up.
@@ -178,6 +195,8 @@ fn vet_lab_within(stream:&mut TcpStream,local:&LabGreeting,wait:Duration)->Optio
     };
     if !local.accepts(&peer){
         report_link_transport_fault("greeting", &local.refusal(&peer));
+        let _ = stream.write_all(&[GREETING_NAK]);
+        let _ = stream.write_all(&local.bytes());
         return None;
     }
     if stream.write_all(&[GREETING_ACK]).is_err() ||
@@ -303,15 +322,25 @@ impl TcpLink {
             stream.write_all(&identity.bytes())?;
             stream.set_read_timeout(Some(wait))?;
             let mut ack=[0u8;1];stream.read_exact(&mut ack)?;
-            if ack[0]!=GREETING_ACK {return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,"host refused KMLB/3 greeting"));}
+            if ack[0]!=GREETING_ACK {
+                let mut bytes=[0u8;LAB_GREETING_LEN];
+                let host=(ack[0]==GREETING_NAK && stream.read_exact(&mut bytes).is_ok())
+                    .then(||LabGreeting::decode(&bytes)).flatten();
+                if let Some(host)=&host {
+                    report_link_transport_fault("greeting", &identity.refusal(host));
+                }
+                return Err(match host {
+                    Some(host)=>std::io::Error::new(std::io::ErrorKind::InvalidData,Refused(host)),
+                    None=>std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,"host refused KMLB/3 greeting"),
+                });}
             let mut bytes=[0u8;LAB_GREETING_LEN];stream.read_exact(&mut bytes)?;
             let host=LabGreeting::decode(&bytes).ok_or_else(||
                 std::io::Error::new(std::io::ErrorKind::InvalidData,"invalid KMLB/3 host identity"))?;
             if !identity.accepts(&host){
                 report_link_transport_fault("greeting", &identity.refusal(&host));
                 return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,"incompatible KMLB/3 host identity"));}
+                std::io::ErrorKind::InvalidData,Refused(host)));}
             stream.set_read_timeout(None)?;stream.set_write_timeout(None)?;
             TcpLink::wrap_identified(stream, Some(host))
         }

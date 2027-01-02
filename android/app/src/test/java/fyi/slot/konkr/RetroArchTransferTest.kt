@@ -1,5 +1,6 @@
 package fyi.slot.konkr
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -23,5 +24,21 @@ class RetroArchTransferTest {
                 "Game.state1.before-transfer-20261107-230000", ".state", "Game.state.slot-20261107-230000")) {
             assertFalse(name, RetroArchStorage.transferKind(name, true))
         }
+    }
+
+    /** Another Save State Folder chosen got the states from before the
+     *  first one, and the games went back to them. */
+    @Test fun anotherFolderGetsWhereThePlayerIsNotWhereHeWas() {
+        val dir = java.nio.file.Files.createTempDirectory("slot-transfer").toFile()
+        val own = java.io.File(dir, "Pokemon.state.auto").apply { writeText("chapter 1"); setLastModified(1_000_000L) }
+        assertEquals("no folder yet", null, RetroArchStorage.lastExportedTo(own))
+        // The game closed since, with a folder chosen: its state went there.
+        val mark = java.io.File(dir, ".Pokemon.state.auto.slot-folder-export")
+        mark.writeText("content://first\ndigest\nstamp"); mark.setLastModified(2_000_000L)
+        assertEquals("content://first", RetroArchStorage.lastExportedTo(own))
+        // Closed again without a folder: slot.'s own is the last.
+        own.setLastModified(3_000_000L)
+        assertEquals(null, RetroArchStorage.lastExportedTo(own))
+        dir.deleteRecursively()
     }
 }

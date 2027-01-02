@@ -81,12 +81,51 @@ class HomeCartLabelsTest {
     }
 
     @Test
+    fun anArcadeCartWearsItsCabinetsMarquee() {
+        val rom = rom(Systems.ARCADE, "sf2.zip")
+        assertEquals("arcade", HomeCartLabels.shell(rom))
+        assertTrue(Systems.ARCADE in HomeCartLabels.LABEL_PLATFORMS)
+        // A version nobody made a marquee for asks for its original's; never
+        // for its board's BIOS. The other systems ask by checksum.
+        val sets = java.io.File("src/main/assets/arcade-sets.tsv").useLines { ArcadeSets.parse(it) }
+        fun asked(platform: String, name: String) = HomeCartLabels.scraperKeys(platform, name, listOf("01234567")) { sets }
+        assertEquals(listOf("ffightj", "ffight"), asked(Systems.ARCADE, "ffightj.zip"))
+        assertEquals(listOf("kovassge", "kovshp"), asked(Systems.ARCADE, "kovassge.zip"))
+        assertEquals(listOf("01234567"), asked(Systems.MD, "Sonic.md"))
+        fun media(type: String, region: String) = HomeCartLabels.Media(type, region, "https://x/$type-$region")
+        val medias = listOf(media("wheel", "us"), media("screenmarquee", "us"), media("marquee", "jp"))
+        assertEquals("https://x/marquee-jp", HomeCartLabels.pick(medias, rom)?.url)
+        assertEquals("https://x/screenmarquee-us", HomeCartLabels.pick(medias.take(2), rom)?.url)
+        // A logo or a box is no marquee: the sign stays off.
+        assertNull(HomeCartLabels.pick(medias.take(1), rom))
+    }
+
+    @Test
+    fun aGenericMarqueeShowsTheGamesNameAloneAndARealOneWhole() {
+        val (left, top, width, height) = signBox("screenmarquee", 1024, 512)!!
+        // Past the maker's strip, to the right edge, in the glass's shape (290 x 82).
+        assertEquals(listOf(256, 1024), listOf(left, left + width))
+        assertTrue(top > 0 && top + height < 512)
+        assertEquals(290.0 / 82, width.toDouble() / height, 0.01)
+        assertNull(signBox("marquee", 1024, 512))
+        assertNull(signBox("support-texture", 1024, 512))
+        // The art set's are cut already.
+        assertNull(signBox("screenmarquee", 768, 217))
+    }
+
+    @Test
     fun hucardsAndNeoGeoCartsTakeLabelsAndCloneSetsTheirParents() {
         assertTrue(Systems.PCE in HomeCartLabels.LABEL_PLATFORMS && Systems.NEOGEO in HomeCartLabels.LABEL_PLATFORMS)
         assertEquals("pce", HomeCartLabels.shell(rom(Systems.PCE, "Bonk's Adventure (USA)")))
         assertEquals("neogeo", HomeCartLabels.shell(rom(Systems.NEOGEO, "mslug.zip")))
         assertEquals("jp", HomeCartLabels.labelRegions(rom(Systems.PCE, "PC Genjin (Japan)")).first())
         assertEquals("us", HomeCartLabels.labelRegions(rom(Systems.PCE, "Bonk's Adventure (USA)")).first())
+        assertTrue(Systems.SEGA32X in HomeCartLabels.LABEL_PLATFORMS)
+        assertEquals("sega32x", HomeCartLabels.shell(rom(Systems.SEGA32X, "Kolibri (USA, Europe)")))
+        assertEquals("jp", HomeCartLabels.labelRegions(rom(Systems.SEGA32X, "Sangokushi IV (Japan)")).first())
+        assertTrue(Systems.N64 in HomeCartLabels.LABEL_PLATFORMS)
+        assertEquals("n64", HomeCartLabels.shell(rom(Systems.N64, "Super Mario 64 (USA)")))
+        assertTrue("n64" in HomeCartLabels.WINDOWS)
         val sets = setOf("mslug", "kof98", "samsho5")
         assertEquals("mslug", SlotArtSet.parentSet("mslugh") { it in sets })
         assertEquals("kof98", SlotArtSet.parentSet("kof98ka") { it in sets })
@@ -182,5 +221,15 @@ class HomeCartLabelsTest {
         assertNull(HomeCartLabels.checksums(ByteArrayInputStream(plain)).second)
         val copier = ByteArray(512) + plain
         assertEquals(crc(plain), HomeCartLabels.checksums(ByteArrayInputStream(copier)).second)
+    }
+
+    /** RG Rotate 2027-01-01: asked for again at every start, as after a cut. */
+    @Test
+    fun aGameScreenScraperSaysInWordsItDoesNotKnowIsNotAskedForAgain() {
+        fun code(words: String, http: Int = 200) = HomeCartLabels.answerCode(http, words.toByteArray())
+        assertEquals(404, code("Erreur : Rom/Iso/Dossier non trouvée !  "))
+        assertEquals(503, code("Erreur de login : Vérifier vos identifiants développeur !  "))
+        assertEquals(200, code("\n{\"header\": {}}"))
+        assertEquals(429, code("Le nombre de threads est atteint", 429))
     }
 }

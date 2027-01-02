@@ -41,6 +41,29 @@ pub(super) fn row_place(index: usize, count: usize, scroll: f32, max: f32, visib
     Some((dy, shows))
 }
 
+/// Rows made ready each side of the ones on screen.
+const NEAR_ROWS: usize = 8;
+/// The scroll bar's thumb is never shorter: on a game's 200 cheats it was a
+/// dot nobody saw (Siham 2026-12-28).
+const THUMB_MIN: f32 = 28.0;
+
+/// Where the thumb goes on a bar of `h` and how tall it is, `scroll` px down
+/// a list of `count` rows showing `visible` of them.
+fn scrollbar_thumb(scroll: f32, visible: usize, count: usize, h: f32) -> (f32, f32) {
+    let tall = (visible as f32 / count as f32 * h).max(THUMB_MIN).min(h);
+    let travel = (count - visible) as f32 * QUICK_PITCH;
+    ((scroll / travel).clamp(0.0, 1.0) * (h - tall), tall)
+}
+
+/// Whether a row is on screen or about to be: near the first row shown (the
+/// list `scroll` down) or near the selected one, where the list slides to.
+/// Only these get their text: a game can have thousands of cheats.
+pub(super) fn row_near(index: usize, scroll: f32, selected: usize) -> bool {
+    let first = (scroll.max(0.0) / QUICK_PITCH) as usize;
+    (first.saturating_sub(NEAR_ROWS)..=first + VISIBLE_ROWS + NEAR_ROWS).contains(&index)
+        || index.abs_diff(selected) <= NEAR_ROWS
+}
+
 /// What a legend says, to write it again in another ink.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum HintSpec {
@@ -237,7 +260,7 @@ impl Engine {
         }
         let dark = menu_style::DARK_INK;
         for (tex, key, label) in [(self.core_legend_dark[0].0, "B", "Cancel"),
-            (self.core_legend_dark[2].0, "A", "Choose")] {
+            (self.core_legend_dark[2].0, "A", "Choose"), (self.screen_dark_hints[0].0, "B", "Back")] {
             self.gpu.update_face(tex, &slot_ui::hint_face_ink(cap(key), label, dark));
         }
         for (i, ink) in [[246,244,239], [23,23,25]].into_iter().enumerate() {
@@ -286,11 +309,10 @@ impl Engine {
         let (scroll, _) = self.menu_scroll(count);
         let x = out_w() as f32 - 12.0;
         let (y, h) = (top + 8.0, visible as f32 * QUICK_PITCH - 16.0);
-        let all = count as f32 * QUICK_PITCH;
+        let (at, tall) = scrollbar_thumb(scroll, visible, count, h);
         out.push(Draw::Rect { x, y, w: 3.0, h, colour: [1.0, 1.0, 1.0, 0.07 * fade] });
         out.push(Draw::Rect {
-            x, y: (y + scroll / all * h).round(), w: 3.0,
-            h: (visible as f32 / count as f32 * h).round(),
+            x, y: (y + at).round(), w: 3.0, h: tall.round(),
             colour: [0.56, 0.56, 0.60, fade],
         });
     }
@@ -339,6 +361,7 @@ impl Engine {
             ShelfOverlay::LayoutPorts { .. } | ShelfOverlay::LayoutPort { .. } if game => "Game Menu \u{203a} Settings",
             ShelfOverlay::LayoutPorts { .. } | ShelfOverlay::LayoutPort { .. } => "Settings \u{203a} Systems",
             ShelfOverlay::Cheats { .. } => "Game Menu",
+            ShelfOverlay::PauseMachineSettings { .. } => "Game Menu \u{203a} Settings",
             ShelfOverlay::Organizer { .. } => self.org_path(),
             _ => "",
         }
@@ -353,12 +376,12 @@ impl Engine {
             26 => item != 57,
             // The game menu's Save States, Multiplayer, Cheats and Settings.
             19 => matches!(item, 22 | 25 | 66 | 134),
-            // Library's Saves & States and RomM Server.
-            5 => matches!(item, 135 | 150),
+            // Library's slot. Folder, Saves & States and RomM Server.
+            5 => matches!(item, 135 | 149 | 150),
             // Interface's Wallpaper and Status Bar.
             82 => matches!(item, 83 | 58),
-            // A system's Controls.
-            h if super::SYSTEM_TITLES.contains(&h) => item == 125,
+            // A system's Controls, the Nintendo 64's HD Textures.
+            h if super::SYSTEM_TITLES.contains(&h) => matches!(item, 125 | super::textures_page::HD_TEXTURES),
             _ => false,
         }
     }
@@ -376,6 +399,7 @@ impl Engine {
             ShelfOverlay::ControlsSettings { .. } | ShelfOverlay::ControlsPort { .. }
             | ShelfOverlay::LayoutPorts { .. } | ShelfOverlay::LayoutPort { .. }
             | ShelfOverlay::Hotkeys { .. } | ShelfOverlay::Cheats { .. }
+            | ShelfOverlay::PauseMachineSettings { .. }
             | ShelfOverlay::Organizer { .. } => self.controls_path(),
             ShelfOverlay::Menu { .. } => self.menu_path(0),
             ShelfOverlay::Library { .. } => self.menu_path(5),
@@ -488,6 +512,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_game_with_thousands_of_cheats_shows_every_title_on_screen() {
+        // Turok has 30,887: all their titles at once pushed the first ones
+        // out of the 400 kept, and only OFF was left on screen.
+        let count = 30_887;
+        let max = (count - VISIBLE_ROWS) as f32 * QUICK_PITCH;
+        for selected in [0, 5, 400, 1264, count - 1] {
+            let top = selected.saturating_sub(VISIBLE_ROWS - 1);
+            let scroll = top as f32 * QUICK_PITCH;
+            for index in 0..count {
+                let near = row_near(index, scroll, selected);
+                assert!(near || row_place(index, count, scroll, max, VISIBLE_ROWS).is_none(), "row {index}");
+            }
+            assert!((0..count).filter(|&i| row_near(i, scroll, selected)).count() < 40);
+        }
+        // L2 / R2 page six rows down: they are ready before the list slides.
+        assert!((6..12).all(|index| row_near(index, 0.0, 6)));
+    }
+
+    #[test]
+    fn the_scroll_bar_can_be_seen_on_the_longest_list() {
+        let h = 312.0;
+        for count in [7, 12, 200, 30_887] {
+            let max = (count - VISIBLE_ROWS) as f32 * QUICK_PITCH;
+            let (top, tall) = scrollbar_thumb(0.0, VISIBLE_ROWS, count, h);
+            assert_eq!(top, 0.0);
+            assert!(tall >= THUMB_MIN, "{count} rows: {tall}");
+            // At the end it touches the bottom of its bar, never past it.
+            let (last, tall) = scrollbar_thumb(max, VISIBLE_ROWS, count, h);
+            assert!((last + tall - h).abs() < 0.1, "{count} rows: {last} + {tall}");
+        }
+        // A page a little too long: its share of the bar, as before.
+        assert_eq!(scrollbar_thumb(0.0, 6, 8, h).1, 234.0);
+    }
+
+    #[test]
+    fn every_row_that_opens_a_page_has_its_arrow() {
+        let _surface = slot_gfx::TestEgl::new();
+        let mut engine = Engine::new(0, None).unwrap();
+        assert!(engine.menu_row_opens(5, LIBRARY_ROWS[LIBRARY_SLOT_ROW]), "Library's slot. Folder");
+        assert!(engine.menu_row_opens(5, 150) && engine.menu_row_opens(5, 135));
+        let arrows = |engine: &Engine| {
+            let mut out = Vec::new();
+            engine.draw_controls(&mut out);
+            out.iter().filter(|d| matches!(d, Draw::Tex { tex, .. } if *tex == engine.menu_opens.0)).count()
+        };
+        engine.overlay = ShelfOverlay::ControlsSettings { row: 0 };
+        engine.draw(0, || {});
+        assert_eq!(arrows(&engine), 1, "Hotkeys");
+        engine.overlay = ShelfOverlay::Hotkeys { row: 0 };
+        engine.draw(0, || {});
+        assert_eq!(arrows(&engine), 0);
+    }
+
+    #[test]
     fn a_short_page_keeps_every_row_whole() {
         for i in 0..5 {
             assert_eq!(row_place(i, 5, 0.0, 0.0, VISIBLE_ROWS), Some((i as f32 * QUICK_PITCH, 1.0)));
@@ -546,6 +624,57 @@ mod render {
         engine.handle(Input::Key(96, true));
         assert_eq!(engine.overlay, ShelfOverlay::None);
         assert!(!engine.external_pending);
+    }
+
+    #[test]
+    fn a_collections_page_opens_from_shelves_and_goes_back_there() {
+        let _surface = slot_gfx::TestEgl::new();
+        let mut engine = Engine::new(1, Some(&entries())).unwrap();
+        engine.organization.collections = vec![crate::organizer::Collection {
+            id: "a".into(), name: "Platform".into(), ..Default::default() }];
+        let shelves = ShelfOverlay::Shelves { rack: COLLECTION_BASE };
+        engine.overlay = shelves;
+        engine.organizer_tile(COLLECTION_BASE);
+        assert_eq!(engine.overlay, ShelfOverlay::Organizer { row: 0 });
+        assert_eq!((engine.org_heading().as_str(), engine.org_path()), ("PLATFORM", "Shelves"));
+        let rows = |engine: &Engine| engine.org_rows().into_iter().map(|row| row.label).collect::<Vec<_>>();
+        assert_eq!(rows(&engine), ["Games", "Rename", "Sort", "Hide", "Delete"]);
+        // Delete asks first, Cancel on top; B is back on the page, then on Shelves.
+        for _ in 0..4 { engine.handle(Input::Key(20, true)); engine.handle(Input::Key(20, false)); }
+        engine.handle(Input::Key(96, true));
+        assert_eq!(rows(&engine), ["Cancel", "Delete"]);
+        engine.handle(Input::Key(97, true));
+        assert_eq!(engine.overlay, ShelfOverlay::Organizer { row: 4 });
+        engine.handle(Input::Key(97, true));
+        assert_eq!(engine.overlay, shelves);
+    }
+
+    #[test]
+    fn a_games_hd_textures_open_from_the_nintendo_64_page() {
+        use super::super::textures_page::{TextureRow, HD_TEXTURES, TEXTURES_COMMANDS, TEXTURES_LIST};
+        let _surface = slot_gfx::TestEgl::new();
+        let mut engine = Engine::new(1, Some(&entries())).unwrap();
+        let game = |id: &str, title: &str, value: &str| TextureRow { id: id.into(), title: title.into(), value: value.into() };
+        TEXTURES_COMMANDS.lock().unwrap().clear();
+        *TEXTURES_LIST.lock().unwrap() = Some(vec![game("MARIOKART64", "Mario Kart 64", "596 MB"),
+            game("SUPER MARIO 64", "Super Mario 64", "ON")]);
+        let row = engine.page_rows(Platform::N64).iter().position(|&row| row == HD_TEXTURES).unwrap();
+        let page = ShelfOverlay::ScreenSystemSettings { platform: Platform::N64, row };
+        engine.overlay = page;
+        engine.handle(Input::Key(96, true));
+        assert_eq!(engine.overlay, ShelfOverlay::Organizer { row: 0 });
+        assert_eq!(TEXTURES_COMMANDS.lock().unwrap().pop_front().as_deref(), Some("refresh"));
+        assert_eq!((engine.org_heading().as_str(), engine.org_path()), ("HD TEXTURES", "Systems \u{203a} Nintendo 64"));
+        let shown: Vec<_> = engine.org_rows().into_iter().map(|row| (row.label, row.value)).collect();
+        assert_eq!(shown, [("Mario Kart 64".to_owned(), "596 MB".to_owned()), ("Super Mario 64".into(), "ON".into())]);
+        engine.handle(Input::Key(20, true));
+        engine.handle(Input::Key(96, true));
+        assert_eq!(TEXTURES_COMMANDS.lock().unwrap().pop_front().as_deref(), Some("open:SUPER MARIO 64"));
+        assert!(engine.external_pending, "the page waits behind the window");
+        engine.handle(Input::ExternalReturn);
+        assert_eq!(engine.overlay, ShelfOverlay::Organizer { row: 1 }, "back on its row");
+        engine.handle(Input::Key(97, true));
+        assert_eq!(engine.overlay, page);
     }
 
     #[test]
@@ -795,6 +924,24 @@ mod render {
     }
 
     #[test]
+    fn the_in_game_screen_page_s_words_can_be_read_on_every_bar() {
+        let _surface = slot_gfx::TestEgl::new();
+        let mut engine = Engine::new(1, Some(&entries())).unwrap();
+        let white = [engine.settings_hints[0], engine.screen_size_hint, engine.settings_hints[1]];
+        // Dark, OLED: white words on the dark bar.
+        assert_eq!(engine.screen_panel_words(), white);
+        engine.cycle_appearance(true);
+        assert_eq!(engine.screen_panel_words(), white);
+        // Light: black words on the light bar (they were white: unreadable).
+        engine.cycle_appearance(true);
+        assert!(engine.settings.appearance.def().light);
+        assert_eq!(engine.screen_panel_words(), engine.screen_dark_hints);
+        // Original: white on the GBA's indigo.
+        engine.cycle_appearance(true);
+        assert_eq!(engine.screen_panel_words(), white);
+    }
+
+    #[test]
     fn the_default_wallpaper_is_the_shelf_s_mosaic_in_the_theme_s_colours() {
         let _surface = slot_gfx::TestEgl::new();
         let mut engine = Engine::new(1, Some(&entries())).unwrap();
@@ -968,6 +1115,12 @@ mod render {
             engine.overlay = overlay;
             shoot(&mut engine, &dir, &format!("{name}.png"));
         }
+        *super::super::textures_page::TEXTURES_LIST.lock().unwrap() = Some([("BANJO-KAZOOIE", "61 MB"),
+            ("Mario Kart 64", "PAUSED"), ("Super Mario 64", "ON"), ("Super Smash Bros.", "UPDATE"),
+            ("The Legend of Zelda - Majora's Mask", "1.1 GB")].map(|(title, value)|
+            super::super::textures_page::TextureRow { id: title.into(), title: title.into(), value: value.into() }).to_vec());
+        engine.open_textures(ShelfOverlay::Settings { row: 0 });
+        shoot(&mut engine, &dir, "12_hd_textures.png");
         // A long page on its way down a row.
         engine.overlay = ShelfOverlay::Library { row: 4 };
         shoot(&mut engine, &dir, "13_slide_a.png");
@@ -1355,6 +1508,18 @@ mod render {
         shoot(&mut engine, &dir, "romm_chosen.png");
     }
 
+    /// The KONKR Pocket Advance is told by its 960x640 panel: another
+    /// handheld with that panel still gets its own maker's logo.
+    #[test]
+    fn a_handheld_with_the_konkrs_screen_keeps_its_own_name_on_the_label() {
+        assert!(!another_handheld("ARBOR ARBOR", "GT78-VN"));
+        assert!(!another_handheld("", ""));
+        assert!(!another_handheld("KONKR", "Pocket Advance"));
+        assert!(another_handheld("Anbernic", "RG 477M"));
+        assert!(another_handheld("Moorechip", "Retroid Pocket Classic"));
+        assert!(another_handheld("KONKR", "Pocket BLOCK"));
+    }
+
     /// $SCRATCH_ROTATE: the RG Rotate's pages and its closed covers.
     #[test]
     fn render_rotate() {
@@ -1362,7 +1527,7 @@ mod render {
         let dir = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&dir).unwrap();
         PANEL_SIZE.store(720 << 32 | 720, Ordering::Release);
-        *DEVICE_NAME.lock().unwrap() = ("Anbernic RG Rotate".into(), "RG Rotate".into());
+        *DEVICE_NAME.lock().unwrap() = ("Anbernic RG Rotate".into(), "RG Rotate".into(), "Anbernic".into());
         let _surface = slot_gfx::TestEgl::new();
         let mut engine = Engine::new(1, Some(&entries())).unwrap();
         *SYSTEM_STATUS.lock().unwrap() = SystemStatus { clock: "21:42".into(), date: "Sat 14 Nov".into(),

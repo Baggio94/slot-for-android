@@ -192,6 +192,15 @@ fn pinball_is_yellow_in_japan_only() {
         gb_shell(b"POKEPINBALL", b"VPHE", 0x80, false),
         DUAL_MODE_SHELL
     );
+    // The European cart is black too, whatever its flag says.
+    assert_eq!(gb_shell(b"POKEPINBALL", b"VPHP", 0x80, false), DUAL_MODE_SHELL);
+}
+
+#[test]
+fn yoshi_topsy_turvy_is_green_everywhere() {
+    for code in ["KYGE", "KYGP", "KYGJ"] {
+        assert_eq!(gba_shell_for(code).colour, [0x2f, 0x8f, 0x4e], "{code}");
+    }
 }
 
 #[test]
@@ -312,11 +321,9 @@ fn the_nes_re_releases_wear_their_console_colours() {
 }
 
 #[test]
-fn donkey_kong_land_and_pinball_are_yellow_abroad() {
+fn donkey_kong_land_is_yellow_abroad() {
     let dkl = gb_shell(b"DONKEYKONGL", b"\0\0\0\0", 0x00, false);
     assert!(dkl.colour[0] > 0xd0 && dkl.colour[2] < 0x40, "Donkey Kong Land is yellow");
-    let eu = gb_shell(b"POKEPINBALL", b"VPHP", 0x80, false);
-    assert_eq!(eu, gb_shell(b"POKEPINBALL", b"VPHJ", 0x80, true));
 }
 
 // Retired (3.3.2): the drawn-shell pixel checks (board through clear

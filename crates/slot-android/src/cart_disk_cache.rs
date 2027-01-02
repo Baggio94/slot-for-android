@@ -7,7 +7,9 @@ use slot_store::Cart;
 use slot_ui::CartFace;
 
 const MAGIC: &[u8;8] = b"SLOTCF02";
-const MAX_FACE_BYTES: usize = 2 * 1024 * 1024;
+// The tallest cart (the Game Boy Camera) on a 1080-pixel panel is 3.5 MB,
+// a plain Game Boy one 2.1 MB: at 2 MB they were drawn again every time.
+const MAX_FACE_BYTES: usize = 8 * 1024 * 1024;
 // Room for a whole library's faces (3.2 perf: 400 faces were a shelf or
 // two, and the rest were drawn again from their labels each time).
 const MAX_DISK_BYTES: u64 = 320 * 1024 * 1024;
@@ -56,12 +58,19 @@ impl DiskCache {
         if matches!(cart.platform, Nes | Snes | Md | Sms) {
             input.extend_from_slice(b"shells-rc6");
         }
+        // The Game Boy family's bigger carts (3.5.0), and the strip or logo
+        // kept beside their label.
+        let mut beside = None;
+        if let slot_ui::Body::Special(mould) = slot_ui::body_of(cart) {
+            input.extend_from_slice(format!("special-1 {mould:?}").as_bytes());
+            beside = cart.label.as_deref().and_then(slot_ui::beside_label);
+        }
         // A cart with no label is written by hand since 2.4.1: its old face
         // (a printed text label) is drawn again, the others are kept.
         if cart.label.as_deref().is_none_or(|label| fs::metadata(label).is_err()) {
             input.extend_from_slice(b"hand-1");
         }
-        for path in [Some(cart.rom.as_path()), cart.label.as_deref()].into_iter().flatten() {
+        for path in [Some(cart.rom.as_path()), cart.label.as_deref(), beside.as_deref()].into_iter().flatten() {
             if let Ok(metadata)=fs::metadata(path) {
                 input.extend_from_slice(&metadata.len().to_le_bytes());
                 if let Ok(time)=metadata.modified().and_then(|m|
@@ -174,6 +183,22 @@ mod tests {
         assert!(cache.read(&cache.key(&renamed)).is_none());
         fs::write(cache.path(&key),b"broken").unwrap();
         assert!(cache.read(&key).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+    /// They were over the limit: drawn again each time the shelf came back.
+    #[test]
+    fn a_game_boy_carts_face_is_kept_on_a_1080_panel() {
+        let root=std::env::temp_dir().join(format!("slot-cart-1080-{}",std::process::id()));
+        let _=fs::remove_dir_all(&root);
+        let cache=DiskCache::at(root.clone());
+        slot_ui::density::with_scale(2.25, || for body in [slot_ui::Body::Gb(slot_ui::GbShell::Notched),
+            slot_ui::Body::Special(slot_ui::Special::GbCamera)] {
+            let (w,h)=slot_ui::body_box(body);
+            let face=CartFace {rgba:vec![9;(slot_ui::density::px(w)*slot_ui::density::px(h)*4) as usize],w,h};
+            let key=format!("{w}x{h}");
+            cache.write(&key,&face).unwrap();
+            assert_eq!(cache.read(&key).map(|f|f.rgba.len()),Some(face.rgba.len()),"{body:?}");
+        });
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

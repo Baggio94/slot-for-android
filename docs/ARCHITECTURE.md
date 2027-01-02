@@ -60,7 +60,7 @@ Android's `Choreographer` calls `nativeDrawFrame` (`runtime/bridge/frame.rs`) on
 `MainActivity.kt` keeps the lifecycle, `onCreate`, the input callbacks and the UI pulse. Each subject has its own file, as extension functions of `MainActivity`:
 
 - `MainLibrary`, `MainRomm`, `MainSaves`, `MainGameLaunch`;
-- `MainAudio`, `MainSensors`, `MainLabels`, `MainFiles`;
+- `MainAudio`, `MainSensors`, `ScreenSide` (which way up, on a phone), `MainLabels`, `MainFiles`;
 - `MainRetroAchievements`, `MainLinkNetwork`, `MainInput`, `MainDisplay`;
 - `MainCollections`, `MainStatus`, `MainSplash`, `MainUpdates`.
 
@@ -72,6 +72,7 @@ Every label comes from slot. for Android's own art set (`art.slot-android.app`):
 
 - Game Boy, Game Boy Color and Game Boy Advance labels: `AutoCartLabels.kt`.
 - Home consoles: `HomeCartLabels.kt`, plus ScreenScraper with the player's account.
+- The strip or logo of a Rumble cart's label: `StripLabels.kt`, drawn by `slot-ui/src/special.rs`.
 
 `tools/home-art` builds the set from ScreenScraper, the manual labels and the hack labels, and the `home-art` workflow publishes it.
 

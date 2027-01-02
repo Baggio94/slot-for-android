@@ -91,8 +91,7 @@ impl GameSession {
             // Discard predicted audio without reallocating libretro's buffer.
             self.core.discard_audio();
         }
-        self.runahead_video.extend_from_slice(self.core.video_xrgb8888());
-        self.runahead_size = self.core.video_size();
+        self.keep_runahead_picture();
         let speculative_us = predicted.elapsed().as_micros() as u64;
         let restore_started = Instant::now();
         let restored = self.core.restore_speculative_state(&self.runahead_state)
@@ -122,6 +121,15 @@ impl GameSession {
 
     /// RetroArch "second instance" Run-Ahead. Returns false when the copy is
     /// unavailable, so the caller uses the single-instance path instead.
+    /// The predicted picture, from the instance that drew it.
+    pub(super) fn keep_runahead_picture(&mut self) {
+        let drew = self.runahead_secondary.as_deref().unwrap_or(&*self.core);
+        self.runahead_video.clear();
+        self.runahead_video.extend_from_slice(drew.video_xrgb8888());
+        self.runahead_size = drew.video_size();
+        self.runahead_whole = drew.whole_video_size();
+    }
+
     /// The real core is only serialized, never rewound: a failure here can
     /// never corrupt the real timeline.
     pub(super) fn prepare_runahead_second_instance(&mut self, buttons: u16, turbo: bool, frames: u8) -> bool {
@@ -138,7 +146,7 @@ impl GameSession {
                     log_launch_timing(&format!(
                         "Run-Ahead second instance ready in {}ms", started.elapsed().as_millis()));
                     self.runahead_secondary = Some(copy);
-                    if !self.cheats.is_empty() { self.apply_cheats(); }
+                    if self.has_codes() { self.apply_cheats(); }
                     if self.solar.is_some() {
                         let luminance = self.sun_luminance.unwrap_or_else(||
                             crate::emulation::lux_luminance(slot_retro::sensors::illuminance()));
@@ -153,7 +161,7 @@ impl GameSession {
                 }
             }
         }
-        if let Err(error) = self.core.serialize_into(&mut self.runahead_state) {
+        if let Err(error) = self.core.serialize_for_copy(&mut self.runahead_state) {
             self.runahead_probe.failures += 1;
             self.runahead_unavailable = true;
             log_launch_timing(&format!("Run-Ahead disabled: serialize failed: {error}"));
@@ -173,10 +181,7 @@ impl GameSession {
         let copy = self.runahead_secondary.as_deref_mut().expect("booted above");
         match crate::runahead_secondary::predict(copy, &self.runahead_state,
             &inputs[..usize::from(frames)]) {
-            Ok((video, size)) => {
-                self.runahead_video.extend_from_slice(video);
-                self.runahead_size = size;
-            }
+            Ok(()) => self.keep_runahead_picture(),
             Err(error) => {
                 // Only the copy is affected: drop it and keep playing.
                 self.runahead_probe.failures += 1;
@@ -235,6 +240,9 @@ impl GameSession {
             let first = self.frame_count.wrapping_sub(n as u32);
             let mut replayed = self.core.restore_speculative_state(self.preempt.state(0))
                 .and_then(|_| self.core.restore_audio_sidecar(self.preempt.audio(0)));
+            // None of these is shown: the frame about to run is.
+            let hidden = draws_apart(self.core_kind);
+            if hidden { self.core.set_hidden(true); }
             for k in 0..n {
                 if replayed.is_err() { break; }
                 if k > 0 {
@@ -249,6 +257,7 @@ impl GameSession {
                 self.core.run_speculative_frame(mapped);
                 self.core.discard_audio();
             }
+            if hidden { self.core.set_hidden(false); }
             let elapsed_us = started.elapsed().as_micros() as u64;
             self.runahead_probe.preemptive_rollbacks =
                 self.runahead_probe.preemptive_rollbacks.saturating_add(1);

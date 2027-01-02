@@ -19,7 +19,7 @@ internal fun MainActivity.openLibraryOrganizer() {
                 return
             }
             "native_new" -> { nameNativeCollection(target.getJSONArray("keys")); return }
-            // Collections & Visibility (native, beta15): only the name needs Android's keyboard.
+            // A collection's page is slot.'s own (beta15): only its name needs Android's keyboard.
             "native_rename" -> { nameNativeCollection(JSONArray(), target.getString("id"), target.optString("name")); return }
             "native_edit" -> { applyNativeCollection(target.getJSONObject("command"),target.getString("notice")); return }
         }

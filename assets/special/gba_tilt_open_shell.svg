@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 272" width="360" height="272">
+  <defs><linearGradient id="wallShade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity=".6"/><stop offset=".14" stop-color="#000" stop-opacity="0"/></linearGradient></defs>
+  <path d="M0 100 Q3 49 9 33 Q15 17 34 13 Q102 0 180 0 Q258 0 326 13 Q345 17 351 33 Q357 49 360 100 Q360 104 356 104 H350 V267 Q350 272 345 272 H15 Q10 272 10 267 V104 H4 Q0 104 0 100 Z" fill="#ff00ff"/>
+  <path transform="translate(180 136) scale(0.955 0.945) translate(-180 -136)" d="M0 100 Q3 49 9 33 Q15 17 34 13 Q102 0 180 0 Q258 0 326 13 Q345 17 351 33 Q357 49 360 100 Q360 104 356 104 H350 V267 Q350 272 345 272 H15 Q10 272 10 267 V104 H4 Q0 104 0 100 Z" fill="#800080"/>
+  <path transform="translate(180 136) scale(0.955 0.945) translate(-180 -136)" d="M0 100 Q3 49 9 33 Q15 17 34 13 Q102 0 180 0 Q258 0 326 13 Q345 17 351 33 Q357 49 360 100 Q360 104 356 104 H350 V267 Q350 272 345 272 H15 Q10 272 10 267 V104 H4 Q0 104 0 100 Z" fill="url(#wallShade)"/>
+  <rect x="16" y="142" width="15" height="15" rx="1.5" fill="#ff00ff" stroke="#400040" stroke-width="0.9"/>
+  <rect x="329" y="142" width="15" height="15" rx="1.5" fill="#ff00ff" stroke="#400040" stroke-width="0.9"/>
+</svg>

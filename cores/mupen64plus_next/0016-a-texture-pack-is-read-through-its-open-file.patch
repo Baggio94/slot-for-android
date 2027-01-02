@@ -1,0 +1,134 @@
+diff --git a/GLideN64/src/GLideNHQ/TxCache.cpp b/GLideN64/src/GLideNHQ/TxCache.cpp
+index 8bea697..65c9adc 100644
+--- a/GLideN64/src/GLideNHQ/TxCache.cpp
++++ b/GLideN64/src/GLideNHQ/TxCache.cpp
+@@ -31,6 +31,11 @@
+ #include <memory.h>
+ #include <stdlib.h>
+ #include <assert.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
+ 
+ #include <osal_files.h>
+ 
+@@ -61,6 +66,62 @@ public:
+ };
+ 
+ 
++// slot.: a pack is read where the player put it, through a link to
++// /proc/self/fd/<n>, the file the app holds open. Android may refuse to open
++// that file again: it is then read through the descriptor itself.
++static int openPack(const char *path)
++{
++	const int file = open(path, O_RDONLY | O_CLOEXEC);
++	if (file >= 0 || errno == ENOENT)
++		return file;
++	char link[64];
++	const ssize_t length = readlink(path, link, sizeof(link) - 1);
++	if (length <= 0)
++		return -1;
++	link[length] = 0;
++	int held = -1, end = 0;
++	if (sscanf(link, "/proc/self/fd/%d%n", &held, &end) != 1 || link[end] != 0)
++		return -1;
++	const int copy = fcntl(held, F_DUPFD_CLOEXEC, 0);
++	if (copy >= 0 && lseek(copy, 0, SEEK_SET) != 0) {
++		close(copy);
++		return -1;
++	}
++	return copy;
++}
++
++// The calls TxFileStorage makes to a std::ifstream, on openPack's file.
++class PackFile
++{
++public:
++	~PackFile() { close(); }
++	void open(const std::string &path)
++	{
++		close();
++		const int file = openPack(path.c_str());
++		if (file < 0)
++			return;
++		_file = fdopen(file, "rb");
++		if (_file == nullptr)
++			::close(file);
++		_good = _file != nullptr;
++	}
++	bool is_open() const { return _file != nullptr; }
++	bool good() const { return _good; }
++	void close()
++	{
++		if (_file != nullptr)
++			fclose(_file);
++		_file = nullptr;
++		_good = false;
++	}
++	void read(char *to, size_t size) { _good = _good && fread(to, 1, size, _file) == size; }
++	void seek(int64 offset) { _good = _good && fseeko(_file, off_t(offset), SEEK_SET) == 0; }
++private:
++	FILE *_file = nullptr;
++	bool _good = false;
++};
++
+ /************************** TxMemoryCache *************************************/
+ 
+ class TxMemoryCache : public TxCacheImpl
+@@ -398,7 +459,8 @@ bool TxMemoryCache::load(const wchar_t *path, const wchar_t *filename, int confi
+ 	} else
+ 		assert(_filename == filename);
+ 
+-	gzFile gzfp = gzopen(_fullPath.c_str(), "rb");
++	const int file = openPack(_fullPath.c_str());
++	gzFile gzfp = file < 0 ? nullptr : gzdopen(file, "rb");
+ 	DBG_INFO(80, wst("gzfp:%x file:%ls\n"), gzfp, filename);
+ 	if (gzfp) {
+ 		/* yep, we have it. load it into memory cache. */
+@@ -563,7 +625,7 @@ private:
+ 	uint8 *_gzdest1 = nullptr;
+ 	uint32 _gzdestLen = 0;
+ 
+-	std::ifstream _infile;
++	PackFile _infile;
+ 	std::ofstream _outfile;
+ 	int64 _storagePos = 0;
+ 	bool _dirty = false;
+@@ -620,7 +682,7 @@ bool TxFileStorage::open(bool forRead)
+ 
+ 	if (forRead) {
+ 		/* find it on disk */
+-		_infile.open(_fullPath, std::ifstream::in | std::ifstream::binary);
++		_infile.open(_fullPath);
+ 		DBG_INFO(80, wst("file:%s %s\n"), _fullPath.c_str(), _infile.good() ? "opened for read" : "failed to open");
+ 		return _infile.good();
+ 	}
+@@ -827,7 +889,7 @@ bool TxFileStorage::get(Checksum checksum, N64FormatSize n64FmtSz, GHQTexInfo *i
+ 		if (!open(true))
+ 			return false;
+ 
+-	_infile.seekg(itMap->second._offset, std::ifstream::beg);
++	_infile.seek(itMap->second._offset);
+ 	return readData(*info);
+ }
+ 
+@@ -888,7 +950,7 @@ bool TxFileStorage::load(const wchar_t *path, const wchar_t *filename, int confi
+ 	int version = 0;
+ 	int tmpconfig = 0;
+ 	/* read version */
+-	_infile.seekg(0L, std::ifstream::beg);
++	_infile.seek(0);
+ 	FREAD(version);
+ 	if (version == TXCACHE_FORMAT_VERSION) {
+ 		_isOldVersion = false;
+@@ -917,7 +979,7 @@ bool TxFileStorage::load(const wchar_t *path, const wchar_t *filename, int confi
+ 			return false;
+ 	}
+ 
+-	_infile.seekg(_storagePos, std::ifstream::beg);
++	_infile.seek(_storagePos);
+ 
+ 	int storageSize = 0;
+ 	FREAD(storageSize);

@@ -18,11 +18,11 @@ import hashlib
 import io
 import json
 import re
-import urllib.request
 from pathlib import Path
 
 from PIL import Image
 
+import harvest
 from import_hacks import MAX_WIDTH, extra_key, fill_edges, key_of, load, save, words
 
 BASE = 'https://art.slot-cfw.fyi/'
@@ -34,9 +34,7 @@ SOURCE = {'name': 'slot. original', 'source': BASE,
 
 
 def fetch(url):
-    req = urllib.request.Request(url, headers={'User-Agent': 'slot. art harvest'})
-    with urllib.request.urlopen(req, timeout=120) as r:
-        return r.read()
+    return harvest.download(url)
 
 
 def labelled(entry):

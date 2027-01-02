@@ -1,6 +1,38 @@
 //! The core picker: the board with its chips that opens when a cart is held.
 use super::*;
 
+/// The chips drawn for one mould: the mould, three or two, their cores.
+pub(super) type ChipsKey = (slot_ui::Body, bool, [Core; 3]);
+
+/// A cart's opened board, and its chips when they are not on screen yet.
+pub(super) struct OpenBoard {
+    cart: slot_store::Cart,
+    three: bool,
+    board: slot_ui::CartFace,
+    chips: Option<(ChipsKey, [slot_ui::CartFace; 4])>,
+}
+
+impl OpenBoard {
+    fn drawn(cart: slot_store::Cart, three: bool, chips: Option<ChipsKey>) -> Self {
+        let board = if three { slot_ui::board_face_three(&cart) } else { board_face(&cart) };
+        Self { board, three, chips: chips.map(|key| (key, chip_faces(key))), cart }
+    }
+}
+
+/// Two chips, or three; the last face is the empty chip.
+fn chip_faces((mould, _, cores): ChipsKey) -> [slot_ui::CartFace; 4] {
+    [Some(cores[0]), Some(cores[1]), Some(cores[2]), None].map(|core| slot_ui::body_chip_face(mould, core))
+}
+
+/// The chips of a board with chips of its own size: every one but the usual
+/// Game Boy's and Game Boy Advance's.
+fn chips_drawn(cart: &slot_store::Cart, three: Option<slot_ui::ThreeChips>) -> Option<ChipsKey> {
+    let mould = slot_ui::body_of(cart);
+    if !matches!(mould, slot_ui::Body::Home(_) | slot_ui::Body::Special(_)) { return None; }
+    let [primary, alternate] = slot_ui::board_cores(cart);
+    Some((mould, three.is_some(), three.map_or([primary, alternate, alternate], |t| t.cores)))
+}
+
 impl Engine {
     /// Select's core picker for the selected cart (also a finger pushing
     /// the middle cart up, touch.rs).
@@ -12,26 +44,21 @@ impl Engine {
             self.refusal = Some(slot_ui::Refusal::started(self.born.elapsed().as_millis() as u64));
             return;
         }
-        // PokeDaisy's chip on the board of a Pokemon game it plays, when
-        // this slot. carries its core.
         let uri = selected.rom.to_string_lossy().into_owned();
-        let carried = PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-            .is_some_and(|(_, library)| library.join(format!("lib{}_libretro.so", Core::PokeDaisy.as_str())).is_file());
-        let three = (carried && core_selection::pokedaisy_plays(&uri, selected.platform))
-            .then(|| slot_ui::three_chips(selected)).flatten();
+        let three = Self::board_chips(selected);
+        let chips = chips_drawn(selected, three);
         let picker_at = Instant::now();
-        // PC Engine's board is prepared during an idle carousel frame.
-        // Match the complete cart, including its material, title and battery.
-        let warm = selected.platform == Platform::Pce && three.is_none()
-            && self.picker_pce_ready.as_ref().is_some_and(|(cart,_)| cart == selected);
-        let cold;
-        let face = if warm {
-            &self.picker_pce_ready.as_ref().expect("checked above").1
-        } else {
-            cold = if three.is_some() { slot_ui::board_face_three(selected) } else { board_face(selected) };
-            &cold
-        };
-        if three.as_ref().is_some_and(|t| t.socket.is_none()) && self.pak_three_textures.is_none() {
+        // Drawn during an idle carousel frame (warm_open_board). Match the
+        // complete cart, including its material, title and battery.
+        let warm = self.picker_board_ready.as_ref()
+            .is_some_and(|ready| ready.cart == *selected && ready.three == three.is_some());
+        if !warm {
+            let missing = chips.filter(|key| self.picker_mould_cache != Some(*key));
+            self.picker_board_ready = Some(OpenBoard::drawn(selected.clone(), three.is_some(), missing));
+        }
+        let ready = self.picker_board_ready.as_ref().expect("drawn above");
+        let face = &ready.board;
+        if chips.is_none() && three.as_ref().is_some_and(|t| t.socket.is_none()) && self.pak_three_textures.is_none() {
             let gpu = &mut self.gpu;
             self.pak_three_textures = Some([Some(Core::PokeDaisy), Some(Core::Mgba), Some(Core::Gambatte), None]
                 .map(|core| gpu.create_face(&slot_ui::three_pak_chip_face(core))));
@@ -86,27 +113,27 @@ impl Engine {
         // The chips drawn to this mould's footprints, not stretched from
         // the system's standard mould's (Siham 2026-11-28).
         self.picker_mould_cores = None;
-        if let (slot_ui::Body::Home(mould), None) = (slot_ui::body_of(selected), three) {
-            let key = (mould,[primary,alternate]);
+        if let Some(key) = chips {
             if self.picker_mould_cache != Some(key) {
-                let faces = [Some(primary), Some(alternate), None]
-                    .map(|core| slot_ui::home_mould_chip_face(mould, core));
+                let cold;
+                let faces = match &ready.chips {
+                    Some((drawn, faces)) if *drawn == key => faces,
+                    _ => { cold = chip_faces(key); &cold }
+                };
                 match self.picker_mould_chips {
-                    Some(textures) => for (texture, face) in textures.into_iter().zip(&faces) {
+                    Some(textures) => for (texture, face) in textures.into_iter().zip(faces) {
                         self.gpu.update_face(texture, face);
                     },
                     None => {
                         let gpu = &mut self.gpu;
-                        self.picker_mould_chips = Some([0, 1, 2].map(|i| gpu.create_face(&faces[i])));
+                        self.picker_mould_chips = Some([0, 1, 2, 3].map(|i| gpu.create_face(&faces[i])));
                     }
                 }
                 self.picker_mould_cache = Some(key);
             }
-            self.picker_mould_cores = Some([primary, alternate]);
+            self.picker_mould_cores = Some(key.2);
         }
-        if selected.platform == Platform::Pce {
-            crate::log_info(&format!("PC Engine picker preparation: {} ms, warm board: {warm}",picker_at.elapsed().as_millis()));
-        }
+        crate::log_info(&format!("Cart opened: {} ms, board drawn before: {warm}", picker_at.elapsed().as_millis()));
         // Begin the animation only after its textures are ready.
         let now = self.born.elapsed().as_millis() as u64;
         if self.picker_lid_ready() { picker.start(now); }
@@ -167,27 +194,42 @@ impl Engine {
         }
     }
 
-    /// Warm a single selected PCE board away from the render thread.
-    /// No queue of abandoned boards when the user scrolls.
-    pub(super) fn warm_pce_picker(&mut self) {
+    /// The three chips on a cart's board, where it has three: every N64
+    /// one, and a Pokemon game's that PokeDaisy plays, when this slot.
+    /// carries its core.
+    fn board_chips(cart: &slot_store::Cart) -> Option<slot_ui::ThreeChips> {
+        if slot_ui::three_cores(cart).is_some() { return slot_ui::three_chips(cart); }
+        let carried = PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+            .is_some_and(|(_, library)| library.join(format!("lib{}_libretro.so", Core::PokeDaisy.as_str())).is_file());
+        (carried && core_selection::pokedaisy_plays(&cart.rom.to_string_lossy(), cart.platform))
+            .then(|| slot_ui::three_chips(cart)).flatten()
+    }
+
+    /// The selected cart's opened board, drawn away from the render thread
+    /// while the shelf rests: drawn as SELECT was pressed, it held the
+    /// opening for 54 to 74 ms (RG Rotate, 2027-01-01). One at a time, no
+    /// queue of abandoned boards when the player scrolls.
+    pub(super) fn warm_open_board(&mut self) {
         use std::sync::mpsc::TryRecvError;
-        if let Some(rx) = &self.picker_pce_rx {
+        if let Some(rx) = &self.picker_board_rx {
             match rx.try_recv() {
-                Ok(result) => { self.picker_pce_ready = Some(result); self.picker_pce_rx = None; }
-                Err(TryRecvError::Disconnected) => self.picker_pce_rx = None,
+                Ok(result) => { self.picker_board_ready = Some(result); self.picker_board_rx = None; }
+                Err(TryRecvError::Disconnected) => self.picker_board_rx = None,
                 Err(TryRecvError::Empty) => return,
             }
         }
         let shelf = &self.shelves[self.active];
-        let Some(cart) = shelf.carts.get(shelf.index).filter(|c| c.platform == Platform::Pce) else { return };
-        if self.picker_pce_ready.as_ref().is_some_and(|(ready,_)| ready == cart) { return; }
+        let Some(cart) = shelf.carts.get(shelf.index).filter(|cart| slot_ui::cart_opens(cart)) else { return };
+        if self.picker_board_ready.as_ref().is_some_and(|ready| ready.cart == *cart) { return; }
         let cart = cart.clone();
+        let three = Self::board_chips(&cart);
+        let chips = chips_drawn(&cart, three).filter(|key| self.picker_mould_cache != Some(*key));
         let density = slot_ui::density::scale();
         let (tx,rx) = std::sync::mpsc::channel();
-        if std::thread::Builder::new().name("slot-pce-board".into()).spawn(move || {
-            let face = slot_ui::density::with_scale(density,|| slot_ui::board_face(&cart));
-            let _ = tx.send((cart,face));
-        }).is_ok() { self.picker_pce_rx = Some(rx); }
+        if std::thread::Builder::new().name("slot-open-board".into()).spawn(move || {
+            let ready = slot_ui::density::with_scale(density, || OpenBoard::drawn(cart, three.is_some(), chips));
+            let _ = tx.send(ready);
+        }).is_ok() { self.picker_board_rx = Some(rx); }
     }
 
     /// Slot's original board/lid/socket/chip geometry and timelines.
@@ -276,10 +318,11 @@ impl Engine {
         let mut tex = chip.seated.map(|core| chips[core.index()]).unwrap_or(blank);
         if let (Some(cores), Some(mould)) = (self.picker_mould_cores, self.picker_mould_chips) {
             tex = chip.seated.and_then(|core| cores.iter().position(|c| *c == core))
-                .map_or(mould[2], |at| mould[at]);
+                .map_or(mould[3], |at| mould[at]);
         }
-        // The three-chip pak board's shorter chips.
-        if let (Some(three), Some(short)) = (self.picker_three.filter(|t| t.socket.is_none()), self.pak_three_textures) {
+        // The three-chip pak board's shorter chips (a home board's are its own).
+        if let (Some(three), Some(short), None) = (self.picker_three.filter(|t| t.socket.is_none()),
+            self.pak_three_textures, self.picker_mould_cores) {
             tex = chip.seated.and_then(|core| three.cores.iter().position(|c| *c == core))
                 .map_or(short[3], |at| short[at]);
         }
@@ -360,5 +403,40 @@ impl Engine {
                 alpha: lift * hint_alpha * dim,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The RG Rotate held the opening for 54 to 74 ms: the board was drawn
+    /// as SELECT was pressed, for every system but the PC Engine.
+    #[test]
+    fn a_cart_opens_with_its_board_already_drawn() {
+        let _surface = slot_gfx::TestEgl::new();
+        let entries: Vec<RomEntry> = serde_json::from_str(r#"[
+            {"title":"One","platform":"SNES","uri":"content://board-test/One.sfc"},
+            {"title":"Two","platform":"SNES","uri":"content://board-test/Two.sfc"}]"#).unwrap();
+        let mut engine = Engine::new(1, Some(&entries)).unwrap();
+        engine.active = engine.shelves.iter().position(|s| s.carts.iter().any(|c| c.platform == Platform::Snes)).unwrap();
+        engine.warm_open_board();
+        while engine.picker_board_rx.is_some() { std::thread::yield_now(); engine.warm_open_board(); }
+        let selected = |engine: &Engine| {
+            let shelf = &engine.shelves[engine.active];
+            shelf.carts[shelf.index].clone()
+        };
+        let pixels = |engine: &Engine| engine.picker_board_ready.as_ref().unwrap().board.rgba.as_ptr();
+        assert!(engine.picker_board_ready.as_ref().is_some_and(|ready| ready.cart == selected(&engine) && ready.chips.is_some()));
+        let drawn = pixels(&engine);
+        engine.open_core_picker();
+        assert!(matches!(engine.overlay, ShelfOverlay::Core));
+        assert_eq!(pixels(&engine), drawn, "not drawn again");
+        // Another cart opened before its own was ready has its own board.
+        engine.overlay = ShelfOverlay::None;
+        let shelf = &mut engine.shelves[engine.active];
+        shelf.index = (shelf.index + 1) % shelf.carts.len();
+        engine.open_core_picker();
+        assert_eq!(engine.picker_board_ready.as_ref().unwrap().cart, selected(&engine));
     }
 }

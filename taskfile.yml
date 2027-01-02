@@ -27,6 +27,7 @@ tasks:
     cmds:
       - python3 -m unittest discover -s tools/emulation-lab -p 'test_*.py'
       - python3 -m unittest discover -s tools/retroarch-parity -p 'test_*.py'
+      - python3 -m unittest discover -s tools/n64-textures -p 'test_*.py'
 
   fmt:check:
     desc: Fail if anything is unformatted

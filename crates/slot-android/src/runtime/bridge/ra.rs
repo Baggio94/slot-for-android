@@ -163,3 +163,15 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSetRaPage(
         *super::organizer_ui::RA_PAGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(page);
     }
 }
+
+/// The running service's `work`: Android asks with the GL thread paused.
+pub(crate) static RA_WORK: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicU8>>> = Mutex::new(None);
+
+/// What RetroAchievements still has to send or fetch now: 1 unlocks, 2 its cache.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeAchievementsWork(
+    _env: *mut c_void, _this: *mut c_void,
+) -> jint {
+    RA_WORK.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        .map_or(0, |work| jint::from(work.load(Ordering::Acquire)))
+}

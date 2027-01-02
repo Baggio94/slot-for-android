@@ -45,6 +45,13 @@ pub(crate) fn on_load(version: &str) {
     USABLE.store(usable, Ordering::Relaxed);
 }
 
+/// The graphics chip as its driver names itself ("Adreno (TM) 830"), empty
+/// before GL has loaded.
+pub fn renderer() -> String {
+    DRIVER.lock().unwrap_or_else(|e| e.into_inner())
+        .split_once('\n').map(|(_, renderer)| renderer.to_string()).unwrap_or_default()
+}
+
 fn fnv(seed: u64, parts: &[&[u8]]) -> u64 {
     let mut h = seed;
     for part in parts {

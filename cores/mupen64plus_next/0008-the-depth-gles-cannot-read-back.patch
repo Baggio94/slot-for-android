@@ -1,0 +1,21 @@
+diff --git a/custom/GLideN64/mupenplus/Config_mupenplus.cpp b/custom/GLideN64/mupenplus/Config_mupenplus.cpp
+index e3aeca3..f068257 100644
+--- a/custom/GLideN64/mupenplus/Config_mupenplus.cpp
++++ b/custom/GLideN64/mupenplus/Config_mupenplus.cpp
+@@ -232,6 +232,16 @@ extern "C" void Config_LoadConfig()
+ 		LoadCustomSettings(false);
+ 	}
+ 
++#if defined(HAVE_OPENGLES) || defined(__ANDROID__)
++	// OpenGL ES has no way to read a depth buffer back: the games whose own
++	// settings above ask for it (Donkey Kong 64, Turok) got garbage. Donkey
++	// Kong 64 looks there for a wall between the camera and the player: it saw
++	// one all the time and kept bringing the camera back. Computed instead, as
++	// for every other game.
++	if (config.frameBufferEmulation.copyDepthToRDRAM == Config::cdCopyFromVRam)
++		config.frameBufferEmulation.copyDepthToRDRAM = Config::cdSoftwareRender;
++#endif
++
+ 	// Both copies off (slot.'s Multiplayer): the picture the GPU draws never
+ 	// goes back in the N64's memory, not even for the games whose own settings
+ 	// above ask for it. It gets there when the GPU is done, a little different

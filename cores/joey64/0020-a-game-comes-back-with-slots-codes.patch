@@ -1,0 +1,16 @@
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index d33c658..1145e8a 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -2914,6 +2914,11 @@ void retro_cheat_set(unsigned index, bool enabled, const char* codeLine)
+     cheat_set_enabled(&g_cheat_ctx, name, enabled);
+     /* The two bits a frontend's own numbering never reaches: slot.'s own codes. */
+     cheat_set_own(&g_cheat_ctx, name, (enum cheat_own)(index >> 30 & 3));
++    /* They are written now, not at the next picture: one drawn without them (a
++     * game that just came back from its state) stayed to be seen where the game
++     * paints nothing, beside F-Zero X's machines. */
++    if (index >> 30 && enabled && !initializing)
++        cheat_state_loaded(&g_cheat_ctx, &g_dev.r4300);
+     free(codeParts);
+     free(mupenCode);
+ }

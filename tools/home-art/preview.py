@@ -27,9 +27,9 @@ def main():
         index = harvest.load(out / f'{platform}.json', {})
         if not index:
             continue
-        text = harvest.read_dat(platform, args.dat)
-        names = harvest.parse_dat(text)
-        if platform in harvest.BY_SET:
+        text = '' if platform == 'ARCADE' else harvest.read_dat(platform, args.dat)
+        names = harvest.arcade_sets() if platform == 'ARCADE' else harvest.parse_dat(text)
+        if platform in harvest.BY_SET and text:
             names = harvest.by_set(names, harvest.rom_stems(text))
         for crc, entry in sorted(index.items(), key=lambda kv: names.get(kv[0], (kv[0],))[0]):
             name = names.get(crc, (crc,))[0]
