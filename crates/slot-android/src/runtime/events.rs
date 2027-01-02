@@ -393,11 +393,16 @@ impl Engine {
             if crate::game::state_writes_pending() {
                 *STATE_WRITTEN_FOR.lock().unwrap_or_else(|e| e.into_inner()) = self.requested_uri.clone();
             }
+            let save_ticket = crate::game::begin_eject_save();
             crate::game::after_state_writes(move |written| match written {
-                Ok(()) => if let Some(event) = event {
-                    SAVE_SYNC.lock().unwrap_or_else(|e| e.into_inner()).push_back(event);
-                },
+                Ok(()) => {
+                    crate::game::finish_eject_save(save_ticket, true);
+                    if let Some(event) = event {
+                        SAVE_SYNC.lock().unwrap_or_else(|e| e.into_inner()).push_back(event);
+                    }
+                }
                 Err(error) => {
+                    crate::game::finish_eject_save(save_ticket, false);
                     crate::game::log_launch_timing(&format!("Save & Eject's state not written: {error}"));
                     set_message("Couldn't save the game's state.".into());
                 }

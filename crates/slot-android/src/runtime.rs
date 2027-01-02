@@ -107,6 +107,8 @@ enum Input {
     /// The update's download, 0 to 100 %.
     UpdateProgress(u8),
     Reset,
+    /// An external frontend asked Slot to play a game from its ROM library.
+    ExternalLaunchGame(String),
     /// A Retroid's centre key pressed twice: its firmware sends Android's
     /// Home, which comes back to slot. (the home app) as this.
     RetroidHome,
@@ -2578,6 +2580,7 @@ impl Engine {
             Input::GameDeleted(uri, ok) => self.game_deleted(uri, ok),
             Input::RommFilter(filter) => self.romm_filter(filter),
             Input::ExternalClose => self.on_external_close(),
+            Input::ExternalLaunchGame(id) => self.external_launch_game(&id),
             Input::ExternalReturn => {
                 if self.external_pending {
                     self.external_pending = false;

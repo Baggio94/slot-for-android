@@ -6,6 +6,39 @@ use super::*;
 pub(super) const MENU_BACK_HOLD: Duration = Duration::from_millis(450);
 
 impl Engine {
+    pub(super) fn external_launch_game(&mut self, id: &str) {
+        if self.game.is_some() || self.inserted || self.progress > 0.0 || self.exiting_screen {
+            set_message("Eject the current game before launching another from a frontend.".into());
+            return;
+        }
+        let uri = {
+            let library = crate::library::LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+            crate::library::uri_for_game_key(&library.keys, id)
+        };
+        let Some(uri) = uri else {
+            set_message("Game ID not found in Slot's ROM library.".into());
+            return;
+        };
+        let selected = self.shelves.iter().enumerate().find_map(|(rack, shelf)| {
+            shelf.carts.iter().position(|cart| cart.rom.to_string_lossy() == uri)
+                .map(|index| (rack, index))
+        });
+        let Some((rack, index)) = selected else {
+            set_message("Game is not available on the current shelf.".into());
+            return;
+        };
+        self.active = rack;
+        self.shelves[rack].index = index;
+        self.remember_shelf_group();
+        self.progress = 0.0;
+        self.letter_shown_at = None;
+        self.platform_shown_at = Some(Instant::now());
+        self.last_cart_navigation = Instant::now();
+        self.overlay = ShelfOverlay::None;
+        self.key(96, true);
+        self.key(96, false);
+    }
+
     /// A key from Android (a keyboard code; controllers come through pad_key
     /// as the key they are mapped to).
     pub(super) fn key(&mut self, code: i32, pressed: bool) {
