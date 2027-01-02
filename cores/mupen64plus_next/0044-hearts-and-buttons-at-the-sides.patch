@@ -1,0 +1,270 @@
+diff --git a/GLideN64/src/GraphicsDrawer.cpp b/GLideN64/src/GraphicsDrawer.cpp
+index 5e4c6f4..ca4e8de 100644
+--- a/GLideN64/src/GraphicsDrawer.cpp
++++ b/GLideN64/src/GraphicsDrawer.cpp
+@@ -202,6 +202,13 @@ s32 roundup(f32 _v, f32 _scale)
+ 	return static_cast<s32>(floorf(_v * _scale + 0.5f));
+ }
+ 
++/* slot.: the camera's view in pixels (WideHud.c) */
++static wide_hud_box _hudView()
++{
++	const f32 w = fabsf(gSP.viewport.vscale[0]), h = fabsf(gSP.viewport.vscale[1]);
++	return { gSP.viewport.vtrans[0] - w, gSP.viewport.vtrans[1] - h, gSP.viewport.vtrans[0] + w, gSP.viewport.vtrans[1] + h };
++}
++
+ void GraphicsDrawer::updateScissor(FrameBuffer * _pBuffer) const
+ {
+ 	DisplayWindow & wnd = DisplayWindow::get();
+@@ -246,6 +253,12 @@ void GraphicsDrawer::updateScissor(FrameBuffer * _pBuffer) const
+ 			SX1 = SX1 * stretch + shift;
+ 		} else
+ 			_adjustScissorX(SX0, SX1, wnd.getAdjustScale());
++		if (wideHudKnown() != 0) {
++			const wide_hud_box view = { gDP.scissor.ulx, gDP.scissor.uly, gDP.scissor.lrx, gDP.scissor.lry };
++			const f32 shift = wideHudAction(&view, 1, wnd.getAdjustScale());
++			SX0 += shift;
++			SX1 += shift;
++		}
+ 	}
+ 
+ 	gfxContext.setScissor(roundup(SX0, scaleX), roundup(SY0, scaleY),
+@@ -963,12 +976,6 @@ f32 GraphicsDrawer::_skyStretch() const
+ 	return wideSkyStretch(left, top, right, bottom, dwnd().isAdjustScreen() ? dwnd().getAdjustScale() : 1.0f);
+ }
+ 
+-static wide_hud_box _hudView()
+-{
+-	const f32 w = fabsf(gSP.viewport.vscale[0]), h = fabsf(gSP.viewport.vscale[1]);
+-	return { gSP.viewport.vtrans[0] - w, gSP.viewport.vtrans[1] - h, gSP.viewport.vtrans[0] + w, gSP.viewport.vtrans[1] + h };
+-}
+-
+ /* slot.: the flat quads a game shows at its picture's sides go to those of a
+  * wide one (WideHud.c). The game may draw with the same vertices again: _moved
+  * keeps their places. */
+@@ -979,6 +986,20 @@ void GraphicsDrawer::_moveHud(std::vector<std::pair<u32, f32>> & _moved)
+ 	if (!dwnd().isAdjustScreen() || scale >= 1.0f || half == 0.0f)
+ 		return;
+ 	const wide_hud_box view = _hudView();
++	const f32 action = wideHudAction(&view, 0, scale);
++	if (action != 0.0f) {
++		for (u32 i = 0; i < triangles.num; ++i) {
++			const u32 e = triangles.elements[i];
++			if (std::find_if(_moved.begin(), _moved.end(), [e](const std::pair<u32, f32> & _m) { return _m.first == e; }) != _moved.end())
++				continue;
++			SPVertex & v = triangles.vertices[e];
++			_moved.emplace_back(e, v.x);
++			v.x += action / (scale * half) * v.w;
++		}
++		return;
++	}
++	if (m_flatShape != FlatShape::Narrow)
++		return;
+ 	auto move = [&](u32 _first, u32 _num) {
+ 		wide_hud_box box = { 1.0e6f, 1.0e6f, -1.0e6f, -1.0e6f };
+ 		u32 seen[8], n = 0;
+@@ -1009,8 +1030,12 @@ void GraphicsDrawer::_moveHud(std::vector<std::pair<u32, f32>> & _moved)
+ 	};
+ 	if (triangles.num > 6 && move(0, triangles.num))
+ 		return;
+-	for (u32 i = 0; i + 6 <= triangles.num; i += 6)
+-		move(i, 6);
++	for (u32 i = 0; i < triangles.num; i += 6) {
++		if (i + 6 > triangles.num || !move(i, 6)) {
++			for (u32 j = i; j < std::min(i + 6, triangles.num); j += 3)
++				move(j, 3);
++		}
++	}
+ }
+ 
+ void GraphicsDrawer::drawTriangles()
+@@ -1033,7 +1058,7 @@ void GraphicsDrawer::drawTriangles()
+ 
+ 	_setFlatShape(_flatShape());
+ 	std::vector<std::pair<u32, f32>> hudX;
+-	if (m_flatShape == FlatShape::Narrow && wideHudKnown() != 0)
++	if (wideHudKnown() != 0)
+ 		_moveHud(hudX);
+ 	_prepareDrawTriangle(DrawingState::Triangle);
+ 	Context::DrawTriangleParameters triParams;
+@@ -1683,6 +1708,11 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
+ 		m_rect[2].t1 = texST[1].t1;
+ 	}
+ 
++	f32 hudShift = 0.0f;
++	if (wnd.isAdjustScreen() && wideHudKnown() != 0 && !_params.forceAjustScale) {
++		const wide_hud_box box = { _params.ulx, _params.uly, _params.lrx, _params.lry }, view = _hudView();
++		hudShift = wideHudRect(&box, &view, wnd.getAdjustScale());
++	}
+ 	if (wnd.isAdjustScreen() && !bUseFbTexture &&
+ 		(_params.forceAjustScale ||
+ 		((gDP.colorImage.width > VI.width * 98 / 100) &&
+@@ -1693,10 +1723,7 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
+ 		float offsetx = static_cast<f32>(gDP.colorImage.width) * (1.0f - scale) / 2.0f;
+ 		if (!_params.forceAjustScale) {
+ 			_fillsPanel(_params.ulx, _params.lrx, scale, offsetx);
+-			if (wideHudKnown() != 0) {
+-				const wide_hud_box box = { _params.ulx, _params.uly, _params.lrx, _params.lry }, view = _hudView();
+-				offsetx += wideHudRect(&box, &view, wnd.getAdjustScale());
+-			}
++			offsetx += hudShift;
+ 		}
+ 		for (u32 i = 0; i < 4; ++i) {
+ 			m_rect[i].x *= scale;
+diff --git a/GLideN64/src/WideShape/WideHud.c b/GLideN64/src/WideShape/WideHud.c
+index 8b1fe31..b562575 100644
+--- a/GLideN64/src/WideShape/WideHud.c
++++ b/GLideN64/src/WideShape/WideHud.c
+@@ -10,9 +10,10 @@
+ 
+ #include "WideShape.h"
+ 
+-enum { NONE, MARIO, KART, SMASH, BANJO };
++enum { NONE, MARIO, KART, SMASH, BANJO, OCARINA };
+ static const struct { const char *code; int game; } s_games[] = {
+     { "NSME", MARIO }, { "NKTE", KART }, { "NALE", SMASH }, { "NBKE", BANJO },
++    { "NZLE", OCARINA }, { "CZLE", OCARINA },
+ };
+ 
+ /* In pixels of a 320 x 240 picture; dx at 16:9. x below 0: anywhere in the
+@@ -43,12 +44,17 @@ static const struct group {
+ #define MAP 6
+ 
+ static int s_game;
++/* Ocarina of Time: what of it this picture showed, each told by its first
++ * piece; whole: the camera's view was; cover: the pause screen's background */
++static struct { int whole, cover, hearts, buttons, map; } s_zelda;
++#define ZELDA 39.0f
+ static struct { int n, all, before; struct wide_hud_box first; } s_seen[GROUPS];
+ 
+ void wideHudStart(const char code[4])
+ {
+     unsigned i;
+     memset(s_seen, 0, sizeof(s_seen));
++    memset(&s_zelda, 0, sizeof(s_zelda));
+     s_game = NONE;
+     for (i = 0; i < sizeof(s_games) / sizeof(s_games[0]); i++)
+         if (!memcmp(code, s_games[i].code, 4))
+@@ -58,6 +64,7 @@ void wideHudStart(const char code[4])
+ void wideHudNextPicture(void)
+ {
+     int g;
++    memset(&s_zelda, 0, sizeof(s_zelda));
+     for (g = 0; g < GROUPS; g++) {
+         s_seen[g].before = s_seen[g].all;
+         s_seen[g].n = s_seen[g].all = 0;
+@@ -89,11 +96,91 @@ static int piece_is(const struct group *g, int n, const struct wide_hud_box *fir
+ /* dx, at 16:9, for a picture drawn narrower by scale */
+ static float moved(float dx, float scale) { return dx * 4.0f * (1.0f - scale); }
+ 
++/* A multiple of step from first, and no more than last */
++static int on(float at, float first, float step, float last)
++{
++    const float n = roundf((at - first) / step);
++    return n >= 0 && at <= last + 0.1f && is(at, first + n * step, 0.1f);
++}
++
++static float zelda_rect(const struct wide_hud_box *b)
++{
++    const float x = b->left, y = b->top, w = b->right - x, h = b->bottom - y;
++    const int square = is(w, h, 0.3f);
++    /* the background's first strip, the picture copied */
++    if (is(x, 0, 0.1f) && is(y, 0, 0.1f) && w >= 318.0f && h <= 7.0f)
++        s_zelda.cover = 1;
++    if (!s_zelda.whole || s_zelda.cover)
++        return 0.0f;
++    if (is(x, 24.5f, 0.1f) && is(y, 20.5f, 0.1f) && is(w, 10.75f, 0.3f) && square)
++        s_zelda.hearts = 1;
++    if (!s_zelda.hearts)
++        return 0.0f;
++    /* hearts, two rows; the rupees and the keys above them; the magic */
++    if ((is(w, 10.75f, 0.3f) && square && (is(y, 20.5f, 0.1f) || is(y, 30.5f, 0.1f)) && on(x, 24.5f, 10.0f, 114.5f)) ||
++        (is(h, 16.0f, 0.3f) && ((is(y, 206.0f, 0.1f) && ((is(x, 26.0f, 0.1f) && is(w, 16.0f, 0.3f)) ||
++                                                         (is(w, 8.0f, 0.3f) && on(x, 42.0f, 8.0f, 58.0f)))) ||
++                                (is(y, 34.0f, 0.1f) && ((is(w, 8.0f, 0.3f) && (is(x, 18.0f, 0.1f) || is(x, 74.0f, 0.1f) || is(x, 122.0f, 0.1f))) ||
++                                                        (is(x, 26.0f, 0.1f) && (is(w, 48.0f, 0.3f) || is(w, 96.0f, 0.3f))))))) ||
++        (is(x, 26.0f, 0.1f) && is(y, 37.0f, 0.1f) && is(h, 7.0f, 0.3f) && w <= 96.3f))
++        return -ZELDA;
++    if (is(x, 234.0f, 0.1f) && is(y, 150.0f, 0.1f) && is(w, 64.0f, 0.3f) && is(h, 72.0f, 0.3f)) {
++        s_zelda.map = 1;
++        return ZELDA;
++    }
++    /* B, then the C buttons, what is on them and how many are left */
++    if (is(x, 160.0f, 0.1f) && is(y, 17.0f, 0.1f) && is(w, 29.0f, 0.3f) && square)
++        s_zelda.buttons = 1;
++    if (s_zelda.buttons &&
++        ((is(x, 160.0f, 0.1f) && is(y, 17.0f, 0.1f) && square && (is(w, 29.0f, 0.3f) || is(w, 30.0f, 0.3f))) ||
++         (square && (is(w, 27.0f, 0.3f) || is(w, 24.0f, 0.3f)) &&
++          (((is(x, 227.0f, 0.1f) || is(x, 271.0f, 0.1f)) && is(y, 18.0f, 0.1f)) || (is(x, 249.0f, 0.1f) && is(y, 34.0f, 0.1f)))) ||
++         (is(w, 8.0f, 0.3f) && square &&
++          ((is(y, 35.0f, 0.1f) && (is(x, 228.0f, 0.1f) || is(x, 234.0f, 0.1f) || is(x, 272.0f, 0.1f) || is(x, 278.0f, 0.1f))) ||
++           (is(y, 51.0f, 0.1f) && (is(x, 250.0f, 0.1f) || is(x, 256.0f, 0.1f)))))))
++        return ZELDA;
++    return 0.0f;
++}
++
++static float zelda_flat(const struct wide_hud_box *b, int vertices)
++{
++    const float w = b->right - b->left, h = b->bottom - b->top;
++    const float x = (b->left + b->right) / 2, y = (b->top + b->bottom) / 2;
++    if (s_zelda.cover)
++        return 0.0f;
++    /* who is where on the map */
++    if (vertices == 3)
++        return s_zelda.map && b->left >= 226.0f && b->right <= 306.0f && b->top >= 142.0f && b->bottom <= 230.0f &&
++            w <= 11.0f && h <= 11.0f ? ZELDA : 0.0f;
++    /* the heart that beats, the first one drawn with one left */
++    if (vertices != 4 || w < 9.0f || w > 16.3f || h < 9.0f || h > 16.3f || b->left < 21.0f || b->right > 129.0f)
++        return 0.0f;
++    if (!s_zelda.hearts && is(x, 30.0f, 1.0f) && is(y, 25.5f, 1.0f))
++        s_zelda.hearts = 1;
++    return s_zelda.hearts && is(x, 10.0f * roundf(x / 10.0f), 1.0f) && (is(y, 25.5f, 1.0f) || is(y, 35.5f, 1.0f)) ? -ZELDA : 0.0f;
++}
++
++/* Ocarina of Time's action button turns in a small view of its own, with its
++ * own scissor */
++float wideHudAction(const struct wide_hud_box *view, int scissor, float scale)
++{
++    const float l = view->left, r = view->right;
++    if (s_game != OCARINA || !s_zelda.buttons || s_zelda.cover ||
++        !(scissor ? l >= 175.0f && l <= 195.0f && r >= 221.0f && r <= 241.0f && view->bottom <= 64.0f
++                  : is(l, 186.0f, 0.3f) && is(r, 231.0f, 0.3f)))
++        return 0.0f;
++    return moved(ZELDA, scale);
++}
++
+ float wideHudRect(const struct wide_hud_box *b, const struct wide_hud_box *view, float scale)
+ {
+     int g, dx = 0;
+     if (s_game == NONE)
+         return 0.0f;
++    if (s_game == OCARINA) {
++        s_zelda.whole |= whole_view(view);
++        return moved(zelda_rect(b), scale);
++    }
+     if (!whole_view(view)) {
+         for (g = 0; g < GROUPS; g++)
+             s_seen[g].n = 0;
+@@ -128,6 +215,8 @@ float wideHudRect(const struct wide_hud_box *b, const struct wide_hud_box *view,
+ float wideHudFlat(const struct wide_hud_box *b, int vertices, const struct wide_hud_box *view, float scale)
+ {
+     const float w = b->right - b->left, h = b->bottom - b->top;
++    if (s_game == OCARINA)
++        return whole_view(view) ? moved(zelda_flat(b, vertices), scale) : 0.0f;
+     if (s_game == NONE || !whole_view(view))
+         return 0.0f;
+     if (s_game == BANJO) {
+diff --git a/GLideN64/src/WideShape/WideShape.h b/GLideN64/src/WideShape/WideShape.h
+index 3277b54..7ca6ddf 100644
+--- a/GLideN64/src/WideShape/WideShape.h
++++ b/GLideN64/src/WideShape/WideShape.h
+@@ -87,6 +87,9 @@ void wideHudStart(const char code[4]);
+ void wideHudNextPicture(void);
+ int wideHudKnown(void);
+ float wideHudRect(const struct wide_hud_box *b, const struct wide_hud_box *view, float scale);
++/* How far Ocarina of Time's action button goes, which turns in a small view of
++ * its own: for that view, and for its scissor */
++float wideHudAction(const struct wide_hud_box *view, int scissor, float scale);
+ float wideHudFlat(const struct wide_hud_box *b, int vertices, const struct wide_hud_box *view, float scale);
+ void wide2dNextPicture(void);
+ 

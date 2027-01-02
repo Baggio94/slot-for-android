@@ -243,9 +243,9 @@ const BETTER_ADJUSTED: &[&str] = &["NWR"];
 
 /// The American games the cores show lives, laps and clocks of at a wide
 /// picture's sides (their WideHud.c): Super Mario 64, Mario Kart 64, Super
-/// Smash Bros. and Banjo-Kazooie. Only once the core widens them: a code
+/// Smash Bros., Banjo-Kazooie and Ocarina of Time. Only once the core widens them: a code
 /// narrows or stretches what the game shows by itself.
-const HUD_AT_THE_SIDES: &[&str] = &["NSM", "NKT", "NAL", "NBK"];
+const HUD_AT_THE_SIDES: &[&str] = &["NSM", "NKT", "NAL", "NBK", "NZL", "CZL"];
 
 fn hud_at_the_sides(head: &[u8]) -> bool {
     game_code(head).is_some_and(|game| HUD_AT_THE_SIDES.contains(&game.as_str()))

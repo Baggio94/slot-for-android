@@ -16,8 +16,8 @@ android {
         // Dedicated KONKR ARM64 build; retain the stable package and signing
         // identity so adb install -r preserves existing data and SAF grants.
         // 1.2.3: Frame Pacing NATIVE / RESPONSIVE.
-        versionCode = 979
-        versionName = "3.6.0-beta4"
+        versionCode = 980
+        versionName = "3.6.0-beta5"
         ndk { abiFilters += listOf("arm64-v8a") }
         manifestPlaceholders["appLabel"] = "slot."
         // slot.'s ScreenScraper developer credentials for the NES, Super
