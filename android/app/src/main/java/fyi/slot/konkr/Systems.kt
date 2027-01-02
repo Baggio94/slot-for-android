@@ -95,9 +95,9 @@ internal object Systems {
         // Nintendo 64: Mupen64Plus-Next, ParaLLEl N64 (Joey64's core is the board's third chip);
         // a 64DD .ndd disk plays on ParaLLEl N64 alone.
         SystemRow(N64, listOf("z64", "n64", "v64", "ndd"), listOf("n64", "n64dd"), listOf("n64", "nintendo-64", "nintendo64", "64dd", "n64dd"), 2, 14, listOf("mupen64plus_next", "parallel_n64"), home = true),
-        // The arcade: FinalBurn Neo's other boards. A .zip is told from a Neo Geo set by its
+        // The arcade: FinalBurn Neo's other boards, from RomM's FBNeo and CPS libraries. A .zip is told from a Neo Geo set by its
         // name (ArcadeSets), so an extension alone ("zip") stays the Neo Geo's.
-        SystemRow(ARCADE, listOf("zip"), listOf("arcade", "fbneo", "fba", "mame", "cps", "cps1", "cps2", "cps3"), listOf("arcade", "fbneo", "mame", "cps1", "cps2", "cps3"), 27, 75, listOf("fbneo", "fbneo"), home = true),
+        SystemRow(ARCADE, listOf("zip"), listOf("arcade", "fbneo", "fba", "mame", "cps", "cps1", "cps2", "cps3"), listOf("fbneo", "cps", "cps1", "cps2", "cps3"), 27, 75, listOf("fbneo", "fbneo"), home = true),
     )
 
     /** Every shelf key, in the native side's order. */

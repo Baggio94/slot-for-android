@@ -66,6 +66,7 @@ internal object ArcadeSets {
     private val LETTERS = Regex("[^a-z0-9]")
     private val FOLDER_STARTS = listOf("arcade", "mame", "hbmame", "fbneo", "fbn", "fba", "finalburn",
         "cps", "pgm", "varcade", "cave3rd", "consolearcade")
+    private val FBNEO_STARTS = listOf("fbneo", "fbn", "fba", "finalburn", "cps")
 
     /** Whether a folder holds arcade games, by the names ES-DE, Batocera,
      *  RetroPie and the others give it: "arcade", "mame2003-plus",
@@ -73,6 +74,13 @@ internal object ArcadeSets {
     internal fun isFolder(name: String): Boolean {
         val plain = name.lowercase(Locale.ROOT).replace(LETTERS, "")
         return FOLDER_STARTS.any { plain.startsWith(it) }
+    }
+
+    /** Whether a folder or RomM library holds FinalBurn Neo's arcade sets,
+     *  its own or the CPS boards'. */
+    internal fun isFbNeoFolder(name: String): Boolean {
+        val plain = name.lowercase(Locale.ROOT).replace(LETTERS, "")
+        return FBNEO_STARTS.any { plain.startsWith(it) }
     }
 
     /** Which of two folders keeps a game both hold: the one named after the

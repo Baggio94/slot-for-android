@@ -184,13 +184,14 @@ pub const SYSTEMS: [System; 19] = [
         cores: [Core::Mupen64PlusNext, Core::ParallelN64], picture: (320, 240), handheld: false,
     },
     // Arcade: every board FinalBurn Neo plays but the Neo Geo, which keeps
-    // its own shelf. One core, soldered on the board: the cart never opens.
-    // The app tells the games from the BIOS sets by the core's own list
-    // (ArcadeSets). ScreenScraper's Mame is 75, RetroAchievements' Arcade 27.
+    // its own shelf, from RomM's FBNeo and CPS libraries. One core, soldered on the
+    // board: the cart never opens. The app tells the games from the BIOS sets
+    // by the core's own list (ArcadeSets). ScreenScraper's Mame is 75,
+    // RetroAchievements' Arcade 27.
     System {
         platform: Platform::Arcade, name: "Arcade", dir: "ARCADE",
         extensions: &["zip"], folders: &["arcade", "fbneo", "fba", "mame", "cps", "cps1", "cps2", "cps3"],
-        romm: &["arcade", "fbneo", "mame", "cps1", "cps2", "cps3"],
+        romm: &["fbneo", "cps", "cps1", "cps2", "cps3"],
         retroachievements: 27, screenscraper: 75,
         cores: [Core::FbNeo, Core::FbNeo], picture: (320, 224), handheld: false,
     },
