@@ -1,0 +1,2865 @@
+diff --git a/custom/mupen64plus-core/main/mupen64plus.ini.h b/custom/mupen64plus-core/main/mupen64plus.ini.h
+index 5ae6366..61092d9 100644
+--- a/custom/mupen64plus-core/main/mupen64plus.ini.h
++++ b/custom/mupen64plus-core/main/mupen64plus.ini.h
+@@ -1227,6 +1227,8 @@ char inifile[] =
+ "Players=4\n"
+ "Mempak=Yes\n"
+ "Rumble=Yes\n"
++"; Left/right stick fix (Joey64): a 9th read in one controller flush overwrote the X stick limit\n"
++"Cheat0=D1003858 0003,81003858 3218,D100385A C0C0,8100385A 0007,D100387C 01F0,8100387C 01F8,D1003880 0178,81003880 25ED,D1003882 6821,81003882 0020,D1003888 01B0,81003888 01B8\n"
+ "\n"
+ "[8107825AC2A522057422463ED81E276B]\n"
+ "GoodName=Bakuretsu Muteki Bangai-O (J) [!]\n"
+@@ -1942,6 +1944,8 @@ char inifile[] =
+ "SaveType=Eeprom 4KB\n"
+ "Mempak=Yes\n"
+ "Rumble=Yes\n"
++"; Left/right stick fix (Joey64): a 9th read in one controller flush overwrote the X stick limit\n"
++"Cheat0=D1003848 0003,81003848 3218,D100384A C0C0,8100384A 0007,D100386C 01F0,8100386C 01F8,D1003870 0178,81003870 25ED,D1003872 6821,81003872 0020,D1003878 01B0,81003878 01B8\n"
+ "\n"
+ "[9058970DDF26431A4DAF353C2EEA86AB]\n"
+ "GoodName=Bomberman 64 - The Second Attack! (U) [t1][f1] (PAL-NTSC)\n"
+@@ -2234,6 +2238,8 @@ char inifile[] =
+ "SaveType=None\n"
+ "Mempak=Yes\n"
+ "Rumble=Yes\n"
++"CountPerOp=1\n"
++"CountPerOpDenomPot=1\n"
+ "\n"
+ "[B292B14BBC7FFCC2A741FE87A80B8D4D]\n"
+ "GoodName=Bust-A-Move '99 (U) [b1]\n"
+@@ -2251,6 +2257,8 @@ char inifile[] =
+ "Players=2\n"
+ "SaveType=None\n"
+ "Mempak=Yes\n"
++"CountPerOp=1\n"
++"CountPerOpDenomPot=1\n"
+ "\n"
+ "[AE0693C8D73E5A1407A2EDF41F1164A9]\n"
+ "GoodName=Bust-A-Move 2 - Arcade Edition (E) [b1]\n"
+@@ -2263,6 +2271,8 @@ char inifile[] =
+ "Players=2\n"
+ "SaveType=None\n"
+ "Mempak=Yes\n"
++"CountPerOp=1\n"
++"CountPerOpDenomPot=1\n"
+ "\n"
+ "[84DD20F80DB23CB49BFE98639BE6CD71]\n"
+ "GoodName=Bust-A-Move 2 - Arcade Edition (U) [b1]\n"
+@@ -2291,6 +2301,8 @@ char inifile[] =
+ "SaveType=None\n"
+ "Mempak=Yes\n"
+ "Rumble=Yes\n"
++"CountPerOp=1\n"
++"CountPerOpDenomPot=1\n"
+ "\n"
+ "[16D7676C2394E422076F7CB855DE901B]\n"
+ "GoodName=Bust-A-Move 3 DX (E) [b1]\n"
+@@ -6409,7 +6421,7 @@ char inifile[] =
+ "Players=1\n"
+ "SaveType=Eeprom 4KB\n"
+ "Rumble=Yes\n"
+-"AiDmaModifier=88\n"
++"AiDmaModifier=84\n"
+ "\n"
+ "[DCC316EFFC4928F5B0AE8D273D8024BF]\n"
+ "GoodName=HiRes CFB Demo (PD)\n"
+@@ -9105,12 +9117,14 @@ char inifile[] =
+ "CRC=3A3EB7FB 0DDD515C\n"
+ "Players=4\n"
+ "Transferpak=Yes\n"
++"CountPerOp=1\n"
+ "\n"
+ "[E811554E6C6A61BE750A1ED315909840]\n"
+ "GoodName=Mario Artist: Paint Studio (J) [CART HACK] [T+Eng0.2_LuigiBlood]\n"
+ "CRC=DD16F47C A8B748C7\n"
+ "Players=4\n"
+ "Transferpak=Yes\n"
++"CountPerOp=1\n"
+ "\n"
+ "[ED1CBFC5D3756A1520CD2D57F6998BDF]\n"
+ "GoodName=Mario Artist: Talent Studio (J) [CART HACK]\n"
+@@ -11395,6 +11409,8 @@ char inifile[] =
+ "SaveType=None\n"
+ "Mempak=Yes\n"
+ "Rumble=Yes\n"
++"CountPerOp=5\n"
++"CountPerOpDenomPot=2\n"
+ "\n"
+ "[60A2CFF1515D4C7902DDE32A6E01D411]\n"
+ "GoodName=Nightmare Creatures (U) [b1]\n"
+@@ -12047,7 +12063,7 @@ char inifile[] =
+ "Players=1\n"
+ "SaveType=Eeprom 4KB\n"
+ "Rumble=Yes\n"
+-"AiDmaModifier=88\n"
++"AiDmaModifier=84\n"
+ "\n"
+ "[D0AE6C07AC0481EBA5FF9CE798A69574]\n"
+ "GoodName=Pikachu Genki Dechu (J) [b1]\n"
+@@ -12257,6 +12273,7 @@ char inifile[] =
+ "SaveType=Flash RAM\n"
+ "Players=4\n"
+ "Transferpak=Yes\n"
++"CountPerOp=1\n"
+ "\n"
+ "[907403B12D2AD59A0F186A1632AE39B9]\n"
+ "GoodName=Pocket Monsters Stadium 2 (J) [f1]\n"
+@@ -12284,6 +12301,7 @@ char inifile[] =
+ "Players=4\n"
+ "SaveType=Flash RAM\n"
+ "Transferpak=Yes\n"
++"CountPerOp=1\n"
+ "\n"
+ "[2EF9FA16DE2A09EA15B6289447F40490]\n"
+ "GoodName=Pokemon Puzzle League (E) [!]\n"
+@@ -12450,6 +12468,7 @@ char inifile[] =
+ "Players=4\n"
+ "SaveType=Flash RAM\n"
+ "Transferpak=Yes\n"
++"CountPerOp=1\n"
+ "\n"
+ "[9CC940F5F463416F0B2C15F07A088F33]\n"
+ "GoodName=Pokemon Stadium (E) (V1.0) [f1]\n"
+@@ -12462,6 +12481,7 @@ char inifile[] =
+ "Players=4\n"
+ "SaveType=Flash RAM\n"
+ "Transferpak=Yes\n"
++"CountPerOp=1\n"
+ "\n"
+ "[0E85A098D0F0E8A7EB572A69612A6873]\n"
+ "GoodName=Pokemon Stadium (F) [!]\n"
+@@ -12469,6 +12489,7 @@ char inifile[] =
+ "Players=4\n"
+ "SaveType=Flash RAM\n"
+ "Transferpak=Yes\n"
++"CountPerOp=1\n"
+ "\n"
+ "[4688C66F8C13EDA13DD5678176A7FD8A]\n"
+ "GoodName=Pokemon Stadium (F) [f1]\n"
+@@ -12481,6 +12502,7 @@ char inifile[] =
+ "Players=4\n"
+ "SaveType=Flash RAM\n"
+ "Transferpak=Yes\n"
++"CountPerOp=1\n"
+ "\n"
+ "[8FAA825507E6CD3F388CC33343FAE547]\n"
+ "GoodName=Pokemon Stadium (G) [f1]\n"
+@@ -12493,6 +12515,7 @@ char inifile[] =
+ "Players=4\n"
+ "SaveType=Flash RAM\n"
+ "Transferpak=Yes\n"
++"CountPerOp=1\n"
+ "\n"
+ "[D14A499BC4E324974EAE3E42DEC58625]\n"
+ "GoodName=Pokemon Stadium (S) [!]\n"
+@@ -12500,6 +12523,7 @@ char inifile[] =
+ "Players=4\n"
+ "SaveType=Flash RAM\n"
+ "Transferpak=Yes\n"
++"CountPerOp=1\n"
+ "\n"
+ "[8D296A614A47AC99B80D1EDE669E62B3]\n"
+ "GoodName=Pokemon Stadium (S) [f1]\n"
+@@ -12512,6 +12536,7 @@ char inifile[] =
+ "Players=4\n"
+ "SaveType=Flash RAM\n"
+ "Transferpak=Yes\n"
++"CountPerOp=1\n"
+ "\n"
+ "[C9214988B08511D2F44FAC2FAD2EE67A]\n"
+ "GoodName=Pokemon Stadium (U) (V1.0) [f1]\n"
+@@ -12524,6 +12549,7 @@ char inifile[] =
+ "Players=4\n"
+ "SaveType=Flash RAM\n"
+ "Transferpak=Yes\n"
++"CountPerOp=1\n"
+ "\n"
+ "[A7087A96A709E4C662A459B4B4159094]\n"
+ "GoodName=Pokemon Stadium (U) (V1.1) [b1]\n"
+@@ -12541,6 +12567,7 @@ char inifile[] =
+ "Players=4\n"
+ "SaveType=Flash RAM\n"
+ "Transferpak=Yes\n"
++"CountPerOp=1\n"
+ "\n"
+ "[B1271DB50D6EF8F6B53CC640C3743E4F]\n"
+ "GoodName=Pokemon Stadium 2 (E) [!]\n"
+@@ -12548,6 +12575,7 @@ char inifile[] =
+ "Players=4\n"
+ "SaveType=Flash RAM\n"
+ "Transferpak=Yes\n"
++"CountPerOp=1\n"
+ "\n"
+ "[BB1623BD4751240138DE55E18D3ACA7E]\n"
+ "GoodName=Pokemon Stadium 2 (E) [T+Ita0.05]\n"
+@@ -12560,6 +12588,7 @@ char inifile[] =
+ "Players=4\n"
+ "SaveType=Flash RAM\n"
+ "Transferpak=Yes\n"
++"CountPerOp=1\n"
+ "\n"
+ "[484F3E696C94980ACF3D7068F9ACC98F]\n"
+ "GoodName=Pokemon Stadium 2 (G) [!]\n"
+@@ -12567,6 +12596,7 @@ char inifile[] =
+ "Players=4\n"
+ "SaveType=Flash RAM\n"
+ "Transferpak=Yes\n"
++"CountPerOp=1\n"
+ "\n"
+ "[5A04D7F1AB9C6B080176567AA7168D3A]\n"
+ "GoodName=Pokemon Stadium 2 (I) [!]\n"
+@@ -12574,6 +12604,7 @@ char inifile[] =
+ "Players=4\n"
+ "SaveType=Flash RAM\n"
+ "Transferpak=Yes\n"
++"CountPerOp=1\n"
+ "\n"
+ "[B26AAFD452C9816E1B7AA0954E75825F]\n"
+ "GoodName=Pokemon Stadium 2 (S) [!]\n"
+@@ -12581,6 +12612,7 @@ char inifile[] =
+ "Players=4\n"
+ "SaveType=Flash RAM\n"
+ "Transferpak=Yes\n"
++"CountPerOp=1\n"
+ "\n"
+ "[1561C75D11CEDF356A8DDB1A4A5F9D5D]\n"
+ "GoodName=Pokemon Stadium 2 (U) [!]\n"
+@@ -12588,6 +12620,7 @@ char inifile[] =
+ "Players=4\n"
+ "SaveType=Flash RAM\n"
+ "Transferpak=Yes\n"
++"CountPerOp=1\n"
+ "\n"
+ "[BBDC4C4F1C474298189312008A1768C4]\n"
+ "GoodName=Polaris SnoCross (U) [!]\n"
+@@ -12988,7 +13021,7 @@ char inifile[] =
+ "GoodName=Racing Simulation 2 (G) [!]\n"
+ "CRC=2877AC2D C3DC139A\n"
+ "Players=2\n"
+-"SaveType=None\n"
++"SaveType=Eeprom 4KB\n"
+ "Mempak=Yes\n"
+ "Rumble=Yes\n"
+ "\n"
+@@ -14343,7 +14376,7 @@ char inifile[] =
+ "GoodName=Space Dynamites (J) [!]\n"
+ "CRC=37463412 EAC5388D\n"
+ "Players=2\n"
+-"SaveType=None\n"
++"SaveType=Eeprom 4KB\n"
+ "\n"
+ "[19BA66FEE088181BBB0ACA6894BB8971]\n"
+ "GoodName=Space Dynamites (J) [b1]\n"
+@@ -15083,6 +15116,7 @@ char inifile[] =
+ "CRC=1AD61BB9 F1E2BE1A\n"
+ "\n"
+ "[A215BC1CE06960E0C469DB9520E907C6]\n"
++"ForceAlignmentOfPiDma=0\n"
+ "GoodName=Super Irishley Drunk Giant WaLuigi 64 (Super Mario 64 Hack)\n"
+ "CRC=635A42C5 BDC58EDC\n"
+ "\n"
+@@ -15164,6 +15198,29 @@ char inifile[] =
+ "CRC=DACDE68E 7381B3C9\n"
+ "RefMD5=20B854B239203BAF6C961B850A4A51A2\n"
+ "\n"
++"[CD52AF02BFC2E7D088F0306157FF9774]\n"
++"GoodName=Sand Castle Clamour (N64brew Game Jam 2023)\n"
++"CRC=826471F2 AD5FBCC4\n"
++"SaveType=Eeprom 16KB\n"
++"\n"
++"[FAF4D5F46E4E2A7E87584EAD6923C284]\n"
++"GoodName=Featherlight (v1.1) (N64brew Game Jam 2021)\n"
++"CRC=6EE8AAA6 1517C148\n"
++"SkipPiDmaPastRdram=1\n"
++"ForceAlignmentOfPiDma=0\n"
++"\n"
++"[63B808504369AFFE2157E3ED8D96781E]\n"
++"GoodName=Star Revenge 4.9 - Adulterated Realty (v1.1) (SM64 hack)\n"
++"CRC=BB9EC22D 2B36F1AD\n"
++"SkipPiDmaPastRdram=1\n"
++"ForceAlignmentOfPiDma=0\n"
++"Cheat0=D1323372 0020,81323372 0000\n"
++"\n"
++"[193C195A5C5B28ACD0D7346F050DEEA5]\n"
++"GoodName=Super Mario 64 - Elise (Team Cornersoft hack)\n"
++"CRC=A97AA1A9 1B749C63\n"
++"CountPerOp=1\n"
++"\n"
+ "[FF5A05FFDE29707C15D89E807ED66B81]\n"
+ "GoodName=Super Mario 64 (U) (No Cap Hack)\n"
+ "CRC=5B5DA9FB 11EEE5E5\n"
+@@ -15252,6 +15309,7 @@ char inifile[] =
+ "RefMD5=20B854B239203BAF6C961B850A4A51A2\n"
+ "\n"
+ "[A75637B1D22F59F2C32BDA359A9EE79E]\n"
++"ForceAlignmentOfPiDma=0\n"
+ "GoodName=Super Mario Magic Plant Adventure 64 (Super Mario 64 Hack)\n"
+ "CRC=635A42C5 BDC58EDC\n"
+ "RefMD5=20B854B239203BAF6C961B850A4A51A2\n"
+@@ -15432,21 +15490,25 @@ char inifile[] =
+ "RefMD5=6B5D93B3566E96147009D1AC4FB15C97\n"
+ "\n"
+ "[DB502D4577EE908160441D38531EBB8D]\n"
++"ForceAlignmentOfPiDma=0\n"
+ "GoodName=Super WaLuigi 64 (Super Mario 64 Hack)\n"
+ "CRC=635A42C5 BDC58EDC\n"
+ "RefMD5=20B854B239203BAF6C961B850A4A51A2\n"
+ "\n"
+ "[99138CB0D1325F7BB7C2EDAB5D7F6C54]\n"
++"ForceAlignmentOfPiDma=0\n"
+ "GoodName=Super Wario 64 (Super Mario 64 Hack)\n"
+ "CRC=635A42C5 BDC58EDC\n"
+ "RefMD5=20B854B239203BAF6C961B850A4A51A2\n"
+ "\n"
+ "[7DDF1CC63401CF43836BD14F199B6C70]\n"
++"ForceAlignmentOfPiDma=0\n"
+ "GoodName=Super Wario 64 V1.0 by Rulesless (Super Mario 64 Hack) [T+Ita]\n"
+ "CRC=75A15B07 2E391683\n"
+ "RefMD5=20B854B239203BAF6C961B850A4A51A2\n"
+ "\n"
+ "[93582A59F442502CADAA39BD6CC1B2CE]\n"
++"ForceAlignmentOfPiDma=0\n"
+ "GoodName=Super Wario 64 V1.0 by Rulesless (Super Mario 64 Hack)\n"
+ "CRC=635A42C5 BDC58EDC\n"
+ "RefMD5=20B854B239203BAF6C961B850A4A51A2\n"
+@@ -17428,6 +17490,11 @@ char inifile[] =
+ "CRC=57AF893E 8EEF209A\n"
+ "RefMD5=FF67DF97476C210D158779AE6142F239\n"
+ "\n"
++"[EFDE606C824DAACF715928B914AC26E0]\n"
++"GoodName=Wave Race 64 - Shindou Edition (J) (V1.2) [T+Eng2025.04.28]\n"
++"CRC=57AF88CE EDE723DA\n"
++"RefMD5=FF67DF97476C210D158779AE6142F239\n"
++"\n"
+ "[AFBC694A3BA5AE83D3CEEF906BF01839]\n"
+ "GoodName=Wave Race 64 - Shindou Edition (J) (V1.2) [b1]\n"
+ "CRC=535DF3E2 609789F1\n"
+@@ -18342,6 +18409,11 @@ char inifile[] =
+ "\n"
+ "[8485643E5830CD67ED4C0A5FD49E2491]\n"
+ "GoodName=Mario Artist Paint Studio (J)\n"
++"CountPerOp=1\n"
++"\n"
++"[B17771664DAF95D7E61D8549A8CEACC6]\n"
++"GoodName=Mario Artist Paint Studio (J) [English v2.1]\n"
++"CountPerOp=1\n"
+ "\n"
+ "[88228E990B58A94E9B3460BEFF632304]\n"
+ "GoodName=Mario Artist Talent Studio (J)\n"
+@@ -18357,12 +18429,15 @@ char inifile[] =
+ "\n"
+ "[9F797A9C704B5EBD04D6A2B036309AF2]\n"
+ "GoodName=Nihon Pro Golf Tour 64 (J)\n"
++"CountPerOp=1\n"
+ "\n"
+ "[E8EB810D996E12CD6C47445F87A94C72]\n"
+ "GoodName=Kyojin no Doshin 1 (J)\n"
++"CountPerOp=1\n"
+ "\n"
+ "[AFE059AE1210751B6C849CFB482C99DD]\n"
+ "GoodName=Kyojin no Doshin 1 (J) (Store Demo)\n"
++"CountPerOp=1\n"
+ "\n"
+ "[26087E0750FC6DA0F3DE2A431E34BDDF]\n"
+ "GoodName=Randnet Disk (J) [Rev. 00]\n"
+@@ -18401,7 +18476,765 @@ char inifile[] =
+ "\n"
+ "[A76B619EC832A7E2ABCFBDFEB5375E39]\n"
+ "GoodName=Mario Artist Paint Studio (J) (1999-02-11 Proto)\n"
+-"CountPerOp=1\n";
++"CountPerOp=1\n"
++"\n"
++"; Joey64 (2026-12-09): betas, kiosk and LodgeNet copies and aftermarket prints of games listed here, given their\n"
++"; release's settings (save type, CPU timing, DMA, paks; no cheats). Each was matched to its release by a scan of\n"
++"; ROM sets for copies the list missed; a blank-header beta gets its release's game code from the frontend, so the\n"
++"; core finds it here by CRC.\n"
++"\n"
++"[39ABE0C383A44C464B408BE3E1D6766E]\n"
++"GoodName=007 - The World Is Not Enough (USA) (v2) (Beta)\n"
++"CRC=7BD65F9E 76B6A083\n"
++"SaveType=None\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[C6061AD1B4446C4DB57CDF094DA7C534]\n"
++"GoodName=1080 Snowboarding (USA) (En,Ja) (LodgeNet)\n"
++"CRC=6BF4B693 AF915B5B\n"
++"SaveType=SRAM\n"
++"Players=2\n"
++"Rumble=Yes\n"
++"\n"
++"[86FEF7DA7CB95D52D5980CD59EAB31A5]\n"
++"GoodName=Aidyn Chronicles - The First Mage (Europe) (Beta) (2001-03-02)\n"
++"CRC=D0E29F11 E029063F\n"
++"SaveType=None\n"
++"Players=1\n"
++"Mempak=Yes\n"
++"\n"
++"[76AE4AFB0FDDDB8F28856179A3F2CD59]\n"
++"GoodName=Aidyn Chronicles - The First Mage (Europe) (Beta) (2001-04-10)\n"
++"CRC=8825E18B 3297746B\n"
++"SaveType=None\n"
++"Players=1\n"
++"Mempak=Yes\n"
++"\n"
++"[1AC9DEC95AD700412A7295DA39237155]\n"
++"GoodName=Aidyn Chronicles - The First Mage (USA) (Beta) (2000-12-05)\n"
++"CRC=8EAA1A2C 61C09930\n"
++"SaveType=None\n"
++"Players=1\n"
++"Mempak=Yes\n"
++"\n"
++"[684F4F7CEFCC0863710799C8A43DD882]\n"
++"GoodName=Bassmasters 2000 (USA) (Beta)\n"
++"CRC=67DD8AAB C7FBD3FF\n"
++"SaveType=None\n"
++"CountPerOp=1\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[0068E81BF8037E7C8AF658F0DDAE9400]\n"
++"GoodName=Blues Brothers 2000 (Europe) (En,Fr,De,Es,It,Nl) (Beta) (2000-01-15) (#20)\n"
++"CRC=B669C3CF D8433AC9\n"
++"SaveType=None\n"
++"Players=2\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[410BF50920C28CE6D2C36174F659B0D7]\n"
++"GoodName=Blues Brothers 2000 (Europe) (En,Fr,De,Es,It,Nl) (Beta) (2000-01-15) (#53)\n"
++"CRC=B669C3CF D8433AC9\n"
++"SaveType=None\n"
++"Players=2\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[D74F0B8738EB1B46248FF286DF7615D3]\n"
++"GoodName=Bust-A-Move 3 DX (USA) (Beta) (1998-08-28)\n"
++"CRC=F1642508 BEE60CF6\n"
++"SaveType=None\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[749AC5BC4E7F2B17274F6966DDBF6872]\n"
++"GoodName=Destruction Derby 64 (USA) (Beta) (1998-07-31)\n"
++"CRC=7C53D0CB 0F34879A\n"
++"SaveType=None\n"
++"CountPerOp=1\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[AAC2D7FCA4080078EC8A3A067285E142]\n"
++"GoodName=Donkey Kong 64 (USA) (LodgeNet)\n"
++"CRC=6176AA15 CB5DFAF4\n"
++"SaveType=Eeprom 16KB\n"
++"CountPerOp=1\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"\n"
++"[697DB27690B4F031CF91F28BC445A29F]\n"
++"GoodName=Dr. Mario 64 (USA) (LodgeNet)\n"
++"CRC=5A2C0815 A82363D0\n"
++"SaveType=Eeprom 4KB\n"
++"Players=4\n"
++"\n"
++"[95816B46A52B7B5A6ACEE19288B01384]\n"
++"GoodName=Duck Dodgers Starring Daffy Duck (USA) (En,Fr,Es) (Beta 1)\n"
++"CRC=8E06B6A1 FE486035\n"
++"SaveType=Eeprom 4KB\n"
++"CountPerOp=1\n"
++"Players=1\n"
++"Rumble=Yes\n"
++"\n"
++"[3539968F22EE1D04E64FD6697112501E]\n"
++"GoodName=Duck Dodgers Starring Daffy Duck (USA) (En,Fr,Es) (Beta 2) (2000-03-07)\n"
++"CRC=59B4F567 AA977143\n"
++"SaveType=Eeprom 4KB\n"
++"CountPerOp=1\n"
++"Players=1\n"
++"Rumble=Yes\n"
++"\n"
++"[73BBD95CD877D6C9C923547DA1BA76BD]\n"
++"GoodName=Duke Nukem - Zero Hour (USA) (Beta)\n"
++"CRC=16F6D326 271D113F\n"
++"SaveType=None\n"
++"CountPerOp=1\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[BC8C8EBE227A75E23FDC339D06AADE19]\n"
++"GoodName=ECW Hardcore Revolution (USA) (Beta)\n"
++"CRC=8107C330 64380CB7\n"
++"SaveType=None\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[BC34B1AABD1109593ABF9CF017573201]\n"
++"GoodName=Excitebike 64 (USA) (LodgeNet)\n"
++"CRC=EC0214A9 D430D27F\n"
++"SaveType=Eeprom 16KB\n"
++"CountPerOp=1\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[036EC306FC0A6BC3AFD967EDE4CF4A6F]\n"
++"GoodName=F-Zero X (USA) (LodgeNet)\n"
++"CRC=482A696F D6F934E5\n"
++"SaveType=SRAM\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"\n"
++"[40246128052B0AA0FFFC7A06A72930F2]\n"
++"GoodName=F1 Racing Championship (USA) (Beta)\n"
++"CRC=20EC5CAB 0A027F26\n"
++"SaveType=None\n"
++"Players=2\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[B662E35B9AC1C95A4736547C9C997DC4]\n"
++"GoodName=Featherlight (World) (v1.0) (Aftermarket) (Unl)\n"
++"CRC=11B3E5D2 F63ABF29\n"
++"ForceAlignmentOfPiDma=0\n"
++"SkipPiDmaPastRdram=1\n"
++"\n"
++"[5CBA7F7899FBD02E23BB2542DC3994A9]\n"
++"GoodName=Featherlight (World) (v1.2) (Aftermarket) (Unl)\n"
++"CRC=18A63250 B1417828\n"
++"ForceAlignmentOfPiDma=0\n"
++"SkipPiDmaPastRdram=1\n"
++"\n"
++"[64D506E82A064BB1AA2BCADEECF130A3]\n"
++"GoodName=Featherlight (World) (v1.3) (Aftermarket) (Unl)\n"
++"CRC=698BA098 45FC7FC1\n"
++"ForceAlignmentOfPiDma=0\n"
++"SkipPiDmaPastRdram=1\n"
++"\n"
++"[4690CAB33D0BC10B62D62CECDCAA50A1]\n"
++"GoodName=GT 64 - Championship Edition (USA) (Beta) (1998-05-25)\n"
++"CRC=99D5CF89 03AA0071\n"
++"SaveType=Eeprom 16KB\n"
++"CountPerOp=1\n"
++"Players=2\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[85BA92B8C4A20FF41B73623A1E794C8B]\n"
++"GoodName=Gauntlet Legends (USA) (LodgeNet)\n"
++"CRC=9A9961EA FB3B8A7E\n"
++"SaveType=None\n"
++"CountPerOp=1\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[9CC14C73EB1202C3D19633EE05AD5FC4]\n"
++"GoodName=Glover (USA) (1998-09-04) (Beta)\n"
++"CRC=396ABCEC FA51C746\n"
++"SaveType=Eeprom 4KB\n"
++"Players=1\n"
++"\n"
++"[E2967F0A257F870D53AF51E887C0D501]\n"
++"GoodName=Glover (USA) (En,Fr,De) (Aftermarket) (Unl)\n"
++"CRC=869A5D37 3E64510B\n"
++"SaveType=Eeprom 4KB\n"
++"Players=1\n"
++"\n"
++"[5F1304C94E1B355398ABD8141657382D]\n"
++"GoodName=Hercules - The Legendary Journeys (USA) (Beta 1)\n"
++"CRC=59C92A8D ECBE9F83\n"
++"SaveType=None\n"
++"CountPerOp=1\n"
++"Players=1\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[FA1BB2483DAE322F2B336878B3B95229]\n"
++"GoodName=Hercules - The Legendary Journeys (USA) (Beta 2)\n"
++"CRC=9CA0544A DA9431ED\n"
++"SaveType=None\n"
++"CountPerOp=1\n"
++"Players=1\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[3FD29C7F2BC7AF39B249D1F13B3E4247]\n"
++"GoodName=Hydro Thunder (USA) (LodgeNet)\n"
++"CRC=33BB9900 84E15BF5\n"
++"SaveType=None\n"
++"CountPerOp=1\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[ACC2CB075999105E516D727586E9DC60]\n"
++"GoodName=Iggy's Reckin' Balls (USA) (Beta)\n"
++"CRC=1984156C A8BE4F3C\n"
++"SaveType=None\n"
++"Players=2\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[21EA0B80849B084AC3138FDE780E5DBB]\n"
++"GoodName=International Superstar Soccer '98 (Europe) (Beta) (1998-03-02)\n"
++"CountPerOp=1\n"
++"CRC=CAF12C9E 5B8F60F9\n"
++"SaveType=None\n"
++"Players=4\n"
++"Mempak=Yes\n"
++"\n"
++"[AB2C4F7EE5B773F1E63362FE32223385]\n"
++"GoodName=Jeremy McGrath Supercross 2000 (USA) (Beta)\n"
++"CRC=DE624EB7 75705AB1\n"
++"SaveType=None\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[79748EDC4FD32E263C5A18D73B519736]\n"
++"GoodName=Kirby 64 - The Crystal Shards (USA) (LodgeNet)\n"
++"CRC=E628AABE AB1B7AAB\n"
++"SaveType=Eeprom 16KB\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"\n"
++"[F6738180B95D46F6355855D1DA8DBB0B]\n"
++"GoodName=Legend of Zelda, The - Majora's Mask (USA) (LodgeNet)\n"
++"CRC=83A5163D A110704D\n"
++"SaveType=Flash RAM\n"
++"Players=1\n"
++"Rumble=Yes\n"
++"\n"
++"[AB1CA59D0039E3B34D82DB650B54D7B9]\n"
++"GoodName=Legend of Zelda, The - Ocarina of Time (Europe) (Beta) (2003-02-13) (GameCube)\n"
++"CRC=87121EFE 3149592C\n"
++"SaveType=SRAM\n"
++"Players=1\n"
++"Rumble=Yes\n"
++"\n"
++"[3C10B67A76616AE2C162DEF7528724CF]\n"
++"GoodName=Legend of Zelda, The - Ocarina of Time (Europe) (Beta) (2003-02-21) (GameCube) (Debug)\n"
++"CRC=871E1C92 509D8A96\n"
++"SaveType=SRAM\n"
++"Players=1\n"
++"Rumble=Yes\n"
++"\n"
++"[21F7B4A4FF463464BFC23498C1AB9DA1]\n"
++"GoodName=Legend of Zelda, The - Ocarina of Time (USA) (Beta)\n"
++"CRC=48CA05F4 F7E96D83\n"
++"SaveType=SRAM\n"
++"Players=1\n"
++"Rumble=Yes\n"
++"\n"
++"[74072C944A82C34190F412EE96A51B13]\n"
++"GoodName=Legend of Zelda, The - Ocarina of Time (USA) (LodgeNet)\n"
++"CRC=67C8B137 1CDE6113\n"
++"SaveType=SRAM\n"
++"Players=1\n"
++"Rumble=Yes\n"
++"\n"
++"[3EB81AB11B8C58305A64CE06817D0538]\n"
++"GoodName=Mace - The Dark Age (USA) (Beta)\n"
++"CRC=06335838 5BADDB76\n"
++"SaveType=None\n"
++"Players=2\n"
++"\n"
++"[335C3F0CA75A77B222CA50E7AF308563]\n"
++"GoodName=Mario Golf (USA) (LodgeNet)\n"
++"CRC=D563C370 F3589C74\n"
++"SaveType=SRAM\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Transferpak=Yes\n"
++"\n"
++"[F4EA3E26711521CEB467D96BC418DDA5]\n"
++"GoodName=Mario Kart 64 (USA) (LodgeNet)\n"
++"CRC=D5A9AADC BCD6EB3C\n"
++"SaveType=Eeprom 4KB\n"
++"Players=4\n"
++"Mempak=Yes\n"
++"\n"
++"[F6E3475F64B966B3FF2867CA69DBF759]\n"
++"GoodName=Mario Party 3 (USA) (Beta)\n"
++"CRC=3734932E A40E4E1E\n"
++"SaveType=Eeprom 16KB\n"
++"CountPerOp=1\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"\n"
++"[5F157C80A9A6941A8986AC9E292B01CB]\n"
++"GoodName=Mario Party 3 (USA) (LodgeNet)\n"
++"CRC=FFC2283D 7B2D0E78\n"
++"SaveType=Eeprom 16KB\n"
++"CountPerOp=1\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"\n"
++"[DFB78505E91A874662618D8C1076A58B]\n"
++"GoodName=Mario Tennis (USA) (LodgeNet)\n"
++"CRC=A6171F86 71D83FAB\n"
++"SaveType=Eeprom 16KB\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Transferpak=Yes\n"
++"\n"
++"[033D72E91B2AD5C47835BE02DA38A6E4]\n"
++"GoodName=Michael Owen's WLS 2000 (Europe) (En,Fr,De,Es,It) (Beta)\n"
++"CRC=6B6E4DB1 A64296C9\n"
++"SaveType=None\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[93A6E228BAF65682501442582E2E0E8D]\n"
++"GoodName=Midway's Greatest Arcade Hits - Volume 1 (USA) (LodgeNet)\n"
++"CRC=57A7E245 A24922F9\n"
++"SaveType=None\n"
++"Players=2\n"
++"Mempak=Yes\n"
++"\n"
++"[C1B7C20F64364206AC8525C797113754]\n"
++"GoodName=Mission - Impossible (Europe) (Beta)\n"
++"CRC=BE42B5E5 A70C60CE\n"
++"SaveType=Eeprom 4KB\n"
++"Players=1\n"
++"Rumble=Yes\n"
++"\n"
++"[08157E5657048AA90783D772D2940E1F]\n"
++"GoodName=Mortal Kombat 4 (USA) (LodgeNet)\n"
++"CRC=EB9C669D 5400AACB\n"
++"SaveType=None\n"
++"Players=2\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[2FED0445C97A9D293A3FBA5C786B2C39]\n"
++"GoodName=NBA Jam 99 (USA) (Beta) (1998-09-25)\n"
++"CRC=1FD93FBB F089ACBA\n"
++"SaveType=None\n"
++"Players=4\n"
++"Mempak=Yes\n"
++"\n"
++"[AC795288C731D4AC2A5159B3E1580BF4]\n"
++"GoodName=New Tetris, The (USA) (LodgeNet)\n"
++"CountPerOp=1\n"
++"CRC=960DDFA4 A38A1C08\n"
++"SaveType=SRAM\n"
++"Players=4\n"
++"Mempak=Yes\n"
++"\n"
++"[ACED6F89B3500C618AFE47C04F0256E8]\n"
++"GoodName=Nuclear Strike 64 (Germany) (1999-11-17) (Beta)\n"
++"CRC=26B3E6E9 25849C94\n"
++"SaveType=None\n"
++"CountPerOp=1\n"
++"Players=1\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[146E9B9F8BA71F202A89FA011FC7F2CE]\n"
++"GoodName=Nuclear Strike 64 (USA) (1999-09-21) (Beta)\n"
++"CRC=C5BEDE87 88A21FAC\n"
++"SaveType=None\n"
++"CountPerOp=1\n"
++"Players=1\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[DB01748F770DB0085A80D8C9D3D2EFA2]\n"
++"GoodName=Nuclear Strike 64 (USA) (Beta) (Earlier)\n"
++"CRC=7A222A3B 032CFF25\n"
++"SaveType=None\n"
++"CountPerOp=1\n"
++"Players=1\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[8B960A89813C363987810C8A06BEF258]\n"
++"GoodName=PGA European Tour Golf (Europe) (En,De) (Version B.29) (Beta)\n"
++"CRC=C9732859 AE1644A8\n"
++"SaveType=Eeprom 4KB\n"
++"Players=4\n"
++"\n"
++"[09D387FB3898BC993A267DAD4B523FB0]\n"
++"GoodName=Paper Mario (USA) (LodgeNet)\n"
++"CRC=2FF13B12 FBF45935\n"
++"SaveType=Flash RAM\n"
++"CountPerOp=1\n"
++"Players=1\n"
++"Rumble=Yes\n"
++"\n"
++"[E0901D23A7E24E938FA62975856BD7F0]\n"
++"GoodName=Pikachuu Genki de Chuu (Japan) (Beta)\n"
++"CRC=AB02E82B BA412FC7\n"
++"SaveType=Eeprom 4KB\n"
++"AiDmaModifier=84\n"
++"Players=1\n"
++"Rumble=Yes\n"
++"\n"
++"[84FF2EB492778FDC3B734AD18BAB38C6]\n"
++"GoodName=Pilotwings 64 (USA) (LodgeNet)\n"
++"CRC=2E2D82D6 84DB8358\n"
++"SaveType=Eeprom 4KB\n"
++"CountPerOp=3\n"
++"Players=1\n"
++"\n"
++"[031775E93A108F310C8242F3E7E1E8B0]\n"
++"GoodName=Pokemon Snap (USA) (LodgeNet)\n"
++"CRC=94A62675 7763A6E6\n"
++"SaveType=Flash RAM\n"
++"CountPerOp=1\n"
++"Players=1\n"
++"\n"
++"[6FC669845EFBCEF9AE45D67BA38D2FA6]\n"
++"GoodName=Rampage 2 - Universal Tour (USA) (LodgeNet)\n"
++"CRC=0D58E4C0 EEAF9534\n"
++"SaveType=None\n"
++"Players=3\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[BA7A6054CEDF7851B1D8F20EFECB02A7]\n"
++"GoodName=Ready 2 Rumble Boxing (USA) (LodgeNet)\n"
++"CRC=7B5FE8D0 26D14433\n"
++"SaveType=None\n"
++"Players=2\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[436F93C0D8B1650BC308CCF344C08C93]\n"
++"GoodName=Road Rash 64 (Europe) (Beta) (1999-10-12)\n"
++"CRC=82F19ACA 9B30D27B\n"
++"SaveType=None\n"
++"CountPerOp=3\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[4D1D8B2BB146A98A66E23189B67EC12F]\n"
++"GoodName=Road Rash 64 (USA) (Beta 1)\n"
++"CRC=C18DCDD2 9603173C\n"
++"SaveType=None\n"
++"CountPerOp=3\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[4A2400AF877B161FC7A265E46BE53251]\n"
++"GoodName=Road Rash 64 (USA) (Beta 2)\n"
++"CRC=A7501E4F 28F539E5\n"
++"SaveType=None\n"
++"CountPerOp=3\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[C33561D58DC04CEE752A3A4BD1FB4797]\n"
++"GoodName=Rocket - Robot on Wheels (Europe) (Beta) (1999-09-29)\n"
++"CRC=77233244 E374BB0F\n"
++"SaveType=Eeprom 4KB\n"
++"Players=1\n"
++"Rumble=Yes\n"
++"\n"
++"[A0E5EDF2E5841578325E91470E0B84DF]\n"
++"GoodName=Rugrats - Scavenger Hunt (USA) (Beta) (1999-04-02)\n"
++"CRC=9D5E7656 B3D7C69D\n"
++"SaveType=None\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"\n"
++"[50600A350427BF3E34F33C3B8A4C4470]\n"
++"GoodName=Rush 2 - Extreme Racing USA (USA) (LodgeNet)\n"
++"CRC=B1C889CC E8AED4C1\n"
++"SaveType=None\n"
++"CountPerOp=1\n"
++"Players=2\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[1CF28070533FF9E0006EE932D8B39FB9]\n"
++"GoodName=Shadowgate 64 - Trials of the Four Towers (USA) (En,Es) (Beta)\n"
++"CRC=41B3B9A1 BAD72112\n"
++"SaveType=None\n"
++"Players=1\n"
++"Mempak=Yes\n"
++"\n"
++"[CDEE4B0529B33405A293D51CB3765C57]\n"
++"GoodName=South Park Rally (Europe) (Beta) (2000-01-08)\n"
++"CRC=7E42287C 00B9E8EF\n"
++"SaveType=None\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[E3C1C713917BB39AB9E5278894229A84]\n"
++"GoodName=South Park Rally (Europe) (Beta) (2000-01-17)\n"
++"CRC=B300156C D9A6FBEF\n"
++"SaveType=None\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[A5B3B1D07AF3C0BB51091E68304CCE18]\n"
++"GoodName=South Park Rally (USA) (Beta) (2000-01-14)\n"
++"CRC=305804E5 88415C36\n"
++"SaveType=None\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[1BE2624E4C597B8094195A2348900514]\n"
++"GoodName=South Park Rally (USA) (Beta) (2000-01-27)\n"
++"CRC=4ACB5A38 0FB42BEC\n"
++"SaveType=None\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[4193B28348F4C294DFB07510E9EBD76B]\n"
++"GoodName=Star Fox 64 (USA) (LodgeNet)\n"
++"CRC=955CE1F8 166B4F4C\n"
++"SaveType=Eeprom 4KB\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"\n"
++"[B6F9EE435B3F1B28D45BD367DFC197A4]\n"
++"GoodName=Star Soldier - Vanishing Earth (Japan) (En) (Beta) (1998-03-10)\n"
++"CRC=95DD459F 4A9DC24D\n"
++"SaveType=Eeprom 4KB\n"
++"Players=1\n"
++"Rumble=Yes\n"
++"\n"
++"[9ADBBB596860DB244490EB77E53A8DF6]\n"
++"GoodName=Star Wars - Rogue Squadron (USA) (LodgeNet)\n"
++"CRC=CA6CBF1E 89EF2FC0\n"
++"SaveType=Eeprom 4KB\n"
++"Players=1\n"
++"Rumble=Yes\n"
++"\n"
++"[88776081F0F92EEF355CD451B9C6A819]\n"
++"GoodName=Star Wars Episode I - Battle for Naboo (USA) (Beta)\n"
++"CRC=E92DDB15 A6730C24\n"
++"SaveType=Eeprom 4KB\n"
++"CountPerOp=1\n"
++"Players=1\n"
++"Rumble=Yes\n"
++"\n"
++"[5C653198036C372DF77289DA22F790B8]\n"
++"GoodName=Super Mario 64 (USA) (LodgeNet)\n"
++"CRC=81300A19 FFA52CB7\n"
++"SaveType=Eeprom 4KB\n"
++"Players=1\n"
++"\n"
++"[BF751A6C92D113E3EBDCB2BEA6A814D0]\n"
++"GoodName=Super Smash Bros. (USA) (LodgeNet)\n"
++"CRC=8EE30438 6DAE1C7D\n"
++"SaveType=SRAM\n"
++"CountPerOp=1\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"\n"
++"[8882E815F8798F437EE95C9BDF8EB7E3]\n"
++"GoodName=Tonic Trouble (Europe) (Beta)\n"
++"CRC=4589A698 03407B78\n"
++"SaveType=None\n"
++"Players=1\n"
++"Mempak=Yes\n"
++"\n"
++"[035C0700406197104D977C379E410CB7]\n"
++"GoodName=Tony Hawk's Pro Skater (USA) (Beta)\n"
++"CRC=1762C9FF E221BFE3\n"
++"SaveType=None\n"
++"Players=2\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[317A4E89618B8B7955632C5F70177690]\n"
++"GoodName=Tony Hawk's Pro Skater 2 (USA) (Beta) (2001-04-20)\n"
++"CRC=E7641245 DB045341\n"
++"SaveType=None\n"
++"Players=2\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[6440A67E2C27BD9ADEDFC60939C2BF1B]\n"
++"GoodName=Tony Hawk's Pro Skater 2 (USA) (v012) (Beta) (2001-06-04)\n"
++"CRC=404E8D71 7A07DD64\n"
++"SaveType=None\n"
++"Players=2\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[975D01545D0803F20D1EE61385C28EED]\n"
++"GoodName=Top Gear Overdrive (USA) (Beta)\n"
++"CRC=996113AB B5699D5F\n"
++"SaveType=Eeprom 4KB\n"
++"CountPerOp=1\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"\n"
++"[B468F0D00264950DD197F5F8FC7E3DB7]\n"
++"GoodName=Top Gear Rally 2 (USA) (Beta)\n"
++"CRC=BC2CC9A6 4D328C18\n"
++"SaveType=None\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[3D64E47F1C0CBA540ED00F816FA75E9D]\n"
++"GoodName=Turok 3 - Shadow of Oblivion (Europe) (Beta) (2000-07-16T211412)\n"
++"CRC=A2421F2A A4FE6A87\n"
++"SaveType=None\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[D44AF456933062C4EBE103B6F23518EA]\n"
++"GoodName=Turok 3 - Shadow of Oblivion (Europe) (Beta) (2000-07-16T220245)\n"
++"CRC=126BDAD0 D4E72D51\n"
++"SaveType=None\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[ED64E19322382A86467666902760A76C]\n"
++"GoodName=Turok 3 - Shadow of Oblivion (Europe) (Beta) (2000-07-18)\n"
++"CRC=723E85ED 4CF633F7\n"
++"SaveType=None\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[DA557A2F10FB66BF966140FBB066772F]\n"
++"GoodName=Turok 3 - Shadow of Oblivion (USA) (Beta) (2000-05-03)\n"
++"CRC=E47279B5 E70E7D2E\n"
++"SaveType=None\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[F5738C4B804B0260B99AD39D49DDD43C]\n"
++"GoodName=Turok 3 - Shadow of Oblivion (USA) (Beta) (2000-06-26)\n"
++"CRC=7869A9A1 5F431B5B\n"
++"SaveType=None\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[4AE7C142D09F850F6AC0320034D80FA5]\n"
++"GoodName=Turok 3 - Shadow of Oblivion (USA) (Beta) (2000-07-16)\n"
++"CRC=A2421F2A A4FE6A87\n"
++"SaveType=None\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[C14D21A693135284A708FEB3F80F487E]\n"
++"GoodName=Virtual Chess 64 (USA) (En,Fr,Es) (LodgeNet)\n"
++"CRC=7468EACE ED32A09F\n"
++"SaveType=None\n"
++"Players=2\n"
++"Mempak=Yes\n"
++"\n"
++"[8E7D473161CB685909BC762A32AA850D]\n"
++"GoodName=Virtual Pool 64 (USA) (LodgeNet)\n"
++"CRC=D8A44F27 73408E53\n"
++"SaveType=None\n"
++"CountPerOp=1\n"
++"Players=2\n"
++"Mempak=Yes\n"
++"\n"
++"[44572B3AD9A45569331C3B29BA8433FC]\n"
++"GoodName=WWF No Mercy (USA) (Beta) (2000-06-xx)\n"
++"CRC=7BFEE838 AAC6603C\n"
++"SaveType=Flash RAM\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[42C33D518A4E8266720F1269B46D0A29]\n"
++"GoodName=WWF No Mercy (USA) (Beta) (2000-07-19)\n"
++"CRC=24784E97 E0D245DB\n"
++"SaveType=Flash RAM\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[DE6304BA0A5B0FB0DF7A54640D3AA14E]\n"
++"GoodName=WWF No Mercy (USA) (Beta) (2000-08-xx)\n"
++"CRC=24784E97 E0D245DB\n"
++"SaveType=Flash RAM\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[5CE490CF86CFEABF28C19B4C8AFC3F24]\n"
++"GoodName=WWF No Mercy (USA) (Beta) (2000-09-11)\n"
++"CRC=8A0AE9D6 CE038A9D\n"
++"SaveType=Flash RAM\n"
++"Players=4\n"
++"Rumble=Yes\n"
++"Mempak=Yes\n"
++"\n"
++"[365AC892B951EED7B227F4A200B7EA53]\n"
++"GoodName=Wave Race 64 - Kawasaki Jet Ski (USA) (LodgeNet)\n"
++"CRC=9318DAEF F1732347\n"
++"SaveType=Eeprom 4KB\n"
++"Players=2\n"
++"Mempak=Yes\n"
++"\n"
++"[096C6F823F32F931CC1319855578049D]\n"
++"GoodName=Worms Armageddon (USA) (En,Fr,Es) (Aftermarket) (Unl)\n"
++"CRC=6BE9DA5C 6CE0AAE3\n"
++"SaveType=Eeprom 4KB\n"
++"Players=4\n"
++"\n"
++"[0543FFDC399361740A5B24B364ABA6A6]\n"
++"GoodName=Yoshi's Story (USA) (En,Ja) (LodgeNet)\n"
++"CRC=712E0CB5 3608A9C1\n"
++"SaveType=Eeprom 16KB\n"
++"Players=1\n"
++"Rumble=Yes\n";
+ 
+ #endif
+ 
+diff --git a/mupen64plus-core/data/mupen64plus.ini b/mupen64plus-core/data/mupen64plus.ini
+index a83be18..4bbf0f5 100644
+--- a/mupen64plus-core/data/mupen64plus.ini
++++ b/mupen64plus-core/data/mupen64plus.ini
+@@ -1223,6 +1223,8 @@ SaveType=Eeprom 4KB
+ Players=4
+ Mempak=Yes
+ Rumble=Yes
++; Left/right stick fix (Joey64): a 9th read in one controller flush overwrote the X stick limit
++Cheat0=D1003858 0003,81003858 3218,D100385A C0C0,8100385A 0007,D100387C 01F0,8100387C 01F8,D1003880 0178,81003880 25ED,D1003882 6821,81003882 0020,D1003888 01B0,81003888 01B8
+ 
+ [8107825AC2A522057422463ED81E276B]
+ GoodName=Bakuretsu Muteki Bangai-O (J) [!]
+@@ -1938,6 +1940,8 @@ Players=4
+ SaveType=Eeprom 4KB
+ Mempak=Yes
+ Rumble=Yes
++; Left/right stick fix (Joey64): a 9th read in one controller flush overwrote the X stick limit
++Cheat0=D1003848 0003,81003848 3218,D100384A C0C0,8100384A 0007,D100386C 01F0,8100386C 01F8,D1003870 0178,81003870 25ED,D1003872 6821,81003872 0020,D1003878 01B0,81003878 01B8
+ 
+ [9058970DDF26431A4DAF353C2EEA86AB]
+ GoodName=Bomberman 64 - The Second Attack! (U) [t1][f1] (PAL-NTSC)
+@@ -2230,6 +2234,8 @@ Players=4
+ SaveType=None
+ Mempak=Yes
+ Rumble=Yes
++CountPerOp=1
++CountPerOpDenomPot=1
+ 
+ [B292B14BBC7FFCC2A741FE87A80B8D4D]
+ GoodName=Bust-A-Move '99 (U) [b1]
+@@ -2247,6 +2253,8 @@ CRC=CEDCDE1E 513A0502
+ Players=2
+ SaveType=None
+ Mempak=Yes
++CountPerOp=1
++CountPerOpDenomPot=1
+ 
+ [AE0693C8D73E5A1407A2EDF41F1164A9]
+ GoodName=Bust-A-Move 2 - Arcade Edition (E) [b1]
+@@ -2259,6 +2267,8 @@ CRC=8A86F073 CD45E54B
+ Players=2
+ SaveType=None
+ Mempak=Yes
++CountPerOp=1
++CountPerOpDenomPot=1
+ 
+ [84DD20F80DB23CB49BFE98639BE6CD71]
+ GoodName=Bust-A-Move 2 - Arcade Edition (U) [b1]
+@@ -2287,6 +2297,8 @@ Players=4
+ SaveType=None
+ Mempak=Yes
+ Rumble=Yes
++CountPerOp=1
++CountPerOpDenomPot=1
+ 
+ [16D7676C2394E422076F7CB855DE901B]
+ GoodName=Bust-A-Move 3 DX (E) [b1]
+@@ -6391,7 +6403,7 @@ CRC=D3F10E5D 052EA579
+ Players=1
+ SaveType=Eeprom 4KB
+ Rumble=Yes
+-AiDmaModifier=88
++AiDmaModifier=84
+ 
+ [DCC316EFFC4928F5B0AE8D273D8024BF]
+ GoodName=HiRes CFB Demo (PD)
+@@ -9094,12 +9106,14 @@ GoodName=Mario Artist: Paint Studio (J) [CART HACK]
+ CRC=3A3EB7FB 0DDD515C
+ Players=4
+ Transferpak=Yes
++CountPerOp=1
+ 
+ [E811554E6C6A61BE750A1ED315909840]
+ GoodName=Mario Artist: Paint Studio (J) [CART HACK] [T+Eng0.2_LuigiBlood]
+ CRC=DD16F47C A8B748C7
+ Players=4
+ Transferpak=Yes
++CountPerOp=1
+ 
+ [ED1CBFC5D3756A1520CD2D57F6998BDF]
+ GoodName=Mario Artist: Talent Studio (J) [CART HACK]
+@@ -11379,6 +11393,8 @@ Players=1
+ SaveType=None
+ Mempak=Yes
+ Rumble=Yes
++CountPerOp=5
++CountPerOpDenomPot=2
+ 
+ [60A2CFF1515D4C7902DDE32A6E01D411]
+ GoodName=Nightmare Creatures (U) [b1]
+@@ -12046,7 +12062,7 @@ CRC=3F245305 FC0B74AA
+ Players=1
+ SaveType=Eeprom 4KB
+ Rumble=Yes
+-AiDmaModifier=88
++AiDmaModifier=84
+ 
+ [D0AE6C07AC0481EBA5FF9CE798A69574]
+ GoodName=Pikachu Genki Dechu (J) [b1]
+@@ -12256,6 +12272,7 @@ CRC=63775886 5FB80E7B
+ SaveType=Flash RAM
+ Players=4
+ Transferpak=Yes
++CountPerOp=1
+ 
+ [907403B12D2AD59A0F186A1632AE39B9]
+ GoodName=Pocket Monsters Stadium 2 (J) [f1]
+@@ -12283,6 +12300,7 @@ CRC=EE4FD7C2 9CF1D938
+ Players=4
+ SaveType=Flash RAM
+ Transferpak=Yes
++CountPerOp=1
+ 
+ [2EF9FA16DE2A09EA15B6289447F40490]
+ GoodName=Pokemon Puzzle League (E) [!]
+@@ -12450,6 +12468,7 @@ Players=4
+ SaveType=Flash RAM
+ Transferpak=Yes
+ SiDmaDuration=8192
++CountPerOp=1
+ 
+ [9CC940F5F463416F0B2C15F07A088F33]
+ GoodName=Pokemon Stadium (E) (V1.0) [f1]
+@@ -12463,6 +12482,7 @@ Players=4
+ SaveType=Flash RAM
+ Transferpak=Yes
+ SiDmaDuration=8192
++CountPerOp=1
+ 
+ [0E85A098D0F0E8A7EB572A69612A6873]
+ GoodName=Pokemon Stadium (F) [!]
+@@ -12471,6 +12491,7 @@ Players=4
+ SaveType=Flash RAM
+ Transferpak=Yes
+ SiDmaDuration=8192
++CountPerOp=1
+ 
+ [4688C66F8C13EDA13DD5678176A7FD8A]
+ GoodName=Pokemon Stadium (F) [f1]
+@@ -12484,6 +12505,7 @@ Players=4
+ SaveType=Flash RAM
+ Transferpak=Yes
+ SiDmaDuration=8192
++CountPerOp=1
+ 
+ [8FAA825507E6CD3F388CC33343FAE547]
+ GoodName=Pokemon Stadium (G) [f1]
+@@ -12497,6 +12519,7 @@ Players=4
+ SaveType=Flash RAM
+ Transferpak=Yes
+ SiDmaDuration=8192
++CountPerOp=1
+ 
+ [D14A499BC4E324974EAE3E42DEC58625]
+ GoodName=Pokemon Stadium (S) [!]
+@@ -12505,6 +12528,7 @@ Players=4
+ SaveType=Flash RAM
+ Transferpak=Yes
+ SiDmaDuration=8192
++CountPerOp=1
+ 
+ [8D296A614A47AC99B80D1EDE669E62B3]
+ GoodName=Pokemon Stadium (S) [f1]
+@@ -12518,6 +12542,7 @@ Players=4
+ SaveType=Flash RAM
+ Transferpak=Yes
+ SiDmaDuration=8192
++CountPerOp=1
+ 
+ [C9214988B08511D2F44FAC2FAD2EE67A]
+ GoodName=Pokemon Stadium (U) (V1.0) [f1]
+@@ -12531,6 +12556,7 @@ Players=4
+ SaveType=Flash RAM
+ Transferpak=Yes
+ SiDmaDuration=8192
++CountPerOp=1
+ 
+ [A7087A96A709E4C662A459B4B4159094]
+ GoodName=Pokemon Stadium (U) (V1.1) [b1]
+@@ -12549,6 +12575,7 @@ Players=4
+ SaveType=Flash RAM
+ Transferpak=Yes
+ SiDmaDuration=8192
++CountPerOp=1
+ 
+ [B1271DB50D6EF8F6B53CC640C3743E4F]
+ GoodName=Pokemon Stadium 2 (E) [!]
+@@ -12557,6 +12584,7 @@ Players=4
+ SaveType=Flash RAM
+ Transferpak=Yes
+ SiDmaDuration=8192
++CountPerOp=1
+ 
+ [BB1623BD4751240138DE55E18D3ACA7E]
+ GoodName=Pokemon Stadium 2 (E) [T+Ita0.05]
+@@ -12570,6 +12598,7 @@ Players=4
+ SaveType=Flash RAM
+ Transferpak=Yes
+ SiDmaDuration=8192
++CountPerOp=1
+ 
+ [484F3E696C94980ACF3D7068F9ACC98F]
+ GoodName=Pokemon Stadium 2 (G) [!]
+@@ -12578,6 +12607,7 @@ Players=4
+ SaveType=Flash RAM
+ Transferpak=Yes
+ SiDmaDuration=8192
++CountPerOp=1
+ 
+ [5A04D7F1AB9C6B080176567AA7168D3A]
+ GoodName=Pokemon Stadium 2 (I) [!]
+@@ -12586,6 +12616,7 @@ Players=4
+ SaveType=Flash RAM
+ Transferpak=Yes
+ SiDmaDuration=8192
++CountPerOp=1
+ 
+ [B26AAFD452C9816E1B7AA0954E75825F]
+ GoodName=Pokemon Stadium 2 (S) [!]
+@@ -12594,6 +12625,7 @@ Players=4
+ SaveType=Flash RAM
+ Transferpak=Yes
+ SiDmaDuration=8192
++CountPerOp=1
+ 
+ [1561C75D11CEDF356A8DDB1A4A5F9D5D]
+ GoodName=Pokemon Stadium 2 (U) [!]
+@@ -12602,6 +12634,7 @@ Players=4
+ SaveType=Flash RAM
+ Transferpak=Yes
+ SiDmaDuration=8192
++CountPerOp=1
+ 
+ [BBDC4C4F1C474298189312008A1768C4]
+ GoodName=Polaris SnoCross (U) [!]
+@@ -13007,7 +13040,7 @@ RefMD5=A1082A6676455C040843FD75E92DE1A3
+ GoodName=Racing Simulation 2 (G) [!]
+ CRC=2877AC2D C3DC139A
+ Players=2
+-SaveType=None
++SaveType=Eeprom 4KB
+ Mempak=Yes
+ Rumble=Yes
+ 
+@@ -14360,7 +14393,7 @@ RefMD5=1C494719032FF99382B167C43FB11762
+ GoodName=Space Dynamites (J) [!]
+ CRC=37463412 EAC5388D
+ Players=2
+-SaveType=None
++SaveType=Eeprom 4KB
+ 
+ [19BA66FEE088181BBB0ACA6894BB8971]
+ GoodName=Space Dynamites (J) [b1]
+@@ -15125,6 +15158,7 @@ GoodName=Super Fighter Demo Halley's Comet Software (PD)
+ CRC=1AD61BB9 F1E2BE1A
+ 
+ [A215BC1CE06960E0C469DB9520E907C6]
++ForceAlignmentOfPiDma=0
+ GoodName=Super Irishley Drunk Giant WaLuigi 64 (Super Mario 64 Hack)
+ CRC=635A42C5 BDC58EDC
+ 
+@@ -15206,6 +15240,29 @@ GoodName=Super Mario 64 (U) (Enable Hidden Scroller Hack)
+ CRC=DACDE68E 7381B3C9
+ RefMD5=20B854B239203BAF6C961B850A4A51A2
+ 
++[CD52AF02BFC2E7D088F0306157FF9774]
++GoodName=Sand Castle Clamour (N64brew Game Jam 2023)
++CRC=826471F2 AD5FBCC4
++SaveType=Eeprom 16KB
++
++[FAF4D5F46E4E2A7E87584EAD6923C284]
++GoodName=Featherlight (v1.1) (N64brew Game Jam 2021)
++CRC=6EE8AAA6 1517C148
++SkipPiDmaPastRdram=1
++ForceAlignmentOfPiDma=0
++
++[63B808504369AFFE2157E3ED8D96781E]
++GoodName=Star Revenge 4.9 - Adulterated Realty (v1.1) (SM64 hack)
++CRC=BB9EC22D 2B36F1AD
++SkipPiDmaPastRdram=1
++ForceAlignmentOfPiDma=0
++Cheat0=D1323372 0020,81323372 0000
++
++[193C195A5C5B28ACD0D7346F050DEEA5]
++GoodName=Super Mario 64 - Elise (Team Cornersoft hack)
++CRC=A97AA1A9 1B749C63
++CountPerOp=1
++
+ [FF5A05FFDE29707C15D89E807ED66B81]
+ GoodName=Super Mario 64 (U) (No Cap Hack)
+ CRC=5B5DA9FB 11EEE5E5
+@@ -15294,6 +15351,7 @@ CRC=FECE2B85 331406D1
+ RefMD5=20B854B239203BAF6C961B850A4A51A2
+ 
+ [A75637B1D22F59F2C32BDA359A9EE79E]
++ForceAlignmentOfPiDma=0
+ GoodName=Super Mario Magic Plant Adventure 64 (Super Mario 64 Hack)
+ CRC=635A42C5 BDC58EDC
+ RefMD5=20B854B239203BAF6C961B850A4A51A2
+@@ -15474,21 +15532,25 @@ CRC=9CE02E22 206EF1B0
+ RefMD5=6B5D93B3566E96147009D1AC4FB15C97
+ 
+ [DB502D4577EE908160441D38531EBB8D]
++ForceAlignmentOfPiDma=0
+ GoodName=Super WaLuigi 64 (Super Mario 64 Hack)
+ CRC=635A42C5 BDC58EDC
+ RefMD5=20B854B239203BAF6C961B850A4A51A2
+ 
+ [99138CB0D1325F7BB7C2EDAB5D7F6C54]
++ForceAlignmentOfPiDma=0
+ GoodName=Super Wario 64 (Super Mario 64 Hack)
+ CRC=635A42C5 BDC58EDC
+ RefMD5=20B854B239203BAF6C961B850A4A51A2
+ 
+ [7DDF1CC63401CF43836BD14F199B6C70]
++ForceAlignmentOfPiDma=0
+ GoodName=Super Wario 64 V1.0 by Rulesless (Super Mario 64 Hack) [T+Ita]
+ CRC=75A15B07 2E391683
+ RefMD5=20B854B239203BAF6C961B850A4A51A2
+ 
+ [93582A59F442502CADAA39BD6CC1B2CE]
++ForceAlignmentOfPiDma=0
+ GoodName=Super Wario 64 V1.0 by Rulesless (Super Mario 64 Hack)
+ CRC=635A42C5 BDC58EDC
+ RefMD5=20B854B239203BAF6C961B850A4A51A2
+@@ -17470,6 +17532,11 @@ GoodName=Wave Race 64 - Shindou Edition (J) (V1.2) [T+Eng1.1_Zoinkity]
+ CRC=57AF893E 8EEF209A
+ RefMD5=FF67DF97476C210D158779AE6142F239
+ 
++[EFDE606C824DAACF715928B914AC26E0]
++GoodName=Wave Race 64 - Shindou Edition (J) (V1.2) [T+Eng2025.04.28]
++CRC=57AF88CE EDE723DA
++RefMD5=FF67DF97476C210D158779AE6142F239
++
+ [AFBC694A3BA5AE83D3CEEF906BF01839]
+ GoodName=Wave Race 64 - Shindou Edition (J) (V1.2) [b1]
+ CRC=535DF3E2 609789F1
+@@ -18384,10 +18451,12 @@ GoodName=64DD IPL (USA)
+ [8485643E5830CD67ED4C0A5FD49E2491]
+ GoodName=Mario Artist Paint Studio (J)
+ Transferpak=Yes
++CountPerOp=1
+ 
+ [B17771664DAF95D7E61D8549A8CEACC6]
+ GoodName=Mario Artist Paint Studio (J) [English v2.1]
+ Transferpak=Yes
++CountPerOp=1
+ 
+ [88228E990B58A94E9B3460BEFF632304]
+ GoodName=Mario Artist Talent Studio (J)
+@@ -18414,12 +18483,15 @@ GoodName=Sim City 64 (J) [English v0.6.38]
+ 
+ [9F797A9C704B5EBD04D6A2B036309AF2]
+ GoodName=Nihon Pro Golf Tour 64 (J)
++CountPerOp=1
+ 
+ [E8EB810D996E12CD6C47445F87A94C72]
+ GoodName=Kyojin no Doshin 1 (J)
++CountPerOp=1
+ 
+ [AFE059AE1210751B6C849CFB482C99DD]
+ GoodName=Kyojin no Doshin 1 (J) (Store Demo)
++CountPerOp=1
+ 
+ [26087E0750FC6DA0F3DE2A431E34BDDF]
+ GoodName=Randnet Disk (J) [Rev. 00]
+@@ -18459,3 +18531,759 @@ CountPerOp=1
+ [A76B619EC832A7E2ABCFBDFEB5375E39]
+ GoodName=Mario Artist Paint Studio (J) (1999-02-11 Proto)
+ CountPerOp=1
++
++; Joey64 (2026-12-09): betas, kiosk and LodgeNet copies and aftermarket prints of games listed here, given their
++; release's settings (save type, CPU timing, DMA, paks; no cheats). Each was matched to its release by a scan of
++; ROM sets for copies the list missed; a blank-header beta gets its release's game code from the frontend, so the
++; core finds it here by CRC.
++
++[39ABE0C383A44C464B408BE3E1D6766E]
++GoodName=007 - The World Is Not Enough (USA) (v2) (Beta)
++CRC=7BD65F9E 76B6A083
++SaveType=None
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[C6061AD1B4446C4DB57CDF094DA7C534]
++GoodName=1080 Snowboarding (USA) (En,Ja) (LodgeNet)
++CRC=6BF4B693 AF915B5B
++SaveType=SRAM
++Players=2
++Rumble=Yes
++
++[86FEF7DA7CB95D52D5980CD59EAB31A5]
++GoodName=Aidyn Chronicles - The First Mage (Europe) (Beta) (2001-03-02)
++CRC=D0E29F11 E029063F
++SaveType=None
++Players=1
++Mempak=Yes
++
++[76AE4AFB0FDDDB8F28856179A3F2CD59]
++GoodName=Aidyn Chronicles - The First Mage (Europe) (Beta) (2001-04-10)
++CRC=8825E18B 3297746B
++SaveType=None
++Players=1
++Mempak=Yes
++
++[1AC9DEC95AD700412A7295DA39237155]
++GoodName=Aidyn Chronicles - The First Mage (USA) (Beta) (2000-12-05)
++CRC=8EAA1A2C 61C09930
++SaveType=None
++Players=1
++Mempak=Yes
++
++[684F4F7CEFCC0863710799C8A43DD882]
++GoodName=Bassmasters 2000 (USA) (Beta)
++CRC=67DD8AAB C7FBD3FF
++SaveType=None
++CountPerOp=1
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[0068E81BF8037E7C8AF658F0DDAE9400]
++GoodName=Blues Brothers 2000 (Europe) (En,Fr,De,Es,It,Nl) (Beta) (2000-01-15) (#20)
++CRC=B669C3CF D8433AC9
++SaveType=None
++Players=2
++Rumble=Yes
++Mempak=Yes
++
++[410BF50920C28CE6D2C36174F659B0D7]
++GoodName=Blues Brothers 2000 (Europe) (En,Fr,De,Es,It,Nl) (Beta) (2000-01-15) (#53)
++CRC=B669C3CF D8433AC9
++SaveType=None
++Players=2
++Rumble=Yes
++Mempak=Yes
++
++[D74F0B8738EB1B46248FF286DF7615D3]
++GoodName=Bust-A-Move 3 DX (USA) (Beta) (1998-08-28)
++CRC=F1642508 BEE60CF6
++SaveType=None
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[749AC5BC4E7F2B17274F6966DDBF6872]
++GoodName=Destruction Derby 64 (USA) (Beta) (1998-07-31)
++CRC=7C53D0CB 0F34879A
++SaveType=None
++CountPerOp=1
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[AAC2D7FCA4080078EC8A3A067285E142]
++GoodName=Donkey Kong 64 (USA) (LodgeNet)
++CRC=6176AA15 CB5DFAF4
++SaveType=Eeprom 16KB
++CountPerOp=1
++Players=4
++Rumble=Yes
++
++[697DB27690B4F031CF91F28BC445A29F]
++GoodName=Dr. Mario 64 (USA) (LodgeNet)
++CRC=5A2C0815 A82363D0
++SaveType=Eeprom 4KB
++Players=4
++
++[95816B46A52B7B5A6ACEE19288B01384]
++GoodName=Duck Dodgers Starring Daffy Duck (USA) (En,Fr,Es) (Beta 1)
++CRC=8E06B6A1 FE486035
++SaveType=Eeprom 4KB
++CountPerOp=1
++Players=1
++Rumble=Yes
++
++[3539968F22EE1D04E64FD6697112501E]
++GoodName=Duck Dodgers Starring Daffy Duck (USA) (En,Fr,Es) (Beta 2) (2000-03-07)
++CRC=59B4F567 AA977143
++SaveType=Eeprom 4KB
++CountPerOp=1
++Players=1
++Rumble=Yes
++
++[73BBD95CD877D6C9C923547DA1BA76BD]
++GoodName=Duke Nukem - Zero Hour (USA) (Beta)
++CRC=16F6D326 271D113F
++SaveType=None
++CountPerOp=1
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[BC8C8EBE227A75E23FDC339D06AADE19]
++GoodName=ECW Hardcore Revolution (USA) (Beta)
++CRC=8107C330 64380CB7
++SaveType=None
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[BC34B1AABD1109593ABF9CF017573201]
++GoodName=Excitebike 64 (USA) (LodgeNet)
++CRC=EC0214A9 D430D27F
++SaveType=Eeprom 16KB
++CountPerOp=1
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[036EC306FC0A6BC3AFD967EDE4CF4A6F]
++GoodName=F-Zero X (USA) (LodgeNet)
++CRC=482A696F D6F934E5
++SaveType=SRAM
++Players=4
++Rumble=Yes
++
++[40246128052B0AA0FFFC7A06A72930F2]
++GoodName=F1 Racing Championship (USA) (Beta)
++CRC=20EC5CAB 0A027F26
++SaveType=None
++Players=2
++Rumble=Yes
++Mempak=Yes
++
++[B662E35B9AC1C95A4736547C9C997DC4]
++GoodName=Featherlight (World) (v1.0) (Aftermarket) (Unl)
++CRC=11B3E5D2 F63ABF29
++ForceAlignmentOfPiDma=0
++SkipPiDmaPastRdram=1
++
++[5CBA7F7899FBD02E23BB2542DC3994A9]
++GoodName=Featherlight (World) (v1.2) (Aftermarket) (Unl)
++CRC=18A63250 B1417828
++ForceAlignmentOfPiDma=0
++SkipPiDmaPastRdram=1
++
++[64D506E82A064BB1AA2BCADEECF130A3]
++GoodName=Featherlight (World) (v1.3) (Aftermarket) (Unl)
++CRC=698BA098 45FC7FC1
++ForceAlignmentOfPiDma=0
++SkipPiDmaPastRdram=1
++
++[4690CAB33D0BC10B62D62CECDCAA50A1]
++GoodName=GT 64 - Championship Edition (USA) (Beta) (1998-05-25)
++CRC=99D5CF89 03AA0071
++SaveType=Eeprom 16KB
++CountPerOp=1
++Players=2
++Rumble=Yes
++Mempak=Yes
++
++[85BA92B8C4A20FF41B73623A1E794C8B]
++GoodName=Gauntlet Legends (USA) (LodgeNet)
++CRC=9A9961EA FB3B8A7E
++SaveType=None
++CountPerOp=1
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[9CC14C73EB1202C3D19633EE05AD5FC4]
++GoodName=Glover (USA) (1998-09-04) (Beta)
++CRC=396ABCEC FA51C746
++SaveType=Eeprom 4KB
++Players=1
++
++[E2967F0A257F870D53AF51E887C0D501]
++GoodName=Glover (USA) (En,Fr,De) (Aftermarket) (Unl)
++CRC=869A5D37 3E64510B
++SaveType=Eeprom 4KB
++Players=1
++
++[5F1304C94E1B355398ABD8141657382D]
++GoodName=Hercules - The Legendary Journeys (USA) (Beta 1)
++CRC=59C92A8D ECBE9F83
++SaveType=None
++CountPerOp=1
++Players=1
++Rumble=Yes
++Mempak=Yes
++
++[FA1BB2483DAE322F2B336878B3B95229]
++GoodName=Hercules - The Legendary Journeys (USA) (Beta 2)
++CRC=9CA0544A DA9431ED
++SaveType=None
++CountPerOp=1
++Players=1
++Rumble=Yes
++Mempak=Yes
++
++[3FD29C7F2BC7AF39B249D1F13B3E4247]
++GoodName=Hydro Thunder (USA) (LodgeNet)
++CRC=33BB9900 84E15BF5
++SaveType=None
++CountPerOp=1
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[ACC2CB075999105E516D727586E9DC60]
++GoodName=Iggy's Reckin' Balls (USA) (Beta)
++CRC=1984156C A8BE4F3C
++SaveType=None
++Players=2
++Rumble=Yes
++Mempak=Yes
++
++[21EA0B80849B084AC3138FDE780E5DBB]
++GoodName=International Superstar Soccer '98 (Europe) (Beta) (1998-03-02)
++CRC=CAF12C9E 5B8F60F9
++SaveType=None
++Players=4
++Mempak=Yes
++
++[AB2C4F7EE5B773F1E63362FE32223385]
++GoodName=Jeremy McGrath Supercross 2000 (USA) (Beta)
++CRC=DE624EB7 75705AB1
++SaveType=None
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[79748EDC4FD32E263C5A18D73B519736]
++GoodName=Kirby 64 - The Crystal Shards (USA) (LodgeNet)
++CRC=E628AABE AB1B7AAB
++SaveType=Eeprom 16KB
++Players=4
++Rumble=Yes
++
++[F6738180B95D46F6355855D1DA8DBB0B]
++GoodName=Legend of Zelda, The - Majora's Mask (USA) (LodgeNet)
++CRC=83A5163D A110704D
++SaveType=Flash RAM
++Players=1
++Rumble=Yes
++
++[AB1CA59D0039E3B34D82DB650B54D7B9]
++GoodName=Legend of Zelda, The - Ocarina of Time (Europe) (Beta) (2003-02-13) (GameCube)
++CRC=87121EFE 3149592C
++SaveType=SRAM
++Players=1
++Rumble=Yes
++
++[3C10B67A76616AE2C162DEF7528724CF]
++GoodName=Legend of Zelda, The - Ocarina of Time (Europe) (Beta) (2003-02-21) (GameCube) (Debug)
++CRC=871E1C92 509D8A96
++SaveType=SRAM
++Players=1
++Rumble=Yes
++
++[21F7B4A4FF463464BFC23498C1AB9DA1]
++GoodName=Legend of Zelda, The - Ocarina of Time (USA) (Beta)
++CRC=48CA05F4 F7E96D83
++SaveType=SRAM
++Players=1
++Rumble=Yes
++
++[74072C944A82C34190F412EE96A51B13]
++GoodName=Legend of Zelda, The - Ocarina of Time (USA) (LodgeNet)
++CRC=67C8B137 1CDE6113
++SaveType=SRAM
++Players=1
++Rumble=Yes
++
++[3EB81AB11B8C58305A64CE06817D0538]
++GoodName=Mace - The Dark Age (USA) (Beta)
++CRC=06335838 5BADDB76
++SaveType=None
++Players=2
++
++[335C3F0CA75A77B222CA50E7AF308563]
++GoodName=Mario Golf (USA) (LodgeNet)
++CRC=D563C370 F3589C74
++SaveType=SRAM
++Players=4
++Rumble=Yes
++Transferpak=Yes
++
++[F4EA3E26711521CEB467D96BC418DDA5]
++GoodName=Mario Kart 64 (USA) (LodgeNet)
++CRC=D5A9AADC BCD6EB3C
++SaveType=Eeprom 4KB
++Players=4
++Mempak=Yes
++
++[F6E3475F64B966B3FF2867CA69DBF759]
++GoodName=Mario Party 3 (USA) (Beta)
++CRC=3734932E A40E4E1E
++SaveType=Eeprom 16KB
++CountPerOp=1
++Players=4
++Rumble=Yes
++
++[5F157C80A9A6941A8986AC9E292B01CB]
++GoodName=Mario Party 3 (USA) (LodgeNet)
++CRC=FFC2283D 7B2D0E78
++SaveType=Eeprom 16KB
++CountPerOp=1
++Players=4
++Rumble=Yes
++
++[DFB78505E91A874662618D8C1076A58B]
++GoodName=Mario Tennis (USA) (LodgeNet)
++CRC=A6171F86 71D83FAB
++SaveType=Eeprom 16KB
++Players=4
++Rumble=Yes
++Transferpak=Yes
++
++[033D72E91B2AD5C47835BE02DA38A6E4]
++GoodName=Michael Owen's WLS 2000 (Europe) (En,Fr,De,Es,It) (Beta)
++CRC=6B6E4DB1 A64296C9
++SaveType=None
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[93A6E228BAF65682501442582E2E0E8D]
++GoodName=Midway's Greatest Arcade Hits - Volume 1 (USA) (LodgeNet)
++CRC=57A7E245 A24922F9
++SaveType=None
++Players=2
++Mempak=Yes
++
++[C1B7C20F64364206AC8525C797113754]
++GoodName=Mission - Impossible (Europe) (Beta)
++CRC=BE42B5E5 A70C60CE
++SaveType=Eeprom 4KB
++Players=1
++Rumble=Yes
++
++[08157E5657048AA90783D772D2940E1F]
++GoodName=Mortal Kombat 4 (USA) (LodgeNet)
++CRC=EB9C669D 5400AACB
++SaveType=None
++Players=2
++Rumble=Yes
++Mempak=Yes
++
++[2FED0445C97A9D293A3FBA5C786B2C39]
++GoodName=NBA Jam 99 (USA) (Beta) (1998-09-25)
++CRC=1FD93FBB F089ACBA
++SaveType=None
++Players=4
++Mempak=Yes
++
++[AC795288C731D4AC2A5159B3E1580BF4]
++GoodName=New Tetris, The (USA) (LodgeNet)
++CRC=960DDFA4 A38A1C08
++SaveType=SRAM
++Players=4
++Mempak=Yes
++
++[ACED6F89B3500C618AFE47C04F0256E8]
++GoodName=Nuclear Strike 64 (Germany) (1999-11-17) (Beta)
++CRC=26B3E6E9 25849C94
++SaveType=None
++CountPerOp=1
++Players=1
++Rumble=Yes
++Mempak=Yes
++
++[146E9B9F8BA71F202A89FA011FC7F2CE]
++GoodName=Nuclear Strike 64 (USA) (1999-09-21) (Beta)
++CRC=C5BEDE87 88A21FAC
++SaveType=None
++CountPerOp=1
++Players=1
++Rumble=Yes
++Mempak=Yes
++
++[DB01748F770DB0085A80D8C9D3D2EFA2]
++GoodName=Nuclear Strike 64 (USA) (Beta) (Earlier)
++CRC=7A222A3B 032CFF25
++SaveType=None
++CountPerOp=1
++Players=1
++Rumble=Yes
++Mempak=Yes
++
++[8B960A89813C363987810C8A06BEF258]
++GoodName=PGA European Tour Golf (Europe) (En,De) (Version B.29) (Beta)
++CRC=C9732859 AE1644A8
++SaveType=Eeprom 4KB
++Players=4
++
++[09D387FB3898BC993A267DAD4B523FB0]
++GoodName=Paper Mario (USA) (LodgeNet)
++CRC=2FF13B12 FBF45935
++SaveType=Flash RAM
++CountPerOp=1
++Players=1
++Rumble=Yes
++
++[E0901D23A7E24E938FA62975856BD7F0]
++GoodName=Pikachuu Genki de Chuu (Japan) (Beta)
++CRC=AB02E82B BA412FC7
++SaveType=Eeprom 4KB
++AiDmaModifier=84
++Players=1
++Rumble=Yes
++
++[84FF2EB492778FDC3B734AD18BAB38C6]
++GoodName=Pilotwings 64 (USA) (LodgeNet)
++CRC=2E2D82D6 84DB8358
++SaveType=Eeprom 4KB
++CountPerOp=3
++Players=1
++
++[031775E93A108F310C8242F3E7E1E8B0]
++GoodName=Pokemon Snap (USA) (LodgeNet)
++CRC=94A62675 7763A6E6
++SaveType=Flash RAM
++CountPerOp=1
++Players=1
++
++[6FC669845EFBCEF9AE45D67BA38D2FA6]
++GoodName=Rampage 2 - Universal Tour (USA) (LodgeNet)
++CRC=0D58E4C0 EEAF9534
++SaveType=None
++Players=3
++Rumble=Yes
++Mempak=Yes
++
++[BA7A6054CEDF7851B1D8F20EFECB02A7]
++GoodName=Ready 2 Rumble Boxing (USA) (LodgeNet)
++CRC=7B5FE8D0 26D14433
++SaveType=None
++Players=2
++Rumble=Yes
++Mempak=Yes
++
++[436F93C0D8B1650BC308CCF344C08C93]
++GoodName=Road Rash 64 (Europe) (Beta) (1999-10-12)
++CRC=82F19ACA 9B30D27B
++SaveType=None
++CountPerOp=3
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[4D1D8B2BB146A98A66E23189B67EC12F]
++GoodName=Road Rash 64 (USA) (Beta 1)
++CRC=C18DCDD2 9603173C
++SaveType=None
++CountPerOp=3
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[4A2400AF877B161FC7A265E46BE53251]
++GoodName=Road Rash 64 (USA) (Beta 2)
++CRC=A7501E4F 28F539E5
++SaveType=None
++CountPerOp=3
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[C33561D58DC04CEE752A3A4BD1FB4797]
++GoodName=Rocket - Robot on Wheels (Europe) (Beta) (1999-09-29)
++CRC=77233244 E374BB0F
++SaveType=Eeprom 4KB
++Players=1
++Rumble=Yes
++
++[A0E5EDF2E5841578325E91470E0B84DF]
++GoodName=Rugrats - Scavenger Hunt (USA) (Beta) (1999-04-02)
++CRC=9D5E7656 B3D7C69D
++SaveType=None
++Players=4
++Rumble=Yes
++
++[50600A350427BF3E34F33C3B8A4C4470]
++GoodName=Rush 2 - Extreme Racing USA (USA) (LodgeNet)
++CRC=B1C889CC E8AED4C1
++SaveType=None
++CountPerOp=1
++Players=2
++Rumble=Yes
++Mempak=Yes
++
++[1CF28070533FF9E0006EE932D8B39FB9]
++GoodName=Shadowgate 64 - Trials of the Four Towers (USA) (En,Es) (Beta)
++CRC=41B3B9A1 BAD72112
++SaveType=None
++Players=1
++Mempak=Yes
++
++[CDEE4B0529B33405A293D51CB3765C57]
++GoodName=South Park Rally (Europe) (Beta) (2000-01-08)
++CRC=7E42287C 00B9E8EF
++SaveType=None
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[E3C1C713917BB39AB9E5278894229A84]
++GoodName=South Park Rally (Europe) (Beta) (2000-01-17)
++CRC=B300156C D9A6FBEF
++SaveType=None
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[A5B3B1D07AF3C0BB51091E68304CCE18]
++GoodName=South Park Rally (USA) (Beta) (2000-01-14)
++CRC=305804E5 88415C36
++SaveType=None
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[1BE2624E4C597B8094195A2348900514]
++GoodName=South Park Rally (USA) (Beta) (2000-01-27)
++CRC=4ACB5A38 0FB42BEC
++SaveType=None
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[4193B28348F4C294DFB07510E9EBD76B]
++GoodName=Star Fox 64 (USA) (LodgeNet)
++CRC=955CE1F8 166B4F4C
++SaveType=Eeprom 4KB
++Players=4
++Rumble=Yes
++
++[B6F9EE435B3F1B28D45BD367DFC197A4]
++GoodName=Star Soldier - Vanishing Earth (Japan) (En) (Beta) (1998-03-10)
++CRC=95DD459F 4A9DC24D
++SaveType=Eeprom 4KB
++Players=1
++Rumble=Yes
++
++[9ADBBB596860DB244490EB77E53A8DF6]
++GoodName=Star Wars - Rogue Squadron (USA) (LodgeNet)
++CRC=CA6CBF1E 89EF2FC0
++SaveType=Eeprom 4KB
++Players=1
++Rumble=Yes
++
++[88776081F0F92EEF355CD451B9C6A819]
++GoodName=Star Wars Episode I - Battle for Naboo (USA) (Beta)
++CRC=E92DDB15 A6730C24
++SaveType=Eeprom 4KB
++CountPerOp=1
++Players=1
++Rumble=Yes
++
++[5C653198036C372DF77289DA22F790B8]
++GoodName=Super Mario 64 (USA) (LodgeNet)
++CRC=81300A19 FFA52CB7
++SaveType=Eeprom 4KB
++Players=1
++
++[BF751A6C92D113E3EBDCB2BEA6A814D0]
++GoodName=Super Smash Bros. (USA) (LodgeNet)
++CRC=8EE30438 6DAE1C7D
++SaveType=SRAM
++CountPerOp=1
++Players=4
++Rumble=Yes
++
++[8882E815F8798F437EE95C9BDF8EB7E3]
++GoodName=Tonic Trouble (Europe) (Beta)
++CRC=4589A698 03407B78
++SaveType=None
++Players=1
++Mempak=Yes
++
++[035C0700406197104D977C379E410CB7]
++GoodName=Tony Hawk's Pro Skater (USA) (Beta)
++CRC=1762C9FF E221BFE3
++SaveType=None
++Players=2
++Rumble=Yes
++Mempak=Yes
++
++[317A4E89618B8B7955632C5F70177690]
++GoodName=Tony Hawk's Pro Skater 2 (USA) (Beta) (2001-04-20)
++CRC=E7641245 DB045341
++SaveType=None
++Players=2
++Rumble=Yes
++Mempak=Yes
++
++[6440A67E2C27BD9ADEDFC60939C2BF1B]
++GoodName=Tony Hawk's Pro Skater 2 (USA) (v012) (Beta) (2001-06-04)
++CRC=404E8D71 7A07DD64
++SaveType=None
++Players=2
++Rumble=Yes
++Mempak=Yes
++
++[975D01545D0803F20D1EE61385C28EED]
++GoodName=Top Gear Overdrive (USA) (Beta)
++CRC=996113AB B5699D5F
++SaveType=Eeprom 4KB
++CountPerOp=1
++Players=4
++Rumble=Yes
++
++[B468F0D00264950DD197F5F8FC7E3DB7]
++GoodName=Top Gear Rally 2 (USA) (Beta)
++CRC=BC2CC9A6 4D328C18
++SaveType=None
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[3D64E47F1C0CBA540ED00F816FA75E9D]
++GoodName=Turok 3 - Shadow of Oblivion (Europe) (Beta) (2000-07-16T211412)
++CRC=A2421F2A A4FE6A87
++SaveType=None
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[D44AF456933062C4EBE103B6F23518EA]
++GoodName=Turok 3 - Shadow of Oblivion (Europe) (Beta) (2000-07-16T220245)
++CRC=126BDAD0 D4E72D51
++SaveType=None
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[ED64E19322382A86467666902760A76C]
++GoodName=Turok 3 - Shadow of Oblivion (Europe) (Beta) (2000-07-18)
++CRC=723E85ED 4CF633F7
++SaveType=None
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[DA557A2F10FB66BF966140FBB066772F]
++GoodName=Turok 3 - Shadow of Oblivion (USA) (Beta) (2000-05-03)
++CRC=E47279B5 E70E7D2E
++SaveType=None
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[F5738C4B804B0260B99AD39D49DDD43C]
++GoodName=Turok 3 - Shadow of Oblivion (USA) (Beta) (2000-06-26)
++CRC=7869A9A1 5F431B5B
++SaveType=None
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[4AE7C142D09F850F6AC0320034D80FA5]
++GoodName=Turok 3 - Shadow of Oblivion (USA) (Beta) (2000-07-16)
++CRC=A2421F2A A4FE6A87
++SaveType=None
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[C14D21A693135284A708FEB3F80F487E]
++GoodName=Virtual Chess 64 (USA) (En,Fr,Es) (LodgeNet)
++CRC=7468EACE ED32A09F
++SaveType=None
++Players=2
++Mempak=Yes
++
++[8E7D473161CB685909BC762A32AA850D]
++GoodName=Virtual Pool 64 (USA) (LodgeNet)
++CRC=D8A44F27 73408E53
++SaveType=None
++CountPerOp=1
++Players=2
++Mempak=Yes
++
++[44572B3AD9A45569331C3B29BA8433FC]
++GoodName=WWF No Mercy (USA) (Beta) (2000-06-xx)
++CRC=7BFEE838 AAC6603C
++SaveType=Flash RAM
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[42C33D518A4E8266720F1269B46D0A29]
++GoodName=WWF No Mercy (USA) (Beta) (2000-07-19)
++CRC=24784E97 E0D245DB
++SaveType=Flash RAM
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[DE6304BA0A5B0FB0DF7A54640D3AA14E]
++GoodName=WWF No Mercy (USA) (Beta) (2000-08-xx)
++CRC=24784E97 E0D245DB
++SaveType=Flash RAM
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[5CE490CF86CFEABF28C19B4C8AFC3F24]
++GoodName=WWF No Mercy (USA) (Beta) (2000-09-11)
++CRC=8A0AE9D6 CE038A9D
++SaveType=Flash RAM
++Players=4
++Rumble=Yes
++Mempak=Yes
++
++[365AC892B951EED7B227F4A200B7EA53]
++GoodName=Wave Race 64 - Kawasaki Jet Ski (USA) (LodgeNet)
++CRC=9318DAEF F1732347
++SaveType=Eeprom 4KB
++Players=2
++Mempak=Yes
++
++[096C6F823F32F931CC1319855578049D]
++GoodName=Worms Armageddon (USA) (En,Fr,Es) (Aftermarket) (Unl)
++CRC=6BE9DA5C 6CE0AAE3
++SaveType=Eeprom 4KB
++Players=4
++
++[0543FFDC399361740A5B24B364ABA6A6]
++GoodName=Yoshi's Story (USA) (En,Ja) (LodgeNet)
++CRC=712E0CB5 3608A9C1
++SaveType=Eeprom 16KB
++Players=1
++Rumble=Yes
+diff --git a/mupen64plus-core/src/api/m64p_types.h b/mupen64plus-core/src/api/m64p_types.h
+index 805d083..1427792 100644
+--- a/mupen64plus-core/src/api/m64p_types.h
++++ b/mupen64plus-core/src/api/m64p_types.h
+@@ -287,6 +287,9 @@ typedef struct
+    unsigned int countperop; /* Number of CPU cycles per instruction. */
+    unsigned int sidmaduration; /* Default SI DMA duration */
+    unsigned int aidmamodifier; /* Percentage modifier for AI DMA duration */
++   unsigned int forcealignmentofpidma; /* 1 - align PI DMA cart addresses (hardware), 0 - don't (some ROM hacks) */
++   unsigned int skippidmapastrdram; /* 1 - drop a cart -> RDRAM DMA that would run past the end of RDRAM (Project64) */
++   unsigned int countperopdenompot; /* CountPerOp divided by 2^this (Joey64: fractional timing per game) */
+ } m64p_rom_settings;
+ 
+ /* ----------------------------------------- */
+diff --git a/mupen64plus-core/src/main/rom.c b/mupen64plus-core/src/main/rom.c
+index e3256f2..2f30a54 100644
+--- a/mupen64plus-core/src/main/rom.c
++++ b/mupen64plus-core/src/main/rom.c
+@@ -55,6 +55,9 @@ enum { DEFAULT_DISABLE_EXTRA_MEM = 0 };
+ enum { DEFAULT_SI_DMA_DURATION = 0x900 };
+ /* Default AI DMA modifier */
+ enum { DEFAULT_AI_DMA_MODIFIER = 100 };
++/* Unknown ROMs (mostly hacks, some DMA from odd cart addresses) skip the hardware's PI DMA alignment, as in
++   M64Plus FZ; ROMs in the database align unless their entry says ForceAlignmentOfPiDma=0 */
++enum { DEFAULT_FORCE_ALIGNMENT_OF_PI_DMA = 0 };
+ 
+ static romdatabase_entry* ini_search_by_md5(md5_byte_t* md5);
+ 
+@@ -66,10 +69,26 @@ int g_rom_size = 0;
+ m64p_rom_header   ROM_HEADER;
+ rom_params        ROM_PARAMS;
+ m64p_rom_settings ROM_SETTINGS;
++int               ROM_LIBDRAGON = 0;
++
++/* libdragon's open source IPL3 names itself in the boot code (the first 4 KB, here in the N64's byte order) */
++static int rom_has_libdragon_boot(const uint8_t* rom, size_t size)
++{
++    static const char mark[] = "Libdragon IPL3";
++    const size_t n = sizeof(mark) - 1;
++    size_t i;
++    if (size < 0x1000)
++        return 0;
++    for (i = 0x40; i + n <= 0x1000; ++i)
++        if (memcmp(rom + i, mark, n) == 0)
++            return 1;
++    return 0;
++}
+ 
+ static m64p_system_type rom_country_code_to_system_type(uint16_t country_code);
+ 
+ static unsigned char rom_homebrew_savetype_to_savetype(uint8_t save_type);
++static int rom_savetype_from_game_id(void);
+ 
+ static const uint8_t Z64_SIGNATURE[4] = { 0x80, 0x37, 0x12, 0x40 };
+ static const uint8_t V64_SIGNATURE[4] = { 0x37, 0x80, 0x40, 0x12 };
+@@ -86,6 +105,131 @@ static int is_valid_rom(const unsigned char *buffer, unsigned int size)
+         return 0;
+ }
+ 
++/* Joey64 (2026-11-10): Super Mario Star Road and other SM64 hacks built with old tools carry a bad G_SETCOMBINE,
++ * FC 12 7F FF FF FF F8 38, that accurate renderers (parallel-RDP, angrylion, real hardware plugins) draw as black.
++ * Newer GLideN64 works around it at draw time (GLideN64 issue 1745); the RetroPie forum fix (topic 17605) replaces
++ * it in the ROM with FC 12 18 24 FF 33 FF FF, the combine the same hacks use everywhere else. Done here in memory,
++ * after the MD5 so hashes (RetroAchievements, game list) stay those of the file. N64_COMBINE_FIX=0 turns it off.
++ * Matched at any offset, as the forum patch did: in Star Road Deluxe a fifth of them are not 4-byte aligned.
++ * Only in SM64-based ROMs (game code NSM) and only past the first 1 MB + 4 KB: Body Harvest uses the same combine
++ * in real display lists (6 times, the first at 0x31E08), and a change in the first megabyte fails the boot code's
++ * checksum, so the game hangs at a black screen (duo-cfix-compat, 2026-11-10). Star Road's start at 0x1142B9.
++ * Not in Super Mario 64 itself (U 635A2BFF, J 4EAA3D0E, E A03CF036, Shindou D6FBA4A8): it has the command 18 times
++ * and draws right with it; the hacks keep those 18 and add their own in new areas. */
++static void fix_bad_setcombine(uint8_t* rom, size_t len)
++{
++    static const uint8_t bad[8]  = { 0xFC, 0x12, 0x7F, 0xFF, 0xFF, 0xFF, 0xF8, 0x38 };
++    static const uint8_t good[8] = { 0xFC, 0x12, 0x18, 0x24, 0xFF, 0x33, 0xFF, 0xFF };
++    const char* e = getenv("N64_COMBINE_FIX");
++    size_t i, n = 0;
++    if (e != NULL && !strcmp(e, "0"))
++        return;
++    if (len < 0x40 || rom[0x3B] != 'N' || rom[0x3C] != 'S' || rom[0x3D] != 'M')
++        return;
++    {
++        uint32_t crc1 = (uint32_t)rom[0x10] << 24 | (uint32_t)rom[0x11] << 16 | (uint32_t)rom[0x12] << 8 | rom[0x13];
++        if (crc1 == 0x635A2BFF || crc1 == 0x4EAA3D0E || crc1 == 0xA03CF036 || crc1 == 0xD6FBA4A8)
++            return;
++    }
++    for (i = 0x101000; i + 8 <= len; ++i)
++    {
++        if (rom[i] == 0xFC && rom[i + 1] == 0x12 && !memcmp(rom + i, bad, 8))
++        {
++            memcpy(rom + i, good, 8);
++            ++n;
++            i += 7;
++        }
++    }
++    if (n > 0)
++        DebugMessage(M64MSG_INFO, "Joey64: replaced %u bad SetCombine commands (FC127FFFFFFFF838)", (unsigned)n);
++}
++
++/* Joey64 (2026-12-01): SM64 hacks with the "skip the Mario head" intro tweak stay black for good (Shining Stars v3.0,
++ * and BS (64), Note Block Troll Run, Shadow the Hedgehog, Sand Temple Scramble from the SimpleFlips 6 pack). The
++ * tweak cuts the Mario-head level script (level_intro_entry_2: INIT_LEVEL, BLACKOUT(TRUE), the loads, ...) short with
++ * an EXIT_AND_EXECUTE to the file select, so the script's own BLACKOUT(FALSE) never runs and libultra keeps
++ * VI_STATE_BLACK: __osViSwapContext writes H_START = 0 every frame and the VI shows nothing while the game plays on
++ * (RDRAM dump, RG 476H: the level script sat in the file select's CALL_LOOP, VI context state 0x39 against a working
++ * hack's 0x19). Emulators that ignore H_START show the game. The fix turns that BLACKOUT(TRUE) into BLACKOUT(FALSE),
++ * in memory after the MD5 as fix_bad_setcombine does; the file select fades in from white as usual. Matched only in
++ * SM64-based ROMs (game code NSM), past the first 1 MB + 4 KB, 4-byte aligned, where BLACKOUT(TRUE) follows
++ * INIT_LEVEL and the commands after it reach LOAD_MARIO_HEAD and then an EXIT_AND_EXECUTE or JUMP before any AREA
++ * or BLACKOUT: the vanilla script has its AREA and BLACKOUT(FALSE) first and is left alone. N64_BLACKOUT_FIX=0 off. */
++static void fix_intro_blackout(uint8_t* rom, size_t len)
++{
++    const char* e = getenv("N64_BLACKOUT_FIX");
++    size_t i, n = 0;
++    if (e != NULL && !strcmp(e, "0"))
++        return;
++    if (len < 0x40 || rom[0x3B] != 'N' || rom[0x3C] != 'S' || rom[0x3D] != 'M')
++        return;
++    for (i = 0x101000; i + 16 <= len; i += 4)
++    {
++        size_t p;
++        int k, head = 0, cut = 0;
++        if (rom[i] != 0x1B || rom[i + 1] != 0x04 || rom[i + 2] != 0 || rom[i + 3] != 0 ||
++            rom[i + 4] != 0x34 || rom[i + 5] != 0x04 || rom[i + 6] != 0x01 || rom[i + 7] != 0x00)
++            continue;
++        p = i + 8;
++        for (k = 0; k < 12 && p + 2 <= len; ++k)
++        {
++            uint8_t cmd = rom[p], size = rom[p + 1];
++            if (size < 4 || size > 0x40 || (size & 3) || p + size > len)
++                break;
++            if (cmd == 0x19) head = 1;                            /* LOAD_MARIO_HEAD */
++            else if (cmd == 0x1F || cmd == 0x34) break;           /* AREA, BLACKOUT: the vanilla script */
++            else if (cmd == 0x01 || cmd == 0x05) { cut = head; break; } /* EXIT_AND_EXECUTE, JUMP */
++            p += size;
++        }
++        if (cut)
++        {
++            rom[i + 6] = 0x00;
++            ++n;
++            DebugMessage(M64MSG_INFO, "Joey64: intro script at 0x%X skips the Mario head with the screen blacked out: BLACKOUT(FALSE) put in", (unsigned)i);
++        }
++    }
++    (void)n;
++}
++
++/* Joey64 (2026-12-08): SM64 hacks built with old SM64 Editor versions (v1.9.3S and its era) set the camera frustum's
++ * far plane to a negative number: geo layout command 0A 01 <fov> <near> 96 96 <fn>, far = -26986. libultra's
++ * guPerspective then gives perspNorm 0xFFFF (it does so whenever near + far <= 2), and the game hands that to the
++ * microcode (G_MW_PERSPNORM), which scales W by it before its fixed-point reciprocal. HLE renderers do the vertex
++ * maths in floats and never read perspNorm, so the hacks look right there; the real RSP (parallel-RSP, cxd4, a real
++ * N64) gets wrong depths and warped triangles: SM64 Last Impact's file-select pad and its SELECT A FILE sign are cut
++ * along a line under the floor on every LLE setup and every driver. The Origami64 console-compatibility page gives
++ * the fix: a positive far, 0x7F7F (32639). Done here in memory after the MD5, as fix_bad_setcombine does. 0x7F7F
++ * rather than 0x7FFF: perspNorm is 131072 / (near + far), so far 32767 with near 100 gives 3.99, cut to 3, and the
++ * file select kept more stray dotted lines than with 32639 or 26986 (both 4; RP5, lifar3-rp5). The depth curve stays
++ * nearly as it was (near 100: 0.9926 - 199/d before, 1.0061 - 201/d after) and only geometry past 32639 is clipped.
++ * Matched only in SM64-based ROMs (game code NSM), past the first 1 MB + 4 KB, 4-byte aligned, the 0A 01 form with a
++ * 0x80xxxxxx camera function and 0 < near < 2000; vanilla SM64 has no negative far. N64_FAR_FIX=0 turns it off. */
++static void fix_negative_far(uint8_t* rom, size_t len)
++{
++    const char* e = getenv("N64_FAR_FIX");
++    size_t i, n = 0;
++    if (e != NULL && !strcmp(e, "0"))
++        return;
++    if (len < 0x40 || rom[0x3B] != 'N' || rom[0x3C] != 'S' || rom[0x3D] != 'M')
++        return;
++    for (i = 0x101000; i + 12 <= len; i += 4)
++    {
++        int fov, near_, far_;
++        if (rom[i] != 0x0A || rom[i + 1] != 0x01 || rom[i + 8] != 0x80)
++            continue;
++        fov = (int16_t)(rom[i + 2] << 8 | rom[i + 3]);
++        near_ = (int16_t)(rom[i + 4] << 8 | rom[i + 5]);
++        far_ = (int16_t)(rom[i + 6] << 8 | rom[i + 7]);
++        if (fov < 1 || fov > 179 || near_ <= 0 || near_ >= 2000 || far_ >= 0)
++            continue;
++        rom[i + 6] = 0x7F;
++        rom[i + 7] = 0x7F;
++        ++n;
++    }
++    if (n > 0)
++        DebugMessage(M64MSG_INFO, "Joey64: %u camera frustums with a negative far plane set to far 32639", (unsigned)n);
++}
++
+ /* Copies the source block of memory to the destination block of memory while
+  * switching the endianness of .v64 and .n64 images to the .z64 format, which
+  * is native to the Nintendo 64. The data extraction routines and MD5 hashing
+@@ -135,6 +279,84 @@ static void swap_copy_rom(void* dst, const void* src, size_t len, unsigned char*
+     }
+ }
+ 
++/* Hacks made for flash carts with 1 Mbit of SRAM, by the MD5 of the whole ROM: nothing a game does at run time tells
++ * them apart for certain, as a 256 Kbit cart may be read through its mirrors. */
++int rom_has_large_sram(void)
++{
++    static const char* const roms[] = {
++        "B462D28FF29E50A1781A90D875C049A3" /* WWF Hulkamania 64 (Beta 1 Bugfix, Full Save Version): 0x08000000 to 0x0800FC30 */
++    };
++    size_t i;
++    for (i = 0; i < sizeof(roms) / sizeof(roms[0]); ++i)
++        if (!strcmp(ROM_SETTINGS.MD5, roms[i]))
++            return 1;
++    return 0;
++}
++
++/* Joey64: per-game ROM word patches, in memory after the MD5 as fix_bad_setcombine does, so save states, hashes and the
++ * game list keep the file's own. A game is matched by its header CRCs and every word's original value; another dump
++ * is left alone. The header checksum stays as dumped (the boot code here doesn't check it). N64_WORD_FIX=0 off.
++ * The words come from gopher64 (GPL-3.0, github.com/gopher64/gopher64, src/device/cart/patches.rs, which lists the
++ * issue each fixes).
++ *
++ * Pro Mahjong Kiwame 64: gopher64 1452 (ares issue 2321): with a Controller Pak in, the Pak menu after the title builds
++ * display lists that overlap, and the game stops on a bare blue background (with no pak it plays and saves nothing).
++ * The patch lets the Pak thread run before the frame loop, then submits and waits for the RSP to finish reading before
++ * flipping buffers. It needs the CountPerOp 1 both revisions have in mupen64plus.ini: at 2 the next frame's list starts
++ * before the last one is drawn, the CPU never idles, and the thread that reads the buttons never runs. */
++struct rom_word { uint32_t offset, was, now; };
++static const struct rom_word kiwame_words[] = {        /* (Japan), MD5 7995D76F4CE236B0F0289F47AE523D32 */
++    { 0x0014A0, 0x11000005, 0x110067D4 }, { 0x0014A4, 0x00000000, 0x3C098005 }, { 0x0014CC, 0x0C002CBD, 0x06112A89 },
++    { 0x00C150, 0x00000000, 0xAD180004 }, { 0x01B3F4, 0x00000000, 0x8D29242C }, { 0x01B3F8, 0x00000000, 0x3C0A8016 },
++    { 0x01B3FC, 0x00000000, 0x354A18C0 }, { 0x01B400, 0x00000000, 0x152A982D }, { 0x01B404, 0x00000000, 0x00008025 },
++    { 0x01B414, 0x00000000, 0x0C002CBD }, { 0x01B418, 0x00000000, 0x2410FFFF }, { 0x01B41C, 0x00000000, 0x8C2A347C },
++    { 0x01B420, 0x00000000, 0x314A0002 }, { 0x01B424, 0x00000000, 0x1540FFFD }, { 0x01B42C, 0x00000000, 0x0800022E },
++    { 0x1F5A10, 0x2418003C, 0x24180051 }
++};
++static const struct rom_word kiwame_rev1_words[] = {   /* (Japan) (Rev 1), MD5 B42F62483F7CA2AAC5AF911175463DB8 */
++    { 0x0014A0, 0x11000005, 0x110067D4 }, { 0x0014A4, 0x00000000, 0x3C098005 }, { 0x0014CC, 0x0C002CBD, 0x06112A89 },
++    { 0x00C150, 0x00000000, 0xAD180004 }, { 0x01B3F4, 0x00000000, 0x8D29244C }, { 0x01B3F8, 0x00000000, 0x3C0A8016 },
++    { 0x01B3FC, 0x00000000, 0x354A30E0 }, { 0x01B400, 0x00000000, 0x152A982D }, { 0x01B404, 0x00000000, 0x00008025 },
++    { 0x01B414, 0x00000000, 0x0C002CBD }, { 0x01B418, 0x00000000, 0x2410FFFF }, { 0x01B41C, 0x00000000, 0x8C2A349C },
++    { 0x01B420, 0x00000000, 0x314A0002 }, { 0x01B424, 0x00000000, 0x1540FFFD }, { 0x01B42C, 0x00000000, 0x0800022E },
++    { 0x1F5B40, 0x2418003C, 0x24180051 }
++};
++static const struct { uint32_t crc1, crc2; const struct rom_word* words; size_t count; } word_fixes[] = {
++    { 0x9BA10C4E, 0x0408ABD3, kiwame_words, sizeof(kiwame_words) / sizeof(kiwame_words[0]) },
++    { 0x0AE2B37C, 0xFBC174F0, kiwame_rev1_words, sizeof(kiwame_rev1_words) / sizeof(kiwame_rev1_words[0]) }
++};
++
++static uint32_t rom_word_at(const uint8_t* rom, size_t at)
++{
++    return (uint32_t)rom[at] << 24 | (uint32_t)rom[at + 1] << 16 | (uint32_t)rom[at + 2] << 8 | rom[at + 3];
++}
++
++static void fix_words(uint8_t* rom, size_t len)
++{
++    const char* e = getenv("N64_WORD_FIX");
++    size_t g, i;
++    int k;
++    if ((e != NULL && !strcmp(e, "0")) || len < 0x40)
++        return;
++    for (g = 0; g < sizeof(word_fixes) / sizeof(word_fixes[0]); ++g)
++    {
++        const struct rom_word* w = word_fixes[g].words;
++        if (rom_word_at(rom, 0x10) != word_fixes[g].crc1 || rom_word_at(rom, 0x14) != word_fixes[g].crc2)
++            continue;
++        for (i = 0; i < word_fixes[g].count; ++i)
++            if ((size_t)w[i].offset + 4 > len || rom_word_at(rom, w[i].offset) != w[i].was)
++            {
++                DebugMessage(M64MSG_INFO, "Joey64: ROM words: the header matches but the word at 0x%X doesn't, left as it is", (unsigned)w[i].offset);
++                return;
++            }
++        for (i = 0; i < word_fixes[g].count; ++i)
++            for (k = 0; k < 4; ++k)
++                rom[w[i].offset + k] = (uint8_t)(w[i].now >> (24 - 8 * k));
++        DebugMessage(M64MSG_INFO, "Joey64: ROM words: %u put in", (unsigned)word_fixes[g].count);
++        return;
++    }
++}
++
+ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
+ {
+     md5_state_t state;
+@@ -163,6 +385,7 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
+     /* ROM is now in N64 native (big endian) byte order */
+ 
+     memcpy(&ROM_HEADER, (uint8_t*)mem_base_u32(g_mem_base, MM_CART_ROM), sizeof(m64p_rom_header));
++    ROM_LIBDRAGON = rom_has_libdragon_boot((uint8_t*)mem_base_u32(g_mem_base, MM_CART_ROM), size);
+ 
+     /* Calculate MD5 hash  */
+     md5_init(&state);
+@@ -173,6 +396,11 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
+     buffer[32] = '\0';
+     strcpy(ROM_SETTINGS.MD5, buffer);
+ 
++    fix_bad_setcombine((uint8_t*)mem_base_u32(g_mem_base, MM_CART_ROM), g_rom_size);
++    fix_intro_blackout((uint8_t*)mem_base_u32(g_mem_base, MM_CART_ROM), g_rom_size);
++    fix_negative_far((uint8_t*)mem_base_u32(g_mem_base, MM_CART_ROM), g_rom_size);
++    fix_words((uint8_t*)mem_base_u32(g_mem_base, MM_CART_ROM), g_rom_size);
++
+     /* add some useful properties to ROM_PARAMS */
+     ROM_PARAMS.systemtype = rom_country_code_to_system_type(ROM_HEADER.Country_code);
+     ROM_PARAMS.cheats = NULL;
+@@ -181,15 +409,12 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
+     ROM_PARAMS.headername[20] = '\0';
+     trim(ROM_PARAMS.headername); /* Remove trailing whitespace from ROM name. */
+ 
+-    /* Smash Remix builds share the retail game's ID and can keep an older
+-     * header CRC: only the whole ROM's own entry comes before the settings
+-     * below (Joey64, 7dcba5a and 7783bcd). */
++    /* Remix builds share the retail ID and can retain an older header CRC.
++     * Only a whole-ROM database match takes priority over the pair below. */
+     const uint8_t* id = (const uint8_t*)&ROM_HEADER + 0x3b;
+     const int remix = (!strcmp(ROM_PARAMS.headername, "SMASH REMIX") &&
+                        (!memcmp(id, "NALE", 4) || !memcmp(id, "NALP", 4))) ||
+                       (!strcmp(ROM_PARAMS.headername, "REMIX EXTRA") && !memcmp(id, "NALE", 4));
+-
+-    /* Look up this ROM in the .ini file and fill in goodname, etc */
+     if ((entry=ini_search_by_md5(digest)) != NULL ||
+         (!remix && (entry=ini_search_by_crc(tohl(ROM_HEADER.CRC1),tohl(ROM_HEADER.CRC2))) != NULL))
+     {
+@@ -203,9 +428,12 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
+         ROM_SETTINGS.mempak = entry->mempak;
+         ROM_SETTINGS.biopak = entry->biopak;
+         ROM_SETTINGS.countperop = entry->countperop;
++        ROM_SETTINGS.countperopdenompot = entry->countperopdenompot;
+         ROM_SETTINGS.disableextramem = entry->disableextramem;
+         ROM_SETTINGS.sidmaduration = entry->sidmaduration;
+         ROM_SETTINGS.aidmamodifier = entry->aidmamodifier;
++        ROM_SETTINGS.forcealignmentofpidma = entry->forcealignmentofpidma;
++        ROM_SETTINGS.skippidmapastrdram = entry->skippidmapastrdram;
+         ROM_PARAMS.cheats = entry->cheats;
+     }
+     else
+@@ -219,31 +447,46 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
+         ROM_SETTINGS.mempak = 1;
+         ROM_SETTINGS.biopak = 0;
+         ROM_SETTINGS.countperop = DEFAULT_COUNT_PER_OP;
++        ROM_SETTINGS.countperopdenompot = 0;
+         ROM_SETTINGS.disableextramem = DEFAULT_DISABLE_EXTRA_MEM;
+         ROM_SETTINGS.sidmaduration = DEFAULT_SI_DMA_DURATION;
+         ROM_SETTINGS.aidmamodifier = DEFAULT_AI_DMA_MODIFIER;
++        ROM_SETTINGS.forcealignmentofpidma = DEFAULT_FORCE_ALIGNMENT_OF_PI_DMA;
++        ROM_SETTINGS.skippidmapastrdram = 0;
+         ROM_PARAMS.cheats = NULL;
+ 
+         if (remix)
+         {
+-            /* Unknown defaults already give four players and rumble. The
+-             * NALP patch runs the same 525-line, 60 Hz game as NALE: at the
+-             * header's usual 50 Hz its sound runs dry. */
++            /* Unknown defaults already specify four players and rumble. */
+             ROM_SETTINGS.countperop = 1;
+             ROM_SETTINGS.savetype = SAVETYPE_SRAM;
++            /* The NALP Remix patch runs the same 525-line, 60 Hz game as NALE.
++             * Pacing it at the header's usual 50 Hz starves the audio queue. */
+             if (ROM_HEADER.Country_code == 'P')
+                 ROM_PARAMS.systemtype = SYSTEM_NTSC;
++            DebugMessage(M64MSG_INFO, "Remix header: CountPerOp=1, SRAM, four players, rumble");
+         }
+-        /* check if ROM has the Advanced Homebrew ROM Header (see https://n64brew.dev/wiki/ROM_Header) */
+-        else if (ROM_HEADER.Cartridge_ID == 0x4445)
++        else if (ROM_HEADER.Cartridge_ID == 0x4445) /* Advanced Homebrew ROM Header */
+         {
+             /* When current ROM has the Advanced Homebrew ROM Header, use the save type */
+             ROM_SETTINGS.savetype = rom_homebrew_savetype_to_savetype(ROM_HEADER.Version >> 4);
+         }
+         else
+         {
+-            /* There's no way to guess the save type, but 4K EEPROM is better than nothing */
+-            ROM_SETTINGS.savetype = SAVETYPE_EEPROM_4K;
++            /* A hack or translation keeps its game's ID: use that game's save type, else 4K EEPROM */
++            int by_id = rom_savetype_from_game_id();
++            ROM_SETTINGS.savetype = by_id >= 0 ? (unsigned char)by_id : SAVETYPE_EEPROM_4K;
++            if (by_id >= 0)
++                DebugMessage(M64MSG_INFO, "Unknown ROM: save type %d from its game ID", by_id);
++        }
++    }
++
++    /* Joey64 (dev, 2026-12-01, SM64 hacks that go black): N64_SAVE_TYPE=<m64p_rom_save_type> forces the save type. */
++    {
++        const char *st = getenv("N64_SAVE_TYPE");
++        if (st && *st) {
++            ROM_SETTINGS.savetype = (unsigned char)atoi(st);
++            DebugMessage(M64MSG_INFO, "Save type forced to %d (N64_SAVE_TYPE)", ROM_SETTINGS.savetype);
+         }
+     }
+ 
+@@ -287,9 +530,10 @@ m64p_error open_disk(void)
+     char buffer[256];
+     int i;
+ 
+-    /* ask the core loader for DD disk filename */
++    /* ask the core loader for DD disk filename (Joey64: the libretro build has none; the frontend's path) */
++    extern char* retro_dd_path_img;
+     char* dd_disk_filename = (g_media_loader.get_dd_disk == NULL)
+-        ? NULL
++        ? (retro_dd_path_img ? strdup(retro_dd_path_img) : NULL)
+         : g_media_loader.get_dd_disk(g_media_loader.cb_data);
+ 
+     /* handle the no disk case */
+@@ -350,9 +594,12 @@ m64p_error open_disk(void)
+         ROM_SETTINGS.mempak = entry->mempak;
+         ROM_SETTINGS.biopak = entry->biopak;
+         ROM_SETTINGS.countperop = entry->countperop;
++        ROM_SETTINGS.countperopdenompot = entry->countperopdenompot;
+         ROM_SETTINGS.disableextramem = entry->disableextramem;
+         ROM_SETTINGS.sidmaduration = entry->sidmaduration;
+         ROM_SETTINGS.aidmamodifier = entry->aidmamodifier;
++        ROM_SETTINGS.forcealignmentofpidma = entry->forcealignmentofpidma;
++        ROM_SETTINGS.skippidmapastrdram = entry->skippidmapastrdram;
+         ROM_PARAMS.cheats = entry->cheats;
+     }
+     else
+@@ -367,9 +614,12 @@ m64p_error open_disk(void)
+         ROM_SETTINGS.mempak = 1;
+         ROM_SETTINGS.biopak = 0;
+         ROM_SETTINGS.countperop = DEFAULT_COUNT_PER_OP;
++        ROM_SETTINGS.countperopdenompot = 0;
+         ROM_SETTINGS.disableextramem = DEFAULT_DISABLE_EXTRA_MEM;
+         ROM_SETTINGS.sidmaduration = DEFAULT_SI_DMA_DURATION;
+         ROM_SETTINGS.aidmamodifier = DEFAULT_AI_DMA_MODIFIER;
++        ROM_SETTINGS.forcealignmentofpidma = DEFAULT_FORCE_ALIGNMENT_OF_PI_DMA;
++        ROM_SETTINGS.skippidmapastrdram = 0;
+         ROM_PARAMS.cheats = NULL;
+     }
+ 
+@@ -378,6 +628,7 @@ m64p_error open_disk(void)
+ 
+     /* clear rom header & size */
+     memset(&ROM_HEADER, 0, sizeof(m64p_rom_header));
++    ROM_LIBDRAGON = 0;
+     memset(ROM_PARAMS.headername, 0, 20);
+     g_rom_size = 0;
+ 
+@@ -435,6 +686,57 @@ static m64p_system_type rom_country_code_to_system_type(uint16_t country_code)
+ }
+ 
+ // Converts the homebrew advanced rom header savetype to a m64p_rom_save_type
++/* Save type by game ID (header bytes 0x3B-0x3D, e.g. "NSM") for ROMs missing from the database: ROM hacks,
++ * randomizers and translations keep the original game's ID. Without this they all got EEPROM 4K, so hacks of
++ * 16K EEPROM games (DK64, Banjo-Tooie, Yoshi's Story...) could not save. SRAM and FlashRAM are also auto-detected
++ * by the cart on first access, but naming them avoids a wrong guess. Lists from ares
++ * (mia/medium/nintendo-64.cpp, ISC license). Returns -1 when the ID is not listed. */
++static const char* const kGameIdEeprom16K[] = {
++    "NB7", "NGT", "NFU", "NCW", "NCZ", "ND6", "NDO", "ND2", "N3D", "NMX", "NGC", "NIM", "NNB", "NMV", "NM8",
++    "NEV", "NPP", "NUB", "NPD", "NRZ", "NR7", "NEP", "NYS",
++};
++static const char* const kGameIdSram[] = {
++    "NTE", "NVB", "NB5", "CFZ", "NFZ", "NSI", "NG6", "NGP", "NYW", "NHY", "NIB", "NPS", "NPA", "NP4", "NJ5",
++    "NP6", "NPE", "NJG", "CZL", "NZL", "NKG", "NMF", "NRI", "NUT", "NUM", "NOB", "CPS", "NPM", "NRE", "NAL",
++    "NT3", "NS4", "NA2", "NVP", "NWL", "NW2", "NWX",
++};
++static const char* const kGameIdFlash[] = {
++    "NCC", "NCV", "NDA", "NAF", "NJF", "NKJ", "NZS", "NM6", "NCK", "NMQ", "NPN", "NPF", "NPO", "CP2", "NP3",
++    "NRH", "NSQ", "NT9", "NW4", "NDP",
++};
++
++static int id_in(const char* id, const char* const* list, size_t n)
++{
++    size_t i;
++    for (i = 0; i < n; i++)
++        if (memcmp(id, list[i], 3) == 0)
++            return 1;
++    return 0;
++}
++
++static int rom_savetype_from_game_id(void)
++{
++    const uint8_t* h = (const uint8_t*)&ROM_HEADER;
++    char id[3] = { (char)h[0x3B], (char)h[0x3C], (char)h[0x3D] };
++    char region = (char)h[0x3E];
++    uint8_t revision = h[0x3F];
++
++    /* ares' per-region exceptions */
++    if (memcmp(id, "NK4", 3) == 0) /* Kirby 64: early Japanese revisions use SRAM */
++        return (region == 'J' && revision < 2) ? SAVETYPE_SRAM : SAVETYPE_EEPROM_16KB;
++    if (memcmp(id, "ND3", 3) == 0 || memcmp(id, "ND4", 3) == 0)
++        return region == 'J' ? SAVETYPE_EEPROM_16KB : SAVETYPE_EEPROM_4K;
++    if (memcmp(id, "N3H", 3) == 0 && region == 'J')
++        return SAVETYPE_SRAM;
++    if (id_in(id, kGameIdEeprom16K, sizeof(kGameIdEeprom16K) / sizeof(kGameIdEeprom16K[0])))
++        return SAVETYPE_EEPROM_16KB;
++    if (id_in(id, kGameIdSram, sizeof(kGameIdSram) / sizeof(kGameIdSram[0])))
++        return SAVETYPE_SRAM;
++    if (id_in(id, kGameIdFlash, sizeof(kGameIdFlash) / sizeof(kGameIdFlash[0])))
++        return SAVETYPE_FLASH_RAM;
++    return -1;
++}
++
+ static unsigned char rom_homebrew_savetype_to_savetype(uint8_t save_type)
+ {
+     unsigned char m64p_save_type;
+@@ -531,6 +833,24 @@ static size_t romdatabase_resolve_round(void)
+             entry->entry.set_flags |= ROMDATABASE_ENTRY_COUNTEROP;
+         }
+ 
++        if (!isset_bitmask(entry->entry.set_flags, ROMDATABASE_ENTRY_COUNTEROPDENOM) &&
++            isset_bitmask(ref->set_flags, ROMDATABASE_ENTRY_COUNTEROPDENOM)) {
++            entry->entry.countperopdenompot = ref->countperopdenompot;
++            entry->entry.set_flags |= ROMDATABASE_ENTRY_COUNTEROPDENOM;
++        }
++
++        if (!isset_bitmask(entry->entry.set_flags, ROMDATABASE_ENTRY_FORCEALIGNMENTOFPIDMA) &&
++            isset_bitmask(ref->set_flags, ROMDATABASE_ENTRY_FORCEALIGNMENTOFPIDMA)) {
++            entry->entry.forcealignmentofpidma = ref->forcealignmentofpidma;
++            entry->entry.set_flags |= ROMDATABASE_ENTRY_FORCEALIGNMENTOFPIDMA;
++        }
++
++        if (!isset_bitmask(entry->entry.set_flags, ROMDATABASE_ENTRY_SKIPPIDMAPASTRDRAM) &&
++            isset_bitmask(ref->set_flags, ROMDATABASE_ENTRY_SKIPPIDMAPASTRDRAM)) {
++            entry->entry.skippidmapastrdram = ref->skippidmapastrdram;
++            entry->entry.set_flags |= ROMDATABASE_ENTRY_SKIPPIDMAPASTRDRAM;
++        }
++
+         if (!isset_bitmask(entry->entry.set_flags, ROMDATABASE_ENTRY_CHEATS) &&
+             isset_bitmask(ref->set_flags, ROMDATABASE_ENTRY_CHEATS)) {
+             if (ref->cheats)
+@@ -664,6 +984,7 @@ void romdatabase_open(void)
+             search->entry.players = 4;
+             search->entry.rumble = 1;
+             search->entry.countperop = DEFAULT_COUNT_PER_OP;
++            search->entry.countperopdenompot = 0;
+             search->entry.disableextramem = DEFAULT_DISABLE_EXTRA_MEM;
+             search->entry.cheats = NULL;
+             search->entry.transferpak = 0;
+@@ -671,6 +992,8 @@ void romdatabase_open(void)
+             search->entry.biopak = 0;
+             search->entry.sidmaduration = DEFAULT_SI_DMA_DURATION;
+             search->entry.aidmamodifier = DEFAULT_AI_DMA_MODIFIER;
++            search->entry.forcealignmentofpidma = 1;
++            search->entry.skippidmapastrdram = 0;
+             search->entry.set_flags = ROMDATABASE_ENTRY_NONE;
+ 
+             search->next_entry = NULL;
+@@ -780,13 +1103,32 @@ void romdatabase_open(void)
+             }
+             else if(!strcmp(l.name, "CountPerOp"))
+             {
+-                if (string_to_int(l.value, &value) && value > 0 && value <= 4) {
++                if (string_to_int(l.value, &value) && value > 0 && value <= 16) { /* up to 16: a fraction (CountPerOpDenomPot) needs more than 4 */
+                     search->entry.countperop = value;
+                     search->entry.set_flags |= ROMDATABASE_ENTRY_COUNTEROP;
+                 } else {
+                     DebugMessage(M64MSG_WARNING, "ROM Database: Invalid CountPerOp on line %i", lineno);
+                 }
+             }
++            else if(!strcmp(l.name, "CountPerOpDenomPot"))
++            {
++                if (string_to_int(l.value, &value) && value >= 0 && value <= 3) {
++                    search->entry.countperopdenompot = value;
++                    search->entry.set_flags |= ROMDATABASE_ENTRY_COUNTEROPDENOM;
++                } else {
++                    DebugMessage(M64MSG_WARNING, "ROM Database: Invalid CountPerOpDenomPot on line %i", lineno);
++                }
++            }
++            else if (!strcmp(l.name, "SkipPiDmaPastRdram"))
++            {
++                search->entry.skippidmapastrdram = atoi(l.value);
++                search->entry.set_flags |= ROMDATABASE_ENTRY_SKIPPIDMAPASTRDRAM;
++            }
++            else if (!strcmp(l.name, "ForceAlignmentOfPiDma"))
++            {
++                search->entry.forcealignmentofpidma = atoi(l.value);
++                search->entry.set_flags |= ROMDATABASE_ENTRY_FORCEALIGNMENTOFPIDMA;
++            }
+             else if (!strcmp(l.name, "DisableExtraMem"))
+             {
+                 search->entry.disableextramem = atoi(l.value);
+diff --git a/mupen64plus-core/src/main/rom.h b/mupen64plus-core/src/main/rom.h
+index 853fd3b..192eaa3 100644
+--- a/mupen64plus-core/src/main/rom.h
++++ b/mupen64plus-core/src/main/rom.h
+@@ -45,6 +45,8 @@ m64p_error open_disk(void);
+ m64p_error close_disk(void);
+ 
+ extern int g_rom_size;
++/* 1: the open ROM is a hack known to keep more than 32 KB in SRAM, in one piece */
++int rom_has_large_sram(void);
+ 
+ typedef struct _rom_params
+ {
+@@ -56,6 +58,7 @@ typedef struct _rom_params
+ extern m64p_rom_header   ROM_HEADER;
+ extern rom_params        ROM_PARAMS;
+ extern m64p_rom_settings ROM_SETTINGS;
++extern int               ROM_LIBDRAGON; /* 1: the ROM starts with libdragon's own boot code (homebrew) */
+ 
+ /* Supported rom compressiontypes. */
+ enum 
+@@ -111,12 +114,15 @@ typedef struct
+    unsigned char players; /* Local players 0-4, 2/3/4 way Netplay indicated by 5/6/7. */
+    unsigned char rumble; /* 0 - No, 1 - Yes boolean for rumble support. */
+    unsigned char countperop;
++   unsigned char countperopdenompot;
+    unsigned char disableextramem;
+    unsigned char transferpak; /* 0 - No, 1 - Yes boolean for transferpak support. */
+    unsigned char mempak; /* 0 - No, 1 - Yes boolean for mempak support. */
+    unsigned char biopak; /* 0 - No, 1 - Yes boolean for biopak support. */
+    unsigned int sidmaduration;
+    unsigned int aidmamodifier;
++   unsigned int forcealignmentofpidma;
++   unsigned int skippidmapastrdram;
+    uint32_t set_flags;
+ } romdatabase_entry;
+ 
+@@ -135,6 +141,9 @@ typedef struct
+ #define ROMDATABASE_ENTRY_BIOPAK        BIT(11)
+ #define ROMDATABASE_ENTRY_SIDMADURATION BIT(12)
+ #define ROMDATABASE_ENTRY_AIDMAMODIFIER BIT(13)
++#define ROMDATABASE_ENTRY_FORCEALIGNMENTOFPIDMA BIT(14)
++#define ROMDATABASE_ENTRY_SKIPPIDMAPASTRDRAM BIT(15)
++#define ROMDATABASE_ENTRY_COUNTEROPDENOM BIT(16)
+ 
+ typedef struct _romdatabase_search
+ {

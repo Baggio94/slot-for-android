@@ -1,0 +1,4239 @@
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index 605304f..946a932 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -2264,6 +2264,22 @@ bool retro_unserialize(const void *data, size_t size)
+    if (initializing)
+       return false;
+ 
++   /* the loader copies a 44-byte header (magic, version, ROM MD5) from data without knowing its size */
++   if (!data || size < 44 || memcmp(data, "M64+SAVE", 8) != 0)
++      return false;
++   /* Joey64: and then the body for its version (savestates_load_m64p, libretro path): 16788244 bytes of state,
++    * the 1024-byte event queue, from 1.1 4 bytes of using_tlb, from 1.2 4096 bytes of extra state. A shorter
++    * buffer (a state file cut short) was read past its end. */
++   {
++      const unsigned char *h = (const unsigned char *)data;
++      uint32_t version = ((uint32_t)h[8] << 24) | ((uint32_t)h[9] << 16) | ((uint32_t)h[10] << 8) | h[11];
++      size_t need = 44 + 16788244 + 1024;
++      if (version >= 0x00010100) need += 4;
++      if (version >= 0x00010200) need += 4096;
++      if (size < need)
++         return false;
++   }
++
+    retro_savestate_complete = false;
+    retro_savestate_result = 0;
+ 
+@@ -2289,7 +2305,8 @@ bool retro_unserialize(const void *data, size_t size)
+       glsm_ctl(GLSM_CTL_STATE_UNBIND, NULL);
+    }
+ 
+-   return true;
++   /* the load's own result (0 for another ROM's state or an incompatible version), as retro_serialize does */
++   return !!retro_savestate_result;
+ }
+ 
+ //Needed to be able to detach controllers for Lylat Wars multiplayer
+diff --git a/libretro/libretro_memory.h b/libretro/libretro_memory.h
+index a5a5118..93d8755 100644
+--- a/libretro/libretro_memory.h
++++ b/libretro/libretro_memory.h
+@@ -1,6 +1,7 @@
+ #ifndef M64P_LIBRETRO_MEMORY_H
+ #define M64P_LIBRETRO_MEMORY_H
+ 
++#include <stddef.h>
+ #include <stdint.h>
+ #define EEPROM_MAX_SIZE 0x800
+ #include <device/controllers/paks/mempak.h>
+@@ -15,6 +16,10 @@ typedef struct _save_memory_data
+    uint8_t flashram[FLASHRAM_SIZE];
+ } save_memory_data;
+ 
++/* A large SRAM (sram.h) runs on into flashram, which a game with SRAM doesn't use: the save file keeps its size. */
++typedef char large_sram_fits[(offsetof(save_memory_data, flashram) == offsetof(save_memory_data, sram) + SRAM_SIZE
++                              && SRAM_LARGE_SIZE <= SRAM_SIZE + FLASHRAM_SIZE) ? 1 : -1];
++
+ extern save_memory_data saved_memory;
+ 
+ #endif
+diff --git a/mupen64plus-core/src/api/frontend.c b/mupen64plus-core/src/api/frontend.c
+index d402dd2..f529b05 100644
+--- a/mupen64plus-core/src/api/frontend.c
++++ b/mupen64plus-core/src/api/frontend.c
+@@ -27,6 +27,11 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#if defined(__linux__) || defined(__ANDROID__)
++#include <stdint.h>
++#include <sys/mman.h>
++#include <unistd.h>
++#endif
+ 
+ #define M64P_CORE_PROTOTYPES 1
+ #include "callbacks.h"
+@@ -53,6 +58,31 @@ static int l_ROMOpen = 0;
+ static int l_DiskOpen = 0;
+ static int l_CallerUsingSDL = 0;
+ 
++/* Joey64 (memory): g_dev is ~92 MB, 64 MB of it the dynarec code cache. A plain memset wrote every page of it, so the
++ * whole struct stayed resident and dirty (smaps: the 64 MB rwx .bss map fully in Rss in every game). The page-aligned
++ * middle is given back with MADV_DONTNEED instead (private anonymous memory reads back as zeros, as memset left it);
++ * only the partial pages at the ends are cleared by hand. Pages come back when first written. Dev env N64_DEV_MEMSET=1:
++ * the old full memset. */
++static void zero_device(void)
++{
++#if defined(__linux__) || defined(__ANDROID__)
++    const char* e = getenv("N64_DEV_MEMSET");
++    long ps = sysconf(_SC_PAGESIZE);
++    uintptr_t b = (uintptr_t)&g_dev, end = b + sizeof(struct device);
++    if (!(e && e[0] == '1') && ps > 0) {
++        uintptr_t mb = (b + ps - 1) & ~(uintptr_t)(ps - 1), me = end & ~(uintptr_t)(ps - 1);
++        if (me > mb && madvise((void*)mb, me - mb, MADV_DONTNEED) == 0) {
++            memset((void*)b, 0, mb - b);
++            memset((void*)me, 0, end - me);
++            DebugMessage(M64MSG_INFO, "device zeroed: %zu MB given back (madvise), %zu bytes cleared",
++                         (size_t)((me - mb) >> 20), (size_t)((mb - b) + (end - me)));
++            return;
++        }
++    }
++#endif
++    memset(&g_dev, 0, sizeof(struct device));
++}
++
+ /* functions exported outside of libmupen64plus to front-end application */
+ EXPORT m64p_error CALL CoreStartup(int APIVersion, const char *ConfigPath, const char *DataPath, void *Context,
+                                    void (*DebugCallback)(void *, int, const char *), void *Context2,
+@@ -77,7 +107,7 @@ EXPORT m64p_error CALL CoreStartup(int APIVersion, const char *ConfigPath, const
+     }
+ 
+     /* Initialize the main device structure to all zeros */
+-    memset(&g_dev, 0, sizeof(struct device));
++    zero_device();
+ 
+     /* allocate base memory */
+     g_mem_base = init_mem_base();
+diff --git a/mupen64plus-core/src/backends/file_storage.c b/mupen64plus-core/src/backends/file_storage.c
+index 313102f..86008c9 100644
+--- a/mupen64plus-core/src/backends/file_storage.c
++++ b/mupen64plus-core/src/backends/file_storage.c
+@@ -39,6 +39,7 @@ int open_file_storage(struct file_storage* fstorage, size_t size, const char* fi
+     fstorage->filename = filename;
+     fstorage->size = size;
+     fstorage->first_access = 1;
++    fstorage->keep_trailing_data = 0;
+ 
+     /* allocate memory for holding data */
+     fstorage->data = malloc(fstorage->size);
+@@ -63,6 +64,7 @@ int open_rom_file_storage(struct file_storage* fstorage, const char* filename)
+     fstorage->size = 0;
+     fstorage->filename = NULL;
+     fstorage->first_access = 1;
++    fstorage->keep_trailing_data = 0;
+ 
+     file_status_t err = load_file(filename, (void**)&fstorage->data, &fstorage->size);
+ 
+@@ -115,7 +117,9 @@ static void file_storage_save(void* storage, size_t start, size_t size)
+      * otherwise write only updated chunk */
+     if (fstorage->first_access) {
+         fstorage->first_access = 0;
+-        err = write_to_file(fstorage->filename, fstorage->data, fstorage->size);
++        err = (fstorage->keep_trailing_data)
++            ? write_chunk_to_file(fstorage->filename, fstorage->data, fstorage->size, 0)
++            : write_to_file(fstorage->filename, fstorage->data, fstorage->size);
+     }
+     else {
+         err = write_chunk_to_file(fstorage->filename, fstorage->data + start, size, start);
+diff --git a/mupen64plus-core/src/backends/file_storage.h b/mupen64plus-core/src/backends/file_storage.h
+index c62ad77..88eb400 100644
+--- a/mupen64plus-core/src/backends/file_storage.h
++++ b/mupen64plus-core/src/backends/file_storage.h
+@@ -32,6 +32,8 @@ struct file_storage
+     size_t offset;
+     const char* filename;
+     int first_access;
++    /* don't truncate the file on first save: keep any data past size */
++    int keep_trailing_data;
+ };
+ 
+ 
+diff --git a/mupen64plus-core/src/device/cart/flashram.c b/mupen64plus-core/src/device/cart/flashram.c
+index 4fa7fd7..e77d220 100644
+--- a/mupen64plus-core/src/device/cart/flashram.c
++++ b/mupen64plus-core/src/device/cart/flashram.c
+@@ -33,6 +33,25 @@
+ #define __STDC_FORMAT_MACROS
+ #include <inttypes.h>
+ 
++enum {
++    FLASHRAM_PAGE_SIZE = 128,
++    FLASHRAM_SECTOR_SIZE = 128 * FLASHRAM_PAGE_SIZE
++};
++
++static size_t flashram_dma_length(const struct flashram* flashram,
++                                  uint32_t dram_addr, uint32_t length)
++{
++    if (dram_addr >= flashram->rdram->dram_size) {
++        return 0;
++    }
++
++    if (length > flashram->rdram->dram_size - dram_addr) {
++        return flashram->rdram->dram_size - dram_addr;
++    }
++
++    return length;
++}
++
+ 
+ static void flashram_command(struct flashram* flashram, uint32_t command)
+ {
+@@ -59,13 +78,17 @@ static void flashram_command(struct flashram* flashram, uint32_t command)
+ 
+         /* do chip/sector erase */
+         if (flashram->mode == FLASHRAM_MODE_SECTOR_ERASE) {
+-            offset = (flashram->erase_page & 0xff80) * 128;
++            /* Wrap the 16-bit page number (from the game, or a save state) into the 128 KB chip: unwrapped it
++             * reached 8 MB past the save's buffer (RMG-K ab07565ef). */
++            offset = ((flashram->erase_page & 0xff80) * 128) & (FLASHRAM_SIZE - 1);
+             memset(mem + offset, 0xff, 128*128);
+             flashram->istorage->save(flashram->storage, offset, 128*128);
++            flashram->status |= 0x08;
+         }
+         else if (flashram->mode == FLASHRAM_MODE_CHIP_ERASE){
+             memset(mem, 0xff, FLASHRAM_SIZE);
+             flashram->istorage->save(flashram->storage, 0, FLASHRAM_SIZE);
++            flashram->status |= 0x08;
+         }
+         else {
+             DebugMessage(M64MSG_WARNING, "Unexpected erase command (mode=%x)", flashram->mode);
+@@ -73,7 +96,6 @@ static void flashram_command(struct flashram* flashram, uint32_t command)
+ 
+         /* clear erase busy flag, set erase success flag, transition to status mode */
+         flashram->status &= ~UINT32_C(0x02);
+-        flashram->status |= 0x08;
+         flashram->mode = FLASHRAM_MODE_STATUS;
+         break;
+ 
+@@ -81,16 +103,16 @@ static void flashram_command(struct flashram* flashram, uint32_t command)
+         /* set program busy flag */
+         flashram->status |= 0x01;
+ 
+-        /* program selected page */
+-        offset = (command & 0xffff) * 128;
++        /* program selected page (wrapped into the chip, as for erase) */
++        offset = ((command & 0xffff) * 128) & (FLASHRAM_SIZE - 1);
+         for (i = 0; i < 128; ++i) {
+             mem[(offset+i)^S8] = flashram->page_buf[i];
+         }
+         flashram->istorage->save(flashram->storage, offset, 128);
++        flashram->status |= 0x04;
+ 
+         /* clear program busy flag, set program success flag, transition to status mode */
+         flashram->status &= ~UINT32_C(0x01);
+-        flashram->status |= 0x04;
+         flashram->mode = FLASHRAM_MODE_STATUS;
+         break;
+ 
+@@ -186,10 +208,15 @@ void write_flashram(void* opaque, uint32_t address, uint32_t value, uint32_t mas
+ unsigned int flashram_dma_write(void* opaque, uint8_t* dram, uint32_t dram_addr, uint32_t cart_addr, uint32_t length)
+ {
+     size_t i;
++    size_t transfer_length;
+     struct flashram* flashram = (struct flashram*)opaque;
+     const uint8_t* mem = flashram->istorage->data(flashram->storage);
+ 
+-    if ((cart_addr & 0x1ffff) == 0x00000 && length == 8 && flashram->mode == FLASHRAM_MODE_READ_SILICON_ID) {
++    transfer_length = flashram_dma_length(flashram, dram_addr, length);
++
++    if ((cart_addr & 0x1ffff) == 0x00000 &&
++        length == 8 && transfer_length == 8 &&
++        flashram->mode == FLASHRAM_MODE_READ_SILICON_ID) {
+         /* read Silicon ID using DMA */
+         ((uint32_t*)dram)[dram_addr/4+0] = flashram->silicon_id[0];
+         ((uint32_t*)dram)[dram_addr/4+1] = flashram->silicon_id[1];
+@@ -208,8 +235,9 @@ unsigned int flashram_dma_write(void* opaque, uint8_t* dram, uint32_t dram_addr,
+             cart_addr &= 0xffff;
+         }
+ 
+-        /* do actual DMA */
+-        for(i = 0; i < length && (dram_addr+i) < flashram->rdram->dram_size; ++i) {
++        /* do actual DMA, stopping at the end of the chip */
++        for(i = 0; i < length && (dram_addr+i) < flashram->rdram->dram_size
++                && (cart_addr+i) < FLASHRAM_SIZE; ++i) {
+             dram[(dram_addr+i)^S8] = mem[(cart_addr+i)^S8];
+         }
+     }
+@@ -227,7 +255,10 @@ unsigned int flashram_dma_read(void* opaque, const uint8_t* dram, uint32_t dram_
+     struct flashram* flashram = (struct flashram*)opaque;
+     unsigned int i;
+ 
+-    if ((cart_addr & 0x1ffff) == 0x00000 && length == 128 && flashram->mode == FLASHRAM_MODE_PAGE_PROGRAM) {
++    if ((cart_addr & 0x1ffff) == 0x00000 &&
++        length == FLASHRAM_PAGE_SIZE &&
++        flashram_dma_length(flashram, dram_addr, length) == FLASHRAM_PAGE_SIZE &&
++        flashram->mode == FLASHRAM_MODE_PAGE_PROGRAM) {
+         /* load page buf using DMA */
+         for(i = 0; i < length; ++i) {
+             flashram->page_buf[i] = dram[(dram_addr+i)^S8];
+diff --git a/mupen64plus-core/src/device/cart/sram.c b/mupen64plus-core/src/device/cart/sram.c
+index 474d52c..2ffa466 100644
+--- a/mupen64plus-core/src/device/cart/sram.c
++++ b/mupen64plus-core/src/device/cart/sram.c
+@@ -29,7 +29,30 @@
+ #include "device/memory/memory.h"
+ #include "device/rdram/rdram.h"
+ 
+-#define SRAM_ADDR_MASK UINT32_C(0x0000ffff)
++/* The 256 Kbit SRAM decodes 15 address lines and is mirrored through the
++ * remainder of the save domain. */
++#define SRAM_ADDR_MASK ((uint32_t)SRAM_SIZE - 1)
++/* Some hacks were made for flash carts with more SRAM, addressed in one piece from the start of the save domain. */
++#define SRAM_LARGE_ADDR_MASK ((uint32_t)SRAM_LARGE_SIZE - 1)
++
++static uint32_t sram_mask(const struct sram* sram)
++{
++    return sram->large ? SRAM_LARGE_ADDR_MASK : SRAM_ADDR_MASK;
++}
++
++static size_t sram_dma_length(const struct sram* sram,
++                              uint32_t dram_addr, uint32_t length)
++{
++    if (dram_addr >= sram->rdram->dram_size) {
++        return 0;
++    }
++
++    if (length > sram->rdram->dram_size - dram_addr) {
++        return sram->rdram->dram_size - dram_addr;
++    }
++
++    return length;
++}
+ 
+ void format_sram(uint8_t* mem)
+ {
+@@ -42,21 +65,30 @@ void init_sram(struct sram* sram,
+     sram->storage = storage;
+     sram->istorage = istorage;
+     sram->rdram = rdram;
++    sram->large = 0;
+ }
+ 
+ unsigned int sram_dma_read(void* opaque, const uint8_t* dram, uint32_t dram_addr, uint32_t cart_addr, uint32_t length)
+ {
+     size_t i;
++    size_t transfer_length;
+     struct sram* sram = (struct sram*)opaque;
+     uint8_t* mem = sram->istorage->data(sram->storage);
++    const uint32_t mask = sram_mask(sram);
+ 
+-    cart_addr &= SRAM_ADDR_MASK;
++    cart_addr &= mask;
++    transfer_length = sram_dma_length(sram, dram_addr, length);
+ 
+-    for (i = 0; i < length && (cart_addr+i) < SRAM_SIZE; ++i) {
+-        mem[(cart_addr+i)^S8] = dram[(dram_addr+i)^S8];
++    for (i = 0; i < transfer_length; ++i) {
++        mem[((cart_addr+i) & mask)^S8] = dram[(dram_addr+i)^S8];
+     }
+ 
+-    sram->istorage->save(sram->storage, cart_addr, length);
++    if (transfer_length > mask + 1 - cart_addr) {
++        sram->istorage->save(sram->storage, 0, mask + 1);
++    }
++    else if (transfer_length != 0) {
++        sram->istorage->save(sram->storage, cart_addr, transfer_length);
++    }
+ 
+     return /* length / 8 */0x1000;
+ }
+@@ -64,13 +96,16 @@ unsigned int sram_dma_read(void* opaque, const uint8_t* dram, uint32_t dram_addr
+ unsigned int sram_dma_write(void* opaque, uint8_t* dram, uint32_t dram_addr, uint32_t cart_addr, uint32_t length)
+ {
+     size_t i;
++    size_t transfer_length;
+     struct sram* sram = (struct sram*)opaque;
+     const uint8_t* mem = sram->istorage->data(sram->storage);
++    const uint32_t mask = sram_mask(sram);
+ 
+-    cart_addr &= SRAM_ADDR_MASK;
++    cart_addr &= mask;
++    transfer_length = sram_dma_length(sram, dram_addr, length);
+ 
+-    for (i = 0; i < length && (dram_addr+i) < sram->rdram->dram_size; ++i) {
+-        dram[(dram_addr+i)^S8] = mem[(cart_addr+i)^S8];
++    for (i = 0; i < transfer_length; ++i) {
++        dram[(dram_addr+i)^S8] = mem[((cart_addr+i) & mask)^S8];
+     }
+ 
+     return /* length / 8 */0x1000;
+@@ -81,7 +116,7 @@ void read_sram(void* opaque, uint32_t address, uint32_t* value)
+     struct sram* sram = (struct sram*)opaque;
+     const uint8_t* mem = sram->istorage->data(sram->storage);
+ 
+-    address &= SRAM_ADDR_MASK;
++    address &= sram_mask(sram);
+ 
+     *value = *(uint32_t*)(mem + address);
+ }
+@@ -91,7 +126,7 @@ void write_sram(void* opaque, uint32_t address, uint32_t value, uint32_t mask)
+     struct sram* sram = (struct sram*)opaque;
+     uint8_t* mem = sram->istorage->data(sram->storage);
+ 
+-    address &= SRAM_ADDR_MASK;
++    address &= sram_mask(sram);
+ 
+     masked_write((uint32_t*)(mem + address), value, mask);
+ 
+diff --git a/mupen64plus-core/src/device/cart/sram.h b/mupen64plus-core/src/device/cart/sram.h
+index 014e8e9..b1cce2b 100644
+--- a/mupen64plus-core/src/device/cart/sram.h
++++ b/mupen64plus-core/src/device/cart/sram.h
+@@ -27,12 +27,15 @@
+ struct storage_backend_interface;
+ 
+ enum { SRAM_SIZE = 0x8000 };
++/* Large SRAM (1 Mbit): the storage must have this much room behind its start (see libretro_memory.h). */
++enum { SRAM_LARGE_SIZE = 0x20000 };
+ 
+ struct sram
+ {
+     void* storage;
+     const struct storage_backend_interface* istorage;
+     struct rdram* rdram;
++    int large; /* 1 Mbit in one piece: set once after init_sram, from the ROM alone (rom_has_large_sram), so a save state needs no copy */
+ };
+ 
+ void format_sram(uint8_t* sram);
+diff --git a/mupen64plus-core/src/device/controllers/paks/transferpak.c b/mupen64plus-core/src/device/controllers/paks/transferpak.c
+index fef65a6..cf986a9 100644
+--- a/mupen64plus-core/src/device/controllers/paks/transferpak.c
++++ b/mupen64plus-core/src/device/controllers/paks/transferpak.c
+@@ -33,6 +33,7 @@
+ #include "device/controllers/game_controller.h"
+ 
+ #include <string.h>
++#include <stdlib.h>
+ 
+ #define RESET_MODE_CART_ENABLE_BIT UINT32_C(0x00000001)
+ #define RESET_MODE_PAK_ENABLE_BIT UINT32_C(0x00000080)
+@@ -100,6 +101,17 @@ static void read_transferpak(void* pak, uint16_t address, uint8_t* data, size_t
+ 
+     case 0xb:
+     {
++        /* No Game Boy cartridge in the pak: bit 6 alone, "not inserted", as cen64 (si/pak_transfer.c) and upstream
++         * mupen64plus-core's CART_NOT_INSERTED. Here it read 0x80 (a cartridge in access mode 0), so Pokemon Stadium read
++         * the header from an empty slot and stopped on "There is a problem with the GB Game Pak's connector" with no way
++         * on (player report, 0.2.10, Odin 2; RG 476H 2026-11-30). N64_TPAK_EMPTY_OLD=1 gives the old answer. */
++        static int emptyOld = -1;
++        if (emptyOld < 0) { const char* e = getenv("N64_TPAK_EMPTY_OLD"); emptyOld = e && *e == '1'; }
++        if (tpk->gb_cart == NULL && tpk->enabled && !emptyOld) {
++            DebugMessage(M64MSG_VERBOSE, "tpak read 0xB => 40 (no cartridge)");
++            memset(data, 0x40, size);
++            break;
++        }
+         if (tpk->gb_cart && tpk->cart_enabled) {
+             value |= RESET_MODE_CART_ENABLE_BIT;
+         }
+diff --git a/mupen64plus-core/src/device/controllers/vru_controller.c b/mupen64plus-core/src/device/controllers/vru_controller.c
+index f577e01..72bd70a 100644
+--- a/mupen64plus-core/src/device/controllers/vru_controller.c
++++ b/mupen64plus-core/src/device/controllers/vru_controller.c
+@@ -74,7 +74,7 @@ static void vru_controller_reset(struct game_controller* cont)
+         cont->voice_state = VOICE_STATUS_START;
+     cont->load_offset = 0;
+     cont->voice_init = 1;
+-    memset(cont->word, 0, 80);
++    memset(cont->word, 0, sizeof(cont->word));
+ }
+ 
+ const struct game_controller_flavor g_vru_controller_flavor =
+@@ -151,31 +151,53 @@ static void process_vru_command(void* jbd,
+         rx_buf[2] = vru_data_crc(&rx_buf[0], 2);
+         if (cont->load_offset > 0)
+         {
+-            uint8_t offset = 0;
+-            while (cont->word[offset] == 0 && offset < 40)
++            const size_t word_count = sizeof(cont->word) / sizeof(cont->word[0]);
++            size_t offset = 0;
++            while (offset < word_count && cont->word[offset] == 0)
+                 ++offset;
+-            if (offset == 40)
++            if (offset == word_count)
+             {
+                 DebugMessage(M64MSG_WARNING, "Empty JCMD_VRU_WRITE.");
+             }
+             else if (cont->word[offset] == 3)
+             {
+-                offset += 3;
+-                uint16_t length = cont->word[offset];
+-                if (ROM_HEADER.Country_code == 0x4A /* Japan */ || ROM_HEADER.Country_code == 0x00 /* Demo */)
++                if (offset > word_count - 4)
+                 {
+-                    offset -= 1;
+-                    length = 0;
+-                    while (cont->word[offset + length] != 0)
+-                    {
+-                        ++length;
+-                    }
+-                    input.sendVRUWord(length, &cont->word[offset], 1);
++                    DebugMessage(M64MSG_WARNING, "Truncated JCMD_VRU_WRITE.");
+                 }
+                 else
+                 {
+-                    ++offset;
+-                    input.sendVRUWord(length, &cont->word[offset], 0);
++                    offset += 3;
++                    uint16_t length = cont->word[offset];
++                    if (ROM_HEADER.Country_code == 0x4A /* Japan */ || ROM_HEADER.Country_code == 0x00 /* Demo */)
++                    {
++                        offset -= 1;
++                        length = 0;
++                        while (offset + length < word_count && cont->word[offset + length] != 0)
++                        {
++                            ++length;
++                        }
++                        if (offset + length == word_count)
++                        {
++                            DebugMessage(M64MSG_WARNING, "Unterminated JCMD_VRU_WRITE.");
++                        }
++                        else
++                        {
++                            input.sendVRUWord(length, &cont->word[offset], 1);
++                        }
++                    }
++                    else
++                    {
++                        ++offset;
++                        if (length > word_count - offset)
++                        {
++                            DebugMessage(M64MSG_WARNING, "Oversized JCMD_VRU_WRITE.");
++                        }
++                        else
++                        {
++                            input.sendVRUWord(length, &cont->word[offset], 0);
++                        }
++                    }
+                 }
+             }
+             else
+@@ -232,11 +254,19 @@ static void process_vru_command(void* jbd,
+ 
+     case JCMD_VRU_WRITE: {
+         JOYBUS_CHECK_COMMAND_FORMAT(23, 1)
++        const size_t word_count = sizeof(cont->word) / sizeof(cont->word[0]);
++        const size_t write_count = 20 / sizeof(cont->word[0]);
+         rx_buf[0] = vru_data_crc(&tx_buf[3], 20);
+         if (cont->load_offset == 0)
+-            memset(cont->word, 0, 80);
++            memset(cont->word, 0, sizeof(cont->word));
++        if (cont->load_offset > word_count - write_count)
++        {
++            DebugMessage(M64MSG_WARNING, "Too many JCMD_VRU_WRITE packets.");
++            *rx |= 0x40;
++            break;
++        }
+         memcpy(&cont->word[cont->load_offset], &tx_buf[3], 20);
+-        cont->load_offset += 10;
++        cont->load_offset += write_count;
+         cont->status = 0; /* status is always set to 0 after a write */
+     } break;
+ 
+diff --git a/mupen64plus-core/src/device/dd/dd_controller.c b/mupen64plus-core/src/device/dd/dd_controller.c
+index 33fafe5..8a8ad54 100644
+--- a/mupen64plus-core/src/device/dd/dd_controller.c
++++ b/mupen64plus-core/src/device/dd/dd_controller.c
+@@ -35,6 +35,7 @@
+ #include "device/device.h"
+ #include "device/memory/memory.h"
+ #include "device/r4300/r4300_core.h"
++#include "device/rdram/rdram.h"
+ 
+ /* dd commands definition */
+ #define DD_CMD_NOOP             UINT32_C(0x00000000)
+@@ -198,11 +199,24 @@ void dd_dv_int_handler(void* opaque)
+ static void read_C2(struct dd_controller* dd)
+ {
+     size_t i;
++    size_t length;
++    size_t offset;
+ 
+-    size_t length = zone_sec_size[dd->bm_zone];
++    if (dd->bm_zone >= sizeof(zone_sec_size) / sizeof(zone_sec_size[0])) {
++        DebugMessage(M64MSG_ERROR, "DD C2 transfer has an invalid zone");
++        return;
++    }
++
++    length = zone_sec_size[dd->bm_zone];
+     unsigned int sector = (dd->regs[DD_ASIC_CUR_SECTOR] >> 16) & 0xff;
+     sector %= 90;
+-    size_t offset = 0x40 * (sector - SECTORS_PER_BLOCK);
++    offset = 0x40 * (sector - SECTORS_PER_BLOCK);
++
++    if (offset > sizeof(dd->c2s_buf) ||
++        length > sizeof(dd->c2s_buf) - offset) {
++        DebugMessage(M64MSG_ERROR, "DD C2 transfer exceeds its buffer");
++        return;
++    }
+ 
+     //DebugMessage(M64MSG_VERBOSE, "read C2: length=%08x, offset=%08x",
+     //        (uint32_t)length, (uint32_t)offset);
+@@ -212,7 +226,7 @@ static void read_C2(struct dd_controller* dd)
+     }
+ }
+ 
+-static uint8_t* seek_sector(struct dd_controller* dd)
++static uint8_t* seek_sector(struct dd_controller* dd, size_t length)
+ {
+     unsigned int head  = (dd->regs[DD_ASIC_CUR_TK] & 0x10000000) >> 28;
+     unsigned int track = (dd->regs[DD_ASIC_CUR_TK] & 0x0fff0000) >> 16;
+@@ -221,7 +235,7 @@ static uint8_t* seek_sector(struct dd_controller* dd)
+     unsigned int block = sector / 90;
+     sector %= 90;
+ 
+-    uint8_t* sector_base = get_sector_base(dd->disk, head, track, block, sector);
++    uint8_t* sector_base = get_sector_base(dd->disk, head, track, block, sector, length);
+     if (sector_base == NULL) {
+         dd->regs[DD_ASIC_BM_STATUS_CTL] |= DD_BM_STATUS_MICRO;
+     }
+@@ -232,12 +246,17 @@ static uint8_t* seek_sector(struct dd_controller* dd)
+ static void read_sector(struct dd_controller* dd)
+ {
+     size_t i;
+-    const uint8_t* disk_sec = seek_sector(dd);
+-    if (disk_sec == NULL) {
++    size_t length = dd->regs[DD_ASIC_HOST_SECBYTE] + 1;
++
++    if (length > sizeof(dd->ds_buf)) {
++        DebugMessage(M64MSG_ERROR, "DD read sector exceeds its buffer");
+         return;
+     }
+ 
+-    size_t length = dd->regs[DD_ASIC_HOST_SECBYTE] + 1;
++    const uint8_t* disk_sec = seek_sector(dd, length);
++    if (disk_sec == NULL) {
++        return;
++    }
+ 
+     for (i = 0; i < length; ++i) {
+         dd->ds_buf[i ^ 3] = disk_sec[i];
+@@ -247,12 +266,17 @@ static void read_sector(struct dd_controller* dd)
+ static void write_sector(struct dd_controller* dd)
+ {
+     size_t i;
+-    uint8_t* disk_sec = seek_sector(dd);
+-    if (disk_sec == NULL) {
++    size_t length = dd->regs[DD_ASIC_HOST_SECBYTE] + 1;
++
++    if (length > sizeof(dd->ds_buf)) {
++        DebugMessage(M64MSG_ERROR, "DD write sector exceeds its buffer");
+         return;
+     }
+ 
+-    size_t length = dd->regs[DD_ASIC_HOST_SECBYTE] + 1;
++    uint8_t* disk_sec = seek_sector(dd, length);
++    if (disk_sec == NULL) {
++        return;
++    }
+ 
+ 	for (i = 0; i < length; ++i) {
+ 		disk_sec[i] = dd->ds_buf[i ^ 3];
+@@ -440,6 +464,7 @@ void read_dd_regs(void* opaque, uint32_t address, uint32_t* value)
+             /* acknowledge BM interrupt */
+             if (dd->regs[DD_ASIC_CMD_STATUS] & DD_STATUS_BM_INT) {
+                 clear_dd_interrupt(dd, DD_STATUS_BM_INT);
++                cp0_update_count(dd->r4300);
+                 add_interrupt_event(&dd->r4300->cp0, DD_BM_INT, 8020 + (((dd->regs[DD_ASIC_CUR_TK] & 0x0fff0000) >> 16) / 56));
+             }
+         } break;
+@@ -755,7 +780,10 @@ void write_dd_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
+ 
+     case DD_ASIC_HOST_SECBYTE:
+         dd->regs[DD_ASIC_HOST_SECBYTE] = (value >> 16) & 0xff;
+-        if ((dd->regs[DD_ASIC_HOST_SECBYTE] + 1) != zone_sec_size[dd->bm_zone]) {
++        if (dd->bm_zone >= sizeof(zone_sec_size) / sizeof(zone_sec_size[0])) {
++            DebugMessage(M64MSG_WARNING, "Sector size set with an invalid DD zone");
++        }
++        else if ((dd->regs[DD_ASIC_HOST_SECBYTE] + 1) != zone_sec_size[dd->bm_zone]) {
+             DebugMessage(M64MSG_WARNING, "Sector size %u set different than expected %u",
+                     dd->regs[DD_ASIC_HOST_SECBYTE] + 1, zone_sec_size[dd->bm_zone]);
+         }
+@@ -799,11 +827,17 @@ unsigned int dd_dom_dma_read(void* opaque, const uint8_t* dram, uint32_t dram_ad
+ {
+     struct dd_controller* dd = (struct dd_controller*)opaque;
+     uint8_t* mem;
++    size_t transfer_length;
+     size_t i;
+ 
+     //DebugMessage(M64MSG_VERBOSE, "DD DMA read dram=%08x  cart=%08x length=%08x",
+     //        dram_addr, cart_addr, length);
+ 
++    if (dd->r4300 == NULL || dd->r4300->rdram == NULL) {
++        DebugMessage(M64MSG_ERROR, "DD DMA read without an initialized DD");
++        return (length * 63) / 25;
++    }
++
+     if (cart_addr == MM_DD_DS_BUFFER) {
+         cart_addr = (cart_addr - MM_DD_DS_BUFFER) & 0x3fffff;
+         mem = dd->ds_buf;
+@@ -821,7 +855,18 @@ unsigned int dd_dom_dma_read(void* opaque, const uint8_t* dram, uint32_t dram_ad
+         return (length * 63) / 25;
+     }
+ 
+-    for (i = 0; i < length; ++i) {
++    transfer_length = length;
++    if (dram_addr >= dd->r4300->rdram->dram_size) {
++        transfer_length = 0;
++    }
++    else if (transfer_length > dd->r4300->rdram->dram_size - dram_addr) {
++        transfer_length = dd->r4300->rdram->dram_size - dram_addr;
++    }
++    if (transfer_length > sizeof(dd->ds_buf) - cart_addr) {
++        transfer_length = sizeof(dd->ds_buf) - cart_addr;
++    }
++
++    for (i = 0; i < transfer_length; ++i) {
+         mem[(cart_addr + i) ^ S8] = dram[(dram_addr + i) ^ S8];
+     }
+ 
+@@ -834,21 +879,30 @@ unsigned int dd_dom_dma_write(void* opaque, uint8_t* dram, uint32_t dram_addr, u
+     struct dd_controller* dd = (struct dd_controller*)opaque;
+     unsigned int cycles;
+     const uint8_t* mem;
++    size_t mem_size;
++    size_t transfer_length;
+     size_t i;
+ 
+     //DebugMessage(M64MSG_VERBOSE, "DD DMA write dram=%08x  cart=%08x length=%08x",
+     //        dram_addr, cart_addr, length);
+ 
++    if (dd->r4300 == NULL || dd->r4300->rdram == NULL) {
++        DebugMessage(M64MSG_ERROR, "DD DMA write without an initialized DD");
++        return (length * 63) / 25;
++    }
++
+     if (cart_addr < MM_DD_ROM) {
+         if (cart_addr == MM_DD_C2S_BUFFER) {
+             /* C2 sector buffer */
+             cart_addr = (cart_addr - MM_DD_C2S_BUFFER);
+             mem = (const uint8_t*)&dd->c2s_buf;
++            mem_size = sizeof(dd->c2s_buf);
+         }
+         else if (cart_addr == MM_DD_DS_BUFFER) {
+             /* Data sector buffer */
+             cart_addr = (cart_addr - MM_DD_DS_BUFFER);
+             mem = (const uint8_t*)&dd->ds_buf;
++            mem_size = sizeof(dd->ds_buf);
+         }
+         else {
+             DebugMessage(M64MSG_ERROR, "Unknown DD dma write dram=%08x  cart=%08x length=%08x",
+@@ -865,18 +919,31 @@ unsigned int dd_dom_dma_write(void* opaque, uint8_t* dram, uint32_t dram_addr, u
+         /* DD ROM */
+         cart_addr = (cart_addr - MM_DD_ROM);
+         mem = (const uint8_t*)dd->rom;
++        mem_size = dd->rom_size;
+ 
+         /* Recommended Count Per Op = 1, this seems to break very easily */
+         cycles = (length * 63) / 25;
+     }
+ 
+-    for (i = 0; i < length; ++i) {
+-        dram[(dram_addr + i) ^ S8] = mem[(cart_addr + i) ^ S8];
++    transfer_length = length;
++    if (dram_addr >= dd->r4300->rdram->dram_size) {
++        transfer_length = 0;
++    }
++    else if (transfer_length > dd->r4300->rdram->dram_size - dram_addr) {
++        transfer_length = dd->r4300->rdram->dram_size - dram_addr;
+     }
+ 
+-    invalidate_r4300_cached_code(dd->r4300, R4300_KSEG0 + dram_addr, length);
+-    invalidate_r4300_cached_code(dd->r4300, R4300_KSEG1 + dram_addr, length);
++    for (i = 0; i < transfer_length; ++i) {
++        dram[(dram_addr + i) ^ S8] = (cart_addr < mem_size &&
++                                      i < mem_size - cart_addr)
++            ? mem[(cart_addr + i) ^ S8]
++            : 0;
++    }
++
++    if (transfer_length != 0) {
++        invalidate_r4300_cached_code(dd->r4300, R4300_KSEG0 + dram_addr, transfer_length);
++        invalidate_r4300_cached_code(dd->r4300, R4300_KSEG1 + dram_addr, transfer_length);
++    }
+ 
+     return cycles;
+ }
+-
+diff --git a/mupen64plus-core/src/device/dd/disk.c b/mupen64plus-core/src/device/dd/disk.c
+index 405d28f..fcd7a6a 100644
+--- a/mupen64plus-core/src/device/dd/disk.c
++++ b/mupen64plus-core/src/device/dd/disk.c
+@@ -248,9 +248,23 @@ unsigned int get_zone_from_head_track(unsigned int head, unsigned int track)
+     return zone + head;
+ }
+ 
++static uint8_t* get_disk_data(const struct dd_disk* disk, uint64_t offset, size_t length)
++{
++    size_t disk_size = disk->istorage->size(disk->storage);
++
++    if (offset > disk_size || length > disk_size - offset)
++    {
++        DebugMessage(M64MSG_ERROR, "DD sector exceeds disk image size");
++        return NULL;
++    }
++
++    return disk->istorage->data(disk->storage) + (size_t)offset;
++}
++
+ 
+ static uint8_t* get_sector_base_mame(const struct dd_disk* disk,
+-    unsigned int head, unsigned int track, unsigned int block, unsigned int sector)
++    unsigned int head, unsigned int track, unsigned int block, unsigned int sector,
++    size_t length)
+ {
+     static const unsigned int start_offset[] = {
+         0x0000000, 0x05f15e0, 0x0b79d00, 0x10801a0,
+@@ -276,10 +290,10 @@ static uint8_t* get_sector_base_mame(const struct dd_disk* disk,
+     zone += head * 8;
+ 
+     /* compute sector offset */
+-    unsigned int offset = start_offset[zone]
+-        + tr_off * TRACKSIZE(zone)
+-        + block * BLOCKSIZE(zone)
+-        + sector * sector_size;
++    uint64_t offset = (uint64_t)start_offset[zone]
++        + (uint64_t)tr_off * TRACKSIZE(zone)
++        + (uint64_t)block * BLOCKSIZE(zone)
++        + (uint64_t)sector * sector_size;
+ 
+     /* Access to protected LBA should return an error */
+     if (sector == 0 && track < (SYSTEM_LBAS / 2))
+@@ -294,11 +308,12 @@ static uint8_t* get_sector_base_mame(const struct dd_disk* disk,
+         }
+     }
+ 
+-    return disk->istorage->data(disk->storage) + offset;
++    return get_disk_data(disk, offset, length);
+ }
+ 
+ static uint8_t* get_sector_base_sdk(const struct dd_disk* disk,
+-    unsigned int head, unsigned int track, unsigned int block, unsigned int sector)
++    unsigned int head, unsigned int track, unsigned int block, unsigned int sector,
++    size_t length)
+ {
+     uint16_t lba = PhysToLBA(disk, head, track, block);
+ 
+@@ -315,7 +330,7 @@ static uint8_t* get_sector_base_sdk(const struct dd_disk* disk,
+         ? 0xC0
+         : zone_sec_size_phys[get_zone_from_head_track(head, track)];
+     const struct dd_sys_data* sys_data = (void*)(disk->istorage->data(disk->storage) + disk->offset_sys);
+-    unsigned int offset = LBAToByte(sys_data, 0, lba) + sector * sector_size;
++    uint64_t offset = (uint64_t)LBAToByte(sys_data, 0, lba) + sector * sector_size;
+ 
+     /* Handle Errors for wrong System Data */
+     if (sector == 0 && lba < SYSTEM_LBAS)
+@@ -333,11 +348,12 @@ static uint8_t* get_sector_base_sdk(const struct dd_disk* disk,
+     //if (lba <= MAX_LBA && sector == 0)
+     //    DebugMessage(M64MSG_VERBOSE, "LBA %d - Offset %08X - Size %04X", lba, offset, sector_size * SECTORS_PER_BLOCK);
+ 
+-    return disk->istorage->data(disk->storage) + offset;
++    return get_disk_data(disk, offset, length);
+ }
+ 
+ static uint8_t* get_sector_base_d64(const struct dd_disk* disk,
+-    unsigned int head, unsigned int track, unsigned int block, unsigned int sector)
++    unsigned int head, unsigned int track, unsigned int block, unsigned int sector,
++    size_t length)
+ {
+     const struct dd_sys_data* sys_data = (void*)(disk->istorage->data(disk->storage) + disk->offset_sys);
+ 
+@@ -347,7 +363,13 @@ static uint8_t* get_sector_base_d64(const struct dd_disk* disk,
+     uint8_t disk_type = sys_data->type & 0x0F;
+     unsigned int sector_size = zone_sec_size_phys[get_zone_from_head_track(head, track)];
+     uint16_t lba = PhysToLBA(disk, head, track, block);
+-    unsigned int offset = 0;
++    uint64_t offset = 0;
++
++    if (lba > MAX_LBA)
++    {
++        DebugMessage(M64MSG_ERROR, "Invalid LBA (Head:%d - Track:%04x - Block:%d)", head, track, block);
++        return NULL;
++    }
+ 
+     if (lba < DISKID_LBA)
+     {
+@@ -362,12 +384,12 @@ static uint8_t* get_sector_base_d64(const struct dd_disk* disk,
+     else if (lba <= (rom_lba_end + SYSTEM_LBAS))
+     {
+         //ROM Area
+-        offset = D64_OFFSET_DATA + LBAToByteA(disk_type, SYSTEM_LBAS, lba - SYSTEM_LBAS) + (sector * sector_size);
++        offset = (uint64_t)D64_OFFSET_DATA + LBAToByteA(disk_type, SYSTEM_LBAS, lba - SYSTEM_LBAS) + (sector * sector_size);
+     }
+     else if (((lba - SYSTEM_LBAS) >= ram_lba_start) && ((lba - SYSTEM_LBAS) <= ram_lba_end))
+     {
+         //RAM Area
+-        offset = disk->offset_ram + LBAToByteA(disk_type, ram_lba_start + SYSTEM_LBAS, lba - SYSTEM_LBAS - ram_lba_start) + (sector * sector_size);
++        offset = (uint64_t)disk->offset_ram + LBAToByteA(disk_type, ram_lba_start + SYSTEM_LBAS, lba - SYSTEM_LBAS - ram_lba_start) + (sector * sector_size);
+     }
+     else
+     {
+@@ -379,21 +401,22 @@ static uint8_t* get_sector_base_d64(const struct dd_disk* disk,
+     //if (lba <= MAX_LBA && sector == 0)
+     //    DebugMessage(M64MSG_VERBOSE, "LBA %d - Offset %08X - Size %04X", lba, offset, sector_size * SECTORS_PER_BLOCK);
+ 
+-    return disk->istorage->data(disk->storage) + offset;
++    return get_disk_data(disk, offset, length);
+ }
+ 
+ 
+ uint8_t* get_sector_base(const struct dd_disk* disk,
+-    unsigned int head, unsigned int track, unsigned int block, unsigned int sector)
++    unsigned int head, unsigned int track, unsigned int block, unsigned int sector,
++    size_t length)
+ {
+     switch(disk->format)
+     {
+     case DISK_FORMAT_MAME:
+-        return get_sector_base_mame(disk, head, track, block, sector);
++        return get_sector_base_mame(disk, head, track, block, sector, length);
+     case DISK_FORMAT_SDK:
+-        return get_sector_base_sdk(disk, head, track, block, sector);
++        return get_sector_base_sdk(disk, head, track, block, sector, length);
+     case DISK_FORMAT_D64:
+-        return get_sector_base_d64(disk, head, track, block, sector);
++        return get_sector_base_d64(disk, head, track, block, sector, length);
+     default:
+         return NULL;
+     }
+@@ -409,8 +432,14 @@ uint8_t* scan_and_expand_disk_format(uint8_t* data, size_t size,
+     int isValidDiskID = -1;
+     unsigned int isDevelopment = 0;
+ 
+-    for (int i = 0; i < 8; i++)
++    /* A disk whose cartridge does the starting has no load block (0): searched for only when no system data with one is
++     * found, in the first four blocks of full-size dumps, and with the constant bytes checked as well. */
++    for (int n = 0; n < 12; n++)
+     {
++        const int i = n % 8;
++        const int no_load_block = n >= 8;
++        if (n == 8 && size != MAME_FORMAT_DUMP_SIZE && size != SDK_FORMAT_DUMP_SIZE) break;
++
+         uint32_t offset = BLOCKSIZE(0) * blocks[i];
+         const struct dd_sys_data* sys_data = (void*)(&data[offset]);
+ 
+@@ -425,7 +454,9 @@ uint8_t* scan_and_expand_disk_format(uint8_t* data, size_t size,
+ 
+         //IPL Load Block
+         uint16_t ipl_load_blk = big16(sys_data->ipl_load_blk);
+-        if (ipl_load_blk > (MAX_LBA - SYSTEM_LBAS) || ipl_load_blk == 0x0000) continue;
++        if (ipl_load_blk > (MAX_LBA - SYSTEM_LBAS) || (ipl_load_blk == 0x0000) != no_load_block) continue;
++        if (no_load_block && (sys_data->format != 0x10 || (sys_data->type & 0xF0) != 0x10
++            || memcmp(&data[offset + 0x18], "\xFF\xFF\xFF\xFF", 4) != 0)) continue;
+ 
+         //IPL Load Address
+         uint32_t ipl_load_addr = big32(sys_data->ipl_load_addr);
+diff --git a/mupen64plus-core/src/device/dd/disk.h b/mupen64plus-core/src/device/dd/disk.h
+index 47a4d87..6ff26c9 100644
+--- a/mupen64plus-core/src/device/dd/disk.h
++++ b/mupen64plus-core/src/device/dd/disk.h
+@@ -172,7 +172,8 @@ uint32_t PhysToLBA(const struct dd_disk* disk, uint16_t head, uint16_t track, ui
+ unsigned int get_zone_from_head_track(unsigned int head, unsigned int track);
+ 
+ uint8_t* get_sector_base(const struct dd_disk* disk,
+-    unsigned int head, unsigned int track, unsigned int block, unsigned int sector);
++    unsigned int head, unsigned int track, unsigned int block, unsigned int sector,
++    size_t length);
+ 
+ uint8_t* scan_and_expand_disk_format(uint8_t* data, size_t size,
+     unsigned int* format, unsigned int* development,
+diff --git a/mupen64plus-core/src/device/device.c b/mupen64plus-core/src/device/device.c
+index ebc61f2..3a23374 100644
+--- a/mupen64plus-core/src/device/device.c
++++ b/mupen64plus-core/src/device/device.c
+@@ -205,6 +205,8 @@ void init_device(struct device* dev,
+     void* aout, const struct audio_out_backend_interface* iaout, float dma_modifier,
+     /* si */
+     unsigned int si_dma_duration,
++    /* pi */
++    int force_alignment_of_pi_dma,
+     /* rdram */
+     size_t dram_size,
+     /* pif */
+@@ -225,6 +227,18 @@ void init_device(struct device* dev,
+     size_t dd_rom_size,
+     void* dd_disk, const struct storage_backend_interface* dd_idisk)
+ {
++    /* Joey64 (2026-11-13): a dump cut short of its chip (a size that is no whole number of MB: the Turok kiosk demo
++     * from E3 1997 is 10,019,568 bytes) reads as zeros up to the chip size a cart of it would have (the next power
++     * of two), as the PI DMA past its end already did. CPU reads there were open bus (the address), and the demo
++     * hung before its first frame; padded with zeros it reaches its title screen. Whole-MB dumps keep open bus. */
++    size_t rom_map_size = rom_size;
++    if (rom_size & 0xfffff)
++    {
++        rom_map_size = 0x100000;
++        while (rom_map_size < rom_size)
++            rom_map_size <<= 1;
++    }
++
+     struct interrupt_handler interrupt_handlers[] = {
+         { &dev->vi,        vi_vertical_interrupt_event }, /* VI */
+         { &dev->r4300,     compare_int_handler         }, /* COMPARE */
+@@ -269,7 +283,7 @@ void init_device(struct device* dev,
+         { A(MM_DD_ROM, 0x1ffffff), M64P_MEM_NOTHING, { NULL, RW(open_bus) }, { NULL, 0x1ffffff, 0 } },
+         { A(MM_DOM2_ADDR2, 0x1ffff), M64P_MEM_FLASHRAMSTAT, { &dev->cart, RW(cart_dom2) }, { NULL, 0x1ffff, 0} },
+         { A(MM_IS_VIEWER, 0xfff), M64P_MEM_NOTHING, { &dev->is, RW(is_viewer) }, { NULL, 0xfff, 0 } },
+-        { A(MM_CART_ROM, min(rom_size-1, 0xfbfffff)), M64P_MEM_ROM, { &dev->cart.cart_rom, RW(cart_rom) }, { NULL, rom_size-1, RETRO_MEMDESC_CONST } },
++        { A(MM_CART_ROM, min(rom_map_size-1, 0xfbfffff)), M64P_MEM_ROM, { &dev->cart.cart_rom, RW(cart_rom) }, { NULL, rom_size-1, RETRO_MEMDESC_CONST } },
+         { A(MM_PIF_MEM, 0xffff), M64P_MEM_PIF, { &dev->pif, RW(pif_mem) }, { NULL, 0xffff, 0 } }
+     };
+ 
+@@ -304,7 +318,7 @@ void init_device(struct device* dev,
+     init_pi(&dev->pi,
+             get_pi_dma_handler,
+             &dev->cart, &dev->dd,
+-            &dev->mi, &dev->ri, &dev->dp);
++            &dev->mi, &dev->ri, &dev->dp, force_alignment_of_pi_dma);
+     init_ri(&dev->ri, &dev->rdram);
+     init_si(&dev->si, si_dma_duration, &dev->mi, &dev->pif, &dev->ri);
+     init_vi(&dev->vi, vi_clock, expected_refresh_rate, &dev->mi, &dev->dp);
+@@ -318,6 +332,10 @@ void init_device(struct device* dev,
+         ? MM_DD_ROM
+         : MM_CART_ROM;
+ 
++    /* Joey64: dumps whose header CRCs don't match their code (Wii VC copies) boot with the computed ones (cic.c). */
++    if (rom_base == MM_CART_ROM && rom_size > 0)
++        fix_boot_checksum(mem_base_u32(base, MM_CART_ROM), rom_size);
++
+     init_pif(&dev->pif,
+         (uint8_t*)mem_base_u32(base, MM_PIF_MEM),
+         jbds, ijbds,
+diff --git a/mupen64plus-core/src/device/device.h b/mupen64plus-core/src/device/device.h
+index cb000a7..b14ed35 100644
+--- a/mupen64plus-core/src/device/device.h
++++ b/mupen64plus-core/src/device/device.h
+@@ -129,6 +129,8 @@ void init_device(struct device* dev,
+     void* aout, const struct audio_out_backend_interface* iaout, float dma_modifier,
+     /* si */
+     unsigned int si_dma_duration,
++    /* pi */
++    int force_alignment_of_pi_dma,
+     /* rdram */
+     size_t dram_size,
+     /* pif */
+diff --git a/mupen64plus-core/src/device/gb/gb_cart.c b/mupen64plus-core/src/device/gb/gb_cart.c
+index cbc935a..f9bfab9 100644
+--- a/mupen64plus-core/src/device/gb/gb_cart.c
++++ b/mupen64plus-core/src/device/gb/gb_cart.c
+@@ -58,6 +58,11 @@ static void read_rom(const void* rom_storage, const struct storage_backend_inter
+ {
+     assert(size > 0);
+ 
++    /* banks past the end of the ROM mirror the start, like on hardware */
++    if (irom_storage->size(rom_storage) != 0) {
++        address %= irom_storage->size(rom_storage);
++    }
++
+     if (address + size > irom_storage->size(rom_storage))
+     {
+         DebugMessage(M64MSG_WARNING, "Out of bound read from GB ROM %04x", address);
+@@ -87,6 +92,9 @@ static void read_ram(const void* ram_storage, const struct storage_backend_inter
+         return;
+     }
+ 
++    /* banks past the end of the RAM mirror the start, like on hardware */
++    address %= iram_storage->size(ram_storage);
++
+     if (address + size > iram_storage->size(ram_storage))
+     {
+         DebugMessage(M64MSG_WARNING, "Out of bound read from GB RAM %04x", address);
+@@ -121,6 +129,9 @@ static void write_ram(void* ram_storage, const struct storage_backend_interface*
+         return;
+     }
+ 
++    /* banks past the end of the RAM mirror the start, like on hardware */
++    address %= iram_storage->size(ram_storage);
++
+     if (address + size > iram_storage->size(ram_storage))
+     {
+         DebugMessage(M64MSG_WARNING, "Out of bound write to GB RAM %04x", address);
+diff --git a/mupen64plus-core/src/device/gb/mbc3_rtc.c b/mupen64plus-core/src/device/gb/mbc3_rtc.c
+index ce75ed5..0485774 100644
+--- a/mupen64plus-core/src/device/gb/mbc3_rtc.c
++++ b/mupen64plus-core/src/device/gb/mbc3_rtc.c
+@@ -80,7 +80,9 @@ void poweron_mbc3_rtc(struct mbc3_rtc* rtc)
+     memset(rtc->regs, 0, MBC3_RTC_REGS_COUNT);
+     memset(rtc->latched_regs, 0, MBC3_RTC_REGS_COUNT);
+     rtc->latch = 0;
+-    rtc->last_time = 0;
++    /* the registers count time elapsed since power on, not since 1970,
++     * which would set the day counter carry bit on the first update */
++    rtc->last_time = rtc->iclock->get_time(rtc->clock);
+ }
+ 
+ uint8_t read_mbc3_rtc_regs(struct mbc3_rtc* rtc, unsigned int reg)
+diff --git a/mupen64plus-core/src/device/pif/cic.c b/mupen64plus-core/src/device/pif/cic.c
+index 503be15..ba3e841 100644
+--- a/mupen64plus-core/src/device/pif/cic.c
++++ b/mupen64plus-core/src/device/pif/cic.c
+@@ -32,6 +32,68 @@
+ #include <inttypes.h>
+ 
+ 
++/* Joey64 (2026-11-12): some dumps keep the cartridge's header CRC1/CRC2 although the code under it changed (four Wii
++ * Virtual Console copies: Mario Tennis USA/Europe, Mario Tennis 64, Mario Party 2 Japan). The boot code (IPL3) sums
++ * ROM 0x1000-0x101000 and loops for good when the sum isn't the header's, so they hung before their first frame, as they
++ * would on a console. The header's CRCs are read only by the boot code here (the ini was matched by MD5/CRC before this
++ * runs), so the loaded copy gets the computed sum. Only for a CIC told by its boot code: the sum (the n64crc tool's
++ * algorithm) depends on it, and a good dump always matches, so it never changes.
++ * 2026-11-15: t2 takes r when t2 >= d, not only when t2 > d (the n64crc tool's rule). The two only differ when t2 equals
++ * the word; of the 1,198 ROMs in our test set with a known CIC that happens in one, Pokemon Stadium (USA) (Rev 2) (GoodN64
++ * V1.2 [!], header 9C8FB2FA 9B84A09B as in the ini): n64crc gave 9B8E6E56, the boot code then saw a wrong CRC2 and the game
++ * never drew a frame (since c994aa7). With >= it matches its header, and all 1,188 that matched before still match. */
++void fix_boot_checksum(void* rom, size_t size)
++{
++    uint32_t* w = (uint32_t*)rom;
++    uint64_t sum = 0;
++    uint32_t seed, t1, t2, t3, t4, t5, t6, i, c1, c2;
++    int cic;
++
++    if (size < 0x101000)
++        return;
++    for (i = 0; i < 0xfc0/4; i++)
++        sum += w[0x40/4 + i];
++    switch (sum)
++    {
++    case UINT64_C(0x000000D0027FDF31):
++    case UINT64_C(0x000000CFFB631223):
++    case UINT64_C(0x000000D057C85244): cic = 6102; seed = 0xF8CA4DDC; break; /* X101, X102 */
++    case UINT64_C(0x000000D6497E414B): cic = 6103; seed = 0xA3886759; break;
++    case UINT64_C(0x0000011A49F60E96): cic = 6105; seed = 0xDF26F436; break;
++    case UINT64_C(0x000000D6D5BE5580): cic = 6106; seed = 0x1FEA617A; break;
++    default: return;
++    }
++    t1 = t2 = t3 = t4 = t5 = t6 = seed;
++    for (i = 0x1000; i < 0x101000; i += 4) {
++        uint32_t d = w[i/4], r;
++        if ((uint32_t)(t6 + d) < t6)
++            t4++;
++        t6 += d;
++        t3 ^= d;
++        r = (d << (d & 0x1F)) | (d >> ((32 - (d & 0x1F)) & 0x1F));
++        if ((d & 0x1F) == 0)
++            r = d;
++        t5 += r;
++        if (t2 >= d)
++            t2 ^= r;
++        else
++            t2 ^= t6 ^ d;
++        if (cic == 6105)
++            t1 += w[(0x0750 + (i & 0xFF))/4] ^ d;
++        else
++            t1 += t5 ^ d;
++    }
++    if (cic == 6103)      { c1 = (t6 ^ t4) + t3; c2 = (t5 ^ t2) + t1; }
++    else if (cic == 6106) { c1 = (t6 * t4) + t3; c2 = (t5 * t2) + t1; }
++    else                  { c1 = t6 ^ t4 ^ t3;   c2 = t5 ^ t2 ^ t1; }
++    if (w[0x10/4] == c1 && w[0x14/4] == c2)
++        return;
++    DebugMessage(M64MSG_WARNING, "ROM header CRC %08" PRIX32 " %08" PRIX32 " isn't its boot checksum %08" PRIX32 " %08" PRIX32
++        " (CIC %d): booting with the computed one", w[0x10/4], w[0x14/4], c1, c2, cic);
++    w[0x10/4] = c1;
++    w[0x14/4] = c2;
++}
++
+ void init_cic_using_ipl3(struct cic* cic, const void* ipl3)
+ {
+     size_t i;
+@@ -51,12 +113,25 @@ void init_cic_using_ipl3(struct cic* cic, const void* ipl3)
+         { "8501", CIC_8501, 0xde }
+     };
+ 
+-    for (i = 0; i < 0xfc0/4; i++)
++    /* Joey64: the Aleck64 boot code (CIC 5101) ends at ROM 0xC00; what a ROM keeps after it, up to 0x1000, isn't boot
++     * code. Report 930 (2026-12-03, RG 477V): Zoinkity's N64 port of Tower and Shaft, md5 4cda7c0c, sums to
++     * 0xA7F80BF61E over 0x40-0x1000 (0x1FFFFFFFE more than 5101's, two 0xFFFFFFFF words after 0xC00), fell to 6102's
++     * seed and sat in its first frame for 41 s. Matched on the 0x40-0xC00 sum, as Project64 does. */
++    uint64_t crc_aleck = 0;
++    for (i = 0; i < 0xfc0/4; i++) {
++        if (i == (0xc00 - 0x40)/4)
++            crc_aleck = crc;
+         crc += ((uint32_t*)ipl3)[i];
++    }
+ 
+     switch(crc)
+     {
+         default:
++            if (crc_aleck == UINT64_C(0x000000A5F80BF620)) {
++                DebugMessage(M64MSG_INFO, "CIC: Aleck64 boot code (5101) with other bytes after it (%016" PRIX64 ")", crc);
++                i = 0;
++                break;
++            }
+             DebugMessage(M64MSG_WARNING, "Unknown CIC type (%016" PRIX64 ")! using CIC 6102.", crc);
+             /* fall through */
+         case UINT64_C(0x000000D057C85244): i = 2; break; /* CIC_X102 */
+diff --git a/mupen64plus-core/src/device/pif/cic.h b/mupen64plus-core/src/device/pif/cic.h
+index d5a76fc..9de1390 100644
+--- a/mupen64plus-core/src/device/pif/cic.h
++++ b/mupen64plus-core/src/device/pif/cic.h
+@@ -22,6 +22,8 @@
+ #ifndef M64P_DEVICE_SI_CIC_H
+ #define M64P_DEVICE_SI_CIC_H
+ 
++#include <stddef.h>
++
+ enum cic_version
+ {
+     CIC_X101,
+@@ -45,4 +47,8 @@ struct cic
+ 
+ void init_cic_using_ipl3(struct cic* cic, const void* ipl3);
+ 
++/* Joey64: when the boot code's checksum of ROM 0x1000-0x101000 differs from the header's CRC1/CRC2, write the computed
++ * one into the loaded ROM's header (rom: the cartridge ROM as the core keeps it, 32-bit words; size in bytes). */
++void fix_boot_checksum(void* rom, size_t size);
++
+ #endif
+diff --git a/mupen64plus-core/src/device/pif/pif.c b/mupen64plus-core/src/device/pif/pif.c
+index f226203..99b6406 100644
+--- a/mupen64plus-core/src/device/pif/pif.c
++++ b/mupen64plus-core/src/device/pif/pif.c
+@@ -105,12 +105,24 @@ void disable_pif_channel(struct pif_channel* channel)
+     channel->rx_buf = NULL;
+ }
+ 
+-size_t setup_pif_channel(struct pif_channel* channel, uint8_t* buf)
++size_t setup_pif_channel(struct pif_channel* channel, uint8_t* buf, size_t size)
+ {
++    size_t command_size;
++
++    if (size < 2) {
++        disable_pif_channel(channel);
++        return 0;
++    }
++
+     uint8_t tx = buf[0] & 0x3f;
+     uint8_t rx = buf[1] & 0x3f;
+ 
+-    /* XXX: check out of bounds accesses */
++    command_size = 2 + tx + rx;
++    /* Joybus handlers always read a command byte from tx_buf. */
++    if (tx == 0 || command_size > size) {
++        disable_pif_channel(channel);
++        return 0;
++    }
+ 
+     channel->tx = buf;
+     channel->rx = buf + 1;
+@@ -119,7 +131,7 @@ size_t setup_pif_channel(struct pif_channel* channel, uint8_t* buf)
+ 
+     post_setup_channel(channel);
+ 
+-    return 2 + tx + rx;
++    return command_size;
+ }
+ 
+ void init_pif(struct pif* pif,
+@@ -208,7 +220,8 @@ void setup_channels_format(struct pif* pif)
+             dummy_reset_buffer[k][1] = 0x03;
+             dummy_reset_buffer[k][2] = 0xff;
+ 
+-            setup_pif_channel(&pif->channels[k], dummy_reset_buffer[k]);
++            setup_pif_channel(&pif->channels[k], dummy_reset_buffer[k],
++                sizeof(dummy_reset_buffer[k]));
+             ++k;
+             ++i;
+             }
+@@ -231,8 +244,14 @@ void setup_channels_format(struct pif* pif)
+                 continue;
+             }
+ 
+-
+-            i += setup_pif_channel(&pif->channels[k++], &pif->ram[i]);
++            size_t command_size = setup_pif_channel(&pif->channels[k++],
++                &pif->ram[i], PIF_RAM_SIZE - i);
++            if (command_size == 0) {
++                DebugMessage(M64MSG_WARNING, "Truncated PIF command ! Stopping PIF channel processing");
++                i = PIF_RAM_SIZE;
++                continue;
++            }
++            i += command_size;
+         }
+     }
+ 
+@@ -395,4 +414,3 @@ void hw2_int_handler(void* opaque)
+ 
+     raise_maskable_interrupt(pif->r4300, CP0_CAUSE_IP4);
+ }
+-
+diff --git a/mupen64plus-core/src/device/pif/pif.h b/mupen64plus-core/src/device/pif/pif.h
+index 4bdb090..afae570 100644
+--- a/mupen64plus-core/src/device/pif/pif.h
++++ b/mupen64plus-core/src/device/pif/pif.h
+@@ -49,7 +49,7 @@ struct pif_channel
+ };
+ 
+ void disable_pif_channel(struct pif_channel* channel);
+-size_t setup_pif_channel(struct pif_channel* channel, uint8_t* buf);
++size_t setup_pif_channel(struct pif_channel* channel, uint8_t* buf, size_t size);
+ 
+ struct pif
+ {
+@@ -92,4 +92,3 @@ void update_pif_ram(struct pif* pif);
+ void hw2_int_handler(void* opaque);
+ 
+ #endif
+-
+diff --git a/mupen64plus-core/src/device/r4300/cached_interp.c b/mupen64plus-core/src/device/r4300/cached_interp.c
+index b46d99a..cc10332 100644
+--- a/mupen64plus-core/src/device/r4300/cached_interp.c
++++ b/mupen64plus-core/src/device/r4300/cached_interp.c
+@@ -290,8 +290,6 @@ void cached_interp_NOTCOMPILED2(void)
+ #define cached_interp_LDC2        cached_interp_RESERVED_COP2
+ #define cached_interp_DCTC2       cached_interp_RESERVED_COP2
+ #define cached_interp_LWC2        cached_interp_RESERVED_COP2
+-#define cached_interp_LLD         cached_interp_NI
+-#define cached_interp_SCD         cached_interp_NI
+ #define cached_interp_SDC2        cached_interp_RESERVED_COP2
+ #define cached_interp_SWC2        cached_interp_RESERVED_COP2
+ #define cached_interp_JR_IDLE     cached_interp_NI
+diff --git a/mupen64plus-core/src/device/r4300/cp0.c b/mupen64plus-core/src/device/r4300/cp0.c
+index 019d377..1a8cebd 100644
+--- a/mupen64plus-core/src/device/r4300/cp0.c
++++ b/mupen64plus-core/src/device/r4300/cp0.c
+@@ -23,6 +23,7 @@
+ #include <string.h>
+ 
+ #include "cp0.h"
++#include <stdlib.h>
+ #include "r4300_core.h"
+ #include "new_dynarec/new_dynarec.h"
+ #include "recomp.h"
+@@ -122,13 +123,26 @@ int* r4300_cp0_cycle_count(struct cp0* cp0)
+ }
+ 
+ 
++int cp0_cause_old(void)
++{
++    static int old = -1;
++    if (old < 0) { const char* e = getenv("N64_CAUSE_OLD"); old = e && e[0] == '1'; }
++    return old;
++}
++
++uint32_t cp0_cause_ip(const uint32_t* cp0_regs)
++{
++    /* Real hardware's IP bits follow the interrupt lines; an exception only writes ExcCode, CE and BD. */
++    return cp0_cause_old() ? 0 : (cp0_regs[CP0_CAUSE_REG] & UINT32_C(0xFF00));
++}
++
+ int check_cop1_unusable(struct r4300_core* r4300)
+ {
+     uint32_t* cp0_regs = r4300_cp0_regs(&r4300->cp0);
+ 
+     if (!(cp0_regs[CP0_STATUS_REG] & CP0_STATUS_CU1))
+     {
+-        cp0_regs[CP0_CAUSE_REG] = CP0_CAUSE_EXCCODE_CPU | CP0_CAUSE_CE1;
++        cp0_regs[CP0_CAUSE_REG] = cp0_cause_ip(cp0_regs) | CP0_CAUSE_EXCCODE_CPU | CP0_CAUSE_CE1;
+         exception_general(r4300);
+         return 1;
+     }
+@@ -141,7 +155,7 @@ int check_cop2_unusable(struct r4300_core* r4300)
+ 
+     if (!(cp0_regs[CP0_STATUS_REG] & CP0_STATUS_CU2))
+     {
+-        cp0_regs[CP0_CAUSE_REG] = CP0_CAUSE_EXCCODE_CPU | CP0_CAUSE_CE2;
++        cp0_regs[CP0_CAUSE_REG] = cp0_cause_ip(cp0_regs) | CP0_CAUSE_EXCCODE_CPU | CP0_CAUSE_CE2;
+         exception_general(r4300);
+         return 1;
+     }
+@@ -220,9 +234,9 @@ void TLB_refill_exception(struct r4300_core* r4300, uint32_t address, int w)
+         cp0_update_count(r4300);
+     }
+ 
+-    cp0_regs[CP0_CAUSE_REG] = (w == 1)
++    cp0_regs[CP0_CAUSE_REG] = cp0_cause_ip(cp0_regs) | ((w == 1)
+         ? CP0_CAUSE_EXCCODE_TLBS
+-        : CP0_CAUSE_EXCCODE_TLBL;
++        : CP0_CAUSE_EXCCODE_TLBL);
+ 
+     cp0_regs[CP0_BADVADDR_REG] = address;
+     cp0_regs[CP0_CONTEXT_REG] = (cp0_regs[CP0_CONTEXT_REG] & UINT32_C(0xFF80000F))
+diff --git a/mupen64plus-core/src/device/r4300/cp0.h b/mupen64plus-core/src/device/r4300/cp0.h
+index 47a15a7..a45903e 100644
+--- a/mupen64plus-core/src/device/r4300/cp0.h
++++ b/mupen64plus-core/src/device/r4300/cp0.h
+@@ -237,6 +237,11 @@ unsigned int* r4300_cp0_next_interrupt(struct cp0* cp0);
+    Next interrupt is taken whether cycle_count value is positive or null */
+ int* r4300_cp0_cycle_count(struct cp0* cp0);
+ 
++/* Joey64: Cause's IP bits (pending interrupts) to keep when a synchronous exception sets its ExcCode; 0 with
++ * N64_CAUSE_OLD=1 (the old Cause handling, see interrupt.c). */
++uint32_t cp0_cause_ip(const uint32_t* cp0_regs);
++int cp0_cause_old(void);
++
+ int check_cop1_unusable(struct r4300_core* r4300);
+ int check_cop2_unusable(struct r4300_core* r4300);
+ 
+diff --git a/mupen64plus-core/src/device/r4300/fpu.h b/mupen64plus-core/src/device/r4300/fpu.h
+index 6d17553..078c2b3 100644
+--- a/mupen64plus-core/src/device/r4300/fpu.h
++++ b/mupen64plus-core/src/device/r4300/fpu.h
+@@ -752,12 +752,6 @@ M64P_FPU_INLINE void c_un_d(uint32_t* fcr31, const double* source, const double*
+ {
+     fpu_reset_cause(fcr31);
+ 
+-    if (isnan(*source) || isnan(*target))
+-    { 
+-        (*fcr31) &= ~FCR31_CMP_BIT;
+-        return;
+-    }
+-
+     *fcr31 = (isnan(*source) || isnan(*target))
+         ? (*fcr31 |  FCR31_CMP_BIT)
+         : (*fcr31 & ~FCR31_CMP_BIT);
+diff --git a/mupen64plus-core/src/device/r4300/idec.c b/mupen64plus-core/src/device/r4300/idec.c
+index 96cf7f5..3034ef4 100644
+--- a/mupen64plus-core/src/device/r4300/idec.c
++++ b/mupen64plus-core/src/device/r4300/idec.c
+@@ -539,8 +539,10 @@ static const struct r4300_op_escape r4300_escapes_table[] = {
+ const struct r4300_idec* r4300_get_idec(uint32_t iw) {
+ 	const struct r4300_op_escape* escape;
+ 
+-	/* handle NOP pseudo instruction */
+-	if (iw == 0) {
++	/* handle NOP pseudo instruction. 0x7C000000 too (Joey64, 2026-11-12): Wii Virtual Console dumps carry it as a hook
++	 * for the Wii's own emulator (Mario Tennis VC inserts it before its boot jump); on an R4300 it is a reserved opcode,
++	 * whose exception hangs them before their first frame. */
++	if (iw == 0 || iw == UINT32_C(0x7C000000)) {
+ 		return &r4300_op_table[336];
+ 	}
+ 
+diff --git a/mupen64plus-core/src/device/r4300/interrupt.c b/mupen64plus-core/src/device/r4300/interrupt.c
+index 9c81a18..da99e8f 100644
+--- a/mupen64plus-core/src/device/r4300/interrupt.c
++++ b/mupen64plus-core/src/device/r4300/interrupt.c
+@@ -340,7 +340,12 @@ void r4300_check_interrupt(struct r4300_core* r4300, uint32_t cause_ip, int set_
+     int* cp0_cycle_count = r4300_cp0_cycle_count(&r4300->cp0);
+ 
+     if (set_cause) {
+-        cp0_regs[CP0_CAUSE_REG] = (cp0_regs[CP0_CAUSE_REG] | cause_ip) & ~CP0_CAUSE_EXCCODE_MASK;
++        /* Joey64: only the IP bit. Clearing ExcCode here (as before, N64_CAUSE_OLD=1) changed the code of an
++           exception being handled whenever its handler wrote Status with an MI interrupt pending: libdragon then
++           read its COP1 Unusable as an interrupt (Brew Volley). ExcCode is set when the interrupt is taken. */
++        cp0_regs[CP0_CAUSE_REG] = cp0_cause_old()
++            ? (cp0_regs[CP0_CAUSE_REG] | cause_ip) & ~CP0_CAUSE_EXCCODE_MASK
++            : cp0_regs[CP0_CAUSE_REG] | cause_ip;
+     }
+     else {
+         cp0_regs[CP0_CAUSE_REG] &= ~cause_ip;
+@@ -380,7 +385,9 @@ void r4300_check_interrupt(struct r4300_core* r4300, uint32_t cause_ip, int set_
+ void raise_maskable_interrupt(struct r4300_core* r4300, uint32_t cause_ip)
+ {
+     uint32_t* cp0_regs = r4300_cp0_regs(&r4300->cp0);
+-    cp0_regs[CP0_CAUSE_REG] = (cp0_regs[CP0_CAUSE_REG] | cause_ip) & ~CP0_CAUSE_EXCCODE_MASK;
++    cp0_regs[CP0_CAUSE_REG] = cp0_cause_old()
++        ? (cp0_regs[CP0_CAUSE_REG] | cause_ip) & ~CP0_CAUSE_EXCCODE_MASK
++        : cp0_regs[CP0_CAUSE_REG] | cause_ip;
+ 
+     if (!(cp0_regs[CP0_STATUS_REG] & cp0_regs[CP0_CAUSE_REG] & UINT32_C(0xff00))) {
+         return;
+@@ -390,6 +397,7 @@ void raise_maskable_interrupt(struct r4300_core* r4300, uint32_t cause_ip)
+         return;
+     }
+ 
++    cp0_regs[CP0_CAUSE_REG] &= ~CP0_CAUSE_EXCCODE_MASK; /* Int */
+     exception_general(r4300);
+ }
+ 
+@@ -413,7 +421,25 @@ void compare_int_handler(void* opaque)
+ 
+ void check_int_handler(void* opaque)
+ {
+-    exception_general((struct r4300_core*)opaque);
++    /* The event was queued while an interrupt could be taken, but code may have
++       turned IE off, or taken another exception (EXL), before it fires: real
++       hardware takes it only while IE is set, EXL/ERL clear and a pending IP bit
++       is unmasked (seen while finding Brew Volley's crash, which was the
++       ExcCode below, r4300_check_interrupt). The interrupt's ExcCode (0) is
++       set here, when it is taken. N64_CHECKINT_ALWAYS=1 skips the check. */
++    struct r4300_core* r4300 = (struct r4300_core*)opaque;
++    uint32_t* cp0_regs = r4300_cp0_regs(&r4300->cp0);
++    static int always = -1;
++    if (always < 0) { const char* e = getenv("N64_CHECKINT_ALWAYS"); always = e && e[0] == '1'; }
++    if (!always)
++    {
++        if ((cp0_regs[CP0_STATUS_REG] & (CP0_STATUS_IE | CP0_STATUS_EXL | CP0_STATUS_ERL)) != CP0_STATUS_IE)
++            return;
++        if (!(cp0_regs[CP0_STATUS_REG] & cp0_regs[CP0_CAUSE_REG] & UINT32_C(0xFF00)))
++            return;
++    }
++    cp0_regs[CP0_CAUSE_REG] &= ~CP0_CAUSE_EXCCODE_MASK; /* Int */
++    exception_general(r4300);
+ }
+ 
+ /* Special interrupt is a fake interrupt which porpose is
+diff --git a/mupen64plus-core/src/device/r4300/mips_instructions.def b/mupen64plus-core/src/device/r4300/mips_instructions.def
+index c3a4acf..75c562d 100644
+--- a/mupen64plus-core/src/device/r4300/mips_instructions.def
++++ b/mupen64plus-core/src/device/r4300/mips_instructions.def
+@@ -119,7 +119,7 @@ DECLARE_INSTRUCTION(RESERVED)
+ 
+     DebugMessage(M64MSG_ERROR, "reserved opcode: %" PRIX32 ":%" PRIX32, PCADDR, *fast_mem_access(r4300, PCADDR));
+ 
+-    cp0_regs[CP0_CAUSE_REG] = CP0_CAUSE_EXCCODE_RI;
++    cp0_regs[CP0_CAUSE_REG] = cp0_cause_ip(cp0_regs) | CP0_CAUSE_EXCCODE_RI;
+     exception_general(r4300);
+ }
+ 
+@@ -131,7 +131,7 @@ DECLARE_INSTRUCTION(RESERVED_COP2)
+ 
+     if (check_cop2_unusable(r4300)) { return; }
+ 
+-    cp0_regs[CP0_CAUSE_REG] = CP0_CAUSE_EXCCODE_RI | CP0_CAUSE_CE2;
++    cp0_regs[CP0_CAUSE_REG] = cp0_cause_ip(cp0_regs) | CP0_CAUSE_EXCCODE_RI | CP0_CAUSE_CE2;
+     exception_general(r4300);
+ }
+ 
+@@ -142,7 +142,7 @@ DECLARE_INSTRUCTION(BREAK)
+     DECLARE_R4300
+     uint32_t* cp0_regs = r4300_cp0_regs(&r4300->cp0);
+ 
+-    cp0_regs[CP0_CAUSE_REG] = CP0_CAUSE_EXCCODE_BP;
++    cp0_regs[CP0_CAUSE_REG] = cp0_cause_ip(cp0_regs) | CP0_CAUSE_EXCCODE_BP;
+     exception_general(r4300);
+ }
+ 
+@@ -204,6 +204,20 @@ DECLARE_INSTRUCTION(LHU)
+     }
+ }
+ 
++/* Joey64 (2026-11-29, n64-systemtest "LL (sign extension + LLAddr)"): LL and LLD put the physical address's bits 31..4
++ * in CP0 LLAddr, as the VR4300 does. KSEG0/1 map directly; a TLB address uses the read map (it was just read, so it is
++ * mapped); no exception is raised from here. */
++static void set_lladdr(struct r4300_core* r4300, uint32_t vaddr)
++{
++    uint32_t phys;
++    if ((vaddr & UINT32_C(0xc0000000)) == UINT32_C(0x80000000)) phys = vaddr & UINT32_C(0x1fffffff);
++    else {
++        const uint32_t lut = r4300->cp0.tlb.LUT_r[vaddr >> 12];
++        phys = lut ? (((lut & UINT32_C(0xfffff000)) | (vaddr & UINT32_C(0xfff))) & UINT32_C(0x1fffffff)) : 0;
++    }
++    r4300_cp0_regs(&r4300->cp0)[CP0_LLADDR_REG] = phys >> 4;
++}
++
+ DECLARE_INSTRUCTION(LL)
+ {
+     DECLARE_R4300
+@@ -215,6 +229,44 @@ DECLARE_INSTRUCTION(LL)
+     if (r4300_read_aligned_word(r4300, lsaddr, &value)) {
+         *lsrtp = SE32(value);
+         r4300->llbit = 1;
++        set_lladdr(r4300, lsaddr);
++    }
++}
++
++/* Joey64 (2026-11-29): LLD and SCD, the doubleword LL / SC (both interpreters stopped the game at them: n64-systemtest's
++ * "LLD (load linked doubleword)"). */
++DECLARE_INSTRUCTION(LLD)
++{
++    DECLARE_R4300
++    const uint32_t lsaddr = (uint32_t) irs32 + (uint32_t) iimmediate;
++    int64_t *lsrtp = &irt;
++    ADD_TO_PC(1);
++    uint64_t value;
++
++    if (r4300_read_aligned_dword(r4300, lsaddr, &value)) {
++        *lsrtp = (int64_t)value;
++        r4300->llbit = 1;
++        set_lladdr(r4300, lsaddr);
++    }
++}
++
++DECLARE_INSTRUCTION(SCD)
++{
++    DECLARE_R4300
++    const uint32_t lsaddr = (uint32_t) irs32 + (uint32_t) iimmediate;
++    int64_t *lsrtp = &irt;
++    ADD_TO_PC(1);
++
++    if (r4300->llbit)
++    {
++        if (r4300_write_aligned_dword(r4300, lsaddr, (uint64_t)*lsrtp, ~UINT64_C(0))) {
++            r4300->llbit = 0;
++            *lsrtp = 1;
++        }
++    }
++    else
++    {
++        *lsrtp = 0;
+     }
+ }
+ 
+@@ -1024,7 +1076,7 @@ DECLARE_INSTRUCTION(SYSCALL)
+     DECLARE_R4300
+     uint32_t* cp0_regs = r4300_cp0_regs(&r4300->cp0);
+ 
+-    cp0_regs[CP0_CAUSE_REG] = CP0_CAUSE_EXCCODE_SYS;
++    cp0_regs[CP0_CAUSE_REG] = cp0_cause_ip(cp0_regs) | CP0_CAUSE_EXCCODE_SYS;
+     exception_general(r4300);
+ }
+ 
+@@ -1037,7 +1089,7 @@ DECLARE_INSTRUCTION(name) \
+     uint32_t* cp0_regs = r4300_cp0_regs(&r4300->cp0); \
+     if (cond) \
+     { \
+-        cp0_regs[CP0_CAUSE_REG] = CP0_CAUSE_EXCCODE_TR; \
++        cp0_regs[CP0_CAUSE_REG] = cp0_cause_ip(cp0_regs) | CP0_CAUSE_EXCCODE_TR; \
+         exception_general(r4300); \
+     } \
+     else \
+@@ -1534,7 +1586,7 @@ DECLARE_INSTRUCTION(DCFC1)
+     /* Unimplemented Operation */
+     (*r4300_cp1_fcr31(&r4300->cp1)) |= FCR31_CAUSE_UNIMPLOP_BIT;
+ 
+-    cp0_regs[CP0_CAUSE_REG] = CP0_CAUSE_EXCCODE_FPE;
++    cp0_regs[CP0_CAUSE_REG] = cp0_cause_ip(cp0_regs) | CP0_CAUSE_EXCCODE_FPE;
+     exception_general(r4300);
+ }
+ 
+@@ -1580,7 +1632,7 @@ DECLARE_INSTRUCTION(DCTC1)
+     /* Unimplemented Operation */
+     (*r4300_cp1_fcr31(&r4300->cp1)) |= FCR31_CAUSE_UNIMPLOP_BIT;
+ 
+-    cp0_regs[CP0_CAUSE_REG] = CP0_CAUSE_EXCCODE_FPE;
++    cp0_regs[CP0_CAUSE_REG] = cp0_cause_ip(cp0_regs) | CP0_CAUSE_EXCCODE_FPE;
+     exception_general(r4300);
+ }
+ 
+diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.c b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.c
+index 2b8652f..201b610 100644
+--- a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.c
++++ b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.c
+@@ -1587,6 +1587,8 @@ static void emit_andimm(int rs,int imm,int rt)
+   u_int armval;
+   if(imm==0) {
+     emit_zeroreg(rt);
++  }else if(imm==-1) { // all ones can't be a logical immediate (LDL/LDR keep a whole word this way)
++    if(rs!=rt) emit_mov(rs,rt);
+   }else if(genimm((uint64_t)imm,32,&armval)) {
+     assem_debug("and %s,%s,#%d",regname[rt],regname[rs],imm);
+     output_w32(0x12000000|armval<<10|rs<<5|rt);
+@@ -3519,13 +3521,13 @@ static void loadlr_assemble_arm64(int i,struct regstat *i_regs)
+ 
+         if(shift) {
+           emit_readdword_indexed_tlb(0,temp2,map,temp2h,temp2);
+-          if (opcode[i]==0x1B) {
+-            emit_shrdimm(temp2h,temp2,shift,temp2h);
+-            emit_shrimm(temp2,shift,temp2);
+-          } else {
+-            emit_shldimm(temp2h,temp2,shift,temp2h);
+-            emit_shlimm(temp2,shift,temp2);
+-          }
++          // Joey64: shift the doubleword as one 64-bit register and split it again. The 32-bit halves can't take
++          // shifts of 32-56 (address & 7 >= 4 for LDL, < 4 for LDR): those emitted invalid instructions (SIGILL in
++          // the Evil Australians demo), and LDR moved the low word's bits into the high word instead of the reverse.
++          emit_orrshlimm64(temp2h,32,temp2); // the low word's load cleared the register's upper half
++          if (opcode[i]==0x1B) emit_shrimm64(temp2,shift,temp2); // LDR
++          else emit_shlimm64(temp2,shift,temp2); // LDL
++          emit_shrimm64(temp2,32,temp2h);
+           emit_andimm(tl,~mask,tl);
+           emit_andimm(th,~mask>>32,th);
+           emit_or(temp2,tl,tl);
+@@ -3960,8 +3962,8 @@ static void fcomp_assemble(int i,struct regstat *i_regs)
+     return;
+   }
+ 
+-  if((source[i]&0x3e)==0x38) {
+-    // sf/ngle - these should throw exceptions for NaNs
++  if((source[i]&0x3f)==0x38) {
++    // sf - this should throw an exception for NaNs
+     emit_andimm(fs,~0x800000,fs);
+     return;
+   }
+@@ -3974,7 +3976,7 @@ static void fcomp_assemble(int i,struct regstat *i_regs)
+     emit_andimm(fs,~0x800000,fs);
+     emit_orimm(fs,0x800000,temp);
+     emit_fcmps(30,31);
+-    if((source[i]&0x3f)==0x31) emit_csel_vs(temp,fs,fs); // c_un_s
++    if((source[i]&0x3f)==0x31||(source[i]&0x3f)==0x39) emit_csel_vs(temp,fs,fs); // c_un_s, c_ngle_s
+     if((source[i]&0x3f)==0x32) emit_csel_eq(temp,fs,fs); // c_eq_s
+     if((source[i]&0x3f)==0x33) {emit_csel_eq(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ueq_s
+     if((source[i]&0x3f)==0x34) emit_csel_cc(temp,fs,fs); // c_olt_s
+@@ -3982,11 +3984,11 @@ static void fcomp_assemble(int i,struct regstat *i_regs)
+     if((source[i]&0x3f)==0x36) emit_csel_ls(temp,fs,fs); // c_ole_s
+     if((source[i]&0x3f)==0x37) {emit_csel_ls(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ule_s
+     if((source[i]&0x3f)==0x3a) emit_csel_eq(temp,fs,fs); // c_seq_s
+-    if((source[i]&0x3f)==0x3b) emit_csel_eq(temp,fs,fs); // c_ngl_s
++    if((source[i]&0x3f)==0x3b) {emit_csel_eq(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ngl_s (true for NaNs)
+     if((source[i]&0x3f)==0x3c) emit_csel_cc(temp,fs,fs); // c_lt_s
+-    if((source[i]&0x3f)==0x3d) emit_csel_cc(temp,fs,fs); // c_nge_s
++    if((source[i]&0x3f)==0x3d) {emit_csel_cc(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_nge_s (true for NaNs)
+     if((source[i]&0x3f)==0x3e) emit_csel_ls(temp,fs,fs); // c_le_s
+-    if((source[i]&0x3f)==0x3f) emit_csel_ls(temp,fs,fs); // c_ngt_s
++    if((source[i]&0x3f)==0x3f) {emit_csel_ls(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ngt_s (true for NaNs)
+     return;
+   }
+   if(opcode2[i]==0x11) {
+@@ -3997,7 +3999,7 @@ static void fcomp_assemble(int i,struct regstat *i_regs)
+     emit_andimm(fs,~0x800000,fs);
+     emit_orimm(fs,0x800000,temp);
+     emit_fcmpd(30,31);
+-    if((source[i]&0x3f)==0x31) emit_csel_vs(temp,fs,fs); // c_un_d
++    if((source[i]&0x3f)==0x31||(source[i]&0x3f)==0x39) emit_csel_vs(temp,fs,fs); // c_un_d, c_ngle_d
+     if((source[i]&0x3f)==0x32) emit_csel_eq(temp,fs,fs); // c_eq_d
+     if((source[i]&0x3f)==0x33) {emit_csel_eq(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ueq_d
+     if((source[i]&0x3f)==0x34) emit_csel_cc(temp,fs,fs); // c_olt_d
+@@ -4005,11 +4007,11 @@ static void fcomp_assemble(int i,struct regstat *i_regs)
+     if((source[i]&0x3f)==0x36) emit_csel_ls(temp,fs,fs); // c_ole_d
+     if((source[i]&0x3f)==0x37) {emit_csel_ls(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ule_d
+     if((source[i]&0x3f)==0x3a) emit_csel_eq(temp,fs,fs); // c_seq_d
+-    if((source[i]&0x3f)==0x3b) emit_csel_eq(temp,fs,fs); // c_ngl_d
++    if((source[i]&0x3f)==0x3b) {emit_csel_eq(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ngl_d (true for NaNs)
+     if((source[i]&0x3f)==0x3c) emit_csel_cc(temp,fs,fs); // c_lt_d
+-    if((source[i]&0x3f)==0x3d) emit_csel_cc(temp,fs,fs); // c_nge_d
++    if((source[i]&0x3f)==0x3d) {emit_csel_cc(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_nge_d (true for NaNs)
+     if((source[i]&0x3f)==0x3e) emit_csel_ls(temp,fs,fs); // c_le_d
+-    if((source[i]&0x3f)==0x3f) emit_csel_ls(temp,fs,fs); // c_ngt_d
++    if((source[i]&0x3f)==0x3f) {emit_csel_ls(temp,fs,fs);emit_csel_vs(temp,fs,fs);} // c_ngt_d (true for NaNs)
+     return;
+   }
+ #endif
+diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.h b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.h
+index 79978d6..7fd9c69 100644
+--- a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.h
++++ b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.h
+@@ -42,7 +42,7 @@
+ // Note: FP is set to &dynarec_local when executing generated code.
+ // Thus the local variables are actually global and not on the stack.
+ 
+-#define TARGET_SIZE_2 25 // 2^25 = 32 megabytes
++#define TARGET_SIZE_2 26 // 2^26 = 64 megabytes (DK64 overflowed 32, 2026-11-24)
+ #define JUMP_TABLE_SIZE (sizeof(jump_table_symbols)*2)
+ 
+ #endif /* M64P_DEVICE_R4300_NEW_DYNAREC_ARM_ASSEM_ARM64_H */
+diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/linkage_arm64.S b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/linkage_arm64.S
+index c4e340d..93959b6 100644
+--- a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/linkage_arm64.S
++++ b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/linkage_arm64.S
+@@ -221,6 +221,14 @@ GLOBAL_FUNCTION(fp_exception):
+     bl     cop1_unusable
+     br     x0
+ 
++/* Joey64: reserved / COP2 load-store opcode (do_rsvstub): w0 = pc (bit 0 = delay slot), w1 = opcode */
++GLOBAL_FUNCTION(jump_reserved):
++    str    w0, [x29, #fp_pcaddr]
++    str    w20, [x29, #fp_cycle_count]
++    mov    w0, w1
++    bl     reserved_exception
++    br     x0
++
+ GLOBAL_FUNCTION(jump_syscall):
+     str    w0, [x29, #fp_pcaddr]
+     bl     SYSCALL_new
+diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
+index 8ac10b7..ccddb07 100644
+--- a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
++++ b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
+@@ -244,6 +244,7 @@ static void ensure_dynarec_cache_alignment(void)
+ #define STOREDL_STUB 20
+ #define STOREDR_STUB 21
+ #define INVCODE_STUB 22
++#define RSV_STUB 23 /* Joey64: reserved / COP2 load-store opcode raises its exception (rsv_assemble) */
+ 
+ /* branch codes */
+ #define TAKEN 1
+@@ -252,7 +253,19 @@ static void ensure_dynarec_cache_alignment(void)
+ 
+ #define MAXBLOCK 4096
+ #define MAX_OUTPUT_BLOCK_SIZE 262144
++#define DRC_WRAP_MARGIN (2*1024*1024) /* Joey64: see the wrap in new_recompile_block */
+ #define CLOCK_DIVIDER g_dev.r4300.cp0.count_per_op
++/* Cycles for n instructions: n * CountPerOp / 2^CountPerOpDenomPot, rounded up (Joey64 2026-12-07). Every cycle
++ * amount the recompiler emits goes through it; upstream divided only do_cc's block count by the denominator, so a
++ * fractional CountPerOp counted some paths at the full rate (Nightmare Creatures at 3/1 ran slower than at 2/0).
++ * With no denominator it is n * CountPerOp, as before. */
++static inline int cyc(int n)
++{
++  const unsigned pot = g_dev.r4300.cp0.count_per_op_denom_pot;
++  int64_t v = (int64_t)(n < 0 ? -n : n) * CLOCK_DIVIDER;
++  if (pot) v = (v + ((int64_t)1 << pot) - 1) >> pot;
++  return n < 0 ? -(int)v : (int)v;
++}
+ 
+ struct regstat
+ {
+@@ -288,6 +301,9 @@ void do_interrupt(void);
+ void fp_exception(void);
+ void jump_syscall(void);
+ void jump_eret(void);
++#if NEW_DYNAREC == NEW_DYNAREC_ARM64
++void jump_reserved(void);
++#endif
+ void dyna_linker(void);
+ void dyna_linker_ds(void);
+ void breakpoint(void);
+@@ -341,6 +357,10 @@ static uint64_t constmap[MAXBLOCK][HOST_REGS];
+ static struct regstat regs[MAXBLOCK];
+ static struct regstat branch_regs[MAXBLOCK];
+ static signed char minimum_free_regs[MAXBLOCK];
++// count_free_regs() memo for the loop-preload scan (valid while cfr_epoch is unchanged)
++static signed char cfr_val[2][MAXBLOCK];
++static u_int cfr_stamp[2][MAXBLOCK];
++static u_int cfr_epoch;
+ static u_int needed_reg[MAXBLOCK];
+ static uint64_t requires_32bit[MAXBLOCK];
+ static u_int wont_dirty[MAXBLOCK];
+@@ -387,6 +407,20 @@ static signed char get_reg(signed char regmap[],int r)
+   return -1;
+ }
+ 
++// Presence set of the non-negative values in regmap, so that a loop over hr testing
++// get_reg(regmap,x)>=0 for many x does one scan instead of one per x.
++static void regmap_presence(const signed char regmap[],uint64_t m[2])
++{
++  int hr;
++  m[0]=m[1]=0;
++  for (hr=0;hr<HOST_REGS;hr++) if(hr!=EXCLUDE_REG&&regmap[hr]>=0) m[regmap[hr]>>6]|=1ULL<<(regmap[hr]&63);
++}
++
++static int regmap_has(const uint64_t m[2],int r)
++{
++  return (m[r>>6]>>(r&63))&1;
++}
++
+ // Find a register that is available for two consecutive cycles
+ static signed char get_reg2(signed char regmap1[],signed char regmap2[],int r)
+ {
+@@ -408,6 +442,15 @@ static int count_free_regs(signed char regmap[])
+   return count;
+ }
+ 
++static int count_free_regs_memo(int branch,int j)
++{
++  if(cfr_stamp[branch][j]!=cfr_epoch) {
++    cfr_stamp[branch][j]=cfr_epoch;
++    cfr_val[branch][j]=count_free_regs(branch?branch_regs[j].regmap:regs[j].regmap);
++  }
++  return cfr_val[branch][j];
++}
++
+ static void dirty_reg(struct regstat *cur,signed char reg)
+ {
+   int hr;
+@@ -685,6 +728,19 @@ static int loop_reg(int i, int r, int hr)
+   return hr;
+ }
+ 
++#if NEW_DYNAREC == NEW_DYNAREC_ARM64
++static int rsv_raises(int i);
++#endif
++
++/* BLTZAL/BGEZAL ("bal" too) whose delay slot reads or writes $ra: the link is there before the delay slot runs, so the
++ * branch must be assembled in order (link, test, delay slot). Out of order the delay slot read the old $ra and the link
++ * then overwrote its result. libdragon's aPLib decompressor returns through "bal; addiu $ra,$ra,-16" and never came back. */
++static int link_in_ds(int i)
++{
++  return itype[i]==SJUMP&&rt1[i]==31&&rs1[i]!=31&&
++         (rs1[i+1]==31||rs2[i+1]==31||rt1[i+1]==31||rt2[i+1]==31);
++}
++
+ // Basic liveness analysis for MIPS registers
+ static void unneeded_registers(int istart,int iend,int r)
+ {
+@@ -840,8 +896,9 @@ static void unneeded_registers(int istart,int iend,int r)
+         //bu=1;
+         //branch_unneeded_reg[i]=b;
+         //branch_unneeded_reg_upper[i]=bu;
+-            // Branch delay slot
+-            tdep=(~uu>>rt1[i+1])&1;
++            // Branch delay slot (on the taken path: what the target needs of its result, not what the fall-through does;
++            // a value whose upper half only the target reads lost it. ctr64 0831afba, found by its CPU fuzz test)
++            tdep=(~bu>>rt1[i+1])&1;
+             b|=(1LL<<rt1[i+1])|(1LL<<rt2[i+1]);
+             bu|=(1LL<<rt1[i+1])|(1LL<<rt2[i+1]);
+             b&=~((1LL<<rs1[i+1])|(1LL<<rs2[i+1]));
+@@ -877,6 +934,18 @@ static void unneeded_registers(int istart,int iend,int r)
+           }
+         }
+       }
++#if NEW_DYNAREC == NEW_DYNAREC_ARM64
++      /* Joey64: a delay slot that always raises (reserved / COP2 load-store, rsv_assemble) keeps every register live
++       * at the branch, as the rule below does for one outside a delay slot: the target's liveness merged in above
++       * could leave a register unwritten for the exception handler (0.2.16 rc3 audit, item 4) */
++      if(i+1<slen && rsv_raises(i+1))
++      {
++        u=1;
++        uu=1;
++        branch_unneeded_reg[i]=1;
++        branch_unneeded_reg_upper[i]=1;
++      }
++#endif
+     }
+     else if(itype[i]==SYSCALL)
+     {
+@@ -884,6 +953,15 @@ static void unneeded_registers(int istart,int iend,int r)
+       u=1;
+       uu=1;
+     }
++#if NEW_DYNAREC == NEW_DYNAREC_ARM64
++    else if(rsv_raises(i))
++    {
++      /* Joey64: a reserved / COP2 load-store opcode always raises (rsv_assemble): keep every register live
++       * up to it, as for SYSCALL, so the exception handler sees them all written back */
++      u=1;
++      uu=1;
++    }
++#endif
+     else if(itype[i]==COP0 && (source[i]&0x3f)==0x18)
+     {
+       // ERET instruction (return from interrupt)
+@@ -961,10 +1039,15 @@ static void provisional_32bit(void)
+       {
+         if(rs1[i-2]==0||rs2[i-2]==0)
+         {
+-          if(rs1[i-2]) {
++        /* Joey64 (2026-12-06, Futureshock): not taken means the register was zero at the test, but a BNE's delay
++         * slot still runs on that path and may write it (Futureshock 8008ebf8: bnez $s1 / or $s1,$v0,$zero, a
++         * 64-bit copy). Upstream marked it 32-bit anyway and dropped its upper half on the fall-through path.
++         * Skip a register the delay slot writes, unless the branch is likely (BNEL nullifies the slot there). */
++          #define BNE_DS_WRITES(r) (!likely[i-2]&&((r)==rt1[i-1]||(r)==rt2[i-1]))
++          if(rs1[i-2]&&!BNE_DS_WRITES(rs1[i-2])) {
+             is32|=1LL<<rs1[i-2];
+           }
+-          if(rs2[i-2]) {
++          if(rs2[i-2]&&!BNE_DS_WRITES(rs2[i-2])) {
+             is32|=1LL<<rs2[i-2];
+           }
+         }
+@@ -1952,9 +2035,14 @@ void* ERET_new(void)
+         return get_addr_ht(state->pcaddr);
+     else
+     {
++        /* Joey64 (2026-12-06): bit i = register i holds a 64-bit value, bit 0 = HI or LO does (the layout of
++         * ll_entry.reg32). Upstream assigns instead of ORing, so only $ra was ever seen: ERET then entered code
++         * compiled on the promise that other registers were sign-extended 32-bit values, and their upper halves
++         * were lost. Futureshock (libdragon, 64-bit ABI) keeps two pointers packed in one register; an interrupt
++         * landing there corrupted its heap and froze it at play start. $zero is skipped so bit 0 stays HI/LO. */
+         uint32_t is64 = 0;
+-        for(int i=0;i<32;i++)
+-            is64 = (((int)(state->regs[i]>>32)^((int)state->regs[i]>>31))!=0)<<i;
++        for(int i=1;i<32;i++)
++            is64 |= (uint32_t)((((int)(state->regs[i]>>32)^((int)state->regs[i]>>31))!=0))<<i;
+ 
+         is64 |= (((int)(state->hi>>32)^((int)state->hi>>31))!=0);
+         is64 |= (((int)(state->lo>>32)^((int)state->lo>>31))!=0);
+@@ -1962,6 +2050,35 @@ void* ERET_new(void)
+     }
+ }
+ 
++static int get_tlb_memory_map(uint32_t page, uint32_t lut, uintptr_t* map)
++{
++  uint32_t physical;
++
++  if ((lut & 0xfff) != 0xfff || (lut & 0xe0000000) != 0x80000000)
++    return 0;
++
++  physical=(lut&0xfffff000)-0x80000000;
++  *map=((uintptr_t)g_dev.rdram.dram+physical-((uintptr_t)page<<12))>>2;
++  return 1;
++}
++
++static int update_tlb_memory_map(struct r4300_core* r4300, uint32_t page)
++{
++  uint32_t read=r4300->cp0.tlb.LUT_r[page];
++  uintptr_t map;
++
++  if (!get_tlb_memory_map(page, read, &map)) {
++    r4300->new_dynarec_hot_state.memory_map[page]=(uintptr_t)-1;
++    return 0;
++  }
++
++  if (r4300->cp0.tlb.LUT_w[page] != read ||
++      !r4300->cached_interp.invalid_code[page])
++    map|=WRITE_PROTECT;
++  r4300->new_dynarec_hot_state.memory_map[page]=map;
++  return 1;
++}
++
+ static void TLBWI_new(int pcaddr, int count)
+ {
+   unsigned int i;
+@@ -2000,19 +2117,11 @@ static void TLBWI_new(int pcaddr, int count)
+     //DebugMessage(M64MSG_VERBOSE, "%x: r:%8x w:%8x",i,r4300->cp0.tlb.LUT_r[i],r4300->cp0.tlb.LUT_w[i]);
+     if(i<0x80000||i>0xBFFFF)
+     {
+-      if(r4300->cp0.tlb.LUT_r[i]) {
+-        state->memory_map[i]=((uintptr_t)g_dev.rdram.dram+(uintptr_t)((r4300->cp0.tlb.LUT_r[i]&0xFFFFF000)-0x80000000)-(i<<12))>>2;
+-        // FIXME: should make sure the physical page is invalid too
+-        if(!r4300->cp0.tlb.LUT_w[i]||!r4300->cached_interp.invalid_code[i]) {
+-          state->memory_map[i]|=WRITE_PROTECT; // Write protect
+-        }else{
+-          assert(r4300->cp0.tlb.LUT_r[i]==r4300->cp0.tlb.LUT_w[i]);
+-        }
++      if(update_tlb_memory_map(r4300, i)) {
+         if(!using_tlb) DebugMessage(M64MSG_VERBOSE, "Enabled TLB");
+         // Tell the dynamic recompiler to generate tlb lookup code
+         using_tlb=1;
+       }
+-      else state->memory_map[i]=(uintptr_t)-1;
+     }
+     //DebugMessage(M64MSG_VERBOSE, "memory_map[%x]: %8x (+%8x)",i,state->memory_map[i],state->memory_map[i]<<2);
+   }
+@@ -2021,19 +2130,11 @@ static void TLBWI_new(int pcaddr, int count)
+     //DebugMessage(M64MSG_VERBOSE, "%x: r:%8x w:%8x",i,r4300->cp0.tlb.LUT_r[i],r4300->cp0.tlb.LUT_w[i]);
+     if(i<0x80000||i>0xBFFFF)
+     {
+-      if(r4300->cp0.tlb.LUT_r[i]) {
+-        state->memory_map[i]=((uintptr_t)g_dev.rdram.dram+(uintptr_t)((r4300->cp0.tlb.LUT_r[i]&0xFFFFF000)-0x80000000)-(i<<12))>>2;
+-        // FIXME: should make sure the physical page is invalid too
+-        if(!r4300->cp0.tlb.LUT_w[i]||!r4300->cached_interp.invalid_code[i]) {
+-          state->memory_map[i]|=WRITE_PROTECT; // Write protect
+-        }else{
+-          assert(r4300->cp0.tlb.LUT_r[i]==r4300->cp0.tlb.LUT_w[i]);
+-        }
++      if(update_tlb_memory_map(r4300, i)) {
+         if(!using_tlb) DebugMessage(M64MSG_VERBOSE, "Enabled TLB");
+         // Tell the dynamic recompiler to generate tlb lookup code
+         using_tlb=1;
+       }
+-      else state->memory_map[i]=(uintptr_t)-1;
+     }
+     //DebugMessage(M64MSG_VERBOSE, "memory_map[%x]: %8x (+%8x)",i,state->memory_map[i],state->memory_map[i]<<2);
+   }
+@@ -2076,19 +2177,11 @@ static void TLBWR_new(int pcaddr, int count)
+     //DebugMessage(M64MSG_VERBOSE, "%x: r:%8x w:%8x",i,r4300->cp0.tlb.LUT_r[i],r4300->cp0.tlb.LUT_w[i]);
+     if(i<0x80000||i>0xBFFFF)
+     {
+-      if(r4300->cp0.tlb.LUT_r[i]) {
+-        state->memory_map[i]=((uintptr_t)g_dev.rdram.dram+(uintptr_t)((r4300->cp0.tlb.LUT_r[i]&0xFFFFF000)-0x80000000)-(i<<12))>>2;
+-        // FIXME: should make sure the physical page is invalid too
+-        if(!r4300->cp0.tlb.LUT_w[i]||!r4300->cached_interp.invalid_code[i]) {
+-          state->memory_map[i]|=WRITE_PROTECT; // Write protect
+-        }else{
+-          assert(r4300->cp0.tlb.LUT_r[i]==r4300->cp0.tlb.LUT_w[i]);
+-        }
++      if(update_tlb_memory_map(r4300, i)) {
+         if(!using_tlb) DebugMessage(M64MSG_VERBOSE, "Enabled TLB");
+         // Tell the dynamic recompiler to generate tlb lookup code
+         using_tlb=1;
+       }
+-      else state->memory_map[i]=(uintptr_t)-1;
+     }
+     //DebugMessage(M64MSG_VERBOSE, "memory_map[%x]: %8x (+%8x)",i,state->memory_map[i],state->memory_map[i]<<2);
+   }
+@@ -2097,19 +2190,11 @@ static void TLBWR_new(int pcaddr, int count)
+     //DebugMessage(M64MSG_VERBOSE, "%x: r:%8x w:%8x",i,r4300->cp0.tlb.LUT_r[i],r4300->cp0.tlb.LUT_w[i]);
+     if(i<0x80000||i>0xBFFFF)
+     {
+-      if(r4300->cp0.tlb.LUT_r[i]) {
+-        state->memory_map[i]=((uintptr_t)g_dev.rdram.dram+(uintptr_t)((r4300->cp0.tlb.LUT_r[i]&0xFFFFF000)-0x80000000)-(i<<12))>>2;
+-        // FIXME: should make sure the physical page is invalid too
+-        if(!r4300->cp0.tlb.LUT_w[i]||!r4300->cached_interp.invalid_code[i]) {
+-          state->memory_map[i]|=WRITE_PROTECT; // Write protect
+-        }else{
+-          assert(r4300->cp0.tlb.LUT_r[i]==r4300->cp0.tlb.LUT_w[i]);
+-        }
++      if(update_tlb_memory_map(r4300, i)) {
+         if(!using_tlb) DebugMessage(M64MSG_VERBOSE, "Enabled TLB");
+         // Tell the dynamic recompiler to generate tlb lookup code
+         using_tlb=1;
+       }
+-      else state->memory_map[i]=(uintptr_t)-1;
+     }
+     //DebugMessage(M64MSG_VERBOSE, "memory_map[%x]: %8x (+%8x)",i,state->memory_map[i],state->memory_map[i]<<2);
+   }
+@@ -2408,6 +2493,23 @@ static void tlb_speed_hacks()
+   }
+ }
+ 
++
++/* Joey64: code in cartridge ROM (KSEG0 0x90000000 / KSEG1 0xb0000000 + the PI cart domain 0x10000000-0x1fbfffff).
++ * Real hardware and the interpreters run it; new_dynarec stopped with "Compile at bogus memory address" and exit(1).
++ * Sin and Punishment's English patch runs a hook at the end of its 32 MB ROM (0xb1ffff70: writes a stub into RDRAM
++ * and jumps to it). The ROM is held as native 32-bit words like RDRAM and never changes, so a block compiles from it
++ * as it would from RDRAM. Returns the host pointer for addr, or NULL when addr is not inside the loaded ROM; *limit
++ * gets the virtual address where the ROM ends. */
++static u_int *cart_rom_source(u_int addr, u_int *limit)
++{
++  u_int seg = addr & 0xe0000000;
++  u_int phys = addr & 0x1fffffff;
++  if ((seg != 0x80000000 && seg != 0xa0000000) || phys < 0x10000000 || phys >= 0x1fc00000) return NULL;
++  u_int off = phys - 0x10000000;
++  if (g_dev.cart.cart_rom.rom == NULL || off >= g_dev.cart.cart_rom.rom_size) return NULL;
++  if (limit) *limit = addr - off + g_dev.cart.cart_rom.rom_size;
++  return (u_int *)((uintptr_t)g_dev.cart.cart_rom.rom + (off & ~3u));
++}
+ /**** Linker ****/
+ u_int verify_dirty(struct ll_entry * head)
+ {
+@@ -2432,8 +2534,8 @@ u_int verify_dirty(struct ll_entry * head)
+     }
+     source=(void*)(head->start+(map_value<<2));
+   }
+-  else
+-    assert(0);
++  else if((source=cart_rom_source(head->start,NULL))==NULL)
++    return head->vaddr; /* not a place code can be: treat as changed (was assert(0), a NULL memcmp in release builds) */
+ 
+   if(memcmp(source,head->copy,head->length))
+     return head->vaddr;
+@@ -2949,14 +3051,17 @@ void invalidate_block(u_int block)
+     g_dev.r4300.cached_interp.invalid_code[block]=1;
+   }
+   // If there is a valid TLB entry for this page, remove write protect
+-  if(block<0x100000&&g_dev.r4300.cp0.tlb.LUT_w[block]) {
+-    assert(g_dev.r4300.cp0.tlb.LUT_r[block]==g_dev.r4300.cp0.tlb.LUT_w[block]);
+-    g_dev.r4300.new_dynarec_hot_state.memory_map[block]=((uintptr_t)g_dev.rdram.dram+(uintptr_t)((g_dev.r4300.cp0.tlb.LUT_w[block]&0xFFFFF000)-0x80000000)-(block<<12))>>2;
++  uintptr_t map;
++  if(block<0x100000&&
++     g_dev.r4300.cp0.tlb.LUT_r[block]==g_dev.r4300.cp0.tlb.LUT_w[block]&&
++     get_tlb_memory_map(block,g_dev.r4300.cp0.tlb.LUT_w[block],&map)) {
++    g_dev.r4300.new_dynarec_hot_state.memory_map[block]=map;
+     u_int real_block=g_dev.r4300.cp0.tlb.LUT_w[block]>>12;
+     g_dev.r4300.cached_interp.invalid_code[real_block]=1;
+     if(real_block>=0x80000&&real_block<0x80800) g_dev.r4300.new_dynarec_hot_state.memory_map[real_block]=((uintptr_t)g_dev.rdram.dram-(uintptr_t)0x80000000)>>2;
+   }
+   else if(block>=0x80000&&block<0x80800) g_dev.r4300.new_dynarec_hot_state.memory_map[block]=((uintptr_t)g_dev.rdram.dram-(uintptr_t)0x80000000)>>2;
++  else if(block<0x100000&&g_dev.r4300.cp0.tlb.LUT_w[block]) g_dev.r4300.new_dynarec_hot_state.memory_map[block]=(uintptr_t)-1;
+   #ifdef USE_MINI_HT
+   memset(g_dev.r4300.new_dynarec_hot_state.mini_ht,-1,sizeof(g_dev.r4300.new_dynarec_hot_state.mini_ht));
+   #endif
+@@ -2984,12 +3089,7 @@ static void invalidate_all_pages(void)
+   #endif
+   // TLB
+   for(page=0;page<0x100000;page++) {
+-    if(g_dev.r4300.cp0.tlb.LUT_r[page]) {
+-      g_dev.r4300.new_dynarec_hot_state.memory_map[page]=((uintptr_t)g_dev.rdram.dram+(uintptr_t)((g_dev.r4300.cp0.tlb.LUT_r[page]&0xFFFFF000)-0x80000000)-(page<<12))>>2;
+-      if(!g_dev.r4300.cp0.tlb.LUT_w[page]||!g_dev.r4300.cached_interp.invalid_code[page])
+-        g_dev.r4300.new_dynarec_hot_state.memory_map[page]|=WRITE_PROTECT; // Write protect
+-    }
+-    else g_dev.r4300.new_dynarec_hot_state.memory_map[page]=(uintptr_t)-1;
++    update_tlb_memory_map(&g_dev.r4300,page);
+     if(page==0x80000) page=0xC0000;
+   }
+   tlb_speed_hacks();
+@@ -3067,7 +3167,12 @@ void clean_blocks(u_int page)
+             for(i=start;i<=end;i++) {
+               inv|=g_dev.r4300.cached_interp.invalid_code[i];
+               assert((g_dev.r4300.new_dynarec_hot_state.memory_map[i]<<2)==(map_value<<2)); //mapping was already checked in verify_dirty
++              /* Joey64 (2026-11-30, player report 149: Odin 3, GoldenEye, SIGSEGV reading invalid_code[j] here from
++               * cc_interrupt): a page that isn't mapped now gives a j billions past the 1M-entry table. Such a block
++               * isn't restored (it stays dirty and is verified again before it runs). */
++              if((intptr_t)g_dev.r4300.new_dynarec_hot_state.memory_map[i]<0) { inv=1; break; }
+               j=(((uintptr_t)i<<12)+(uintptr_t)(g_dev.r4300.new_dynarec_hot_state.memory_map[i]<<2)-(uintptr_t)g_dev.rdram.dram+(uintptr_t)0x80000000)>>12;
++              if(j>=sizeof(g_dev.r4300.cached_interp.invalid_code)) { inv=1; break; }
+               if(j==g_dev.r4300.cp0.tlb.LUT_r[i]>>12) // not GoldenEye's ROM pages, as in new_recompile_block
+                 inv|=g_dev.r4300.cached_interp.invalid_code[j];
+             }
+@@ -3108,7 +3213,31 @@ void* cop1_unusable(void)
+     struct new_dynarec_hot_state* state = &r4300->new_dynarec_hot_state;
+     r4300->delay_slot = state->pcaddr & 1;
+     state->pcaddr &= ~1;
+-    state->cp0_regs[CP0_CAUSE_REG] = CP0_CAUSE_EXCCODE_CPU | CP0_CAUSE_CE1;
++    state->cp0_regs[CP0_CAUSE_REG] = cp0_cause_ip(state->cp0_regs) | CP0_CAUSE_EXCCODE_CPU | CP0_CAUSE_CE1;
++    exception_general(r4300);
++    return get_addr_ht(state->pcaddr);
++}
++
++/* Joey64 (2026-12-12, SD Hiryuu no Ken Densetsu): opcodes the R4300 has no instruction for (main-table RESERVED:
++ * 0x13, 0x1C-0x1F, 0x33, 0x3B) and the COP2 loads/stores (LWC2, LDC2, SWC2, SDC2) always raise an exception, as in
++ * the interpreters (RESERVED / RESERVED_COP2): Coprocessor Unusable (CE 2) when Status.CU2 is clear, else Reserved
++ * Instruction. new_dynarec decoded them as NI and emitted nothing, so they ran as NOPs. The game overwrites its own
++ * Rumble Pak prompt code with data, returns into it, and reaches `j 0x8ec382ec` with an SWC2 in the delay slot:
++ * the interpreters fault the thread there and the game keeps running its other threads; the dynarec took the jump
++ * and stopped at a bogus address. Called from jump_reserved with the opcode; pcaddr bit 0 = in a delay slot. */
++void* reserved_exception(u_int op)
++{
++    struct r4300_core* r4300 = &g_dev.r4300;
++    struct new_dynarec_hot_state* state = &r4300->new_dynarec_hot_state;
++    uint32_t cause;
++    r4300->delay_slot = state->pcaddr & 1;
++    state->pcaddr &= ~1;
++    if ((op & 0x33) == 0x32) /* 0x32 LWC2, 0x36 LDC2, 0x3A SWC2, 0x3E SDC2 */
++        cause = (state->cp0_regs[CP0_STATUS_REG] & CP0_STATUS_CU2) ? (CP0_CAUSE_EXCCODE_RI | CP0_CAUSE_CE2)
++                                                                   : (CP0_CAUSE_EXCCODE_CPU | CP0_CAUSE_CE2);
++    else
++        cause = CP0_CAUSE_EXCCODE_RI;
++    state->cp0_regs[CP0_CAUSE_REG] = cp0_cause_ip(state->cp0_regs) | cause;
+     exception_general(r4300);
+     return get_addr_ht(state->pcaddr);
+ }
+@@ -4294,8 +4423,8 @@ static void load_needed_regs(signed char i_regmap[],signed char next_regmap[])
+ static void load_regs_entry(int t)
+ {
+   int hr;
+-  if(is_ds[t]) emit_addimm(HOST_CCREG,CLOCK_DIVIDER,HOST_CCREG);
+-  else if(ccadj[t]) emit_addimm(HOST_CCREG,-ccadj[t]*CLOCK_DIVIDER,HOST_CCREG);
++  if(is_ds[t]) emit_addimm(HOST_CCREG,cyc(1),HOST_CCREG);
++  else if(ccadj[t]) emit_addimm(HOST_CCREG,-cyc(ccadj[t]),HOST_CCREG);
+   if(regs[t].regmap_entry[HOST_CCREG]!=CCREG) {
+     emit_storereg(CCREG,HOST_CCREG);
+   }
+@@ -4578,22 +4707,18 @@ static void do_cc(int i,signed char i_regmap[],int *adj,int addr,int taken,int i
+ #else
+     emit_cmovs(&const_zero,HOST_CCREG);
+ #endif
+-    emit_addimm(HOST_CCREG,CLOCK_DIVIDER*2,HOST_CCREG);
++    emit_addimm(HOST_CCREG,cyc(2),HOST_CCREG);
+     jaddr=(intptr_t)out;
+     emit_jmp(0);
+   }
+   else if(*adj==0||invert) {
+-    if(g_dev.r4300.cp0.count_per_op_denom_pot) {
+-      count += (1 << g_dev.r4300.cp0.count_per_op_denom_pot) - 1;
+-      count >>= g_dev.r4300.cp0.count_per_op_denom_pot;
+-    }
+-    emit_addimm_and_set_flags(CLOCK_DIVIDER*(count+2),HOST_CCREG);
++    emit_addimm_and_set_flags(cyc(count+2),HOST_CCREG);
+     jaddr=(intptr_t)out;
+     emit_jns(0);
+   }
+   else
+   {
+-    emit_cmpimm(HOST_CCREG,-(int)CLOCK_DIVIDER*(count+2));
++    emit_cmpimm(HOST_CCREG,-cyc(count+2));
+     jaddr=(intptr_t)out;
+     emit_jns(0);
+   }
+@@ -4818,9 +4943,9 @@ static void do_ccstub(int n)
+   }
+   // Update cycle count
+   assert(branch_regs[i].regmap[HOST_CCREG]==CCREG||branch_regs[i].regmap[HOST_CCREG]==-1);
+-  if(stubs[n][3]) emit_addimm(HOST_CCREG,CLOCK_DIVIDER*stubs[n][3],HOST_CCREG);
++  if(stubs[n][3]) emit_addimm(HOST_CCREG,cyc(stubs[n][3]),HOST_CCREG);
+   emit_call((intptr_t)cc_interrupt);
+-  if(stubs[n][3]) emit_addimm(HOST_CCREG,-(int)CLOCK_DIVIDER*stubs[n][3],HOST_CCREG);
++  if(stubs[n][3]) emit_addimm(HOST_CCREG,-cyc(stubs[n][3]),HOST_CCREG);
+   if(stubs[n][6]==TAKEN) {
+     if(internal_branch(branch_regs[i].is32,ba[i]))
+       load_needed_regs(branch_regs[i].regmap,regs[(ba[i]-start)>>2].regmap_entry);
+@@ -4864,17 +4989,56 @@ static void do_cop1stub(int n)
+     load_all_consts(regs[i].regmap_entry,regs[i].was32,regs[i].wasdirty,regs[i].wasconst,i);
+     //if(i_regs!=&regs[i]) DebugMessage(M64MSG_VERBOSE, "oops: regs[i]=%x i_regs=%x",(int)&regs[i],(int)i_regs);
+   }
+-  wb_dirtys(i_regs->regmap_entry,i_regs->was32,i_regs->wasdirty);
++  wb_dirtys(i_regs->regmap_entry,i_regs->is32,i_regs->dirty);
+ 
+   if(get_reg(i_regs->regmap,CCREG)<0) {
+     emit_loadreg(CCREG,HOST_CCREG);
+   }
+ 
+   emit_movimm(start+(i*4)+ds,0); // Get PC
+-  emit_addimm(HOST_CCREG,CLOCK_DIVIDER*ccadj[i],HOST_CCREG); // CHECK: is this right?  There should probably be an extra cycle...
++  emit_addimm(HOST_CCREG,cyc(ccadj[i]),HOST_CCREG); // CHECK: is this right?  There should probably be an extra cycle...
+   emit_jmp((intptr_t)fp_exception);
+ }
+ 
++#if NEW_DYNAREC == NEW_DYNAREC_ARM64
++static int rsv_raises(int i)
++{
++  u_int op=opcode[i];
++  if(itype[i]!=NI) return 0;
++  return op==0x13||(op>=0x1C&&op<=0x1F)||op==0x33||op==0x3B||op==0x32||op==0x36||op==0x3A||op==0x3E;
++}
++
++/* Joey64: see reserved_exception. Always taken: the stub writes the dirty registers back (as do_cop1stub) */
++static void rsv_assemble(int i,struct regstat *i_regs)
++{
++  if(!rsv_raises(i)) return;
++  intptr_t jaddr=(intptr_t)out;
++  emit_jmp(0);
++  add_stub(RSV_STUB,jaddr,(intptr_t)out,i,0,(intptr_t)i_regs,is_delayslot,0);
++}
++
++static void do_rsvstub(int n)
++{
++  literal_pool(256);
++  assem_debug("do_rsvstub %x",start+stubs[n][3]*4);
++  set_jump_target(stubs[n][1],(intptr_t)out);
++  int i=stubs[n][3];
++  struct regstat *i_regs=(struct regstat *)stubs[n][5];
++  int ds=stubs[n][6];
++  if(!ds) {
++    load_all_consts(regs[i].regmap_entry,regs[i].was32,regs[i].wasdirty,regs[i].wasconst,i);
++  }
++  wb_dirtys(i_regs->regmap_entry,i_regs->is32,i_regs->dirty);
++  if(get_reg(i_regs->regmap,CCREG)<0) {
++    emit_loadreg(CCREG,HOST_CCREG);
++  }
++  emit_movimm(start+(i*4)+ds,0); // Get PC
++  emit_movimm(opcode[i],1);
++  emit_addimm(HOST_CCREG,cyc(ccadj[i]),HOST_CCREG);
++  emit_jmp((intptr_t)jump_reserved);
++}
++#endif
++
+ static void do_readstub(int n)
+ {
+   assem_debug("do_readstub %x",start+stubs[n][3]*4);
+@@ -4946,13 +5110,13 @@ static void do_readstub(int n)
+   int ds=i_regs!=&regs[i];
+ 
+ #if NEW_DYNAREC == NEW_DYNAREC_X86
+-  emit_pushimm(CLOCK_DIVIDER*(stubs[n][6]+1));
++  emit_pushimm(cyc(stubs[n][6]+1));
+   emit_pushimm((start+(i+1)*4)+ds);
+   emit_call((intptr_t)ftable);
+   emit_addimm(ESP,8,ESP);
+ #else
+   emit_movimm((start+(i+1)*4)+ds,ARG1_REG);
+-  emit_movimm(CLOCK_DIVIDER*(stubs[n][6]+1),ARG2_REG);
++  emit_movimm(cyc(stubs[n][6]+1),ARG2_REG);
+   emit_call((intptr_t)ftable);
+ #endif
+ 
+@@ -4963,7 +5127,7 @@ static void do_readstub(int n)
+   emit_jeq(0);
+ 
+   if(!ds) load_all_consts(regs[i].regmap_entry,regs[i].was32,regs[i].wasdirty,regs[i].wasconst,i);
+-  wb_dirtys(i_regs->regmap_entry,i_regs->was32,i_regs->wasdirty);
++  wb_dirtys(i_regs->regmap_entry,i_regs->is32,i_regs->dirty);
+ 
+   emit_jmp((intptr_t)&do_interrupt);
+   set_jump_target(jaddr,(intptr_t)out);
+@@ -4986,6 +5150,10 @@ static void do_readstub(int n)
+       if(rth>=0) emit_readword((intptr_t)&g_dev.r4300.new_dynarec_hot_state.rdword+4,rth);
+     }
+   }
++  // The read may have added an interrupt event (64DD status), which moves the cycle count: load it back, as after a write
++  if(cc>=0) {
++    emit_loadreg(CCREG,cc);
++  }
+   emit_jmp(stubs[n][2]); // return address
+ }
+ 
+@@ -5052,13 +5220,13 @@ static void inline_readstub(int type, int i, u_int addr_const, char addr, struct
+   int ds=i_regs!=&regs[i];
+ 
+ #if NEW_DYNAREC == NEW_DYNAREC_X86
+-  emit_pushimm(CLOCK_DIVIDER*(adj+1));
++  emit_pushimm(cyc(adj+1));
+   emit_pushimm((start+(i+1)*4)+ds);
+   emit_call((intptr_t)ftable);
+   emit_addimm(ESP,8,ESP);
+ #else
+   emit_movimm((start+(i+1)*4)+ds,ARG1_REG);
+-  emit_movimm(CLOCK_DIVIDER*(adj+1),ARG2_REG);
++  emit_movimm(cyc(adj+1),ARG2_REG);
+   emit_call((intptr_t)ftable);
+ #endif
+ 
+@@ -5074,7 +5242,7 @@ static void inline_readstub(int type, int i, u_int addr_const, char addr, struct
+     emit_jeq(0);
+ 
+     if(!ds) load_all_consts(regs[i].regmap_entry,regs[i].was32,regs[i].wasdirty,regs[i].wasconst,i);
+-    wb_dirtys(i_regs->regmap_entry,i_regs->was32,i_regs->wasdirty);
++    wb_dirtys(i_regs->regmap_entry,i_regs->is32,i_regs->dirty);
+ 
+     emit_jmp((intptr_t)&do_interrupt);
+     set_jump_target(jaddr,(intptr_t)out);
+@@ -5098,6 +5266,9 @@ static void inline_readstub(int type, int i, u_int addr_const, char addr, struct
+       if(rth>=0) emit_readword((intptr_t)&g_dev.r4300.new_dynarec_hot_state.rdword+4,rth);
+     }
+   }
++  if(cc>=0) {
++    emit_loadreg(CCREG,cc); // as in do_readstub
++  }
+ }
+ 
+ static void do_writestub(int n)
+@@ -5170,13 +5341,13 @@ static void do_writestub(int n)
+   int ds=i_regs!=&regs[i];
+ 
+ #if NEW_DYNAREC == NEW_DYNAREC_X86
+-  emit_pushimm(CLOCK_DIVIDER*(stubs[n][6]+1));
++  emit_pushimm(cyc(stubs[n][6]+1));
+   emit_pushimm((start+(i+1)*4)+ds);
+   emit_call((intptr_t)ftable);
+   emit_addimm(ESP,8,ESP);
+ #else
+   emit_movimm((start+(i+1)*4)+ds,ARG1_REG);
+-  emit_movimm(CLOCK_DIVIDER*(stubs[n][6]+1),ARG2_REG);
++  emit_movimm(cyc(stubs[n][6]+1),ARG2_REG);
+   emit_call((intptr_t)ftable);
+ #endif
+ 
+@@ -5187,7 +5358,7 @@ static void do_writestub(int n)
+   emit_jeq(0);
+ 
+   if(!ds) load_all_consts(regs[i].regmap_entry,regs[i].was32,regs[i].wasdirty,regs[i].wasconst,i);
+-  wb_dirtys(i_regs->regmap_entry,i_regs->was32,i_regs->wasdirty);
++  wb_dirtys(i_regs->regmap_entry,i_regs->is32,i_regs->dirty);
+ 
+   emit_jmp((intptr_t)&do_interrupt);
+   set_jump_target(jaddr,(intptr_t)out);
+@@ -5261,13 +5432,13 @@ static void inline_writestub(int type, int i, u_int addr_const, char addr, struc
+   int ds=i_regs!=&regs[i];
+ 
+ #if NEW_DYNAREC == NEW_DYNAREC_X86
+-  emit_pushimm(CLOCK_DIVIDER*(adj+1));
++  emit_pushimm(cyc(adj+1));
+   emit_pushimm((start+(i+1)*4)+ds);
+   emit_call((intptr_t)ftable);
+   emit_addimm(ESP,8,ESP);
+ #else
+   emit_movimm((start+(i+1)*4)+ds,ARG1_REG);
+-  emit_movimm(CLOCK_DIVIDER*(adj+1),ARG2_REG);
++  emit_movimm(cyc(adj+1),ARG2_REG);
+   emit_call((intptr_t)ftable);
+ #endif
+ 
+@@ -5283,7 +5454,7 @@ static void inline_writestub(int type, int i, u_int addr_const, char addr, struc
+     emit_jeq(0);
+ 
+     if(!ds) load_all_consts(regs[i].regmap_entry,regs[i].was32,regs[i].wasdirty,regs[i].wasconst,i);
+-    wb_dirtys(i_regs->regmap_entry,i_regs->was32,i_regs->wasdirty);
++    wb_dirtys(i_regs->regmap_entry,i_regs->is32,i_regs->dirty);
+ 
+     emit_jmp((intptr_t)&do_interrupt);
+     set_jump_target(jaddr,(intptr_t)out);
+@@ -5319,13 +5490,13 @@ static void cop0_assemble(int i,struct regstat *i_regs)
+ 
+         //Always update the count even if it's only necessary when (copr==CP0_COUNT_REG||copr==CP0_RANDOM_REG)
+ #if NEW_DYNAREC == NEW_DYNAREC_X86
+-        emit_pushimm(CLOCK_DIVIDER*ccadj[i]);
++        emit_pushimm(cyc(ccadj[i]));
+         emit_pushimm(copr);
+         emit_call((intptr_t)MFC0_new);
+         emit_addimm(ESP,8,ESP);
+ #else
+         emit_movimm(copr,ARG1_REG);
+-        emit_movimm(CLOCK_DIVIDER*ccadj[i],ARG2_REG);
++        emit_movimm(cyc(ccadj[i]),ARG2_REG);
+         emit_call((intptr_t)MFC0_new);
+ #endif
+ 
+@@ -5353,13 +5524,13 @@ static void cop0_assemble(int i,struct regstat *i_regs)
+     // Always update the pcaddr even if it's only necessary when (copr==CP0_COUNT_REG||copr==CP0_STATUS_REG)
+ #if NEW_DYNAREC == NEW_DYNAREC_X86
+     emit_pushimm(start+i*4);
+-    emit_pushimm(CLOCK_DIVIDER*(ccadj[i]+(copr==CP0_STATUS_REG)));
++    emit_pushimm(cyc(ccadj[i]+(copr==CP0_STATUS_REG)));
+     emit_pushimm(copr);
+     emit_call((intptr_t)MTC0_new);
+     emit_addimm(ESP,12,ESP);
+ #else
+     emit_movimm(copr,ARG1_REG);
+-    emit_movimm(CLOCK_DIVIDER*(ccadj[i]+(copr==CP0_STATUS_REG)),ARG2_REG);
++    emit_movimm(cyc(ccadj[i]+(copr==CP0_STATUS_REG)),ARG2_REG);
+     emit_movimm(start+i*4,ARG3_REG);
+     emit_call((intptr_t)MTC0_new);
+ #endif
+@@ -5372,7 +5543,7 @@ static void cop0_assemble(int i,struct regstat *i_regs)
+       intptr_t jaddr=(intptr_t)out;
+       emit_jeq(0);
+       load_all_consts(regs[i].regmap_entry,regs[i].was32,regs[i].wasdirty,regs[i].wasconst,i);
+-      wb_dirtys(i_regs->regmap_entry,i_regs->was32,i_regs->wasdirty);
++      wb_dirtys(i_regs->regmap_entry,i_regs->is32,i_regs->dirty);
+       emit_jmp((intptr_t)&do_interrupt);
+       set_jump_target(jaddr,(intptr_t)out);
+     }
+@@ -5411,13 +5582,13 @@ static void cop0_assemble(int i,struct regstat *i_regs)
+       save_regs(reglist);
+ 
+ #if NEW_DYNAREC == NEW_DYNAREC_X86
+-      emit_pushimm(CLOCK_DIVIDER*ccadj[i]);
++      emit_pushimm(cyc(ccadj[i]));
+       emit_pushimm(start+i*4);
+       emit_call((intptr_t)TLBWI_new);
+       emit_addimm(ESP,8,ESP);
+ #else
+       emit_movimm(start+i*4,ARG1_REG);
+-      emit_movimm(CLOCK_DIVIDER*ccadj[i],ARG2_REG);
++      emit_movimm(cyc(ccadj[i]),ARG2_REG);
+       emit_call((intptr_t)TLBWI_new);
+ #endif
+ 
+@@ -5434,13 +5605,13 @@ static void cop0_assemble(int i,struct regstat *i_regs)
+       save_regs(reglist);
+ 
+ #if NEW_DYNAREC == NEW_DYNAREC_X86
+-      emit_pushimm(CLOCK_DIVIDER*ccadj[i]);
++      emit_pushimm(cyc(ccadj[i]));
+       emit_pushimm(start+i*4);
+       emit_call((intptr_t)TLBWR_new);
+       emit_addimm(ESP,8,ESP);
+ #else
+       emit_movimm(start+i*4,ARG1_REG);
+-      emit_movimm(CLOCK_DIVIDER*ccadj[i],ARG2_REG);
++      emit_movimm(cyc(ccadj[i]),ARG2_REG);
+       emit_call((intptr_t)TLBWR_new);
+ #endif
+ 
+@@ -5451,7 +5622,7 @@ static void cop0_assemble(int i,struct regstat *i_regs)
+       assert(!is_delayslot);
+       int count=ccadj[i];
+       if(i_regs->regmap[HOST_CCREG]!=CCREG) emit_loadreg(CCREG,HOST_CCREG);
+-      emit_addimm(HOST_CCREG,CLOCK_DIVIDER*count,HOST_CCREG);
++      emit_addimm(HOST_CCREG,cyc(count),HOST_CCREG);
+       emit_jmp((intptr_t)jump_eret);
+     }
+   }
+@@ -5523,7 +5694,9 @@ static void cop1_assemble(int i,struct regstat *i_regs)
+     if(copr==31)
+     {
+       if(fs>=0) emit_mov(sl,fs);
+-      else emit_storereg(FSREG,sl);
++      // Always store fcr31 as well (dento 45de646): the C conversion helpers (cvt.w/l.s/d in fconv_assemble)
++      // read the rounding mode from memory, which stayed stale while FSREG lived in a host register.
++      emit_storereg(FSREG,sl);
+       set_rounding_mode(sl,temp);
+     }
+   }
+@@ -7032,7 +7205,7 @@ static void syscall_assemble(int i,struct regstat *i_regs)
+   assert(ccreg==HOST_CCREG);
+   assert(!is_delayslot);
+   emit_movimm(start+i*4,0); // Get PC
+-  emit_addimm(HOST_CCREG,CLOCK_DIVIDER*ccadj[i],HOST_CCREG); // CHECK: is this right?  There should probably be an extra cycle...
++  emit_addimm(HOST_CCREG,cyc(ccadj[i]),HOST_CCREG); // CHECK: is this right?  There should probably be an extra cycle...
+   emit_jmp((intptr_t)jump_syscall);
+ }
+ 
+@@ -7072,6 +7245,10 @@ static void ds_assemble(int i,struct regstat *i_regs)
+       multdiv_assemble(i,i_regs);break;
+     case MOV:
+       mov_assemble(i,i_regs);break;
++#if NEW_DYNAREC == NEW_DYNAREC_ARM64
++    case NI:
++      rsv_assemble(i,i_regs);break;
++#endif
+     case SYSCALL:
+     case SPAN:
+     case UJUMP:
+@@ -7136,6 +7313,10 @@ static void ds_assemble_entry(int i)
+       multdiv_assemble(t,&regs[t]);break;
+     case MOV:
+       mov_assemble(t,&regs[t]);break;
++#if NEW_DYNAREC == NEW_DYNAREC_ARM64
++    case NI:
++      rsv_assemble(t,&regs[t]);break;
++#endif
+     case SYSCALL:
+     case SPAN:
+     case UJUMP:
+@@ -7230,7 +7411,7 @@ static void ujump_assemble(int i,struct regstat *i_regs)
+   #endif
+   do_cc(i,branch_regs[i].regmap,&adj,ba[i],TAKEN,0);
+   if(i!=(ba[i]-start)>>2 || source[i+1]!=0) {
+-    if(adj) emit_addimm(cc,CLOCK_DIVIDER*(ccadj[i]+2-adj),cc);
++    if(adj) emit_addimm(cc,(cyc(ccadj[i]+2)-cyc(adj)),cc);
+     load_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,ba[i]);
+     if(internal_branch(branch_regs[i].is32,ba[i]))
+       assem_debug("branch: internal");
+@@ -7338,7 +7519,7 @@ static void rjump_assemble(int i,struct regstat *i_regs)
+   //do_cc(i,branch_regs[i].regmap,&adj,-1,TAKEN);
+   //if(adj) emit_addimm(cc,2*(ccadj[i]+2-adj),cc); // ??? - Shouldn't happen
+   //assert(adj==0);
+-  emit_addimm_and_set_flags(CLOCK_DIVIDER*(ccadj[i]+2),HOST_CCREG);
++  emit_addimm_and_set_flags(cyc(ccadj[i]+2),HOST_CCREG);
+   add_stub(CC_STUB,(intptr_t)out,jump_vaddr_reg[rs],0,i,-1,TAKEN,0);
+   emit_jns(0);
+   //load_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,-1);
+@@ -7443,7 +7624,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+     if(unconditional) {
+       do_cc(i,branch_regs[i].regmap,&adj,ba[i],TAKEN,0);
+       if(i!=(ba[i]-start)>>2 || source[i+1]!=0) {
+-        if(adj) emit_addimm(cc,CLOCK_DIVIDER*(ccadj[i]+2-adj),cc);
++        if(adj) emit_addimm(cc,(cyc(ccadj[i]+2)-cyc(adj)),cc);
+         load_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,ba[i]);
+         if(branch_internal)
+           assem_debug("branch: internal");
+@@ -7462,7 +7643,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+       }
+     }
+     else if(nop) {
+-      emit_addimm_and_set_flags(CLOCK_DIVIDER*(ccadj[i]+2),cc);
++      emit_addimm_and_set_flags(cyc(ccadj[i]+2),cc);
+       intptr_t jaddr=(intptr_t)out;
+       emit_jns(0);
+       add_stub(CC_STUB,jaddr,(intptr_t)out,0,i,start+i*4+8,NOTTAKEN,0);
+@@ -7470,7 +7651,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+     else {
+       intptr_t taken=0,nottaken=0,nottaken1=0;
+       do_cc(i,branch_regs[i].regmap,&adj,-1,0,invert);
+-      if(adj&&!invert) emit_addimm(cc,CLOCK_DIVIDER*(ccadj[i]+2-adj),cc);
++      if(adj&&!invert) emit_addimm(cc,(cyc(ccadj[i]+2)-cyc(adj)),cc);
+       if(!only32)
+       {
+         assert(s1h>=0);
+@@ -7565,7 +7746,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+         #ifdef CORTEX_A8_BRANCH_PREDICTION_HACK
+         if(match&&(!branch_internal||!is_ds[(ba[i]-start)>>2])) {
+           if(adj) {
+-            emit_addimm(cc,-CLOCK_DIVIDER*adj,cc);
++            emit_addimm(cc,-cyc(adj),cc);
+             add_to_linker((intptr_t)out,ba[i],branch_internal);
+           }else{
+             emit_addnop(13);
+@@ -7575,7 +7756,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+         }else
+         #endif
+         {
+-          if(adj) emit_addimm(cc,-(int)CLOCK_DIVIDER*adj,cc);
++          if(adj) emit_addimm(cc,-cyc(adj),cc);
+           store_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,ba[i]);
+           load_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,ba[i]);
+           if(branch_internal)
+@@ -7595,7 +7776,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+ 
+       if(nottaken1) set_jump_target(nottaken1,(intptr_t)out);
+       if(adj) {
+-        if(!invert) emit_addimm(cc,CLOCK_DIVIDER*adj,cc);
++        if(!invert) emit_addimm(cc,cyc(adj),cc);
+       }
+     } // (!unconditional)
+   } // if(ooo)
+@@ -7701,7 +7882,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+       do_cc(i,i_regmap,&adj,ba[i],TAKEN,0);
+       if(i!=(ba[i]-start)>>2 || source[i+1]!=0) {
+         assem_debug("cycle count (adj)");
+-        if(adj) emit_addimm(cc,CLOCK_DIVIDER*(ccadj[i]+2-adj),cc);
++        if(adj) emit_addimm(cc,(cyc(ccadj[i]+2)-cyc(adj)),cc);
+         load_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,ba[i]);
+         if(branch_internal)
+           assem_debug("branch: internal");
+@@ -7734,7 +7915,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+       if(cc==-1&&!likely[i]) {
+         // Cycle count isn't in a register, temporarily load it then write it out
+         emit_loadreg(CCREG,HOST_CCREG);
+-        emit_addimm_and_set_flags(CLOCK_DIVIDER*(ccadj[i]+2),HOST_CCREG);
++        emit_addimm_and_set_flags(cyc(ccadj[i]+2),HOST_CCREG);
+         intptr_t jaddr=(intptr_t)out;
+         emit_jns(0);
+         add_stub(CC_STUB,jaddr,(intptr_t)out,0,i,start+i*4+8,NOTTAKEN,0);
+@@ -7743,7 +7924,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+       else{
+         cc=get_reg(i_regmap,CCREG);
+         assert(cc==HOST_CCREG);
+-        emit_addimm_and_set_flags(CLOCK_DIVIDER*(ccadj[i]+2),cc);
++        emit_addimm_and_set_flags(cyc(ccadj[i]+2),cc);
+         intptr_t jaddr=(intptr_t)out;
+         emit_jns(0);
+         add_stub(CC_STUB,jaddr,(intptr_t)out,0,i,start+i*4+8,likely[i]?NULLDS:NOTTAKEN,0);
+@@ -7835,7 +8016,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
+     if(unconditional) {
+       do_cc(i,branch_regs[i].regmap,&adj,ba[i],TAKEN,0);
+       if(i!=(ba[i]-start)>>2 || source[i+1]!=0) {
+-        if(adj) emit_addimm(cc,CLOCK_DIVIDER*(ccadj[i]+2-adj),cc);
++        if(adj) emit_addimm(cc,(cyc(ccadj[i]+2)-cyc(adj)),cc);
+         load_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,ba[i]);
+         if(branch_internal)
+           assem_debug("branch: internal");
+@@ -7854,7 +8035,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
+       }
+     }
+     else if(nevertaken) {
+-      emit_addimm_and_set_flags(CLOCK_DIVIDER*(ccadj[i]+2),cc);
++      emit_addimm_and_set_flags(cyc(ccadj[i]+2),cc);
+       intptr_t jaddr=(intptr_t)out;
+       emit_jns(0);
+       add_stub(CC_STUB,jaddr,(intptr_t)out,0,i,start+i*4+8,NOTTAKEN,0);
+@@ -7862,7 +8043,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
+     else {
+       intptr_t nottaken=0;
+       do_cc(i,branch_regs[i].regmap,&adj,-1,0,invert);
+-      if(adj&&!invert) emit_addimm(cc,CLOCK_DIVIDER*(ccadj[i]+2-adj),cc);
++      if(adj&&!invert) emit_addimm(cc,(cyc(ccadj[i]+2)-cyc(adj)),cc);
+       if(!only32)
+       {
+         assert(s1h>=0);
+@@ -7920,7 +8101,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
+         #ifdef CORTEX_A8_BRANCH_PREDICTION_HACK
+         if(match&&(!branch_internal||!is_ds[(ba[i]-start)>>2])) {
+           if(adj) {
+-            emit_addimm(cc,-CLOCK_DIVIDER*adj,cc);
++            emit_addimm(cc,-cyc(adj),cc);
+             add_to_linker((intptr_t)out,ba[i],branch_internal);
+           }else{
+             emit_addnop(13);
+@@ -7930,7 +8111,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
+         }else
+         #endif
+         {
+-          if(adj) emit_addimm(cc,-(int)CLOCK_DIVIDER*adj,cc);
++          if(adj) emit_addimm(cc,-cyc(adj),cc);
+           store_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,ba[i]);
+           load_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,ba[i]);
+           if(branch_internal)
+@@ -7949,7 +8130,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
+       }
+ 
+       if(adj) {
+-        if(!invert) emit_addimm(cc,CLOCK_DIVIDER*adj,cc);
++        if(!invert) emit_addimm(cc,cyc(adj),cc);
+       }
+     } // (!unconditional)
+   } // if(ooo)
+@@ -8020,7 +8201,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
+       do_cc(i,i_regmap,&adj,ba[i],TAKEN,0);
+       if(i!=(ba[i]-start)>>2 || source[i+1]!=0) {
+         assem_debug("cycle count (adj)");
+-        if(adj) emit_addimm(cc,CLOCK_DIVIDER*(ccadj[i]+2-adj),cc);
++        if(adj) emit_addimm(cc,(cyc(ccadj[i]+2)-cyc(adj)),cc);
+         load_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,ba[i]);
+         if(branch_internal)
+           assem_debug("branch: internal");
+@@ -8052,7 +8233,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
+       if(cc==-1&&!likely[i]) {
+         // Cycle count isn't in a register, temporarily load it then write it out
+         emit_loadreg(CCREG,HOST_CCREG);
+-        emit_addimm_and_set_flags(CLOCK_DIVIDER*(ccadj[i]+2),HOST_CCREG);
++        emit_addimm_and_set_flags(cyc(ccadj[i]+2),HOST_CCREG);
+         intptr_t jaddr=(intptr_t)out;
+         emit_jns(0);
+         add_stub(CC_STUB,jaddr,(intptr_t)out,0,i,start+i*4+8,NOTTAKEN,0);
+@@ -8061,7 +8242,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
+       else{
+         cc=get_reg(i_regmap,CCREG);
+         assert(cc==HOST_CCREG);
+-        emit_addimm_and_set_flags(CLOCK_DIVIDER*(ccadj[i]+2),cc);
++        emit_addimm_and_set_flags(cyc(ccadj[i]+2),cc);
+         intptr_t jaddr=(intptr_t)out;
+         emit_jns(0);
+         add_stub(CC_STUB,jaddr,(intptr_t)out,0,i,start+i*4+8,likely[i]?NULLDS:NOTTAKEN,0);
+@@ -8127,7 +8308,7 @@ static void fjump_assemble(int i,struct regstat *i_regs)
+     assem_debug("cycle count (adj)");
+     if(1) {
+       intptr_t nottaken=0;
+-      if(adj&&!invert) emit_addimm(cc,CLOCK_DIVIDER*(ccadj[i]+2-adj),cc);
++      if(adj&&!invert) emit_addimm(cc,(cyc(ccadj[i]+2)-cyc(adj)),cc);
+       if(1) {
+         assert(fs>=0);
+         emit_testimm(fs,0x800000);
+@@ -8154,7 +8335,7 @@ static void fjump_assemble(int i,struct regstat *i_regs)
+       } // if(!only32)
+ 
+       if(invert) {
+-        if(adj) emit_addimm(cc,-(int)CLOCK_DIVIDER*adj,cc);
++        if(adj) emit_addimm(cc,-cyc(adj),cc);
+         #ifdef CORTEX_A8_BRANCH_PREDICTION_HACK
+         else if(match) emit_addnop(13);
+         #endif
+@@ -8175,7 +8356,7 @@ static void fjump_assemble(int i,struct regstat *i_regs)
+       }
+ 
+       if(adj) {
+-        if(!invert) emit_addimm(cc,CLOCK_DIVIDER*adj,cc);
++        if(!invert) emit_addimm(cc,cyc(adj),cc);
+       }
+     } // (!unconditional)
+   } // if(ooo)
+@@ -8227,7 +8408,7 @@ static void fjump_assemble(int i,struct regstat *i_regs)
+     do_cc(i,i_regmap,&adj,ba[i],TAKEN,0);
+     if(i!=(ba[i]-start)>>2 || source[i+1]!=0) {
+       assem_debug("cycle count (adj)");
+-      if(adj) emit_addimm(cc,CLOCK_DIVIDER*(ccadj[i]+2-adj),cc);
++      if(adj) emit_addimm(cc,(cyc(ccadj[i]+2)-cyc(adj)),cc);
+       load_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,ba[i]);
+       if(branch_internal)
+         assem_debug("branch: internal");
+@@ -8258,7 +8439,7 @@ static void fjump_assemble(int i,struct regstat *i_regs)
+       if(cc==-1&&!likely[i]) {
+         // Cycle count isn't in a register, temporarily load it then write it out
+         emit_loadreg(CCREG,HOST_CCREG);
+-        emit_addimm_and_set_flags(CLOCK_DIVIDER*(ccadj[i]+2),HOST_CCREG);
++        emit_addimm_and_set_flags(cyc(ccadj[i]+2),HOST_CCREG);
+         intptr_t jaddr=(intptr_t)out;
+         emit_jns(0);
+         add_stub(CC_STUB,jaddr,(intptr_t)out,0,i,start+i*4+8,NOTTAKEN,0);
+@@ -8267,7 +8448,7 @@ static void fjump_assemble(int i,struct regstat *i_regs)
+       else{
+         cc=get_reg(i_regmap,CCREG);
+         assert(cc==HOST_CCREG);
+-        emit_addimm_and_set_flags(CLOCK_DIVIDER*(ccadj[i]+2),cc);
++        emit_addimm_and_set_flags(cyc(ccadj[i]+2),cc);
+         intptr_t jaddr=(intptr_t)out;
+         emit_jns(0);
+         add_stub(CC_STUB,jaddr,(intptr_t)out,0,i,start+i*4+8,likely[i]?NULLDS:NOTTAKEN,0);
+@@ -8560,7 +8741,7 @@ static void pagespan_assemble(int i,struct regstat *i_regs)
+   }
+ 
+   assert(i_regs->regmap[HOST_CCREG]==CCREG);
+-  emit_addimm(HOST_CCREG,CLOCK_DIVIDER*(ccadj[i]+1),HOST_CCREG);
++  emit_addimm(HOST_CCREG,cyc(ccadj[i]+1),HOST_CCREG);
+   wb_dirtys(regs[i].regmap,regs[i].is32,regs[i].dirty);
+   if(likely[i]||unconditional)
+   {
+@@ -8588,7 +8769,7 @@ static void pagespan_assemble(int i,struct regstat *i_regs)
+     // Not-taken path
+     if(nottaken1) set_jump_target((intptr_t)nottaken1,(intptr_t)out);
+     set_jump_target((intptr_t)nottaken,(intptr_t)out);
+-    emit_addimm(HOST_CCREG,CLOCK_DIVIDER*(ccadj[i]+2),HOST_CCREG);
++    emit_addimm(HOST_CCREG,cyc(ccadj[i]+2),HOST_CCREG);
+     wb_dirtys(regs[i].regmap,regs[i].is32,regs[i].dirty);
+     emit_test(HOST_CCREG,HOST_CCREG);
+     intptr_t jaddr=(intptr_t)out;
+@@ -8631,7 +8812,7 @@ static void pagespan_ds(void)
+   head->clean_addr=(void *)out;
+   (void)ll_add(jump_in+page,vaddr,(void *)out,(void *)out,start,copy,slen*4);
+   assert(regs[0].regmap_entry[HOST_CCREG]==CCREG);
+-  emit_addimm(HOST_CCREG,CLOCK_DIVIDER,HOST_CCREG);
++  emit_addimm(HOST_CCREG,cyc(1),HOST_CCREG);
+   if(regs[0].regmap[HOST_CCREG]!=CCREG)
+     wb_register(CCREG,regs[0].regmap_entry,regs[0].wasdirty,regs[0].was32);
+   if(regs[0].regmap[HOST_BTREG]!=BTREG)
+@@ -8643,7 +8824,11 @@ static void pagespan_ds(void)
+   if(itype[0]==STORE||itype[0]==STORELR||(opcode[0]&0x3b)==0x39)
+     load_regs(regs[0].regmap_entry,regs[0].regmap,regs[0].was32,INVCP,INVCP);
+   cop1_usable=0;
+-  is_delayslot=0;
++  /* Joey64: this is a delay slot (its branch is the last word of the previous page). The FP_STUB / RSV_STUB
++   * exception stubs take the delay-slot flag from is_delayslot, so a COP1-unusable or reserved/COP2 exception
++   * here sets EPC to the branch and Cause.BD, as the in-page delay slot (ds_assemble) does. Their skipped
++   * load_all_consts is a no-op here: regs[0].wasconst is always 0 at a block entry. */
++  is_delayslot=1;
+   switch(itype[0]) {
+     case ALU:
+       alu_assemble(0,&regs[0]);break;
+@@ -8677,6 +8862,10 @@ static void pagespan_ds(void)
+       multdiv_assemble(0,&regs[0]);break;
+     case MOV:
+       mov_assemble(0,&regs[0]);break;
++#if NEW_DYNAREC == NEW_DYNAREC_ARM64
++    case NI:
++      rsv_assemble(0,&regs[0]);break;
++#endif
+     case SYSCALL:
+     case SPAN:
+     case UJUMP:
+@@ -8686,6 +8875,7 @@ static void pagespan_ds(void)
+     case FJUMP:
+       DebugMessage(M64MSG_VERBOSE, "Jump in the delay slot.  This is probably a bug.");
+   }
++  is_delayslot=0;
+   int btaddr=get_reg(regs[0].regmap,BTREG);
+   if(btaddr<0) {
+     btaddr=get_reg(regs[0].regmap,-1);
+@@ -8922,10 +9112,17 @@ int new_recompile_block(int addr)
+     }
+     //DebugMessage(M64MSG_VERBOSE, "source= %x",(intptr_t)source);
+   }
++  else if ((source = cart_rom_source((u_int)start, &pagelimit)) != NULL) {
++    static int told;
++    if (!told++) DebugMessage(M64MSG_INFO, "dynarec: compiling code in cartridge ROM (first at %x)", (int)addr);
++  }
+   else {
+     //DebugMessage(M64MSG_VERBOSE, "Compile at bogus memory address: %x ", (int)addr);
+     DebugMessage(M64MSG_ERROR, "Compile at bogus memory address: %x", (int)addr);
+-    exit(1);
++    /* Joey64 (README Full-run fixes (b)/(e), 2026-11-12): exit(1) here closed the whole app (Featherlight v1.1, the 64DD
++     * modem cart). Handled as an unmapped page instead: the caller raises the TLB exception, and the frontend, which
++     * sees this line, ends the game with its Problem screen. */
++    return 1;
+   }
+ 
+   /* Pass 1: disassemble */
+@@ -8951,6 +9148,9 @@ int new_recompile_block(int addr)
+     bt[i]=0;likely[i]=0;ooo[i]=0;op2=0;
+     minimum_free_regs[i]=0;
+     opcode[i]=op=source[i]>>26;
++    /* Joey64 (2026-11-12): 0x7C000000, a Wii Virtual Console hook word (reserved on an R4300), runs as a NOP: its other
++     * fields are all zero, so as opcode 0 it decodes as SLL r0,r0,0 (see r4300_get_idec). */
++    if(source[i]==0x7C000000) opcode[i]=op=0;
+     switch(op)
+     {
+       case 0x00: assem_strcpy(insn[i],"special"); type=NI;
+@@ -9459,6 +9659,15 @@ int new_recompile_block(int addr)
+         if(stop_after_jal) done=1;
+         // Stop on BREAK
+         if((source[i+1]&0xfc00003f)==0x0d) done=1;
++        /* Joey64 (2026-11-16, Onegai Monsters on the RG477M): a JAL whose delay slot is a jump is junk too (code not
++         * loaded yet): the same as the J/JR case above, or a block that stops here ends on a branch with no delay
++         * slot and pass 2 quits the app (exit(1) for a compile the CPU waits on). */
++        if(type==UJUMP||type==CJUMP||type==SJUMP||type==RJUMP||type==FJUMP)
++        {
++          done=stop_after_jal=1;
++          itype[i]=NOP;
++          DebugMessage(M64MSG_VERBOSE, "Disabled speculative precompilation");
++        }
+       }
+       // Don't recompile stuff that's already compiled
+       if(check_addr(start+i*4+4)) done=1;
+@@ -9469,6 +9678,8 @@ int new_recompile_block(int addr)
+     assert(i<MAXBLOCK-1);
+     if(start+i*4==pagelimit-4) done=1;
+     assert(start+i*4<pagelimit);
++    /* Joey64 (2026-11-16): never between a branch and its delay slot (the slot is the last row, MAXBLOCK-1) */
++    if (i>=MAXBLOCK-2&&itype[i]!=UJUMP&&itype[i]!=CJUMP&&itype[i]!=SJUMP&&itype[i]!=RJUMP&&itype[i]!=FJUMP) done=1;
+     if (i==MAXBLOCK-1) done=1;
+     // Stop if we're compiling junk
+     if(itype[i]==NI&&opcode[i]==0x11) {
+@@ -9486,6 +9697,13 @@ int new_recompile_block(int addr)
+ 
+   /* Pass 2 - Register dependencies and branch targets */
+ 
++  /* Joey64 (2026-12-06, Futureshock): a conditional branch whose delay slot is the block's last instruction reads
++   * the fall-through liveness from unneeded_reg[i+2] = unneeded_reg[slen] (its guards are i<slen-1, which only
++   * keeps the delay slot in the block). Nothing ever wrote that row, so it held whatever an earlier block left
++   * there; when that said the slot's target was unneeded, the slot's result was never written back on the way
++   * out. Seen at cap 3: libdragon IPL3's `lw v1; bnez v1,loop; addiu v1,zero,0x1000` left SP_MEM_ADDR unset, so
++   * the DMA wiped the boot code in DMEM. Past the block's end every register is needed (as the last row assumes). */
++  if(slen<MAXBLOCK) { unneeded_reg[slen]=1; unneeded_reg_upper[slen]=1; }
+   unneeded_registers(0,slen-1,0);
+ 
+   /* Pass 3 - Register allocation */
+@@ -9535,12 +9753,13 @@ int new_recompile_block(int addr)
+       {
+         if(rs1[i-2]==0||rs2[i-2]==0)
+         {
+-          if(rs1[i-2]) {
++          /* Joey64 (2026-12-06): see provisional_32bit, not for a register the BNE's delay slot writes. */
++          if(rs1[i-2]&&!BNE_DS_WRITES(rs1[i-2])) {
+             current.is32|=1LL<<rs1[i-2];
+             int hr=get_reg(current.regmap,rs1[i-2]|64);
+             if(hr>=0) current.regmap[hr]=-1;
+           }
+-          if(rs2[i-2]) {
++          if(rs2[i-2]&&!BNE_DS_WRITES(rs2[i-2])) {
+             current.is32|=1LL<<rs2[i-2];
+             int hr=get_reg(current.regmap,rs2[i-2]|64);
+             if(hr>=0) current.regmap[hr]=-1;
+@@ -9936,14 +10155,13 @@ int new_recompile_block(int addr)
+             if (rt1[i]==31) { // BLTZAL/BGEZAL
+               alloc_reg(&current,i,31);
+               dirty_reg(&current,31);
+-              assert(rs1[i+1]!=31&&rs2[i+1]!=31);
+               //#ifdef REG_PREFETCH
+               //alloc_reg(&current,i,PTEMP);
+               //#endif
+               //current.is32|=1LL<<rt1[i];
+             }
+-            if(rs1[i]&&(rs1[i]==rt1[i+1]||rs1[i]==rt2[i+1])) {
+-              // The delay slot overwrites the branch condition.
++            if((rs1[i]&&(rs1[i]==rt1[i+1]||rs1[i]==rt2[i+1]))||link_in_ds(i)) {
++              // The delay slot overwrites the branch condition, or uses the link.
+               // Allocate the branch condition registers instead.
+               current.isconst=0;
+               current.wasconst=0;
+@@ -9962,7 +10180,10 @@ int new_recompile_block(int addr)
+           }
+           else
+           // Don't alloc the delay slot yet because we might not execute it
+-          if((opcode2[i]&0x1E)==0x2) // BLTZL/BGEZL
++          /* Joey64 (audit 0.2.12 core minor): 0x0E, not 0x1E, so BLTZALL/BGEZALL (0x12/0x13) get their condition
++           * register and $ra too: since 55494af the in-order tests match them, and with no register allocated they
++           * emitted a test on register -1. */
++          if((opcode2[i]&0x0E)==0x2) // BLTZL/BGEZL/BLTZALL/BGEZALL
+           {
+             current.isconst=0;
+             current.wasconst=0;
+@@ -9974,6 +10195,10 @@ int new_recompile_block(int addr)
+             {
+               alloc_reg64(&current,i,rs1[i]);
+             }
++            if (rt1[i]==31) { // BLTZALL/BGEZALL
++              alloc_reg(&current,i,31);
++              dirty_reg(&current,31);
++            }
+           }
+           ds=1;
+           //current.isconst=0;
+@@ -10314,8 +10539,8 @@ int new_recompile_block(int addr)
+           {
+             alloc_cc(&current,i-1);
+             dirty_reg(&current,CCREG);
+-            if(rs1[i-1]==rt1[i]||rs1[i-1]==rt2[i]) {
+-              // The delay slot overwrote the branch condition
++            if(rs1[i-1]==rt1[i]||rs1[i-1]==rt2[i]||link_in_ds(i-1)) {
++              // The delay slot overwrote the branch condition, or uses the link
+               // Delay slot goes after the test (in order)
+               current.u=branch_unneeded_reg[i-1]&~((1LL<<rs1[i])|(1LL<<rs2[i]));
+               current.uu=branch_unneeded_reg_upper[i-1]&~((1LL<<us1[i])|(1LL<<us2[i]));
+@@ -10344,7 +10569,7 @@ int new_recompile_block(int addr)
+           }
+           else
+           // Alloc the delay slot in case the branch is taken
+-          if((opcode2[i-1]&0x1E)==2) // BLTZL/BGEZL
++          if((opcode2[i-1]&0x0E)==2) // BLTZL/BGEZL/BLTZALL/BGEZALL (Joey64: as above)
+           {
+             memcpy(&branch_regs[i-1],&current,sizeof(current));
+             branch_regs[i-1].u=(branch_unneeded_reg[i-1]&~((1LL<<rs1[i])|(1LL<<rs2[i])|(1LL<<rt1[i])|(1LL<<rt2[i])))|1;
+@@ -10508,9 +10733,11 @@ int new_recompile_block(int addr)
+       {
+         if(i<slen-2) {
+           nr|=needed_reg[i+2];
++          uint64_t entry_set[2];
++          regmap_presence(regs[i+2].regmap_entry,entry_set);
+           for(hr=0;hr<HOST_REGS;hr++)
+           {
+-            if(regmap_pre[i+2][hr]>=0&&get_reg(regs[i+2].regmap_entry,regmap_pre[i+2][hr])<0) nr&=~(1LL<<hr);
++            if(regmap_pre[i+2][hr]>=0&&!regmap_has(entry_set,regmap_pre[i+2][hr])) nr&=~(1LL<<hr);
+             //if((regmap_entry[i+2][hr])>=0) if(!((nr>>hr)&1)) DebugMessage(M64MSG_VERBOSE, "%x-bogus(%d=%d)",start+i*4,hr,regmap_entry[i+2][hr]);
+           }
+         }
+@@ -10563,8 +10790,10 @@ int new_recompile_block(int addr)
+     else // Non-branch
+     {
+       if(i<slen-1) {
++        uint64_t entry_set[2];
++        regmap_presence(regs[i+1].regmap_entry,entry_set);
+         for(hr=0;hr<HOST_REGS;hr++) {
+-          if(regmap_pre[i+1][hr]>=0&&get_reg(regs[i+1].regmap_entry,regmap_pre[i+1][hr])<0) nr&=~(1LL<<hr);
++          if(regmap_pre[i+1][hr]>=0&&!regmap_has(entry_set,regmap_pre[i+1][hr])) nr&=~(1LL<<hr);
+           if(regs[i].regmap[hr]!=regmap_pre[i+1][hr]) nr&=~(1LL<<hr);
+           if(regs[i].regmap[hr]!=regmap_pre[i][hr]) nr&=~(1LL<<hr);
+           if(regs[i].regmap[hr]<0) nr&=~(1LL<<hr);
+@@ -10624,6 +10853,54 @@ int new_recompile_block(int addr)
+     needed_reg[i]=nr;
+ 
+     // Deallocate unneeded registers
++    // The lookups below do not depend on hr: the loop never clears the entries they look for,
++    // except through the branch-likely clearing, where they are redone per register (P4_BRANCH_PARAMS)
++#define P4_BRANCH_PARAMS() do { \
++      p4d1=p4d2=0; p4map=0; p4temp=0; \
++      if(get_reg(regs[i].regmap,rt1[i+1]|64)>=0||get_reg(branch_regs[i].regmap,rt1[i+1]|64)>=0) \
++      { \
++        p4d1=dep1[i+1]; \
++        p4d2=dep2[i+1]; \
++      } \
++      if(using_tlb) { \
++        if(itype[i+1]==LOAD || itype[i+1]==LOADLR || \
++           itype[i+1]==STORE || itype[i+1]==STORELR || \
++           itype[i+1]==C1LS ) \
++        p4map=TLREG; \
++      } else \
++      if(itype[i+1]==STORE || itype[i+1]==STORELR || (opcode[i+1]&0x3b)==0x39) { \
++        p4map=INVCP; \
++      } \
++      if(itype[i+1]==LOADLR || itype[i+1]==STORELR || \
++         itype[i+1]==C1LS ) \
++        p4temp=FTEMP; \
++    } while(0)
++    const int is_branch_i=(itype[i]==RJUMP||itype[i]==UJUMP||itype[i]==CJUMP||itype[i]==SJUMP||itype[i]==FJUMP);
++    int p4d1=0,p4d2=0,p4map=0,p4temp=0;
++    if(is_branch_i)
++    {
++      P4_BRANCH_PARAMS();
++    }
++    else if(i>0)
++    {
++      p4map=-1;p4temp=-1;
++      if(get_reg(regs[i].regmap,rt1[i]|64)>=0)
++      {
++        p4d1=dep1[i];
++        p4d2=dep2[i];
++      }
++      if(using_tlb) {
++        if(itype[i]==LOAD || itype[i]==LOADLR ||
++           itype[i]==STORE || itype[i]==STORELR ||
++           itype[i]==C1LS )
++        p4map=TLREG;
++      } else if(itype[i]==STORE || itype[i]==STORELR || (opcode[i]&0x3b)==0x39) {
++        p4map=INVCP;
++      }
++      if(itype[i]==LOADLR || itype[i]==STORELR ||
++         itype[i]==C1LS )
++        p4temp=FTEMP;
++    }
+     for(hr=0;hr<HOST_REGS;hr++)
+     {
+       if(!((nr>>hr)&1)) {
+@@ -10644,36 +10921,19 @@ int new_recompile_block(int addr)
+             }
+           }
+         }
+-        if(itype[i]==RJUMP||itype[i]==UJUMP||itype[i]==CJUMP||itype[i]==SJUMP||itype[i]==FJUMP)
++        if(is_branch_i)
+         {
+-          int d1=0,d2=0,map=0,temp=0;
+-          if(get_reg(regs[i].regmap,rt1[i+1]|64)>=0||get_reg(branch_regs[i].regmap,rt1[i+1]|64)>=0)
+-          {
+-            d1=dep1[i+1];
+-            d2=dep2[i+1];
+-          }
+-          if(using_tlb) {
+-            if(itype[i+1]==LOAD || itype[i+1]==LOADLR ||
+-               itype[i+1]==STORE || itype[i+1]==STORELR ||
+-               itype[i+1]==C1LS )
+-            map=TLREG;
+-          } else
+-          if(itype[i+1]==STORE || itype[i+1]==STORELR || (opcode[i+1]&0x3b)==0x39) {
+-            map=INVCP;
+-          }
+-          if(itype[i+1]==LOADLR || itype[i+1]==STORELR ||
+-             itype[i+1]==C1LS )
+-            temp=FTEMP;
++          if(likely[i]) P4_BRANCH_PARAMS(); // regs[i].regmap may have been cleared above
+           if((regs[i].regmap[hr]&63)!=rs1[i] && (regs[i].regmap[hr]&63)!=rs2[i] &&
+              (regs[i].regmap[hr]&63)!=rt1[i] && (regs[i].regmap[hr]&63)!=rt2[i] &&
+              (regs[i].regmap[hr]&63)!=rt1[i+1] && (regs[i].regmap[hr]&63)!=rt2[i+1] &&
+              (regs[i].regmap[hr]^64)!=us1[i+1] && (regs[i].regmap[hr]^64)!=us2[i+1] &&
+-             (regs[i].regmap[hr]^64)!=d1 && (regs[i].regmap[hr]^64)!=d2 &&
++             (regs[i].regmap[hr]^64)!=p4d1 && (regs[i].regmap[hr]^64)!=p4d2 &&
+              regs[i].regmap[hr]!=rs1[i+1] && regs[i].regmap[hr]!=rs2[i+1] &&
+-             (regs[i].regmap[hr]&63)!=temp && regs[i].regmap[hr]!=PTEMP &&
++             (regs[i].regmap[hr]&63)!=p4temp && regs[i].regmap[hr]!=PTEMP &&
+              regs[i].regmap[hr]!=RHASH && regs[i].regmap[hr]!=RHTBL &&
+              regs[i].regmap[hr]!=RTEMP && regs[i].regmap[hr]!=CCREG &&
+-             regs[i].regmap[hr]!=map )
++             regs[i].regmap[hr]!=p4map )
+           {
+             regs[i].regmap[hr]=-1;
+             regs[i].isconst&=~(1<<hr);
+@@ -10681,12 +10941,12 @@ int new_recompile_block(int addr)
+                (branch_regs[i].regmap[hr]&63)!=rt1[i] && (branch_regs[i].regmap[hr]&63)!=rt2[i] &&
+                (branch_regs[i].regmap[hr]&63)!=rt1[i+1] && (branch_regs[i].regmap[hr]&63)!=rt2[i+1] &&
+                (branch_regs[i].regmap[hr]^64)!=us1[i+1] && (branch_regs[i].regmap[hr]^64)!=us2[i+1] &&
+-               (branch_regs[i].regmap[hr]^64)!=d1 && (branch_regs[i].regmap[hr]^64)!=d2 &&
++               (branch_regs[i].regmap[hr]^64)!=p4d1 && (branch_regs[i].regmap[hr]^64)!=p4d2 &&
+                branch_regs[i].regmap[hr]!=rs1[i+1] && branch_regs[i].regmap[hr]!=rs2[i+1] &&
+-               (branch_regs[i].regmap[hr]&63)!=temp && branch_regs[i].regmap[hr]!=PTEMP &&
++               (branch_regs[i].regmap[hr]&63)!=p4temp && branch_regs[i].regmap[hr]!=PTEMP &&
+                branch_regs[i].regmap[hr]!=RHASH && branch_regs[i].regmap[hr]!=RHTBL &&
+                branch_regs[i].regmap[hr]!=RTEMP && branch_regs[i].regmap[hr]!=CCREG &&
+-               branch_regs[i].regmap[hr]!=map)
++               branch_regs[i].regmap[hr]!=p4map)
+             {
+               branch_regs[i].regmap[hr]=-1;
+               branch_regs[i].regmap_entry[hr]=-1;
+@@ -10705,28 +10965,11 @@ int new_recompile_block(int addr)
+           // Non-branch
+           if(i>0)
+           {
+-            int d1=0,d2=0,map=-1,temp=-1;
+-            if(get_reg(regs[i].regmap,rt1[i]|64)>=0)
+-            {
+-              d1=dep1[i];
+-              d2=dep2[i];
+-            }
+-            if(using_tlb) {
+-              if(itype[i]==LOAD || itype[i]==LOADLR ||
+-                 itype[i]==STORE || itype[i]==STORELR ||
+-                 itype[i]==C1LS )
+-              map=TLREG;
+-            } else if(itype[i]==STORE || itype[i]==STORELR || (opcode[i]&0x3b)==0x39) {
+-              map=INVCP;
+-            }
+-            if(itype[i]==LOADLR || itype[i]==STORELR ||
+-               itype[i]==C1LS )
+-              temp=FTEMP;
+             if((regs[i].regmap[hr]&63)!=rt1[i] && (regs[i].regmap[hr]&63)!=rt2[i] &&
+                (regs[i].regmap[hr]^64)!=us1[i] && (regs[i].regmap[hr]^64)!=us2[i] &&
+-               (regs[i].regmap[hr]^64)!=d1 && (regs[i].regmap[hr]^64)!=d2 &&
++               (regs[i].regmap[hr]^64)!=p4d1 && (regs[i].regmap[hr]^64)!=p4d2 &&
+                regs[i].regmap[hr]!=rs1[i] && regs[i].regmap[hr]!=rs2[i] &&
+-               (regs[i].regmap[hr]&63)!=temp && regs[i].regmap[hr]!=map &&
++               (regs[i].regmap[hr]&63)!=p4temp && regs[i].regmap[hr]!=p4map &&
+                (itype[i]!=SPAN||regs[i].regmap[hr]!=CCREG))
+             {
+               if(i<slen-1&&!is_ds[i]) {
+@@ -10750,6 +10993,8 @@ int new_recompile_block(int addr)
+     }
+   }
+ 
++#undef P4_BRANCH_PARAMS
++
+   /* Pass 5 - Pre-allocate registers */
+ 
+   // If a register is allocated during a loop, try to allocate it for the
+@@ -11175,6 +11420,7 @@ int new_recompile_block(int addr)
+       // Possible match
+       if(itype[i]==LOAD||itype[i]==LOADLR||
+          itype[i]==STORE||itype[i]==STORELR||itype[i]==C1LS) {
++        cfr_epoch++; // regs/branch_regs are not modified while scanning, only after the loop
+         for(hr=0;hr<HOST_REGS;hr++) {
+           if(hr!=EXCLUDE_REG) {
+             end[hr]=i-1;
+@@ -11183,12 +11429,12 @@ int new_recompile_block(int addr)
+               if(itype[j]==UJUMP||itype[j]==RJUMP||itype[j]==CJUMP||itype[j]==SJUMP||itype[j]==FJUMP) {
+                 if(branch_regs[j].regmap[hr]>=0) break;
+                 if(ooo[j]) {
+-                  if(count_free_regs(regs[j].regmap)<=minimum_free_regs[j+1]) break;
++                  if(count_free_regs_memo(0,j)<=minimum_free_regs[j+1]) break;
+                 }else{
+-                  if(count_free_regs(branch_regs[j].regmap)<=minimum_free_regs[j+1]) break;
++                  if(count_free_regs_memo(1,j)<=minimum_free_regs[j+1]) break;
+                 }
+               }
+-              else if(count_free_regs(regs[j].regmap)<=minimum_free_regs[j]) break;
++              else if(count_free_regs_memo(0,j)<=minimum_free_regs[j]) break;
+               if(itype[j]==UJUMP||itype[j]==RJUMP||itype[j]==CJUMP||itype[j]==SJUMP||itype[j]==FJUMP) {
+                 int t=(ba[j]-start)>>2;
+                 if(t<j&&t>=earliest_available[hr]) {
+@@ -11724,6 +11970,10 @@ int new_recompile_block(int addr)
+           multdiv_assemble(i,&regs[i]);break;
+         case MOV:
+           mov_assemble(i,&regs[i]);break;
++#if NEW_DYNAREC == NEW_DYNAREC_ARM64
++        case NI:
++          rsv_assemble(i,&regs[i]);break;
++#endif
+         case SYSCALL:
+           syscall_assemble(i,&regs[i]);break;
+         case UJUMP:
+@@ -11756,7 +12006,7 @@ int new_recompile_block(int addr)
+         store_regs_bt(regs[i-1].regmap,regs[i-1].is32,regs[i-1].dirty,start+i*4);
+         if(regs[i-1].regmap[HOST_CCREG]!=CCREG)
+           emit_loadreg(CCREG,HOST_CCREG);
+-        emit_addimm(HOST_CCREG,CLOCK_DIVIDER*(ccadj[i-1]+1),HOST_CCREG);
++        emit_addimm(HOST_CCREG,cyc(ccadj[i-1]+1),HOST_CCREG);
+       }
+       else if(!likely[i-2])
+       {
+@@ -11779,7 +12029,7 @@ int new_recompile_block(int addr)
+     store_regs_bt(regs[i-1].regmap,regs[i-1].is32,regs[i-1].dirty,start+i*4);
+     if(regs[i-1].regmap[HOST_CCREG]!=CCREG)
+       emit_loadreg(CCREG,HOST_CCREG);
+-    emit_addimm(HOST_CCREG,CLOCK_DIVIDER*(ccadj[i-1]+1),HOST_CCREG);
++    emit_addimm(HOST_CCREG,cyc(ccadj[i-1]+1),HOST_CCREG);
+     add_to_linker((intptr_t)out,start+i*4,0);
+     emit_jmp(0);
+   }
+@@ -11817,6 +12067,10 @@ int new_recompile_block(int addr)
+         do_invstub(i);break;
+       case FP_STUB:
+         do_cop1stub(i);break;
++#if NEW_DYNAREC == NEW_DYNAREC_ARM64
++      case RSV_STUB:
++        do_rsvstub(i);break;
++#endif
+     }
+   }
+ 
+@@ -11924,6 +12178,9 @@ int new_recompile_block(int addr)
+   if(((uintptr_t)out)&7) emit_addnop(13);
+   #endif
+   assert((uintptr_t)out-beginning<MAX_OUTPUT_BLOCK_SIZE);
++  if ((uintptr_t)out-beginning>=MAX_OUTPUT_BLOCK_SIZE) { static int big_logged;
++    if (big_logged++ < 8) DebugMessage(M64MSG_WARNING, "dynarec: block %x is %d bytes of code (%d instructions), over %d",
++      start, (int)((uintptr_t)out-beginning), slen, MAX_OUTPUT_BLOCK_SIZE); }
+   memcpy(copy,(char*)source,slen*4);
+   u_int *ptr=(u_int*)copy;
+   ptr[slen]=dirty_entry_count;
+@@ -11936,7 +12193,11 @@ int new_recompile_block(int addr)
+ 
+   // If we're within 256K of the end of the buffer,
+   // start over from the beginning. (Is 256K enough?)
+-  if(out > (u_char *)((u_char *)base_addr+(1<<TARGET_SIZE_2)-MAX_OUTPUT_BLOCK_SIZE-JUMP_TABLE_SIZE))
++  /* Joey64 (2026-11-11): no. A block can be bigger than MAX_OUTPUT_BLOCK_SIZE (the assert above is compiled out): one
++   * compiled on the compile thread, whose exits all get their own stubs, came to 606 KB for 4096 instructions, so one
++   * started just under the old mark would write over the jump table at the end of the cache. Start over 2 MB before
++   * the end instead: pass 10 keeps the quarter of the cache (8 MB) ahead of out expired, so the start is free then. */
++  if(out > (u_char *)((u_char *)base_addr+(1<<TARGET_SIZE_2)-DRC_WRAP_MARGIN-JUMP_TABLE_SIZE))
+     out=(u_char *)base_addr;
+ 
+   // Trap writes to any of the pages we compiled
+diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.h b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.h
+index 3926f4b..20e4f3e 100644
+--- a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.h
++++ b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.h
+@@ -32,7 +32,7 @@
+ #define NEW_DYNAREC_ARM 3
+ #define NEW_DYNAREC_ARM64 4
+ 
+-#define NEW_DYNAREC_CACHE_SIZE       (1u << 25)
++#define NEW_DYNAREC_CACHE_SIZE       (1u << 26)
+ #define NEW_DYNAREC_CACHE_PAGE_PAD   0x200000u
+ 
+ #define WRITE_PROTECT ((uintptr_t)1<<((sizeof(uintptr_t)<<3)-2))
+diff --git a/mupen64plus-core/src/device/r4300/pure_interp.c b/mupen64plus-core/src/device/r4300/pure_interp.c
+index db5a596..9f673ab 100644
+--- a/mupen64plus-core/src/device/r4300/pure_interp.c
++++ b/mupen64plus-core/src/device/r4300/pure_interp.c
+@@ -727,8 +727,9 @@ void InterpretOpcode(struct r4300_core* r4300)
+ 		else                NOP(r4300, 0);
+ 		break;
+ 	case 49: LWC1(r4300, op); break;
+-	case 52: /* Major opcode 52: LLD (Not implemented) */
+-		NI(r4300, op);
++	case 52: /* Major opcode 52: LLD */
++		if (RT_OF(op) != 0) LLD(r4300, op);
++		else                NOP(r4300, 0);
+ 		break;
+ 	case 53: LDC1(r4300, op); break;
+ 	case 55: /* Major opcode 55: LD */
+@@ -740,8 +741,9 @@ void InterpretOpcode(struct r4300_core* r4300)
+ 		else                NOP(r4300, 0);
+ 		break;
+ 	case 57: SWC1(r4300, op); break;
+-	case 60: /* Major opcode 60: SCD (Not implemented) */
+-		NI(r4300, op);
++	case 60: /* Major opcode 60: SCD */
++		if (RT_OF(op) != 0) SCD(r4300, op);
++		else                NOP(r4300, 0);
+ 		break;
+ 	case 61: SDC1(r4300, op); break;
+ 	case 63: SD(r4300, op); break;
+diff --git a/mupen64plus-core/src/device/r4300/tlb.c b/mupen64plus-core/src/device/r4300/tlb.c
+index 35d3b90..0d098d4 100644
+--- a/mupen64plus-core/src/device/r4300/tlb.c
++++ b/mupen64plus-core/src/device/r4300/tlb.c
+@@ -39,7 +39,7 @@ void poweron_tlb(struct tlb* tlb)
+ 
+ void tlb_unmap(struct tlb* tlb, size_t entry)
+ {
+-    unsigned int i;
++    uint64_t i;
+     const struct tlb_entry* e;
+ 
+     assert(entry < 32);
+@@ -66,37 +66,46 @@ void tlb_unmap(struct tlb* tlb, size_t entry)
+ 
+ void tlb_map(struct tlb* tlb, size_t entry)
+ {
+-    unsigned int i;
++    uint64_t i;
+     const struct tlb_entry* e;
++    uint64_t span;
+ 
+     assert(entry < 32);
+     e = &tlb->entries[entry];
+ 
+     if (e->v_even)
+     {
++        span = (uint64_t)e->end_even - e->start_even + 1;
+         if (e->start_even < e->end_even &&
+             !(e->start_even >= 0x80000000 && e->end_even < 0xC0000000) &&
+-            e->phys_even < 0x20000000)
++            e->phys_even < 0x20000000 &&
++            span <= UINT32_C(0x20000000) - e->phys_even)
+         {
+             for (i=e->start_even;i<e->end_even;i+=0x1000)
+-                tlb->LUT_r[i>>12] = UINT32_C(0x80000000) | (e->phys_even + (i - e->start_even) + 0xFFF);
++                tlb->LUT_r[i>>12] = UINT32_C(0x80000000) |
++                    (uint32_t)(e->phys_even + (i - e->start_even) + 0xFFF);
+             if (e->d_even)
+                 for (i=e->start_even;i<e->end_even;i+=0x1000)
+-                    tlb->LUT_w[i>>12] = UINT32_C(0x80000000) | (e->phys_even + (i - e->start_even) + 0xFFF);
++                    tlb->LUT_w[i>>12] = UINT32_C(0x80000000) |
++                        (uint32_t)(e->phys_even + (i - e->start_even) + 0xFFF);
+         }
+     }
+ 
+     if (e->v_odd)
+     {
++        span = (uint64_t)e->end_odd - e->start_odd + 1;
+         if (e->start_odd < e->end_odd &&
+             !(e->start_odd >= 0x80000000 && e->end_odd < 0xC0000000) &&
+-            e->phys_odd < 0x20000000)
++            e->phys_odd < 0x20000000 &&
++            span <= UINT32_C(0x20000000) - e->phys_odd)
+         {
+             for (i=e->start_odd;i<e->end_odd;i+=0x1000)
+-                tlb->LUT_r[i>>12] = UINT32_C(0x80000000) | (e->phys_odd + (i - e->start_odd) + 0xFFF);
++                tlb->LUT_r[i>>12] = UINT32_C(0x80000000) |
++                    (uint32_t)(e->phys_odd + (i - e->start_odd) + 0xFFF);
+             if (e->d_odd)
+                 for (i=e->start_odd;i<e->end_odd;i+=0x1000)
+-                    tlb->LUT_w[i>>12] = UINT32_C(0x80000000) | (e->phys_odd + (i - e->start_odd) + 0xFFF);
++                    tlb->LUT_w[i>>12] = UINT32_C(0x80000000) |
++                        (uint32_t)(e->phys_odd + (i - e->start_odd) + 0xFFF);
+         }
+     }
+ }
+diff --git a/mupen64plus-core/src/device/rcp/ai/ai_controller.c b/mupen64plus-core/src/device/rcp/ai/ai_controller.c
+index c494f5c..c6f947c 100644
+--- a/mupen64plus-core/src/device/rcp/ai/ai_controller.c
++++ b/mupen64plus-core/src/device/rcp/ai/ai_controller.c
+@@ -35,6 +35,25 @@
+ #define AI_STATUS_BUSY UINT32_C(0x40000000)
+ #define AI_STATUS_FULL UINT32_C(0x80000000)
+ 
++/* Joey64: hand a span of the current DMA to the audio output only where it lies inside RDRAM. AI_DRAM_ADDR and AI_LEN
++ * are the game's values and nothing kept them in range: a DMA at or past RDRAM's top (3D Model RGB Test Program's)
++ * made the audio backend's in-place byte swap write past the allocation (SIGSEGV a second in). Clamp to the part that
++ * exists, as parallel-n64 does (its d790c66, "keep MMIO register and DMA accesses inside their memory"). */
++static void ai_push_span(struct ai_controller* ai, unsigned int diff, unsigned int length)
++{
++    size_t dram_size = ai->ri->rdram->dram_size;
++    uint32_t start = ai->fifo[0].address;
++
++    if (start >= dram_size || diff > dram_size - start)
++        return;
++    if (length > dram_size - start - diff)
++        length = (unsigned int)(dram_size - start - diff);
++    if (length < 4)
++        return;
++
++    ai->iaout->push_samples(ai->aout, (unsigned char*)ai->ri->rdram->dram + start + diff, length);
++}
++
+ 
+ static uint32_t get_remaining_dma_length(struct ai_controller* ai)
+ {
+@@ -104,14 +123,14 @@ static void fifo_push(struct ai_controller* ai)
+ 
+     if (ai->regs[AI_STATUS_REG] & AI_STATUS_BUSY)
+     {
+-        ai->fifo[1].address = ai->regs[AI_DRAM_ADDR_REG];
++        ai->fifo[1].address = ai->regs[AI_DRAM_ADDR_REG] & UINT32_C(0x00fffff8); /* bits 23:3, as the hardware */
+         ai->fifo[1].length = ai->regs[AI_LEN_REG] & ~UINT32_C(7);
+         ai->fifo[1].duration = duration;
+         ai->regs[AI_STATUS_REG] |= AI_STATUS_FULL;
+     }
+     else
+     {
+-        ai->fifo[0].address = ai->regs[AI_DRAM_ADDR_REG];
++        ai->fifo[0].address = ai->regs[AI_DRAM_ADDR_REG] & UINT32_C(0x00fffff8); /* bits 23:3, as the hardware */
+         ai->fifo[0].length = ai->regs[AI_LEN_REG] & ~UINT32_C(7);
+         ai->fifo[0].duration = duration;
+         ai->regs[AI_STATUS_REG] |= AI_STATUS_BUSY;
+@@ -175,8 +194,7 @@ void read_ai_regs(void* opaque, uint32_t address, uint32_t* value)
+         if (*value < ai->last_read)
+         {
+             unsigned int diff = ai->fifo[0].length - ai->last_read;
+-            unsigned char *p = (unsigned char*)&ai->ri->rdram->dram[ai->fifo[0].address/4];
+-            ai->iaout->push_samples(ai->aout, p + diff, ai->last_read - *value);
++            ai_push_span(ai, diff, ai->last_read - *value);
+             ai->last_read = *value;
+         }
+     }
+@@ -229,8 +247,7 @@ void ai_end_of_dma_event(void* opaque)
+     if (ai->last_read != 0)
+     {
+         unsigned int diff = ai->fifo[0].length - ai->last_read;
+-        unsigned char *p = (unsigned char*)&ai->ri->rdram->dram[ai->fifo[0].address/4];
+-        ai->iaout->push_samples(ai->aout, p + diff, ai->last_read);
++        ai_push_span(ai, diff, ai->last_read);
+         ai->last_read = 0;
+     }
+ 
+diff --git a/mupen64plus-core/src/device/rcp/pi/pi_controller.c b/mupen64plus-core/src/device/rcp/pi/pi_controller.c
+index 6b8918d..8a65145 100644
+--- a/mupen64plus-core/src/device/rcp/pi/pi_controller.c
++++ b/mupen64plus-core/src/device/rcp/pi/pi_controller.c
+@@ -53,7 +53,7 @@ static void dma_pi_read(struct pi_controller* pi)
+     if (!validate_pi_request(pi))
+         return;
+ 
+-    uint32_t cart_addr = pi->regs[PI_CART_ADDR_REG] & ~UINT32_C(1);
++    uint32_t cart_addr = pi->regs[PI_CART_ADDR_REG] & pi->cart_addr_mask;
+     uint32_t dram_addr = pi->regs[PI_DRAM_ADDR_REG] & 0xfffffe;
+     uint32_t length = (pi->regs[PI_RD_LEN_REG] & UINT32_C(0x00ffffff)) + 1;
+     const uint8_t* dram = (uint8_t*)pi->ri->rdram->dram;
+@@ -91,7 +91,7 @@ static void dma_pi_write(struct pi_controller* pi)
+     if (!validate_pi_request(pi))
+         return;
+ 
+-    uint32_t cart_addr = pi->regs[PI_CART_ADDR_REG] & ~UINT32_C(1);
++    uint32_t cart_addr = pi->regs[PI_CART_ADDR_REG] & pi->cart_addr_mask;
+     uint32_t dram_addr = pi->regs[PI_DRAM_ADDR_REG] & 0xfffffe;
+     uint32_t length = (pi->regs[PI_WR_LEN_REG] & UINT32_C(0x00ffffff)) + 1;
+     uint8_t* dram = (uint8_t*)pi->ri->rdram->dram;
+@@ -111,9 +111,19 @@ static void dma_pi_write(struct pi_controller* pi)
+         length += 1;
+     if (length <= 0x80)
+         length = length >= (dram_addr & 0x7) ? length - (dram_addr & 0x7) : 0;
+-    unsigned int cycles = handler->dma_write(opaque, dram, dram_addr, cart_addr, length);
+-
+-    post_framebuffer_write(&pi->dp->fb, dram_addr, length);
++    unsigned int cycles;
++    /* SkipPiDmaPastRdram (Project64's rule, per game): a DMA that would run past the end of RDRAM writes nothing, and
++     * its interrupt still comes. Featherlight v1.1 asks for a 0-byte DMA, whose length register becomes 0xFFFFFF:
++     * 16 MB from 0x240000 wiped every thread's stack and it jumped to a junk return address. Hardware writes the part
++     * inside RDRAM, over about 3 s (the game's own notes: it glitches there and runs on Project64). */
++    if (pi->drop_past_rdram && (size_t)dram_addr + length > pi->ri->rdram->dram_size) {
++        DebugMessage(M64MSG_WARNING, "PI DMA past the end of RDRAM dropped: 0x%" PRIX32 " -> 0x%" PRIX32 " (0x%" PRIX32 ")",
++                     cart_addr, dram_addr, length);
++        cycles = 0x100;
++    } else {
++        cycles = handler->dma_write(opaque, dram, dram_addr, cart_addr, length);
++        post_framebuffer_write(&pi->dp->fb, dram_addr, length);
++    }
+ 
+     /* Mark DMA as busy */
+     pi->regs[PI_STATUS_REG] |= PI_STATUS_DMA_BUSY;
+@@ -133,7 +143,8 @@ void init_pi(struct pi_controller* pi,
+              struct dd_controller* dd,
+              struct mi_controller* mi,
+              struct ri_controller* ri,
+-             struct rdp_core* dp)
++             struct rdp_core* dp,
++             int force_alignment_of_pi_dma)
+ {
+     pi->get_pi_dma_handler = get_pi_dma_handler;
+     pi->cart = cart;
+@@ -141,6 +152,8 @@ void init_pi(struct pi_controller* pi,
+     pi->mi = mi;
+     pi->ri = ri;
+     pi->dp = dp;
++    pi->cart_addr_mask = (force_alignment_of_pi_dma & PI_OPTION_ALIGN) ? ~UINT32_C(1) : ~UINT32_C(0);
++    pi->drop_past_rdram = (force_alignment_of_pi_dma & PI_OPTION_DROP_PAST_RDRAM) != 0;
+ }
+ 
+ void poweron_pi(struct pi_controller* pi)
+diff --git a/mupen64plus-core/src/device/rcp/pi/pi_controller.h b/mupen64plus-core/src/device/rcp/pi/pi_controller.h
+index c95d7c8..e6dfb1f 100644
+--- a/mupen64plus-core/src/device/rcp/pi/pi_controller.h
++++ b/mupen64plus-core/src/device/rcp/pi/pi_controller.h
+@@ -83,8 +83,15 @@ struct pi_controller
+     struct mi_controller* mi;
+     struct ri_controller* ri;
+     struct rdp_core* dp;
++
++    uint32_t cart_addr_mask; /* ~1 to align cart DMA addresses like hardware, ~0 for ROM hacks that need odd ones */
++    int drop_past_rdram;     /* PI_OPTION_DROP_PAST_RDRAM: see dma_pi_write */
+ };
+ 
++/* init_pi's options (the ROM database's ForceAlignmentOfPiDma and SkipPiDmaPastRdram) */
++#define PI_OPTION_ALIGN 1
++#define PI_OPTION_DROP_PAST_RDRAM 2
++
+ static osal_inline uint32_t pi_reg(uint32_t address)
+ {
+     return (address & 0x3f) >> 2;
+@@ -98,7 +105,8 @@ void init_pi(struct pi_controller* pi,
+              struct dd_controller* dd,
+              struct mi_controller* mi,
+              struct ri_controller* ri,
+-             struct rdp_core* dp);
++             struct rdp_core* dp,
++             int force_alignment_of_pi_dma);
+ 
+ void poweron_pi(struct pi_controller* pi);
+ 
+diff --git a/mupen64plus-core/src/device/rcp/rdp/fb.c b/mupen64plus-core/src/device/rcp/rdp/fb.c
+index 1215f69..316aa0c 100644
+--- a/mupen64plus-core/src/device/rcp/rdp/fb.c
++++ b/mupen64plus-core/src/device/rcp/rdp/fb.c
+@@ -31,9 +31,31 @@
+ 
+ #include <string.h>
+ 
+-static osal_inline size_t fb_buffer_size(const FrameBufferInfo* fb_info)
++static int fb_get_range(const struct fb* fb, const FrameBufferInfo* fb_info,
++                        uint32_t* begin, uint32_t* end)
+ {
+-    return fb_info->width * fb_info->height * fb_info->size;
++    size_t row_size;
++    size_t remaining;
++
++    if (fb_info->addr == 0 || fb_info->size == 0 ||
++        fb_info->width == 0 || fb_info->height == 0 ||
++        fb_info->addr >= fb->rdram->dram_size) {
++        return 0;
++    }
++
++    remaining = fb->rdram->dram_size - fb_info->addr;
++    if (fb_info->width > remaining / fb_info->size) {
++        return 0;
++    }
++
++    row_size = (size_t) fb_info->width * fb_info->size;
++    if (fb_info->height > remaining / row_size) {
++        return 0;
++    }
++
++    *begin = fb_info->addr;
++    *end = fb_info->addr + row_size * fb_info->height - 1;
++    return 1;
+ }
+ 
+ void pre_framebuffer_read(struct fb* fb, uint32_t address)
+@@ -45,17 +67,16 @@ void pre_framebuffer_read(struct fb* fb, uint32_t address)
+     size_t i;
+ 
+     for (i = 0; i < FB_INFOS_COUNT; ++i) {
++        uint32_t begin;
++        uint32_t end;
+ 
+-        /* skip empty fb info */
+-        if (fb->infos[i].addr == 0) {
++        /* skip empty or invalid fb info */
++        if (!fb_get_range(fb, &fb->infos[i], &begin, &end)) {
+             continue;
+         }
+ 
+         /* if address in within a fb and its page is dirty,
+          * notify GFX plugin and mark page as not dirty */
+-        uint32_t begin = fb->infos[i].addr;
+-        uint32_t end   = fb->infos[i].addr + fb_buffer_size(&fb->infos[i]) - 1;
+-
+         if ((address >= begin) && (address <= end) && (fb->dirty_page[address >> 12])) {
+             gfx.fBRead(address);
+             fb->dirty_page[address >> 12] = 0;
+@@ -79,16 +100,15 @@ void post_framebuffer_write(struct fb* fb, uint32_t address, uint32_t length)
+         size = 1;
+ 
+     for (i = 0; i < FB_INFOS_COUNT; ++i) {
++        uint32_t begin;
++        uint32_t end;
+ 
+-        /* skip empty fb info */
+-        if (fb->infos[i].addr == 0) {
++        /* skip empty or invalid fb info */
++        if (!fb_get_range(fb, &fb->infos[i], &begin, &end)) {
+             continue;
+         }
+ 
+         /* if address in within a fb notify GFX plugin */
+-        uint32_t begin = fb->infos[i].addr;
+-        uint32_t end   = fb->infos[i].addr + fb_buffer_size(&fb->infos[i]) - 1;
+-
+         for (j = 0; j < length; j += size) {
+             if ((address + j >= begin) && (address + j <= end)) {
+                 gfx.fBWrite(address + j, size);
+@@ -209,15 +229,17 @@ void protect_framebuffers(struct fb* fb)
+     }
+ 
+     for (i = 0; i < FB_INFOS_COUNT; ++i) {
++        uint32_t begin;
++        uint32_t end;
+ 
+-        /* skip empty fb info */
+-        if (fb->infos[i].addr == 0) {
++        /* skip empty or invalid fb info */
++        if (!fb_get_range(fb, &fb->infos[i], &begin, &end)) {
+             continue;
+         }
+ 
+         /* map fb rw handlers */
+-        fb_mapping.begin = fb->infos[i].addr;
+-        fb_mapping.end   = fb->infos[i].addr + fb_buffer_size(&fb->infos[i]) - 1;
++        fb_mapping.begin = begin;
++        fb_mapping.end   = end;
+         apply_mem_mapping(fb->mem, &fb_mapping);
+ 
+         /* mark all pages that are within a fb as dirty */
+@@ -249,15 +271,17 @@ void unprotect_framebuffers(struct fb* fb)
+     }
+ 
+     for (i = 0; i < FB_INFOS_COUNT; ++i) {
++        uint32_t begin;
++        uint32_t end;
+ 
+-        /* skip empty fb info */
+-        if (fb->infos[i].addr == 0) {
++        /* skip empty or invalid fb info */
++        if (!fb_get_range(fb, &fb->infos[i], &begin, &end)) {
+             continue;
+         }
+ 
+         /* restore ram rw handlers */
+-        ram_mapping.begin = fb->infos[i].addr;
+-        ram_mapping.end   = fb->infos[i].addr + fb_buffer_size(&fb->infos[i]) - 1;
++        ram_mapping.begin = begin;
++        ram_mapping.end   = end;
+         apply_mem_mapping(fb->mem, &ram_mapping);
+     }
+ }
+diff --git a/mupen64plus-core/src/device/rcp/rdp/rdp_core.c b/mupen64plus-core/src/device/rcp/rdp/rdp_core.c
+index 3063aa1..cb16e0e 100644
+--- a/mupen64plus-core/src/device/rcp/rdp/rdp_core.c
++++ b/mupen64plus-core/src/device/rcp/rdp/rdp_core.c
+@@ -22,6 +22,7 @@
+ #include "rdp_core.h"
+ 
+ #include <string.h>
++#include <stdlib.h>
+ 
+ #include "device/memory/memory.h"
+ #include "device/rcp/mi/mi_controller.h"
+@@ -107,6 +108,10 @@ void write_dpc_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mas
+     }
+ 
+     masked_write(&dp->dpc_regs[reg], value, mask);
++    /* Joey64 (2026-11-29, queue 5y): the command addresses are 24 bits, 8-byte steps (as simple64 and parallel-RSP's
++     * CMD_START/END) */
++    if (reg == DPC_START_REG || reg == DPC_END_REG)
++        dp->dpc_regs[reg] &= UINT32_C(0x00fffff8);
+ 
+     switch(reg)
+     {
+@@ -117,7 +122,16 @@ void write_dpc_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mas
+         unprotect_framebuffers(&dp->fb);
+         gfx.processRDPList();
+         protect_framebuffers(&dp->fb);
+-        signal_rcp_interrupt(dp->mi, MI_INTR_DP);
++        /* Joey64 (2026-11-29, queue 5y): the DP interrupt only when the list held a SYNC_FULL (the RDP plugin sets
++         * MI_INTR_DP for it, as simple64 checks). Raising it after every DPC_END write gave libdragon games an interrupt
++         * with no SYNC_FULL signal: rdpq_init's "Unexpected RDP interrupt" assert (the 2023 game jam ROMs: Alien Sun,
++         * Brew Volley, Sand Castle Clamour, Summer's Story). Dev: N64_DP_END_IRQ=1, every DPC_END write as before. */
++        {
++            static int every = -1;
++            if (every < 0) { const char* e = getenv("N64_DP_END_IRQ"); every = e && e[0] == '1'; }
++            if (every || (dp->mi->regs[MI_INTR_REG] & MI_INTR_DP))
++                signal_rcp_interrupt(dp->mi, MI_INTR_DP);
++        }
+         break;
+     }
+ }
+diff --git a/mupen64plus-core/src/device/rcp/rsp/rsp_core.c b/mupen64plus-core/src/device/rcp/rsp/rsp_core.c
+index 99767bc..f2c64f2 100644
+--- a/mupen64plus-core/src/device/rcp/rsp/rsp_core.c
++++ b/mupen64plus-core/src/device/rcp/rsp/rsp_core.c
+@@ -36,6 +36,16 @@
+ #include "plugin/plugin.h"
+ #include "api/callbacks.h"
+ 
++/* How much of a row at dramaddr is inside the 8 MB of RDRAM: past it an SP DMA
++ * reads zeros and writes nothing, it does not wrap to the start of memory
++ * (as Joey64, 44f7610). */
++static unsigned int sp_dma_inside(unsigned int dramaddr, unsigned int length)
++{
++    if (dramaddr >= 0x800000)
++        return 0;
++    return length < 0x800000 - dramaddr ? length : 0x800000 - dramaddr;
++}
++
+ static void do_sp_dma(struct rsp_core* sp, const struct sp_dma* dma)
+ {
+     unsigned int i,j;
+@@ -55,14 +65,14 @@ static void do_sp_dma(struct rsp_core* sp, const struct sp_dma* dma)
+     if (dma->dir == SP_DMA_READ)
+     {
+         for(j=0; j<count; j++) {
+-            for(i=0; i<length; i++) {
+-                dram[(dramaddr^S8) & 0x7fffff] = spmem[(memaddr^S8) & 0xfff];
+-                memaddr++;
+-                dramaddr++;
+-            }
++            const unsigned int inside = sp_dma_inside(dramaddr, length);
++            for(i=0; i<inside; i++)
++                dram[(dramaddr + i)^S8] = spmem[((memaddr + i)^S8) & 0xfff];
++            memaddr += length;
++            dramaddr += length;
+             if (dramaddr <= 0x800000)
+                 post_framebuffer_write(&sp->dp->fb, dramaddr - length, length);
+-            dramaddr+=skip;
++            dramaddr = (dramaddr + skip) & 0xfffff8;
+         }
+ 
+         sp->regs[SP_MEM_ADDR_REG] = memaddr & 0xfff;
+@@ -72,15 +82,16 @@ static void do_sp_dma(struct rsp_core* sp, const struct sp_dma* dma)
+     else
+     {
+         for(j=0; j<count; j++) {
++            const unsigned int inside = sp_dma_inside(dramaddr, length);
+             if (dramaddr < 0x800000)
+                 pre_framebuffer_read(&sp->dp->fb, dramaddr);
+ 
+-            for(i=0; i<length; i++) {
+-                spmem[(memaddr^S8) & 0xfff] = dram[(dramaddr^S8) & 0x7fffff];
+-                memaddr++;
+-                dramaddr++;
+-            }
+-            dramaddr+=skip;
++            for(i=0; i<inside; i++)
++                spmem[((memaddr + i)^S8) & 0xfff] = dram[(dramaddr + i)^S8];
++            for(; i<length; i++)
++                spmem[((memaddr + i)^S8) & 0xfff] = 0;
++            memaddr += length;
++            dramaddr = (dramaddr + length + skip) & 0xfffff8;
+         }
+ 
+         sp->regs[SP_MEM_ADDR_REG] = memaddr & 0xfff;
+diff --git a/mupen64plus-core/src/device/rcp/si/si_controller.c b/mupen64plus-core/src/device/rcp/si/si_controller.c
+index 0019769..9bdc487 100644
+--- a/mupen64plus-core/src/device/rcp/si/si_controller.c
++++ b/mupen64plus-core/src/device/rcp/si/si_controller.c
+@@ -56,16 +56,23 @@ static void copy_pif_rdram(struct si_controller* si)
+     /* DRAM address must be word-aligned */
+     uint32_t dram_addr = si->regs[SI_DRAM_ADDR_REG] & ~UINT32_C(3);
+ 
++    /* Words past the installed RDRAM read as 0 and are not written (as Joey64). */
++    size_t first = rdram_dram_address(dram_addr), total = si->ri->rdram->dram_size / 4;
++    size_t count = (first >= total) ? 0 : (total - first < PIF_RAM_SIZE / 4) ? total - first : PIF_RAM_SIZE / 4;
++
+     uint32_t* pif_ram = (uint32_t*)si->pif->ram;
+     uint32_t* dram = (uint32_t*)(&si->ri->rdram->dram[rdram_dram_address(dram_addr)]);
+ 
+     if (si->dma_dir == SI_DMA_WRITE) {
+-        for(i = 0; i < (PIF_RAM_SIZE / 4); ++i) {
++        for(i = 0; i < count; ++i) {
+             pif_ram[i] = fromhl(dram[i]);
+         }
++        for(; i < (PIF_RAM_SIZE / 4); ++i) {
++            pif_ram[i] = 0;
++        }
+     }
+     else if (si->dma_dir == SI_DMA_READ) {
+-        for(i = 0; i < (PIF_RAM_SIZE / 4); ++i) {
++        for(i = 0; i < count; ++i) {
+             dram[i] = tohl(pif_ram[i]);
+         }
+     }
+diff --git a/mupen64plus-core/src/device/rcp/vi/vi_controller.c b/mupen64plus-core/src/device/rcp/vi/vi_controller.c
+index e3b035d..4afbb20 100644
+--- a/mupen64plus-core/src/device/rcp/vi/vi_controller.c
++++ b/mupen64plus-core/src/device/rcp/vi/vi_controller.c
+@@ -58,9 +58,14 @@ unsigned int vi_expected_refresh_rate_from_tv_standard(m64p_system_type tv_stand
+     }
+ }
+ 
++/* Joey64 (2026-11-13): the VI's field event runs whenever the VI has its timing (V_SYNC set), also with V_INTR at or
++ * past V_SYNC: the console's VI keeps scanning then, only its interrupt never comes (vi_vertical_interrupt_event
++ * raises it only below V_SYNC). It used to run only with the interrupt on, so a game that turns VI interrupts off
++ * (libdragon sets V_INTR to 0x3ff: Tic Tac Toe 64) had no VI_CURRENT (read 0 for ever; libdragon waits for line 2)
++ * and no frame end, and never drew. */
+ void set_vi_vertical_interrupt(struct vi_controller* vi)
+ {
+-    if (!get_event(&vi->mi->r4300->cp0.q, VI_INT) && (vi->regs[VI_V_INTR_REG] < vi->regs[VI_V_SYNC_REG]))
++    if (!get_event(&vi->mi->r4300->cp0.q, VI_INT) && vi->regs[VI_V_SYNC_REG] != 0 && vi->delay != 0)
+     {
+         cp0_update_count(vi->mi->r4300);
+         add_interrupt_event(&vi->mi->r4300->cp0, VI_INT, vi->delay);
+@@ -76,6 +81,26 @@ void init_vi(struct vi_controller* vi, unsigned int clock, unsigned int expected
+     vi->dp = dp;
+ }
+ 
++/* Joey64: a save state carries the VI timing (count_per_scanline, delay) of the play that made it, so a state made
++ * at another VI refresh (Settings > Emulation > VI refresh, mupen64plus-virefresh) kept that one: PAL Perfect Dark
++ * set to 1500 and played on from Continue ran at the state's old rate. Put back this play's value, worked out as
++ * a VI_V_SYNC write does. A state made in this same play gets the value it already has, so nothing changes. */
++void vi_refresh_after_state(struct vi_controller* vi)
++{
++    unsigned int cps;
++    if (CountPerScanlineOverride)
++        cps = CountPerScanlineOverride;
++    else if (vi->regs[VI_V_SYNC_REG] != 0 && vi->expected_refresh_rate != 0)
++        cps = (vi->clock / vi->expected_refresh_rate) / (vi->regs[VI_V_SYNC_REG] + 1);
++    else
++        return;
++    if (cps == vi->count_per_scanline)
++        return;
++    vi->count_per_scanline = cps;
++    if (vi->regs[VI_V_SYNC_REG] != 0)
++        vi->delay = (vi->regs[VI_V_SYNC_REG] + 1) * cps;
++}
++
+ void poweron_vi(struct vi_controller* vi)
+ {
+     memset(vi->regs, 0, VI_REGS_COUNT*sizeof(uint32_t));
+@@ -98,7 +123,17 @@ void read_vi_regs(void* opaque, uint32_t address, uint32_t* value)
+     if (reg == VI_CURRENT_REG)
+     {
+         uint32_t* next_vi = get_event(&vi->mi->r4300->cp0.q, VI_INT);
+-        if (next_vi != NULL) {
++        if (next_vi == NULL && vi->regs[VI_V_SYNC_REG] == 0 && vi->clock != 0 && vi->expected_refresh_rate != 0) {
++            /* Joey64 (2026-11-13): before the game sets V_SYNC the core has no VI timing and VI_CURRENT read 0 for
++             * ever, but the console's VI counts lines from power-on. A game that waits for a line before setting the
++             * VI up (libdragon's display_init: Tic Tac Toe 64) waited for good. Count NTSC's 525 half-lines at the
++             * refresh rate from CP0 count until the game sets V_SYNC. */
++            cp0_update_count(vi->mi->r4300);
++            uint32_t per_line = (vi->clock / vi->expected_refresh_rate) / 525;
++            if (per_line != 0)
++                vi->regs[VI_CURRENT_REG] = (cp0_regs[CP0_COUNT_REG] / per_line) % 525;
++        }
++        else if (next_vi != NULL) {
+             cp0_update_count(vi->mi->r4300);
+             vi->regs[VI_CURRENT_REG] = (vi->delay - (*next_vi - cp0_regs[CP0_COUNT_REG])) / vi->count_per_scanline;
+ 
+@@ -192,11 +227,17 @@ void vi_vertical_interrupt_event(void* opaque)
+             vi->delay = (vi->regs[VI_V_SYNC_REG] + 1) * vi->count_per_scanline;
+     }
+ 
++    /* Remove this VI event by its type, not as the queue head: the scanout event added above sorts in front of it when
++     * its delay is 0 (V_START <= V_INTR, as the 64DD IPL leaves the VI), and removing the head then dropped the scanout,
++     * kept this VI and added a second one, for good: the game took one VI interrupt in four ("two events of type 0x1";
++     * 64DD games at a quarter speed with a quarter of their audio). add_interrupt_event_count resets the next-interrupt
++     * count from the head. */
+     uint32_t next_vi = *get_event(&vi->mi->r4300->cp0.q, VI_INT) + vi->delay;
+-    remove_interrupt_event(&vi->mi->r4300->cp0);
++    remove_event(&vi->mi->r4300->cp0.q, VI_INT);
+     add_interrupt_event_count(&vi->mi->r4300->cp0, VI_INT, next_vi);
+ 
+-    /* trigger interrupt */
+-    raise_rcp_interrupt(vi->mi, MI_INTR_VI);
++    /* trigger interrupt (none while V_INTR is at or past V_SYNC: the line is never reached; set_vi_vertical_interrupt) */
++    if (vi->regs[VI_V_INTR_REG] < vi->regs[VI_V_SYNC_REG])
++        raise_rcp_interrupt(vi->mi, MI_INTR_VI);
+ }
+ 
+diff --git a/mupen64plus-core/src/device/rcp/vi/vi_controller.h b/mupen64plus-core/src/device/rcp/vi/vi_controller.h
+index 6309b00..666b137 100644
+--- a/mupen64plus-core/src/device/rcp/vi/vi_controller.h
++++ b/mupen64plus-core/src/device/rcp/vi/vi_controller.h
+@@ -71,6 +71,7 @@ static osal_inline uint32_t vi_reg(uint32_t address)
+ unsigned int vi_clock_from_tv_standard(m64p_system_type tv_standard);
+ unsigned int vi_expected_refresh_rate_from_tv_standard(m64p_system_type tv_standard);
+ void set_vi_vertical_interrupt(struct vi_controller* vi);
++void vi_refresh_after_state(struct vi_controller* vi);
+ 
+ void init_vi(struct vi_controller* vi, unsigned int clock, unsigned int expected_refresh_rate,
+              struct mi_controller* mi, struct rdp_core* dp);
+diff --git a/mupen64plus-core/src/main/cheat.c b/mupen64plus-core/src/main/cheat.c
+index a74cad6..bcb0acf 100644
+--- a/mupen64plus-core/src/main/cheat.c
++++ b/mupen64plus-core/src/main/cheat.c
+@@ -70,18 +70,31 @@ extern int wideShapeDrawn(void);
+ extern void wideShapeByCode(int narrowed);
+ 
+ /* private functions */
++/* A code can name an address past the installed RDRAM (4 MiB without the
++ * Expansion Pak): it reads as 0 there and a write is lost (as Joey64). */
++static int address_installed(const struct r4300_core* r4300, uint32_t address)
++{
++    return (address & 0xFFFFFF) < r4300->rdram->dram_size;
++}
++
+ static uint16_t read_address_16bit(struct r4300_core* r4300, uint32_t address)
+ {
++    if (!address_installed(r4300, address))
++        return 0;
+     return *(uint16_t*)(((unsigned char*)r4300->rdram->dram + ((address & 0xFFFFFF)^S16)));
+ }
+ 
+ static uint8_t read_address_8bit(struct r4300_core* r4300, uint32_t address)
+ {
++    if (!address_installed(r4300, address))
++        return 0;
+     return *(uint8_t*)(((unsigned char*)r4300->rdram->dram + ((address & 0xFFFFFF)^S8)));
+ }
+ 
+ static void update_address_16bit(struct r4300_core* r4300, uint32_t address, uint16_t new_value)
+ {
++    if (!address_installed(r4300, address))
++        return;
+     *(uint16_t*)(((unsigned char*)r4300->rdram->dram + ((address & 0xFFFFFF)^S16))) = new_value;
+     /* mask out bit 24 which is used by GS codes to specify 8/16 bits */
+     address &= 0xfeffffff;
+@@ -90,22 +103,20 @@ static void update_address_16bit(struct r4300_core* r4300, uint32_t address, uin
+ 
+ static void update_address_8bit(struct r4300_core* r4300, uint32_t address, uint8_t new_value)
+ {
++    if (!address_installed(r4300, address))
++        return;
+     *(uint8_t*)(((unsigned char*)r4300->rdram->dram + ((address & 0xFFFFFF)^S8))) = new_value;
+     invalidate_r4300_cached_code(r4300, address, 1);
+ }
+ 
+ static int address_equal_to_8bit(struct r4300_core* r4300, uint32_t address, uint8_t value)
+ {
+-    uint8_t value_read;
+-    value_read = *(uint8_t*)(((unsigned char*)r4300->rdram->dram + ((address & 0xFFFFFF)^S8)));
+-    return value_read == value;
++    return read_address_8bit(r4300, address) == value;
+ }
+ 
+ static int address_equal_to_16bit(struct r4300_core* r4300, uint32_t address, uint16_t value)
+ {
+-    uint16_t value_read;
+-    value_read = *(unsigned short *)(((unsigned char*)r4300->rdram->dram + ((address & 0xFFFFFF)^S16)));
+-    return value_read == value;
++    return read_address_16bit(r4300, address) == value;
+ }
+ 
+ /* individual application - returns 0 if we are supposed to skip the next cheat
+diff --git a/mupen64plus-core/src/main/main.c b/mupen64plus-core/src/main/main.c
+index 6a405c4..c218077 100644
+--- a/mupen64plus-core/src/main/main.c
++++ b/mupen64plus-core/src/main/main.c
+@@ -825,8 +825,11 @@ static void apply_cpu_speed(void)
+ 
+     if (netplay_is_init())
+         return;
+-    if (per_op == 0)
++    if (per_op == 0) {
+         per_op = ROM_SETTINGS.countperop;
++        if (pot == 0)
++            pot = ROM_SETTINGS.countperopdenompot;
++    }
+     if (pot > 20)
+         pot = 20;
+     if (per_op == 0 || (per_op == r4300->cp0.count_per_op && pot == r4300->cp0.count_per_op_denom_pot))
+@@ -1142,6 +1145,8 @@ static int load_dd_disk(struct dd_disk* dd_disk, const struct storage_backend_in
+     }
+     else {
+         fstorage->data = new_data;
++        if (format == DISK_FORMAT_D64)
++            fstorage->size = offset_ram + size_ram;
+     }
+ 
+     /* Load RAM save data (if SaveDiskFormat == 1) */
+@@ -1329,6 +1334,10 @@ static void init_gb_ram(void* opaque, size_t ram_size, void** storage, const str
+         log_cb(RETRO_LOG_WARN, "Size mismatch between expected RAM size and effective file size\n");
+     }
+ 
++    /* Game Boy emulators append extra data to cartridge RAM files,
++     * like the MBC3 RTC state, so don't truncate it (upstream 902bc60f) */
++    data->ram_fstorage.keep_trailing_data = 1;
++
+     log_cb(RETRO_LOG_INFO, "GB Loader RAM: %s - %zu\n",
+             data->ram_fstorage.filename,
+             data->ram_fstorage.size);
+@@ -1451,8 +1460,12 @@ m64p_error main_run(void)
+     else
+         disable_extra_mem = ForceDisableExtraMem;
+ 
+-    if (count_per_op <= 0)
++    if (count_per_op <= 0) {
+         count_per_op = ROM_SETTINGS.countperop;
++        /* the game's own fraction (mupen64plus.ini CountPerOpDenomPot) only with its own CountPerOp */
++        if (count_per_op_denom_pot == 0)
++            count_per_op_denom_pot = ROM_SETTINGS.countperopdenompot;
++    }
+ 
+     if (count_per_op_denom_pot > 20)
+         count_per_op_denom_pot = 20;
+@@ -1718,6 +1731,10 @@ m64p_error main_run(void)
+                 g_start_address,
+                 &g_dev.ai, &audio_out_backend_libretro, ((float)ROM_SETTINGS.aidmamodifier / 100.0),
+                 si_dma_duration,
++                /* dev (Joey64 master list item 26): N64_PI_DMA_ALIGN=0|1 overrides the database / unknown-ROM rule */
++                (((getenv("N64_PI_DMA_ALIGN") && *getenv("N64_PI_DMA_ALIGN")) ? (atoi(getenv("N64_PI_DMA_ALIGN")) != 0)
++                                                                           : ROM_SETTINGS.forcealignmentofpidma) ? PI_OPTION_ALIGN : 0)
++                | (ROM_SETTINGS.skippidmapastrdram ? PI_OPTION_DROP_PAST_RDRAM : 0),
+                 rdram_size,
+                 joybus_devices, ijoybus_devices,
+                 vi_clock_from_tv_standard(ROM_PARAMS.systemtype), vi_expected_refresh_rate_from_tv_standard(ROM_PARAMS.systemtype),
+@@ -1732,6 +1749,10 @@ m64p_error main_run(void)
+                 dd_rom_size,
+                 &dd_disk, dd_idisk);
+ 
++    g_dev.cart.sram.large = rom_has_large_sram();
++    if (g_dev.cart.sram.large)
++        DebugMessage(M64MSG_INFO, "SRAM: 128 KB in one piece for this ROM");
++
+     // Attach rom to plugins
+     failure_rval = M64ERR_PLUGIN_FAIL;
+     if (!gfx.romOpen())
+diff --git a/mupen64plus-core/src/main/netplay.c b/mupen64plus-core/src/main/netplay.c
+index 7d35a18..61132fc 100644
+--- a/mupen64plus-core/src/main/netplay.c
++++ b/mupen64plus-core/src/main/netplay.c
+@@ -20,6 +20,7 @@
+  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+ 
+ #define SETTINGS_SIZE 24
++#define NETPLAY_MAX_PENDING_EVENTS 255
+ 
+ #define M64P_CORE_PROTOTYPES 1
+ #include "api/callbacks.h"
+@@ -240,6 +241,24 @@ static uint8_t buffer_size(uint8_t control_id)
+     return counter;
+ }
+ 
++static int netplay_packet_has_data(const UDPpacket* packet, size_t offset, size_t size)
++{
++    return packet->len >= 0 && offset <= (size_t) packet->len
++        && size <= (size_t) packet->len - offset;
++}
++
++static uint8_t netplay_validate_plugin(uint8_t player, uint8_t plugin)
++{
++    if ((player > 0 && plugin == PLUGIN_MEMPAK)
++     || (plugin != PLUGIN_NONE && plugin != PLUGIN_MEMPAK
++      && plugin != PLUGIN_RUMBLE_PAK && plugin != PLUGIN_RAW))
++    {
++        return PLUGIN_NONE;
++    }
++
++    return plugin;
++}
++
+ static void netplay_request_input(uint8_t control_id)
+ {
+     l_request_input_packet->data[0] = UDP_REQUEST_KEY_INFO;
+@@ -293,11 +312,28 @@ static void netplay_process()
+     uint8_t plugin, player, current_status;
+     while (SDLNet_UDP_Recv(l_udpSocket, l_process_packet) == 1)
+     {
++        if (!netplay_packet_has_data(l_process_packet, 0, 5))
++        {
++            DebugMessage(M64MSG_ERROR, "Netplay: received truncated message from server");
++            continue;
++        }
++
+         switch (l_process_packet->data[0])
+         {
+             case UDP_RECEIVE_KEY_INFO:
+             case UDP_RECEIVE_KEY_INFO_GRATUITOUS:
+                 player = l_process_packet->data[1];
++                if (player >= 4)
++                {
++                    DebugMessage(M64MSG_ERROR, "Netplay: received invalid player from server");
++                    break;
++                }
++                if (l_process_packet->data[4] >
++                    ((size_t) l_process_packet->len - 5) / 9)
++                {
++                    DebugMessage(M64MSG_ERROR, "Netplay: received truncated input data from server");
++                    break;
++                }
+                 //current_status is a status update from the server
+                 //it will let us know if another player has disconnected, or the games have desynced
+                 current_status = l_process_packet->data[2];
+@@ -328,13 +364,24 @@ static void netplay_process()
+                         continue;
+                     }
+ 
++                    if (buffer_size(player) >= NETPLAY_MAX_PENDING_EVENTS)
++                    {
++                        DebugMessage(M64MSG_ERROR, "Netplay: received too many pending input events");
++                        break;
++                    }
++
+                     keys = SDLNet_Read32(&l_process_packet->data[curr]);
+                     curr += 4;
+-                    plugin = l_process_packet->data[curr];
++                    plugin = netplay_validate_plugin(player, l_process_packet->data[curr]);
+                     curr += 1;
+ 
+                     //insert new event at beginning of linked list
+                     struct netplay_event* new_event = (struct netplay_event*)malloc(sizeof(struct netplay_event));
++                    if (new_event == NULL)
++                    {
++                        DebugMessage(M64MSG_ERROR, "Netplay: could not allocate input event");
++                        break;
++                    }
+                     new_event->count = count;
+                     new_event->buttons = keys;
+                     new_event->plugin = plugin;
+@@ -653,12 +700,7 @@ void netplay_read_registration(struct controller_input_compat* cin_compats)
+         else
+         {
+             Controls[i].Present = 1;
+-            if (i > 0 && input_data[curr] == PLUGIN_MEMPAK) // only P1 can use mempak
+-                Controls[i].Plugin = PLUGIN_NONE;
+-            else if (input_data[curr] == PLUGIN_TRANSFER_PAK) // Transferpak not supported during netplay
+-                Controls[i].Plugin = PLUGIN_NONE;
+-            else
+-                Controls[i].Plugin = input_data[curr];
++            Controls[i].Plugin = netplay_validate_plugin(i, input_data[curr]);
+             l_plugin[i] = Controls[i].Plugin;
+             ++curr;
+             Controls[i].RawData = input_data[curr];
+@@ -673,7 +715,10 @@ static void netplay_send_raw_input(struct pif* pif)
+     {
+         if (l_netplay_control[i] != -1)
+         {
+-            if (pif->channels[i].tx && pif->channels[i].tx_buf[0] == JCMD_CONTROLLER_READ)
++            if (pif->channels[i].tx
++             && (*pif->channels[i].tx & 0x3f) == 1
++             && (*pif->channels[i].rx & 0x3f) == 4
++             && pif->channels[i].tx_buf[0] == JCMD_CONTROLLER_READ)
+                 netplay_send_input(i, *(uint32_t*)pif->channels[i].rx_buf);
+         }
+     }
+@@ -689,11 +734,16 @@ static void netplay_get_raw_input(struct pif* pif)
+             {
+                 *pif->channels[i].rx &= ~0xC0; //Always show the controller as connected
+ 
+-                if(pif->channels[i].tx_buf[0] == JCMD_CONTROLLER_READ)
++                if (pif->channels[i].tx_buf[0] == JCMD_CONTROLLER_READ
++                 && (*pif->channels[i].tx & 0x3f) == 1
++                 && (*pif->channels[i].rx & 0x3f) == 4)
+                 {
+                     *(uint32_t*)pif->channels[i].rx_buf = netplay_get_input(i);
+                 }
+-                else if ((pif->channels[i].tx_buf[0] == JCMD_STATUS || pif->channels[i].tx_buf[0] == JCMD_RESET) && Controls[i].RawData)
++                else if ((pif->channels[i].tx_buf[0] == JCMD_STATUS || pif->channels[i].tx_buf[0] == JCMD_RESET)
++                      && (*pif->channels[i].tx & 0x3f) == 1
++                      && (*pif->channels[i].rx & 0x3f) == 3
++                      && Controls[i].RawData)
+                 {
+                     //a bit of a hack for raw input controllers, force the status
+                     uint16_t type = JDT_JOY_ABS_COUNTERS | JDT_JOY_PORT;
+@@ -701,12 +751,18 @@ static void netplay_get_raw_input(struct pif* pif)
+                     pif->channels[i].rx_buf[1] = (uint8_t)(type >> 8);
+                     pif->channels[i].rx_buf[2] = 0;
+                 }
+-                else if (pif->channels[i].tx_buf[0] == JCMD_PAK_READ && Controls[i].RawData)
++                else if (pif->channels[i].tx_buf[0] == JCMD_PAK_READ
++                      && (*pif->channels[i].tx & 0x3f) == 3
++                      && (*pif->channels[i].rx & 0x3f) == 33
++                      && Controls[i].RawData)
+                 {
+                     //also a hack for raw input, we return "mempak not present" if the game tries to read the mempak
+                     pif->channels[i].rx_buf[32] = 255;
+                 }
+-                else if (pif->channels[i].tx_buf[0] == JCMD_PAK_WRITE && Controls[i].RawData)
++                else if (pif->channels[i].tx_buf[0] == JCMD_PAK_WRITE
++                      && (*pif->channels[i].tx & 0x3f) == 35
++                      && (*pif->channels[i].rx & 0x3f) == 1
++                      && Controls[i].RawData)
+                 {
+                     //also a hack for raw input, we return "mempak not present" if the game tries to write to mempak
+                     pif->channels[i].rx_buf[0] = 255;
+diff --git a/mupen64plus-core/src/main/savestates.c b/mupen64plus-core/src/main/savestates.c
+index cf3b0c5..9197686 100644
+--- a/mupen64plus-core/src/main/savestates.c
++++ b/mupen64plus-core/src/main/savestates.c
+@@ -210,6 +210,22 @@ static void savestates_clear_job(void)
+ /* A state was loaded: GLideN64 forgets the pictures seen before it. */
+ int g_state_loaded = 0;
+ 
++/* From upstream 4f71d580: a queue without its 0xFFFFFFFF end marker (corrupt or foreign state) would make
++ * load_eventqueue_infos run past the buffer. Entries are 8 bytes (type, count). */
++static int savestates_queue_has_terminator(const char* queue, size_t size)
++{
++    static const char terminator[4] = { -1, -1, -1, -1 };
++    size_t offset;
++
++    for (offset = 0; offset + sizeof(terminator) <= size; offset += 8)
++    {
++        if (memcmp(queue + offset, terminator, sizeof(terminator)) == 0)
++            return 1;
++    }
++
++    return 0;
++}
++
+ #ifndef __LIBRETRO__
+ int savestates_load_m64p(struct device* dev, char *filepath)
+ #else
+@@ -274,6 +290,12 @@ int savestates_load_m64p(struct device* dev, const void *data)
+     if(strncmp((char *)curr, savestate_magic, 8)!=0)
+     {
+         main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Savestate is not a valid Mupen64plus savestate.");
++        /* unlock like the other early returns: left locked, the emulation thread hung on the next state job */
++#ifdef USE_SDL
++        SDL_UnlockMutex(savestates_lock);
++#else
++        pthread_mutex_unlock(&savestates_lock);
++#endif
+         return 0;
+     }
+ #endif
+@@ -402,6 +424,13 @@ int savestates_load_m64p(struct device* dev, const void *data)
+     pthread_mutex_unlock(&savestates_lock);
+ #endif
+ 
++    if (!savestates_queue_has_terminator(queue, sizeof(queue)))
++    {
++        main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Invalid event queue in savestate");
++        free(savestateData);
++        return 0;
++    }
++
+     // Parse savestate
+     dev->rdram.regs[0][RDRAM_CONFIG_REG]       = GETDATA(curr, uint32_t);
+     dev->rdram.regs[0][RDRAM_DEVICE_ID_REG]    = GETDATA(curr, uint32_t);
+@@ -713,8 +742,9 @@ int savestates_load_m64p(struct device* dev, const void *data)
+         /* extra pif channels state */
+         for (i = 0; i < PIF_CHANNELS_COUNT; ++i) {
+             int offset = GETDATA(curr, int8_t);
+-            if (offset >= 0) {
+-                setup_pif_channel(&dev->pif.channels[i], dev->pif.ram + offset);
++            if (offset >= 0 && offset < PIF_RAM_SIZE) {
++                setup_pif_channel(&dev->pif.channels[i], dev->pif.ram + offset,
++                    PIF_RAM_SIZE - offset);
+             }
+             else {
+                 disable_pif_channel(&dev->pif.channels[i]);
+@@ -858,8 +888,9 @@ int savestates_load_m64p(struct device* dev, const void *data)
+         /* extra pif channels state */
+         for (i = 0; i < PIF_CHANNELS_COUNT; ++i) {
+             int offset = GETDATA(curr, int8_t);
+-            if (offset >= 0) {
+-                setup_pif_channel(&dev->pif.channels[i], dev->pif.ram + offset);
++            if (offset >= 0 && offset < PIF_RAM_SIZE) {
++                setup_pif_channel(&dev->pif.channels[i], dev->pif.ram + offset,
++                    PIF_RAM_SIZE - offset);
+             }
+             else {
+                 disable_pif_channel(&dev->pif.channels[i]);
+@@ -1047,6 +1078,9 @@ int savestates_load_m64p(struct device* dev, const void *data)
+     /* reset fb state */
+     poweron_fb(&dev->dp.fb);
+ 
++    /* Joey64: this play's VI refresh, not the one the state was made with */
++    vi_refresh_after_state(&dev->vi);
++
+     dev->sp.rsp_task_locked = 0;
+     dev->r4300.cp0.interrupt_unsafe_state = 0;
+ 
+@@ -1095,6 +1129,12 @@ static int savestates_load_pj64(struct device* dev,
+     curr += 4;
+ 
+     SaveRDRAMSize = GETDATA(curr, uint32_t);
++    if (SaveRDRAMSize != 0x400000 && SaveRDRAMSize != RDRAM_MAX_SIZE)
++    {
++        main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT,
++            "Invalid Project64 state RDRAM size.");
++        return 0;
++    }
+ 
+     /* Read the rest of the savestate into memory. */
+     savestateSize = SaveRDRAMSize + 0x2754;
