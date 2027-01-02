@@ -7,7 +7,7 @@ import java.io.File
 import java.util.Locale
 
 /**
- * The N64's HD texture packs (3.6.0), read where the player put them:
+ * The N64's HD texture packs (3.5.0), read where the player put them:
  * slot./Textures/N64/<NAME>_HIRESTEXTURES.hts or .htc, GLideN64's own
  * names, as RetroArch's system/Mupen64plus/cache holds them. A pack is
  * often 200 MB to 2 GB: it is never copied (Siham 2026-12-18). When a

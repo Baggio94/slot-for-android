@@ -296,7 +296,7 @@ use crate::settings::{CORE_SMS_KEY, CORE_GG_KEY, CORE_NGP_KEY, CORE_LYNX_KEY, CO
     SHADER_SMS_KEY, SHADER_GG_KEY, SHADER_NGP_KEY, SHADER_WS_KEY, SHADER_LYNX_KEY,
     BEZEL_SMS_KEY, BEZEL_GG_KEY, BEZEL_NGP_KEY, BEZEL_WS_KEY,
     BEZEL_LYNX_KEY, BEZEL_POKEMINI_KEY, POKEMINI_FILTER_KEY, SHADER_PICO8_KEY,
-    CORE_PCE_KEY, SHADER_NEOGEO_KEY, SHADER_PCE_KEY, BEZEL_NEOGEO_KEY, BEZEL_PCE_KEY,
+    CORE_PCE_KEY, CORE_N64_KEY, SHADER_NEOGEO_KEY, SHADER_PCE_KEY, BEZEL_NEOGEO_KEY, BEZEL_PCE_KEY,
     BEZEL_PICO8_KEY, SHADER_32X_KEY, BEZEL_32X_KEY, SHADER_N64_KEY, BEZEL_N64_KEY,
     SHADER_ARCADE_KEY, BEZEL_ARCADE_KEY};
 /// "INTEGER", "ORIGINAL RATIO", "STRETCH" in the setting value faces.
@@ -1036,7 +1036,7 @@ const MENU_TEXT: [&str; 222] = [
     "Slot Cap Press",                     // 201, Android: the slot cap pressed over a game
     "Slot Cap Hold",                      // 202, Android: the slot cap held, and SELECT+START
     "Sega 32X",                           // 203, Systems (3.5.0)
-    "Nintendo 64",                        // 204, Systems (3.6.0)
+    "Nintendo 64",                        // 204, Systems (3.5.0)
     "Resolution",                         // 205, Nintendo 64: Native, 2x, 3x or 4x
     "Pak",                                // 206, Nintendo 64: Controller Pak or Rumble Pak
     "Widescreen",                         // 207, Nintendo 64: GLideN64's 16:9 hack
@@ -1113,7 +1113,7 @@ fn test_carts() -> Vec<slot_store::Cart> {
 /// SETTING_VALUE_NAMES' "OFF".
 const OFF_VALUE: usize = 5;
 /// Every Settings value face, by index: setting_face gives these indices.
-const SETTING_VALUE_NAMES: [&str; 274] = ["2×", "3×", "4×", "6×", "ON", "OFF",
+const SETTING_VALUE_NAMES: [&str; 277] = ["2×", "3×", "4×", "6×", "ON", "OFF",
                               "LCD3x", "Grid", "Dot", "Simpletex",
                               "STANDARD", "RESPONSIVE", "1 FRAME", "2 FRAMES",
                               "DISPLAY SYNC", "TURBO A/B", "A/B",
@@ -1224,6 +1224,8 @@ const SETTING_VALUE_NAMES: [&str; 274] = ["2×", "3×", "4×", "6×", "ON", "OFF
                                "ARCADE CLASSICS", "CPS-1", "CPS-2", "CPS-3",
                                // STATS_VALUES: Show Stats' corners, after OFF.
                                "BOTTOM RIGHT", "BOTTOM LEFT", "TOP LEFT", "TOP RIGHT",
+                               // N64_CORE_VALUES: the Nintendo 64's cores.
+                               "Mupen64Plus-Next", "ParaLLEl N64", "Joey64",
                                // RG Rotate (ROTATE_VALUES on): keep these 21 last.
                                "INSERTED CART", "FULL CART", "LAST FRAME",
                                "DRIFTING SHELF", "LAST PLAYED", "RANDOM CART", "BLACK",
@@ -1316,7 +1318,9 @@ const OVERCLOCK_VALUES: usize = BEZEL_3_5_VALUES - 3;
 /// The Nintendo 64's, the 32X's and the arcade's overlays.
 const BEZEL_3_5_VALUES: usize = STATS_VALUES - 6;
 /// Show Stats' four corners, just before the RG Rotate values.
-const STATS_VALUES: usize = ROTATE_VALUES - 4;
+const STATS_VALUES: usize = N64_CORE_VALUES - 4;
+/// The Nintendo 64's three cores, before the RG Rotate's values.
+const N64_CORE_VALUES: usize = ROTATE_VALUES - 3;
 /// The first RG Rotate value in SETTING_VALUE_NAMES.
 const ROTATE_VALUES: usize = SETTING_VALUE_NAMES.len() - 21;
 /// The themes' names come after SETTING_VALUE_NAMES among the value faces,
@@ -1722,7 +1726,8 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
             {35}else{36},
         29..=31 | 41..=43 | crate::settings::CORE_SMS_KEY | crate::settings::CORE_GG_KEY
         | crate::settings::CORE_NGP_KEY | crate::settings::CORE_LYNX_KEY
-        | crate::settings::CORE_PICO8_KEY | crate::settings::CORE_PCE_KEY =>
+        | crate::settings::CORE_PICO8_KEY | crate::settings::CORE_PCE_KEY
+        | crate::settings::CORE_N64_KEY =>
             Engine::core_key_platform(key).and_then(|platform| cores[platform as usize])
                 .map_or(AUTO_VALUE, core_value),
         // Frame Blending, LCD Effect and Dither Blending: the game's own in
@@ -1902,6 +1907,8 @@ fn core_value(core: Core) -> usize {
         Core::Fake08 => PICO8_CORE_VALUES, Core::Pico8 => PICO8_CORE_VALUES + 1,
         Core::FbNeo => NEOGEO_PCE_CORE_VALUES, Core::Geolith => NEOGEO_PCE_CORE_VALUES + 1,
         Core::BeetlePceFast => NEOGEO_PCE_CORE_VALUES + 2, Core::BeetlePce => NEOGEO_PCE_CORE_VALUES + 3,
+        Core::Mupen64PlusNext => N64_CORE_VALUES, Core::ParallelN64 => N64_CORE_VALUES + 1,
+        Core::Joey64 => N64_CORE_VALUES + 2,
         other => 70 + other.index() - Core::Fceumm.index(),
     }
 }

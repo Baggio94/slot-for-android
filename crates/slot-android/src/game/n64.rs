@@ -1,4 +1,4 @@
-//! The N64 pad on a handheld without a stick (3.6.0): the D-pad moves the
+//! The N64 pad on a handheld without a stick (3.5.0): the D-pad moves the
 //! control stick; R2 held (slot.'s Z bit, runtime n64_trigger) turns A, Y,
 //! B and X into the C buttons (right, left, down, up) and gives the D-pad
 //! back to the N64's own D-pad. A player with a stick has the N64's own
@@ -123,7 +123,7 @@ const STICK_AWAKE: i32 = 6_500;
 
 /// Each port's controller sticks (left x, y, right x, y), as Android last
 /// gave them (nativeSticks): the N64 stick follows the left one as far as
-/// it is pushed, the right one plays the C buttons (3.6.0, NX Redux's
+/// it is pushed, the right one plays the C buttons (3.5.0, NX Redux's
 /// finding: a D-pad alone only gives a full push).
 pub(crate) static PORT_STICKS: [[std::sync::atomic::AtomicI32; 4]; PLAYERS] =
     [const { [const { std::sync::atomic::AtomicI32::new(0) }; 4] }; PLAYERS];
@@ -244,7 +244,7 @@ pub(crate) struct TexturePack {
 /// others. It can't be on for all: the rest would lose textures so.
 const OTHER_PALETTE_PACKS: [&str; 2] = ["starfox64", "castlevania2"];
 
-/// The HD texture pack Android linked for this game (3.6.0): its link in
+/// The HD texture pack Android linked for this game (3.5.0): its link in
 /// GLideN64's cache folder, <system>/Mupen64plus/cache, to the pack read
 /// where the player put it (N64Textures.kt). None when the game has none.
 pub(super) fn texture_pack(system_dir: &std::path::Path) -> Option<TexturePack> {

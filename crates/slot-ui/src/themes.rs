@@ -328,7 +328,7 @@ pub fn parse(id: &str, text: &str) -> Result<ThemeDef, Vec<String>> {
             raw.shelves.insert("32X".into(), mosaic);
         }
     }
-    // Themes written before the N64 shelf (3.6.0): the Super Nintendo's.
+    // Themes written before the N64 shelf (3.5.0): the Super Nintendo's.
     if !raw.shelves.contains_key("N64") {
         if let Some(mosaic) = raw.shelves.get("SNES").cloned() {
             raw.shelves.insert("N64".into(), mosaic);

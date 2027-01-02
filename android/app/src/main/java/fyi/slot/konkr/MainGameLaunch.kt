@@ -222,12 +222,12 @@ internal fun MainActivity.loadGameFromSaf(rawUri: String) {
             // What the core reads beside its saves: once, before it opens.
             fun handBeside() {
                 awaitBios(ext)
-                // The N64's HD texture pack, read where it is (3.6.0): on the
+                // The N64's HD texture pack, read where it is (3.5.0): on the
                 // two cores whose GLideN64 looks in the system folder's cache.
                 if (Systems.platformFor(ext) == Systems.N64 && core != "ParaLLEl N64") {
                     N64Textures.link(this@loadGameFromSaf, target, File(filesDir, "BIOS"))
                 } else N64Textures.close(File(filesDir, "BIOS"))
-                // The Transfer Pak's Game Boy cart (3.6.0), for the N64 games that read one.
+                // The Transfer Pak's Game Boy cart (3.5.0), for the N64 games that read one.
                 if (Systems.platformFor(ext) == Systems.N64) N64TransferPak.plug(this@loadGameFromSaf, target)
                 // A Super Nintendo hack's CD soundtrack (MSU-1): Snes9x plays it.
                 Soundtrack.hand(this@loadGameFromSaf, source, target,

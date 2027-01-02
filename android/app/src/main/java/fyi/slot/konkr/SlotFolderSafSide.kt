@@ -283,7 +283,7 @@ internal class SafSide(private val context: Context, private val tree: Uri, priv
             SlotLog.w(TAG, "Shaders folders not made", error)
             return "Shaders: ${SlotStorageProblem.describe(error)}"
         }
-        // And the N64's HD texture packs (3.6.0), read where they are.
+        // And the N64's HD texture packs (3.5.0), read where they are.
         try {
             val readme = dirOf(TEXTURE_README)
             if (children(readme).none { !it.dir && it.name == "README.txt" }) {

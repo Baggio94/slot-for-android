@@ -804,9 +804,12 @@ fn folder_system(folder: &str) -> Option<Platform> {
         "32x" | "sega32x" => Platform::Sega32x,
         "n64" | "nintendo64" => Platform::N64,
         // As the scan names them (ArcadeSets.isFolder).
-        arcade if ["arcade", "mame", "hbmame", "fbneo", "fbn", "fba", "finalburn", "cps", "pgm"]
+        arcade if ["arcade", "mame", "hbmame", "fbneo", "fbn", "fba", "finalburn", "cps", "pgm",
+            "varcade", "cave3rd", "consolearcade"]
             .iter().any(|start| arcade.starts_with(start)) => Platform::Arcade,
-        _ => return None,
+        // And those the ROM folder is read by.
+        name => return slot_store::SYSTEMS.iter()
+            .find(|system| system.folders.contains(&name)).map(|system| system.platform),
     })
 }
 
@@ -1768,6 +1771,16 @@ mod tests {
         assert_eq!(folder_system("Sega 32X"), Some(Platform::Sega32x));
         assert_eq!(folder_system("mame2003-plus"), Some(Platform::Arcade));
         assert_eq!(folder_system("Arcade (FBN)"), Some(Platform::Arcade));
+        for (folder, platform) in [("snesna", Platform::Snes), ("megadrivejp", Platform::Md),
+            ("sega32xjp", Platform::Sega32x), ("sega32xna", Platform::Sega32x), ("n64dd", Platform::N64),
+            ("varcade", Platform::Arcade), ("cave3rd", Platform::Arcade), ("consolearcade", Platform::Arcade)] {
+            assert_eq!(folder_system(folder), Some(platform), "{folder}");
+        }
+        for system in &slot_store::SYSTEMS {
+            for folder in system.folders {
+                assert_eq!(folder_system(folder), Some(system.platform), "{folder}");
+            }
+        }
         assert_eq!(folder_system("arcadia"), None);
         assert_eq!(folder_system("ROMs"), None);
     }

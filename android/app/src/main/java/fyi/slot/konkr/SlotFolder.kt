@@ -194,7 +194,7 @@ internal class SlotFolder(private val activity: MainActivity) {
 
     private fun tree(): Uri? = prefs.getString(TREE, null)?.let(Uri::parse)
 
-    /** The folder's Textures/<system> (3.6.0), as its tree and document,
+    /** The folder's Textures/<system> (3.5.0), as its tree and document,
      *  when it has one; never made here. */
     fun textures(system: String): Pair<Uri, String>? =
         try { findTextures(system, make = false) } catch (_: Exception) { null }

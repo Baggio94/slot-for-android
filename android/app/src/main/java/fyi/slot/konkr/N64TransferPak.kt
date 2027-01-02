@@ -9,7 +9,7 @@ import java.text.Normalizer
 import java.util.Locale
 
 /**
- * The N64's Transfer Pak (3.6.0): the N64 games that read a Game Boy cart
+ * The N64's Transfer Pak (3.5.0): the N64 games that read a Game Boy cart
  * get the compatible Game Boy game whose save was played last, with no
  * menu: Pokémon Stadium 1 and 2 take the player's Pokémon game, Mario Golf,
  * Mario Tennis and Perfect Dark their Game Boy Color versions. The cart and

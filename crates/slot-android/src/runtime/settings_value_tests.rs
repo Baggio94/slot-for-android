@@ -448,6 +448,14 @@ fn every_core_and_bezel_has_a_name() {
             assert_eq!(SETTING_VALUE_NAMES[core_value(core)], core.text(), "{core:?}");
         }
     }
+    // Every core a Default Core row goes through, by its own name.
+    for platform in PANELS.iter().flat_map(|panel| Platform::ALL.map(|platform| (platform, *panel)))
+        .flat_map(|(platform, panel)| Engine::system_keys_on(platform, panel))
+        .filter_map(|key| Engine::core_key_platform(*key)) {
+        for core in crate::core_selection::default_choices(platform).into_iter().flatten() {
+            assert_eq!(SETTING_VALUE_NAMES[core_value(core)], core.text(), "{platform:?}");
+        }
+    }
     assert_eq!(SETTING_VALUE_NAMES[AUTO_VALUE], "AUTO");
     use crate::settings::Bezel;
     for bezel in Bezel::GB.into_iter().chain(Bezel::GBC).chain(Bezel::GBA)

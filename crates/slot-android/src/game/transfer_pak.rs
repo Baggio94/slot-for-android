@@ -1,4 +1,4 @@
-//! The N64's Transfer Pak (3.6.0): a Game Boy cart in the controller, for
+//! The N64's Transfer Pak (3.5.0): a Game Boy cart in the controller, for
 //! Pokémon Stadium 1 and 2, Mario Golf, Mario Tennis and Perfect Dark.
 //!
 //! Android picks the cart (android N64TransferPak.kt): the compatible Game

@@ -343,7 +343,6 @@ internal object RetroArchStorage {
         stale.isFile && stale.readText() == "transfer-pak"
     } catch (_: java.io.IOException) { false }
 
-    /** A state slot. would resume at this launch. */
     /** slot. would resume this game from its own state: a save deleted
      *  alone would come back from it (beta38). */
     internal fun hasOwnState(context: Context, target: Target): Boolean =

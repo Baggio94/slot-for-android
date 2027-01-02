@@ -35,7 +35,7 @@ pub enum Platform {
     Android,
     /// Sega 32X: PicoDrive only. Last, so every older index keeps its place.
     Sega32x,
-    /// Nintendo 64: drawn by the core on slot.'s OpenGL ES (3.6.0).
+    /// Nintendo 64: drawn by the core on slot.'s OpenGL ES (3.5.0).
     N64,
     /// Arcade games of every board but the Neo Geo: FinalBurn Neo's .zip
     /// sets, known by their names (3.5.0).

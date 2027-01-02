@@ -175,7 +175,8 @@ pub fn default(storage: &Path, platform: Platform) -> Option<Core> {
 /// The row's values in order: Auto first where PokeDaisy plays.
 pub fn default_choices(platform: Platform) -> Vec<Option<Core>> {
     Core::pokedaisy_system(platform).then_some(None).into_iter()
-        .chain([Core::primary_for(platform), Core::alternate_for(platform)].map(Some)).collect()
+        .chain([Core::primary_for(platform), Core::alternate_for(platform)].map(Some))
+        .chain(Core::third_for(platform).map(Some)).collect()
 }
 
 pub fn set_default(storage: &Path, platform: Platform, choice: Option<Core>) -> std::io::Result<()> {
@@ -261,6 +262,19 @@ mod tests {
 
     fn cores(dir: &Path) -> [Core; 4] {
         CARTS.map(|(uri, platform, ..)| selected_for(dir, uri, Platform::parse(platform).unwrap()))
+    }
+
+    #[test]
+    fn the_nintendo_64s_default_core_goes_through_its_three_cores() {
+        with_library("n64", &[("mario", "N64", "", "")], |dir| {
+            assert_eq!(default_choices(Platform::N64),
+                [Some(Core::Mupen64PlusNext), Some(Core::ParallelN64), Some(Core::Joey64)]);
+            for core in default_choices(Platform::N64) {
+                set_default(dir, Platform::N64, core).unwrap();
+                assert_eq!(default(dir, Platform::N64), core);
+                assert_eq!(Some(selected_for(dir, "mario", Platform::N64)), core);
+            }
+        });
     }
 
     #[test]

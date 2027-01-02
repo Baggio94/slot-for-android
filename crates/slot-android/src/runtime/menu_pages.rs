@@ -70,7 +70,7 @@ impl Engine {
             (Platform::Sega32x,true) if fits=>&[124,90],
             (Platform::Sega32x,false)=>&[120,124],
             (Platform::Sega32x,true)=>&[120,124,90],
-            // The N64 likewise (3.6.0).
+            // The N64 likewise (3.5.0).
             (Platform::N64,false) if fits=>&[124],
             (Platform::N64,true) if fits=>&[124,90],
             (Platform::N64,false)=>&[120,124],
@@ -212,7 +212,7 @@ impl Engine {
                     rows.push(185); keys.push(crate::settings::NEOGEO_REGION_KEY);
                 }
                 Platform::Pce => { rows.push(186); keys.push(crate::settings::PCE_PAD_KEY); }
-                // Read when the game starts (3.6.0).
+                // Read when the game starts (3.5.0).
                 Platform::N64 => {
                     if video_mode::widescreen_offered(panel_size()) {
                         rows.push(207); keys.push(crate::settings::N64_WIDESCREEN_KEY);
@@ -518,11 +518,10 @@ impl Engine {
             (Platform::Sega32x,true,true)=>&[124,90],
             (Platform::Sega32x,false,false)=>&[120,124],
             (Platform::Sega32x,false,true)=>&[120,124,90],
-            // Mupen64Plus-Next alone plays the N64 for now: no Default Core.
-            (Platform::N64,true,false)=>&[124],
-            (Platform::N64,true,true)=>&[124,90],
-            (Platform::N64,false,false)=>&[120,124],
-            (Platform::N64,false,true)=>&[120,124,90],
+            (Platform::N64,true,false)=>&[118,124],
+            (Platform::N64,true,true)=>&[118,124,90],
+            (Platform::N64,false,false)=>&[118,120,124],
+            (Platform::N64,false,true)=>&[118,120,124,90],
             // No emulator rows: Android runs the game.
             (Platform::Android,_,_)=>&[],
         }
@@ -592,10 +591,10 @@ impl Engine {
             (Platform::Sega32x,true,true)=>&[SHADER_32X_KEY,BEZEL_32X_KEY],
             (Platform::Sega32x,false,false)=>&[SCREEN_SIZE_KEY,SHADER_32X_KEY],
             (Platform::Sega32x,false,true)=>&[SCREEN_SIZE_KEY,SHADER_32X_KEY,BEZEL_32X_KEY],
-            (Platform::N64,true,false)=>&[SHADER_N64_KEY],
-            (Platform::N64,true,true)=>&[SHADER_N64_KEY,BEZEL_N64_KEY],
-            (Platform::N64,false,false)=>&[SCREEN_SIZE_KEY,SHADER_N64_KEY],
-            (Platform::N64,false,true)=>&[SCREEN_SIZE_KEY,SHADER_N64_KEY,BEZEL_N64_KEY],
+            (Platform::N64,true,false)=>&[CORE_N64_KEY,SHADER_N64_KEY],
+            (Platform::N64,true,true)=>&[CORE_N64_KEY,SHADER_N64_KEY,BEZEL_N64_KEY],
+            (Platform::N64,false,false)=>&[CORE_N64_KEY,SCREEN_SIZE_KEY,SHADER_N64_KEY],
+            (Platform::N64,false,true)=>&[CORE_N64_KEY,SCREEN_SIZE_KEY,SHADER_N64_KEY,BEZEL_N64_KEY],
             // No emulator rows: Android runs the game.
             (Platform::Android,_,_)=>&[],
         }
@@ -611,6 +610,7 @@ impl Engine {
             crate::settings::CORE_LYNX_KEY=>Some(Platform::Lynx),
             crate::settings::CORE_PICO8_KEY=>Some(Platform::Pico8),
             crate::settings::CORE_PCE_KEY=>Some(Platform::Pce),
+            crate::settings::CORE_N64_KEY=>Some(Platform::N64),
             _=>None,
         }
     }

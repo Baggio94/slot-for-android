@@ -404,8 +404,9 @@ internal object RomLibrary {
             // Gear's batteries: their older entries are read once more.
             (old.optString("platform") !in BATTERY_V3 || old.has("battery_v3")) &&
             // A GBA cart with a GBA Video's M code is read once more for
-            // its CRC (3.5.0): only known GBA Video dumps are videos.
-            !(old.optString("platform") == "GBA" && gbaVideoCode(old.optString("code")) && !old.has("crc")) &&
+            // its CRC (3.5.0): only known GBA Video dumps are videos. So is
+            // one whose reading was cut short.
+            !(old.optString("platform") == "GBA" && gbaVideoCode(old.optString("code")) && old.optString("crc").isEmpty()) &&
             (!Systems.isHome(if (extension == "zip") old.optString("rom_ext") else extension) ||
                 old.optBoolean("header_v2"))
         // ZIP archives remain a single shelf cartridge identified

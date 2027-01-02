@@ -95,7 +95,7 @@ pub struct Settings {
     /// The 32X as the Mega Drive: zfast-crt (3.5.0).
     #[serde(default = "shader_sms_default")]
     pub shader_32x: Shader,
-    /// The N64 draws at 640x480: no shader by default (3.6.0).
+    /// The N64 draws at 640x480: no shader by default (3.5.0).
     #[serde(default = "shader_off")]
     pub shader_n64: Shader,
     /// The arcade's games as the Neo Geo's: zfast-crt (3.5.0).
@@ -304,14 +304,14 @@ pub struct Settings {
     /// (III, IV, V, VI on Y, X, L1, R1) instead of the console's 2 buttons.
     #[serde(default)]
     pub pce_six_buttons: bool,
-    /// Settings > Systems > Nintendo 64 > Resolution (3.6.0): GLideN64's
+    /// Settings > Systems > Nintendo 64 > Resolution (3.5.0): GLideN64's
     /// picture, Native (320x240), 2x (640x480, RetroArch's on a phone),
     /// 3x or 4x. Read when the game starts. None until chosen: what this
     /// handheld's chip draws with ease (Siham 2026-12-29). Its own
     /// (DeviceSettings), never the slot. folder's.
     #[serde(default)]
     pub n64_resolution: Option<u8>,
-    /// Settings > Systems > Nintendo 64 > Pak (3.6.0): the Controller Pak
+    /// Settings > Systems > Nintendo 64 > Pak (3.5.0): the Controller Pak
     /// (saves of the games that keep them on it) or the Rumble Pak (the
     /// handheld's vibration).
     #[serde(default)]
@@ -321,7 +321,7 @@ pub struct Settings {
     /// turned off (Siham 2026-12-25); read when the game starts.
     #[serde(default)]
     pub n64_keep_4_3: bool,
-    /// Settings > Systems > Nintendo 64 > Crop Black Bars (3.6.0): the
+    /// Settings > Systems > Nintendo 64 > Crop Black Bars (3.5.0): the
     /// black bands many N64 games leave around their picture cut off
     /// (slot_retro::auto_crop). On unless turned off.
     #[serde(default)]
@@ -335,7 +335,7 @@ pub struct Settings {
     /// (EmulationProfile::n64_textures_override), so never written here.
     #[serde(skip)]
     pub n64_no_textures: bool,
-    /// Settings > Systems > Nintendo 64 > 60 FPS (3.6.0): Joey64's 60 fps
+    /// Settings > Systems > Nintendo 64 > 60 FPS (3.5.0): Joey64's 60 fps
     /// code for the games that have one (slot_store::n64). Off by default;
     /// read when the game starts.
     #[serde(default)]
@@ -396,7 +396,7 @@ pub struct Settings {
     pub crt_vignette_32x: u8,
     #[serde(default)]
     pub crt_curvature_32x: u8,
-    /// The N64's Vignette and Curvature (3.6.0), none by default.
+    /// The N64's Vignette and Curvature (3.5.0), none by default.
     #[serde(default)]
     pub crt_vignette_n64: u8,
     #[serde(default)]
@@ -1802,21 +1802,21 @@ pub const BEZEL_32X_KEY: usize = 189;
 pub const VIGNETTE_32X_KEY: usize = 190;
 pub const CURVATURE_32X_KEY: usize = 191;
 pub const DITHER_32X_KEY: usize = 192;
-/// The Nintendo 64's rows (3.6.0): Shader, Frame Blending, Bezel (the
+/// The Nintendo 64's rows (3.5.0): Shader, Frame Blending, Bezel (the
 /// player's own overlays), Vignette and Curvature.
 pub const SHADER_N64_KEY: usize = 193;
 pub const BLENDING_N64_KEY: usize = 194;
 pub const BEZEL_N64_KEY: usize = 195;
 pub const VIGNETTE_N64_KEY: usize = 196;
 pub const CURVATURE_N64_KEY: usize = 197;
-/// The Nintendo 64's Resolution and Pak (3.6.0), read when a game starts.
+/// The Nintendo 64's Resolution and Pak (3.5.0), read when a game starts.
 pub const N64_RESOLUTION_KEY: usize = 198;
 pub const N64_PAK_KEY: usize = 199;
-/// The Nintendo 64's Widescreen (3.6.0), read when a game starts.
+/// The Nintendo 64's Widescreen (3.5.0), read when a game starts.
 pub const N64_WIDESCREEN_KEY: usize = 200;
-/// The Nintendo 64's Crop Black Bars (3.6.0), read when a game starts.
+/// The Nintendo 64's Crop Black Bars (3.5.0), read when a game starts.
 pub const N64_CROP_KEY: usize = 201;
-/// The Nintendo 64's 60 FPS (3.6.0), in play too.
+/// The Nintendo 64's 60 FPS (3.5.0), in play too.
 pub const N64_SIXTY_FPS_KEY: usize = 202;
 /// The Nintendo 64's Touch Control (3.5.0), read at each touch.
 pub const N64_TOUCH_KEY: usize = 204;
@@ -1844,6 +1844,8 @@ pub const BLENDING_ARCADE_KEY: usize = 215;
 pub const BEZEL_ARCADE_KEY: usize = 216;
 pub const VIGNETTE_ARCADE_KEY: usize = 217;
 pub const CURVATURE_ARCADE_KEY: usize = 218;
+/// Settings > Systems > Nintendo 64 > Default Core (3.5.1).
+pub const CORE_N64_KEY: usize = 219;
 pub const N64_STICK_ZONES: [u8; 6] = [5, 10, 15, 20, 25, 30];
 pub const N64_STICK_RANGES: [u8; 8] = [80, 90, 100, 110, 120, 130, 140, 150];
 pub const N64_STICK_ZONE_DEFAULT: u8 = 20;

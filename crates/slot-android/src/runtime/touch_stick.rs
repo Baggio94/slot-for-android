@@ -1,4 +1,4 @@
-//! The N64's touch control (3.6.0), for a handheld without sticks: in an
+//! The N64's touch control (3.5.0), for a handheld without sticks: in an
 //! N64 game a finger put anywhere on the screen is the stick's centre, and
 //! moving it pushes the first player's stick that way, as far as the ring
 //! (NX Redux's floating stick); or a cross appears under it, the N64's

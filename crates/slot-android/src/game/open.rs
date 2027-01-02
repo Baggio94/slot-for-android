@@ -276,7 +276,7 @@ impl GameSession {
             && !(which == Core::Geolith && neogeo_system(extras.neogeo_bios, geolith_aes) == "aes") {
             return Err("Neo Geo needs neogeo.zip (BIOS folder or next to the games)".into());
         }
-        // A 64DD disk boots the drive's own IPL (3.6.0), which ParaLLEl N64
+        // A 64DD disk boots the drive's own IPL (3.5.0), which ParaLLEl N64
         // reads as 64DD_IPL.bin in the system folder.
         if rom.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ndd"))
             && !bios.join("64DD_IPL.bin").is_file() {
@@ -558,7 +558,7 @@ impl GameSession {
         // The 3.0 systems' own options from Settings > Systems (sprite
         // limit, language, palettes, the Pokemon mini's LCD).
         let mut extras = crate::settings::CoreExtras::current();
-        // The N64's Widescreen, game by game (3.6.0): a code, the game's
+        // The N64's Widescreen, game by game (3.5.0): a code, the game's
         // own 16:9 mode or GLideN64's adjusted picture where it is known to
         // work, 4:3 for the rest; in the screen's own shape (3.5.0), never
         // on one that is no wider than 4:3, nor in Multiplayer (a code
@@ -572,7 +572,7 @@ impl GameSession {
         } else {
             slot_store::n64::Widescreen::None
         };
-        // The Transfer Pak (3.6.0): a Game Boy cart Android put beside the
+        // The Transfer Pak (3.5.0): a Game Boy cart Android put beside the
         // ROM, solo only (both consoles of a Multiplayer game must match).
         extras.n64_netplay = n64_netplay;
         let transfer_pak = which.n64() && linked_boot.is_none() && !n64_netplay
@@ -615,7 +615,7 @@ impl GameSession {
             }
         }
         // The N64's HD texture pack, linked by Android where the player
-        // put it (3.6.0); ParaLLEl N64's GLideN64 doesn't look there.
+        // put it (3.5.0); ParaLLEl N64's GLideN64 doesn't look there.
         let texture_pack = matches!(which, Core::Mupen64PlusNext | Core::Joey64)
             .then(|| super::n64::texture_pack(&bios)).flatten();
         let textures_on = texture_pack.is_some() && crate::settings::CoreExtras::current().n64_textures;
@@ -626,7 +626,7 @@ impl GameSession {
                 }
             }
         }
-        // The N64's 60 FPS (3.6.0): Joey64's code for the games that have
+        // The N64's 60 FPS (3.5.0): Joey64's code for the games that have
         // one, with the CPU counted twice as fast as Joey64 runs them, so
         // the game has the time to draw every frame. Solo games only (the
         // codes are cheats: none in Multiplayer).

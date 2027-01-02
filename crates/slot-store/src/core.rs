@@ -115,7 +115,7 @@ impl Core {
             // PC Engine's two Beetle cores. 3.2.3: Geolith, whose libretro
             // core plays RetroArch's netplay too (docs.libretro.com).
             | Core::FbNeo | Core::Geolith | Core::BeetlePceFast | Core::BeetlePce
-            // 3.6.0: the N64 on Mupen64Plus-Next (as NX Redux), lockstep, and
+            // 3.5.0: the N64 on Mupen64Plus-Next (as NX Redux), lockstep, and
             // on Joey64, the same core changed for handhelds.
             | Core::Mupen64PlusNext | Core::Joey64)
     }

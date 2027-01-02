@@ -215,7 +215,7 @@ impl GameSession {
         self.pad(1, ButtonMask(self.port2), turbo, frame)
     }
 
-    /// The N64's second player (3.6.0): their C buttons and stick as port
+    /// The N64's second player (3.5.0): their C buttons and stick as port
     /// 1's (game/n64.rs), from their own controller's buttons and sticks.
     pub(super) fn n64_port2(&mut self, turbo: bool) -> ButtonMask {
         if !self.second_player || self.in_multiplayer() {
@@ -227,7 +227,7 @@ impl GameSession {
         ButtonMask(core)
     }
 
-    /// The N64's third and fourth players (3.6.0), as its second: Port 2's
+    /// The N64's third and fourth players (3.5.0), as its second: Port 2's
     /// Controls, their own sticks. None during Multiplayer.
     pub(super) fn n64_ports34(&mut self, turbo: bool) {
         let local = self.second_player && !self.in_multiplayer();

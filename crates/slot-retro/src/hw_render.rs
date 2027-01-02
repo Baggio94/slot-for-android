@@ -5,7 +5,7 @@
 //! The core runs on the GL thread (GameSession on the renderer's thread), so
 //! it shares slot.'s context. It draws into a framebuffer of slot.'s, whose
 //! picture is copied back to the host's frame through a pixel buffer, the
-//! same frame (3.6.0: one frame less lag, what Run-Ahead 1 would win). A
+//! same frame (3.5.0: one frame less lag, what Run-Ahead 1 would win). A
 //! handheld whose frames then run too long waits no more on the GPU: each
 //! frame asks for its copy and takes the one before, one frame late, as
 //! before. Everything after that (the shaders, overlays, save state

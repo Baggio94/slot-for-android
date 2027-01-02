@@ -154,6 +154,7 @@ internal fun MainActivity.exportNotice(failures: List<String>): String {
  */
 internal fun MainActivity.askSharedGbaConflict(): SharedGbaChoice {
     val ready = CountDownLatch(1)
+    val askedAt = SystemClock.elapsedRealtime()
     val selected = java.util.concurrent.atomic.AtomicReference(SharedGbaChoice.CANCEL)
     runOnUiThread {
         if (isDestroyed || isFinishing) { ready.countDown(); return@runOnUiThread }
@@ -180,6 +181,7 @@ internal fun MainActivity.askSharedGbaConflict(): SharedGbaChoice {
     }
     val answer = if (ready.await(120L, TimeUnit.SECONDS)) selected.get()
         else SharedGbaChoice.CANCEL
+    nativeLaunchAsked(SystemClock.elapsedRealtime() - askedAt)
     if (answer != SharedGbaChoice.CANCEL) nativeLaunchAnswered()
     return answer
 }
@@ -453,6 +455,7 @@ internal fun MainActivity.askFolderSave(): RetroArchStorage.FolderSaveChoice? {
  */
 internal fun MainActivity.askCoreSwitchResume(core: String): CoreStateChoice {
     val ready = CountDownLatch(1)
+    val askedAt = SystemClock.elapsedRealtime()
     val selected = java.util.concurrent.atomic.AtomicReference(CoreStateChoice.CANCEL)
     runOnUiThread {
         if (isDestroyed || isFinishing) { ready.countDown(); return@runOnUiThread }
@@ -478,6 +481,7 @@ internal fun MainActivity.askCoreSwitchResume(core: String): CoreStateChoice {
     }
     val answer = if (ready.await(120L, TimeUnit.SECONDS)) selected.get()
         else CoreStateChoice.CANCEL
+    nativeLaunchAsked(SystemClock.elapsedRealtime() - askedAt)
     if (answer != CoreStateChoice.CANCEL) nativeLaunchAnswered()
     return answer
 }

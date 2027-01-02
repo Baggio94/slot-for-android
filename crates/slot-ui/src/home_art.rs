@@ -75,7 +75,7 @@ pub enum HomeMould {
     /// The Sega 32X cart (3.5.0): one core, PicoDrive, soldered on its
     /// board, so it never opens.
     Sega32x,
-    /// The Nintendo 64 cart (3.6.0).
+    /// The Nintendo 64 cart (3.5.0).
     N64,
     /// The arcade cart (3.5.0): its label is the cabinet's marquee, lit on
     /// the chosen cart (`marquee`). One core, so it never opens.

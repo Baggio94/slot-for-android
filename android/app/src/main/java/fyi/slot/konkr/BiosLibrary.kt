@@ -44,7 +44,7 @@ internal object BiosLibrary {
         // Universe BIOS, also FinalBurn Neo's), aes.zip (the AES, Geolith).
         Kind("neogeo.zip", NEOGEO_BIOS_MAX, Systems.NEOGEO, ::isZip),
         Kind("aes.zip", NEOGEO_BIOS_MAX, Systems.NEOGEO, ::isZip),
-        // The 64DD's IPL (3.6.0), 4 MB, in any of the N64's byte orders:
+        // The 64DD's IPL (3.5.0), 4 MB, in any of the N64's byte orders:
         // ParaLLEl N64 boots a .ndd disk with it.
         Kind("64DD_IPL.bin", 4_194_304, Systems.N64) { bytes ->
             bytes.size == 4_194_304 && (bytes[0].toInt() and 0xff) in setOf(0x80, 0x40, 0x27) },

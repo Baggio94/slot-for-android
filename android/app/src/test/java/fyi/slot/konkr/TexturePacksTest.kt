@@ -48,6 +48,7 @@ class TexturePacksTest {
         assertTrue("never read", TextureCatalog.due(day * 20_000, 0))
         assertFalse(TextureCatalog.due(day * 20_000 + day - 1, day * 20_000))
         assertTrue(TextureCatalog.due(day * 20_000 + day, day * 20_000))
+        assertTrue("slot. was updated", TextureCatalog.due(day * 20_000 + 1, day * 20_000, updated = true))
         assertTrue("the clock was set back", TextureCatalog.due(day * 19_000, day * 20_000))
     }
 

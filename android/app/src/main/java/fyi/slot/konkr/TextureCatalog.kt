@@ -23,13 +23,17 @@ internal object TextureCatalog {
     private const val PREFS = "slot-texture-list"
     private const val READ_AT = "read_at"
     private const val READ_BY = "read_by"
+    private const val ASKED_BY = "asked_by"
     private const val DAY_MS = 24L * 60 * 60 * 1000
     private const val MAX_BYTES = 512 * 1024
     /** After slot. comes to the front: the game it may be starting is on. */
     const val QUIET_MS = 20_000L
 
-    /** A clock set back doesn't put it off for months. */
-    fun due(now: Long, readAt: Long): Boolean = now - readAt !in 0 until DAY_MS
+    /** Once a day, and at once after an update, which leaves the list read
+     *  before it behind ([brought]). A clock set back doesn't put it off for
+     *  months. */
+    fun due(now: Long, readAt: Long, updated: Boolean = false): Boolean =
+        updated || now - readAt !in 0 until DAY_MS
 
     /** [own], the app's, as [brought] now has them; one it doesn't have stays. */
     fun join(own: List<Pack>, brought: List<Pack>): List<Pack> {
@@ -60,9 +64,10 @@ internal object TextureCatalog {
     /** Off the main thread. [wanted]: a Nintendo 64 game, and a network. */
     fun refresh(context: Context, now: Long, wanted: () -> Boolean) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (!due(now, prefs.getLong(READ_AT, 0)) || !wanted()) return
+        val app = installed(context)
+        if (!due(now, prefs.getLong(READ_AT, 0), prefs.getLong(ASKED_BY, 0) != app) || !wanted()) return
         // Counted even if it fails: once a day, whatever happens.
-        prefs.edit().putLong(READ_AT, now).apply()
+        prefs.edit().putLong(READ_AT, now).putLong(ASKED_BY, app).apply()
         try {
             val json = read()
             if (sound(json).isEmpty()) return
@@ -75,7 +80,7 @@ internal object TextureCatalog {
                 file.failWrite(out)
                 throw error
             }
-            prefs.edit().putLong(READ_BY, installed(context)).apply()
+            prefs.edit().putLong(READ_BY, app).apply()
             TexturePacks.listAgain()
             SlotLog.i(TAG, "The list of HD textures is read: ${sound(json).size} packs")
         } catch (error: Exception) {

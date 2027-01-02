@@ -580,7 +580,7 @@ pub struct GameSession {
     second_player: bool,
     /// Port 2's buttons as slot. read them (Settings > Controls).
     port2: u16,
-    /// The N64's third and fourth local players' buttons (3.6.0).
+    /// The N64's third and fourth local players' buttons (3.5.0).
     ports34: [u16; 2],
     /// The N64 players whose D-pad is the N64's own (set_stick_pads).
     n64_dpads: [n64::Dpad; n64::PLAYERS],

@@ -1,4 +1,4 @@
-//! The N64's third and fourth local players (3.6.0). Settings > Controls
+//! The N64's third and fourth local players (3.5.0). Settings > Controls
 //! keeps Port 1 and Port 2; in an N64 game a controller on neither takes
 //! the first free of players 3 and 4 with its first press, as NX Redux's
 //! PlayerSlots do, and keeps it while slot. runs, even switched off (it

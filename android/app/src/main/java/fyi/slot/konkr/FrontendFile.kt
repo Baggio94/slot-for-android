@@ -59,12 +59,28 @@ internal object FrontendFile {
     internal fun holds(tree: String, id: String): Boolean =
         id.startsWith(if (tree.endsWith(":")) tree else "$tree/", ignoreCase = true)
 
+    /** An address's %20 and the like read; a % that is the file's own, which
+     *  some frontends leave as it is ("100%.gba"), stays (URLDecoder throws). */
+    internal fun decoded(address: String): String {
+        val bytes = address.toByteArray()
+        val out = java.io.ByteArrayOutputStream(bytes.size)
+        var at = 0
+        while (at < bytes.size) {
+            val high = if (bytes[at] == '%'.code.toByte() && at + 2 < bytes.size) digit(bytes[at + 1]) else -1
+            val low = if (high >= 0) digit(bytes[at + 2]) else -1
+            if (low >= 0) { out.write(high * 16 + low); at += 3 } else { out.write(bytes[at].toInt()); at++ }
+        }
+        return out.toString("UTF-8")
+    }
+
+    private fun digit(byte: Byte): Int = Character.digit(byte.toInt().toChar(), 16)
+
     /** Where a file is on the handheld (`primary:Download/GBA/x.gba`), from
      *  any app's address of it; null when the address doesn't say. */
     internal fun documentId(address: String): String? {
-        val text = java.net.URLDecoder.decode(address.replace("+", "%2B"), "UTF-8")
+        val text = decoded(address)
         if ("/document/" in address && DOCUMENTS in address) {
-            return java.net.URLDecoder.decode(address.substringAfterLast("/document/").replace("+", "%2B"), "UTF-8")
+            return decoded(address.substringAfterLast("/document/"))
                 .takeIf { ':' in it }
         }
         for (start in listOf("/storage/emulated/0/", "/sdcard/")) {

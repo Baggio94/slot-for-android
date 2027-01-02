@@ -22,6 +22,13 @@ class FrontendFileTest {
         assertFalse(FrontendFile.holds("primary:Down", place))
     }
 
+    @Test fun a_file_name_with_a_percent_of_its_own_is_read_whole() {
+        for (address in listOf("file:///sdcard/GBA/Zelda 100% (USA).gba", "file:///sdcard/GBA/Zelda%20100%25%20(USA).gba"))
+            assertEquals("primary:GBA/Zelda 100% (USA).gba", FrontendFile.documentId(address))
+        assertEquals("primary:GBA/50%.gba", FrontendFile.documentId("file:///sdcard/GBA/50%.gba"))
+        assertEquals("primary:GBA/Pokémon 9%", FrontendFile.documentId("file:///sdcard/GBA/Pok%C3%A9mon 9%"))
+    }
+
     /** 3.5.0-textures33: « Save folder unreadable », the game never started. */
     @Test fun a_game_slot_had_to_copy_finds_its_save_by_its_own_name() {
         assertEquals("Fire & Ice + (USA).gb", RetroArchStorage.copiedName(

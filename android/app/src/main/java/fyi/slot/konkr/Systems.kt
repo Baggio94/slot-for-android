@@ -135,7 +135,6 @@ internal object Systems {
     fun platformForRommSlug(slug: String): String? =
         lower(slug).let { s -> TABLE.firstOrNull { s in it.romm }?.platform }
 
-    /** RetroAchievements' console id of a shelf. */
     /** RetroAchievements' console id, null for a system it has none for (PICO-8). */
     fun retroAchievementsId(platform: String?): Int? = row(platform)?.retroAchievements?.takeIf { it > 0 }
 

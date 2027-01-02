@@ -1681,7 +1681,7 @@ open class MainActivity : Activity() {
     private val sticksSent = HashMap<Int, IntArray>()
 
     /** A controller's sticks, as they are, for the N64's analog stick and
-     *  C buttons of the player on its port (3.6.0) and the directions
+     *  C buttons of the player on its port (3.5.0) and the directions
      *  Controls made buttons: the right stick is Z/RZ on most handhelds,
      *  RX/RY on the others. */
     private fun sendSticks(event: MotionEvent, device: InputDevice?) {

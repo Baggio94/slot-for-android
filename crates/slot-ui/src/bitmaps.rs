@@ -213,7 +213,7 @@ pub fn slot_front_light() -> &'static [u8] {
 /// 3 Mega Drive, 4 Game Boy, 5 Game Boy Color, 6 GBA; the 3.0 systems: 7
 /// Neo Geo Pocket, 8 WonderSwan, 9 WonderSwan Color, 10 Game Gear, 11
 /// Master System, 12 Lynx, 13 Pokémon mini, 14 PICO-8; 3.2.0: 15 Neo
-/// Geo, 16 PC Engine; 3.5.0: 17 Android; 3.6.0: 18 Nintendo 64; 19 Arcade) in a bar
+/// Geo, 16 PC Engine; 3.5.0: 17 Android, 18 Nintendo 64; 19 Arcade) in a bar
 /// theme: 0
 /// the console's own colours, 1 dark (black and grey), 2 light (light
 /// versions of its colours) (Siham 2026-11-03).
@@ -321,7 +321,7 @@ pub fn home_slot_family(cart: &slot_store::Cart) -> Option<usize> {
         M::Pce => 16,
         // 3.5.0: the Android cart's graphite bar (tools/android-mould/bar.py).
         M::Android => 17,
-        // 3.6.0: the N64's charcoal bar, with the Mega Drive's grain.
+        // 3.5.0: the N64's charcoal bar, with the Mega Drive's grain.
         M::N64 => 18,
         // The arcade cart's own bar, from its kit.
         M::Arcade => 19,

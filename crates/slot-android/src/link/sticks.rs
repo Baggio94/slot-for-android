@@ -1,4 +1,4 @@
-//! The N64's sticks in Multiplayer (3.6.0). Cable lockstep carries one
+//! The N64's sticks in Multiplayer (3.5.0). Cable lockstep carries one
 //! u16 of buttons per frame; an N64 player also has a stick and the
 //! right stick's C buttons. Each console sends its sticks for a frame just
 //! before that frame's buttons, on the same reliable, in-order link, so a

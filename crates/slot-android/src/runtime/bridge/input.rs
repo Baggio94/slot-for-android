@@ -12,7 +12,7 @@ pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeKey(
 }
 
 /// A controller's sticks, -32767..32767 (left x, y, right x, y), for the
-/// N64's analog stick and C buttons (3.6.0) of the player on its port, and
+/// N64's analog stick and C buttons (3.5.0) of the player on its port, and
 /// for the directions Controls made buttons.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_slot_konkr_MainActivity_nativeSticks(
