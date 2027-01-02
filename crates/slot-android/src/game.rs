@@ -659,6 +659,8 @@ pub struct GameSession {
     ff_music: Option<&'static str>,
     /// Opened for N64 Multiplayer (GameSession::open_n64).
     n64_netplay: bool,
+    /// The Pak row's AUTO gives the game the Rumble Pak.
+    n64_rumbles: bool,
     /// The game's Overclock list (game_fixes::Speed), None off them.
     speed: crate::game_fixes::Speed,
     last_sram: Instant,

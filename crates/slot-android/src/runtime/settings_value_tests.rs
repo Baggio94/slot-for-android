@@ -362,15 +362,26 @@ fn the_n64_page_offers_resolution_and_pak_read_at_game_start() {
     let mut s = Settings::default();
     let name = |s: &Settings, key| SETTING_VALUE_NAMES[face(s, key, Platform::N64, VideoMode::Aspect).unwrap()];
     assert_eq!(name(&s, N64_RESOLUTION_KEY), "2×", "640x480 unless chosen, as RetroArch");
-    assert_eq!(name(&s, N64_PAK_KEY), "CONTROLLER PAK");
+    assert_eq!(name(&s, N64_PAK_KEY), "AUTO");
     let mut seen = Vec::new();
     for _ in 0..4 {
         assert!(s.change(N64_RESOLUTION_KEY, true));
         seen.push(name(&s, N64_RESOLUTION_KEY));
     }
     assert_eq!(seen, ["3×", "4×", "NATIVE", "2×"]);
+    let pak = |s: &crate::settings::Settings, rumbles| {
+        let mut extras = crate::settings::CoreExtras::of(s);
+        extras.n64_rumbles = rumbles;
+        extras.options(Platform::N64, slot_store::Core::Joey64).into_iter()
+            .find(|(key, _)| *key == "mupen64plus-pak1").unwrap().1
+    };
+    assert_eq!((pak(&s, false), pak(&s, true)), ("memory", "rumble"), "AUTO: the game's own");
+    assert!(s.change(N64_PAK_KEY, true));
+    assert_eq!(name(&s, N64_PAK_KEY), "CONTROLLER PAK");
+    assert_eq!((pak(&s, false), pak(&s, true)), ("memory", "memory"));
     assert!(s.change(N64_PAK_KEY, true));
     assert_eq!(name(&s, N64_PAK_KEY), "RUMBLE PAK");
+    assert_eq!((pak(&s, false), pak(&s, true)), ("rumble", "rumble"));
     let extras = crate::settings::CoreExtras::of(&s);
     for core in [slot_store::Core::Mupen64PlusNext, slot_store::Core::Joey64] {
         let options = extras.options(Platform::N64, core);
@@ -554,7 +565,7 @@ fn the_new_rows_fit_a_square_screen() {
     let w = |text: &str| slot_ui::quick_face_width(text) as f32 * 0.79;
     let short = |value: &'static str| SHORT_VALUES.iter().find(|(whole, _)| *whole == value).map_or(value, |v| v.1);
     let rows = [
-        (205, vec!["NATIVE", "2×", "3×", "4×"]), (206, vec!["CONTROLLER PAK", "RUMBLE PAK"]),
+        (205, vec!["NATIVE", "2×", "3×", "4×"]), (206, vec!["AUTO", "CONTROLLER PAK", "RUMBLE PAK"]),
         (207, vec!["ON", "OFF"]), (208, vec!["ON", "OFF"]), (209, vec!["ON", "OFF"]),
         (214, vec!["ON", "OFF"]), (215, vec!["STICK", "D-PAD", "OFF"]), (216, vec!["20%"]), (217, vec!["100%"]), (219, vec!["ON", "OFF"]),
     ];

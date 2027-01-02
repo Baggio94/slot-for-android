@@ -1038,7 +1038,7 @@ const MENU_TEXT: [&str; 222] = [
     "Sega 32X",                           // 203, Systems (3.5.0)
     "Nintendo 64",                        // 204, Systems (3.5.0)
     "Resolution",                         // 205, Nintendo 64: Native, 2x, 3x or 4x
-    "Pak",                                // 206, Nintendo 64: Controller Pak or Rumble Pak
+    "Pak",                                // 206, Nintendo 64: AUTO, Controller Pak or Rumble Pak
     "Widescreen",                         // 207, Nintendo 64: GLideN64's 16:9 hack
     "Crop Black Bars",                    // 208, home consoles: the bands around the picture cut off
     "60 FPS",                             // 209, Nintendo 64: Joey64's 60 fps codes
@@ -1308,7 +1308,7 @@ const FF_SOUND_VALUES: usize = CART_SHADOW_VALUES - 2;
 /// Interface > Cart Shadow's SOFT, MEDIUM and STRONG in SETTING_VALUE_NAMES, just
 /// before the RG Rotate values.
 const CART_SHADOW_VALUES: usize = N64_PAK_VALUES - 3;
-/// The Nintendo 64's Pak: Controller Pak, Rumble Pak.
+/// The Nintendo 64's Pak: Controller Pak, Rumble Pak (AUTO is AUTO_VALUE).
 const N64_PAK_VALUES: usize = N64_TOUCH_VALUES - 2;
 /// Its Touch Control: the stick, the D-pad (then OFF).
 const N64_TOUCH_VALUES: usize = OVERCLOCK_VALUES - 2;
@@ -1651,7 +1651,10 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
             0 => 45,
             n => usize::from(n.min(3)) - 1,
         },
-        crate::settings::N64_PAK_KEY => N64_PAK_VALUES + usize::from(scoped.n64_rumble_pak),
+        crate::settings::N64_PAK_KEY => match scoped.n64_pak() {
+            0 => AUTO_VALUE,
+            pak => N64_PAK_VALUES + usize::from(pak) - 1,
+        },
         crate::settings::N64_WIDESCREEN_KEY => if scoped.n64_keep_4_3 { OFF_VALUE } else { 4 },
         crate::settings::N64_CROP_KEY => if scoped.n64_keep_black_bars { OFF_VALUE } else { 4 },
         crate::settings::CROP_BARS_KEY => if scoped.crop_bars { 4 } else { OFF_VALUE },

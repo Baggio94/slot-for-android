@@ -369,6 +369,8 @@ pub(super) struct Extras {
     pub border: Option<[f32; 4]>,
     /// The share of the lines its picture is squashed in (European games).
     pub squashed: Option<f32>,
+    /// It plays with the Rumble Pak and saves in its cart (Pak on AUTO).
+    pub rumbles: bool,
 }
 
 impl Extras {
@@ -379,7 +381,7 @@ impl Extras {
             && std::fs::File::open(rom).and_then(|mut file| file.read_exact(&mut head)).is_ok();
         if !read {
             return Extras {
-                widescreen: slot_store::n64::Widescreen::None, wide_while: None, scenery: None, sixty_fps: None, border: None, squashed: None,
+                widescreen: slot_store::n64::Widescreen::None, wide_while: None, scenery: None, sixty_fps: None, border: None, squashed: None, rumbles: false,
             };
         }
         let sixty = matches!(core, slot_store::Core::Mupen64PlusNext | slot_store::Core::Joey64);
@@ -395,6 +397,7 @@ impl Extras {
             sixty_fps: sixty.then(|| slot_store::n64::sixty_fps_code(&head)).flatten(),
             border: slot_store::n64::border(&head),
             squashed: slot_store::n64::squashed(&head),
+            rumbles: slot_store::n64::rumbles(&head),
         }
     }
 }

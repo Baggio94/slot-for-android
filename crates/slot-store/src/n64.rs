@@ -84,6 +84,27 @@ pub fn sixty_fps_code(head: &[u8]) -> Option<&'static str> {
     code_in(SIXTY_FPS, &header_key(head)?)
 }
 
+/// Whether the game plays with the Rumble Pak and keeps its saves in the cart:
+/// the Pak row's AUTO. Smash Remix, a new version every few months, is known
+/// by its name.
+pub fn rumbles(head: &[u8]) -> bool {
+    let Some(key) = header_key(head) else { return false };
+    let head = to_z64(&head[..0x40]).unwrap_or_else(|| head[..0x40].to_vec());
+    let named = |name: &[u8]| head[0x20..0x34].starts_with(name) && head[0x3B..].starts_with(b"NAL");
+    named(b"SMASH REMIX") || named(b"REMIX EXTRA")
+        || RUMBLE.lines().any(|line| line.split('\t').next() == Some(&key[..17]))
+}
+
+/// Whether a save file holds a game on player 1's Controller Pak: one of its
+/// 16 notes, 32 bytes each, has the game's code and a first page. Every N64
+/// core's file starts with the EEPROM's 2 KB, then the four paks.
+pub fn pak_in_use(save: &[u8]) -> bool {
+    save.get(0x800 + 0x300..0x800 + 0x500).is_some_and(|notes| notes.chunks(32).any(|note| {
+        note[..4].iter().any(|&b| b != 0) && note[6] == 0 && (5..128).contains(&note[7])
+    }))
+}
+
+const RUMBLE: &str = include_str!("../data/n64_rumble.tsv");
 const SCENERY: &str = include_str!("../data/n64_scenery.tsv");
 const BORDERS: &str = include_str!("../data/n64_borders.tsv");
 const EDGES: &str = include_str!("../data/n64_edges.tsv");
@@ -362,6 +383,43 @@ mod tests {
         assert_eq!(to_z64(&v64).as_deref(), Some(&z64[..]));
         assert_eq!(to_z64(&n64).as_deref(), Some(&z64[..]));
         assert_eq!(to_z64(b"NES\x1a"), None);
+    }
+
+    #[test]
+    fn auto_gives_the_rumble_pak_to_games_that_save_in_their_cart() {
+        let of = |words: [u32; 2], name: &[u8], code: &[u8; 4]| {
+            let mut z64 = vec![0u8; 0x40];
+            z64[..4].copy_from_slice(&Z64);
+            z64[0x10..0x14].copy_from_slice(&words[0].to_be_bytes());
+            z64[0x14..0x18].copy_from_slice(&words[1].to_be_bytes());
+            z64[0x20..0x20 + name.len()].copy_from_slice(name);
+            z64[0x3B..0x3F].copy_from_slice(code);
+            rumbles(&z64)
+        };
+        // GoldenEye, Star Fox 64 1.1; Turok 2 saves on the Controller Pak,
+        // Mario Kart 64's ghosts too; Super Mario 64 before Shindou doesn't rumble.
+        assert!(of([0xDCBC50D1, 0x09FD1AA3], b"", b"NGEE"));
+        assert!(of([0xBA780BA0, 0x0F21DB34], b"", b"NFXE"));
+        assert!(!of([0x49088A11, 0x6494957E], b"", b"NT2E"));
+        assert!(!of([0x3E5055B6, 0x2E92DA52], b"", b"NKTE"));
+        assert!(!of([0x635A2BFF, 0x8B022326], b"", b"NSME"));
+        assert!(of([1, 2], b"SMASH REMIX", b"NALE"));
+        assert!(!of([1, 2], b"SMASH BROTHERS", b"NALE"));
+        assert!(!rumbles(b"short"));
+        for line in RUMBLE.lines().filter(|l| !l.starts_with('#')) {
+            assert!(line.as_bytes()[8] == b'-' && line.as_bytes()[17] == b'\t', "{line}");
+        }
+    }
+
+    #[test]
+    fn a_game_kept_on_the_controller_pak_is_seen() {
+        let mut save = vec![0u8; 0x48800];
+        assert!(!pak_in_use(&save), "a new pak");
+        save[0x800 + 0x300 + 32..0x800 + 0x300 + 40].copy_from_slice(b"NDYE4Y\0\x05");
+        assert!(pak_in_use(&save));
+        save[0x800 + 0x300 + 32..0x800 + 0x300 + 36].fill(0);
+        assert!(!pak_in_use(&save), "a note deleted");
+        assert!(!pak_in_use(&save[..0x800]));
     }
 
     #[test]

@@ -279,7 +279,7 @@ fn session(root: &Path, failure: Failure) -> (GameSession, Arc<Mutex<Calls>>) {
         palette_live: false,
         core_kind: Core::Mgba, core_runahead: 0,
         pending_undo: None, manual_write: None, machine_file: root.join("test.machine.json"), machine: Default::default(), machine_changed: false, cheat_file: None, cheats: Vec::new(), built_in_codes: Vec::new(),
-        n64_known: slot_store::n64::Widescreen::None, n64_wide_while: None, n64_scenery: None, n64_sixty_fps: None, n64_sixty_on: false, n64_texture_pack: None, n64_textures_on: false, n64_wide: false, n64_wide_hint: None, transfer_pak: None,
+        n64_known: slot_store::n64::Widescreen::None, n64_wide_while: None, n64_scenery: None, n64_sixty_fps: None, n64_sixty_on: false, n64_texture_pack: None, n64_textures_on: false, n64_wide: false, n64_wide_hint: None, transfer_pak: None, n64_rumbles: false,
         last_sram: Instant::now(),
         battery_writer: None,
         sample_rate: 65536,

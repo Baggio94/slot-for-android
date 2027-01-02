@@ -276,6 +276,9 @@ impl GameSession {
     pub fn apply_core_extras(&mut self, mut extras: crate::settings::CoreExtras, platform: Platform) {
         // An N64 opened for Multiplayer keeps the options both consoles share.
         extras.n64_netplay = self.n64_netplay;
+        // The paks stay in as the game opened.
+        extras.n64_rumbles = self.n64_rumbles;
+        extras.n64_transfer_pak = self.transfer_pak.is_some();
         extras.speed = self.speed;
         // Two consoles playing: what both must share stays shared, the
         // player's choice comes when the session ends.
